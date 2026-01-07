@@ -1,0 +1,23 @@
+//! Tauri IPC Commands
+//!
+//! These commands are exposed to the frontend via Tauri's invoke API.
+
+pub mod project;
+pub mod segment;
+pub mod tm;
+pub mod glossary;
+pub mod git;
+pub mod file;
+pub mod mt;
+pub mod qa;
+pub mod settings;
+
+pub use project::*;
+pub use segment::*;
+pub use tm::*;
+pub use glossary::*;
+pub use git::*;
+pub use file::*;
+pub use mt::*;
+pub use qa::*;
+pub use settings::*;
