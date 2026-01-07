@@ -1,0 +1,338 @@
+//! Project model and related types
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+use super::{LanguageCode, QaProfile, VoiceProfile};
+
+/// A translation project
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    /// Unique identifier
+    pub id: Uuid,
+    /// Human-readable name
+    pub name: String,
+    /// Source language code
+    pub source_lang: LanguageCode,
+    /// Target language code
+    pub target_lang: LanguageCode,
+    /// Creation timestamp
+    pub created_at: DateTime<Utc>,
+    /// Last modification timestamp
+    pub modified_at: DateTime<Utc>,
+    /// Project directory path
+    pub path: PathBuf,
+    /// Project settings
+    pub settings: ProjectSettings,
+    /// Project statistics
+    pub stats: ProjectStats,
+}
+
+impl Project {
+    /// Create a new project
+    pub fn new(
+        name: String,
+        source_lang: LanguageCode,
+        target_lang: LanguageCode,
+        path: PathBuf,
+    ) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Uuid::new_v4(),
+            name,
+            source_lang,
+            target_lang,
+            created_at: now,
+            modified_at: now,
+            path,
+            settings: ProjectSettings::default(),
+            stats: ProjectStats::default(),
+        }
+    }
+
+    /// Update the modification timestamp
+    pub fn touch(&mut self) {
+        self.modified_at = Utc::now();
+    }
+}
+
+/// Project settings
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSettings {
+    /// Linked TM IDs (Master TM first, then Project TM)
+    pub tm_ids: Vec<Uuid>,
+    /// Linked glossary IDs
+    pub glossary_ids: Vec<Uuid>,
+    /// Machine translation provider configuration
+    pub mt_provider: Option<MtProviderConfig>,
+    /// QA profile
+    pub qa_profile: QaProfile,
+    /// Voice profiles for tone assessment
+    pub voice_profiles: Vec<VoiceProfile>,
+    /// Auto-propagate translations to identical segments
+    pub auto_propagate: bool,
+    /// Fuzzy match threshold (50-99)
+    pub fuzzy_threshold: u8,
+    /// Lock 100% matches automatically
+    pub auto_lock_100: bool,
+    /// Lock context matches automatically
+    pub auto_lock_context: bool,
+    /// Confirm segments on navigation
+    pub confirm_on_navigate: bool,
+    /// Show character count in editor
+    pub show_char_count: bool,
+    /// Show word count in editor
+    pub show_word_count: bool,
+    /// Enable spellcheck
+    pub spellcheck_enabled: bool,
+    /// Custom metadata fields
+    pub custom_fields: Vec<CustomField>,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            tm_ids: Vec::new(),
+            glossary_ids: Vec::new(),
+            mt_provider: None,
+            qa_profile: QaProfile::default(),
+            voice_profiles: Vec::new(),
+            auto_propagate: true,
+            fuzzy_threshold: 75,
+            auto_lock_100: false,
+            auto_lock_context: false,
+            confirm_on_navigate: true,
+            show_char_count: true,
+            show_word_count: true,
+            spellcheck_enabled: true,
+            custom_fields: Vec::new(),
+        }
+    }
+}
+
+/// MT provider configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MtProviderConfig {
+    /// Provider type
+    pub provider: MtProviderType,
+    /// API key (encrypted at rest)
+    pub api_key: Option<String>,
+    /// API endpoint (for self-hosted)
+    pub endpoint: Option<String>,
+    /// Model name (for OpenAI, Ollama)
+    pub model: Option<String>,
+    /// Enable/disable
+    pub enabled: bool,
+}
+
+/// MT provider types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MtProviderType {
+    DeepL,
+    OpenAI,
+    Anthropic,
+    Ollama,
+    GoogleTranslate,
+    Custom,
+}
+
+/// Custom metadata field definition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomField {
+    pub name: String,
+    pub field_type: CustomFieldType,
+    pub required: bool,
+    pub default_value: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomFieldType {
+    Text,
+    Number,
+    Date,
+    Boolean,
+    Select,
+}
+
+/// Project statistics
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectStats {
+    /// Total segment count
+    pub total_segments: u32,
+    /// Translated segment count
+    pub translated_segments: u32,
+    /// Reviewed segment count
+    pub reviewed_segments: u32,
+    /// Approved segment count
+    pub approved_segments: u32,
+    /// Locked segment count
+    pub locked_segments: u32,
+    /// Total source word count
+    pub total_words: u32,
+    /// Translated word count
+    pub translated_words: u32,
+    /// Total source character count
+    pub total_chars: u32,
+    /// Progress percentage (0-100)
+    pub progress: f32,
+}
+
+impl ProjectStats {
+    /// Recalculate progress percentage
+    pub fn recalculate_progress(&mut self) {
+        if self.total_segments > 0 {
+            self.progress = (self.translated_segments as f32 / self.total_segments as f32) * 100.0;
+        } else {
+            self.progress = 0.0;
+        }
+    }
+}
+
+/// Project file (source document within a project)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectFile {
+    /// Unique identifier
+    pub id: Uuid,
+    /// Project this file belongs to
+    pub project_id: Uuid,
+    /// Original filename
+    pub filename: String,
+    /// File format
+    pub format: FileFormat,
+    /// Path relative to project directory
+    pub relative_path: PathBuf,
+    /// Import timestamp
+    pub imported_at: DateTime<Utc>,
+    /// Last modification
+    pub modified_at: DateTime<Utc>,
+    /// File statistics
+    pub stats: FileStats,
+}
+
+/// Supported file formats
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileFormat {
+    Xliff,
+    Xliff2,
+    SdlXliff,
+    Tmx,
+    Tbx,
+    Docx,
+    Xlsx,
+    Pptx,
+    Html,
+    Xml,
+    Json,
+    Yaml,
+    Po,
+    Properties,
+    Resx,
+    Srt,
+    Vtt,
+    Txt,
+    Csv,
+    Markdown,
+    Idml,
+    Mif,
+    Unknown,
+}
+
+impl FileFormat {
+    /// Detect format from file extension
+    pub fn from_extension(ext: &str) -> Self {
+        match ext.to_lowercase().as_str() {
+            "xlf" | "xliff" => Self::Xliff,
+            "sdlxliff" => Self::SdlXliff,
+            "tmx" => Self::Tmx,
+            "tbx" => Self::Tbx,
+            "docx" => Self::Docx,
+            "xlsx" => Self::Xlsx,
+            "pptx" => Self::Pptx,
+            "html" | "htm" => Self::Html,
+            "xml" => Self::Xml,
+            "json" => Self::Json,
+            "yaml" | "yml" => Self::Yaml,
+            "po" => Self::Po,
+            "properties" => Self::Properties,
+            "resx" => Self::Resx,
+            "srt" => Self::Srt,
+            "vtt" => Self::Vtt,
+            "txt" => Self::Txt,
+            "csv" => Self::Csv,
+            "md" | "markdown" => Self::Markdown,
+            "idml" => Self::Idml,
+            "mif" => Self::Mif,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Get typical file extension
+    pub fn extension(&self) -> &'static str {
+        match self {
+            Self::Xliff | Self::Xliff2 => "xlf",
+            Self::SdlXliff => "sdlxliff",
+            Self::Tmx => "tmx",
+            Self::Tbx => "tbx",
+            Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
+            Self::Pptx => "pptx",
+            Self::Html => "html",
+            Self::Xml => "xml",
+            Self::Json => "json",
+            Self::Yaml => "yaml",
+            Self::Po => "po",
+            Self::Properties => "properties",
+            Self::Resx => "resx",
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Txt => "txt",
+            Self::Csv => "csv",
+            Self::Markdown => "md",
+            Self::Idml => "idml",
+            Self::Mif => "mif",
+            Self::Unknown => "txt",
+        }
+    }
+}
+
+/// File statistics
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FileStats {
+    pub total_segments: u32,
+    pub translated_segments: u32,
+    pub total_words: u32,
+    pub translated_words: u32,
+}
+
+/// Client information for project organization
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Client {
+    pub id: Uuid,
+    pub name: String,
+    pub email: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    /// Rate per word (for invoicing)
+    pub rate_per_word: Option<f64>,
+    /// Currency code
+    pub currency: Option<String>,
+}
+
+impl Client {
+    pub fn new(name: String) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name,
+            email: None,
+            notes: None,
+            created_at: Utc::now(),
+            rate_per_word: None,
+            currency: None,
+        }
+    }
+}
