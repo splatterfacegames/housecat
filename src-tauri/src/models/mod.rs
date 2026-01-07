@@ -11,11 +11,22 @@ pub mod language;
 pub mod qa;
 pub mod mt;
 
-pub use project::*;
+// Re-export project types (excluding MtProviderConfig which is in mt module)
+pub use project::{
+    Project, ProjectSettings, MtProviderType, CustomField, CustomFieldType,
+    ProjectStats, ProjectFile, FileFormat, FileStats, Client,
+};
+// Use MtProviderConfig from mt module (it has more fields like priority, rate_limit)
+pub use mt::MtProviderConfig;
+
 pub use segment::*;
 pub use translation_unit::*;
 pub use glossary::*;
 pub use voice_profile::*;
 pub use language::*;
 pub use qa::*;
-pub use mt::*;
+pub use mt::{
+    MtProvider, MtRequest, MtContext, MtFormality, GlossaryHint,
+    MtResponse, DeepLSettings, OpenAISettings, OllamaSettings,
+    MtBatchRequest, MtBatchResponse,
+};

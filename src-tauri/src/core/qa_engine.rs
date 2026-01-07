@@ -1,11 +1,9 @@
 //! QA (Quality Assurance) Engine
 
-use std::collections::HashMap;
 use regex::Regex;
-use uuid::Uuid;
 
 use crate::models::{
-    BatchQaResult, QaCategory, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
+    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
 };
 
 /// QA Engine for running quality checks
@@ -197,11 +195,12 @@ impl QaEngine {
     }
 
     fn check_bracket_balance(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let pairs = rule.settings.punctuation_pairs.as_ref().unwrap_or(&vec![
+        let default_pairs = vec![
             ('(', ')'),
             ('[', ']'),
             ('{', '}'),
-        ]);
+        ];
+        let pairs = rule.settings.punctuation_pairs.as_ref().unwrap_or(&default_pairs);
 
         for (open, close) in pairs {
             let source_open = segment.source.matches(*open).count();

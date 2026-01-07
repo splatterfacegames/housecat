@@ -3,7 +3,7 @@
 use std::path::Path;
 use thiserror::Error;
 
-use crate::models::{FileFormat, Segment, TranslationUnit};
+use crate::models::FileFormat;
 
 #[derive(Error, Debug)]
 pub enum ParserError {

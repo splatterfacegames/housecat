@@ -9,7 +9,7 @@ use crate::models::{
 };
 
 use super::context::ContextMatcher;
-use super::fuzzy::{FuzzyConfig, FuzzyMatcher, compute_word_diff, diff_to_html, DiffType};
+use super::fuzzy::{FuzzyConfig, FuzzyMatcher, DiffType};
 
 /// TM Engine configuration
 #[derive(Debug, Clone)]

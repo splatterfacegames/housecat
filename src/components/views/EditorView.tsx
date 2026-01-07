@@ -1,7 +1,7 @@
 /**
  * Editor View
  * 
- * Main translation editor with segment grid and TM panel.
+ * Google Blue themed main workspace.
  */
 
 import { useEffect } from 'react';
@@ -34,7 +34,6 @@ export function EditorView() {
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
-  // Load segments when file or project changes
   useEffect(() => {
     if (currentFile) {
       loadSegments(currentFile.id);
@@ -43,7 +42,6 @@ export function EditorView() {
     }
   }, [currentFile, currentProject, loadSegments, loadProjectSegments]);
 
-  // Find TM matches when current segment changes
   useEffect(() => {
     if (currentSegment && currentProject) {
       const tmIds = currentProject.settings.tm_ids || [];
@@ -61,62 +59,70 @@ export function EditorView() {
     }
   }, [currentSegment?.id, currentProject, segmentContext, findMatches, clearMatches]);
 
-  // Render the active right panel
   const renderRightPanel = () => {
     switch (activeRightPanel) {
-      case 'tm':
-        return <TMPanel />;
-      case 'qa':
-        return <QAPanel />;
-      case 'glossary':
-        return <GlossaryPanel />;
-      default:
-        return <TMPanel />;
+      case 'tm': return <TMPanel />;
+      case 'qa': return <QAPanel />;
+      case 'glossary': return <GlossaryPanel />;
+      default: return <TMPanel />;
     }
   };
 
   if (filteredSegments.length === 0) {
     return (
-      <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
+      <div className="h-full flex items-center justify-center text-[#80868B] bg-[#F8F9FA]">
         <div className="text-center">
-          <p className="text-lg">No segments to display</p>
-          <p className="text-sm mt-1">Import a file to start translating</p>
+          <p className="text-xl font-medium text-[#5F6368]">No segments found</p>
+          <p className="text-base mt-2">Check your filters or import a file</p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="h-full flex">
-      {/* Main editor area */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Segment grid */}
-        <div className="flex-1 overflow-hidden">
+    <div className="h-full flex overflow-hidden bg-[#F8F9FA]">
+      {/* Center Workspace */}
+      <div className="flex-1 flex flex-col min-w-0">
+        
+        {/* Top: Segment Grid (Main Focus) */}
+        <div className="flex-1 overflow-hidden relative z-0">
           <SegmentGrid />
         </div>
 
-        {/* Source/Target editor */}
+        {/* Bottom: Active Segment Editor (Workbench) */}
         {currentSegment && (
           <div 
-            className={`border-t border-[var(--border-color)] ${
-              splitViewHorizontal ? 'flex flex-row' : 'flex flex-col'
+            className={`bg-white shadow-lg z-10 flex m-4 mt-0 rounded-xl border border-[#DADCE0] overflow-hidden ${
+              splitViewHorizontal ? 'flex-row' : 'flex-col'
             }`}
-            style={{ height: '40%' }}
+            style={{ height: '35%', minHeight: '200px' }}
           >
-            <div className={splitViewHorizontal ? 'w-1/2 border-r border-[var(--border-color)]' : 'h-1/2 border-b border-[var(--border-color)]'}>
-              <SourcePanel segment={currentSegment} context={segmentContext} />
+            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2 border-r border-[#E8EAED]' : 'h-1/2 border-b border-[#E8EAED]'}`}>
+               <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E8EAED] flex items-center text-sm font-medium text-[#5F6368]">
+                 Source
+               </div>
+               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4">
+                 <SourcePanel segment={currentSegment} context={segmentContext} />
+               </div>
             </div>
-            <div className={splitViewHorizontal ? 'w-1/2' : 'h-1/2'}>
-              <TargetEditor segment={currentSegment} />
+
+            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2' : 'h-1/2'}`}>
+               <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E8EAED] flex items-center justify-between text-sm font-medium text-[#5F6368]">
+                 <span>Target</span>
+                 <span className="text-[#1A73E8] text-xs bg-[#D2E3FC] px-2.5 py-0.5 rounded-full font-semibold">Editing</span>
+               </div>
+               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4 bg-white">
+                 <TargetEditor segment={currentSegment} />
+               </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Right panel (TM/QA/Glossary) */}
+      {/* Right Sidebar (Tools) */}
       {rightPanelOpen && (
         <div 
-          className="border-l border-[var(--border-color)] bg-[var(--bg-secondary)] flex flex-col"
+          className="bg-white flex flex-col z-20 shadow-lg m-4 ml-0 rounded-xl border border-[#DADCE0] overflow-hidden"
           style={{ width: rightPanelWidth }}
         >
           {renderRightPanel()}

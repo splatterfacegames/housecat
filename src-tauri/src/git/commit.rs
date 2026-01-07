@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use git2::{Signature, Oid, Time};
+use serde::{Deserialize, Serialize};
 
 use super::{GitError, GitRepo, GitResult};
 
@@ -52,7 +53,7 @@ impl GitRepo {
                 message: commit.message().unwrap_or("").to_string(),
                 author: commit.author().name().unwrap_or("").to_string(),
                 time: git_time_to_datetime(&commit.time()),
-                parent_ids: commit.parent_ids().map(|id| id.to_string()).collect(),
+                parent_ids: commit.parent_ids().map(|id: git2::Oid| id.to_string()).collect(),
             });
         }
 
@@ -64,13 +65,21 @@ impl GitRepo {
         let oid = Oid::from_str(commit_id)?;
         let commit = self.repo.find_commit(oid)?;
 
+        // Extract values before constructing result to avoid lifetime issues
+        let id = oid.to_string();
+        let short_id = id[..7].to_string();
+        let message = commit.message().unwrap_or("").to_string();
+        let author = commit.author().name().unwrap_or("").to_string();
+        let time = git_time_to_datetime(&commit.time());
+        let parent_ids: Vec<String> = commit.parent_ids().map(|id: git2::Oid| id.to_string()).collect();
+
         Ok(CommitInfo {
-            id: oid.to_string(),
-            short_id: oid.to_string()[..7].to_string(),
-            message: commit.message().unwrap_or("").to_string(),
-            author: commit.author().name().unwrap_or("").to_string(),
-            time: git_time_to_datetime(&commit.time()),
-            parent_ids: commit.parent_ids().map(|id| id.to_string()).collect(),
+            id,
+            short_id,
+            message,
+            author,
+            time,
+            parent_ids,
         })
     }
 
@@ -99,7 +108,7 @@ impl GitRepo {
         let parent = commit.parent(0)?;
         
         // Create reverse diff
-        let commit_tree = commit.tree()?;
+        let _commit_tree = commit.tree()?;
         let parent_tree = parent.tree()?;
         
         // Checkout parent tree for the reverted files
@@ -164,7 +173,7 @@ impl GitRepo {
 }
 
 /// Commit information
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitInfo {
     pub id: String,
     pub short_id: String,
@@ -175,14 +184,14 @@ pub struct CommitInfo {
 }
 
 /// Commit graph for visualization
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitGraph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
 }
 
 /// Node in commit graph
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
     pub short_id: String,
@@ -196,7 +205,7 @@ pub struct GraphNode {
 }
 
 /// Edge in commit graph
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphEdge {
     pub from_id: String,
     pub to_id: String,

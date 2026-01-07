@@ -12,3 +12,13 @@ pub mod segment_repo;
 
 pub use connection::*;
 pub use schema::*;
+pub use tm_repo::TmRepository;
+pub use glossary_repo::GlossaryRepository;
+pub use project_repo::ProjectRepository;
+pub use segment_repo::SegmentRepository;
+
+/// Run database migrations
+pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {
+    let mut conn = db.get().map_err(|e| migrations::MigrationError::Sqlite(rusqlite::Error::InvalidParameterName(e.to_string())))?;
+    migrations::migrate(&mut conn)
+}

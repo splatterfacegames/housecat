@@ -5,27 +5,21 @@ export default {
   theme: {
     extend: {
       colors: {
-        // HouseCat brand colors
+        // HouseCat Professional Theme
         hc: {
-          50: '#f0f9ff',
-          100: '#e0f2fe',
-          200: '#bae6fd',
-          300: '#7dd3fc',
-          400: '#38bdf8',
-          500: '#0ea5e9',
-          600: '#0284c7',
-          700: '#0369a1',
-          800: '#075985',
-          900: '#0c4a6e',
-          950: '#082f49',
+          surface: 'var(--bg-secondary)',
+          DEFAULT: 'var(--bg-primary)',
+          dark: 'var(--bg-tertiary)',
+          header: 'var(--bg-header)',
+          sidebar: 'var(--hc-sidebar)',
         },
         // Semantic colors for translation status
         status: {
-          draft: '#fbbf24',
-          translated: '#34d399',
-          reviewed: '#60a5fa',
-          approved: '#a78bfa',
-          locked: '#9ca3af',
+          draft: '#fbbf24',     // Amber-400
+          translated: '#34d399', // Emerald-400
+          reviewed: '#60a5fa',   // Blue-400
+          approved: '#22c55e',   // Green-500
+          locked: '#64748b',     // Slate-500
         },
         // Match quality colors
         match: {

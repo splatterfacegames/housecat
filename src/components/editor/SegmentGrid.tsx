@@ -1,11 +1,16 @@
 /**
  * Segment Grid Component
  * 
- * Displays all segments in a virtualized list.
+ * Material Design 3 styled translation segment grid.
  */
 
 import { useEditorStore } from '../../stores/editorStore';
 import { SegmentRow } from './SegmentRow';
+
+// MUI Icons
+import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
+import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
 
 export function SegmentGrid() {
   const { 
@@ -19,8 +24,8 @@ export function SegmentGrid() {
   } = useEditorStore();
 
   const statuses = [
-    { value: 'all', label: 'All' },
-    { value: 'initial', label: 'Initial' },
+    { value: 'all', label: 'All Segments' },
+    { value: 'initial', label: 'Untranslated' },
     { value: 'draft', label: 'Draft' },
     { value: 'translated', label: 'Translated' },
     { value: 'reviewed', label: 'Reviewed' },
@@ -28,62 +33,75 @@ export function SegmentGrid() {
   ] as const;
 
   return (
-    <div className="h-full flex flex-col">
-      {/* Toolbar */}
-      <div className="flex items-center gap-4 p-2 border-b border-[var(--border-color)] bg-[var(--bg-secondary)]">
-        {/* Filter by status */}
-        <div className="flex items-center gap-1">
-          {statuses.map((status) => (
-            <button
-              key={status.value}
-              onClick={() => setFilterStatus(status.value)}
-              className={`px-2 py-1 text-xs rounded transition-colors ${
-                filterStatus === status.value
-                  ? 'bg-[var(--accent-primary)] text-white'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              {status.label}
-            </button>
-          ))}
+    <div className="h-full flex flex-col bg-[#F8F9FA] p-6">
+      {/* Toolbar / Filter Bar */}
+      <div className="flex items-center justify-between px-5 py-3.5 bg-[#FFFFFF] rounded-full shadow-sm border border-[#DADCE0] mb-5">
+        
+        {/* Left: Filters */}
+        <div className="flex items-center gap-4">
+          <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-[#1A73E8]" />
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value as any)}
+            className="bg-[#F1F3F4] border border-[#DADCE0] text-[#202124] text-sm rounded-full px-4 py-2 focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all cursor-pointer"
+          >
+            {statuses.map((status) => (
+              <option key={status.value} value={status.value}>
+                {status.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-sm text-[#5F6368] ml-2 border-l border-[#DADCE0] pl-4">
+            {filteredSegments.length} segments
+          </span>
         </div>
 
-        {/* Search */}
-        <div className="flex-1 max-w-xs">
+        {/* Right: Search */}
+        <div className="relative w-72">
+          <SearchOutlinedIcon sx={{ fontSize: 20 }} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#80868B]" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search segments..."
-            className="w-full px-3 py-1 text-sm bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded focus:outline-none focus:border-[var(--accent-primary)]"
+            placeholder="Search source or target..."
+            className="w-full pl-11 pr-4 py-2.5 text-sm bg-[#F1F3F4] border border-[#DADCE0] rounded-full text-[#202124] placeholder-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all"
           />
-        </div>
-
-        {/* Segment count */}
-        <div className="text-xs text-[var(--text-muted)]">
-          {filteredSegments.length} segments
         </div>
       </div>
 
-      {/* Segment list */}
-      <div className="flex-1 overflow-y-auto">
-        {filteredSegments.length === 0 ? (
-          <div className="flex items-center justify-center h-32 text-[var(--text-muted)]">
-            No segments match the filter
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--border-color)]">
-            {filteredSegments.map((segment, index) => (
-              <SegmentRow
-                key={segment.id}
-                segment={segment}
-                index={index}
-                isSelected={index === currentSegmentIndex}
-                onSelect={() => selectSegment(index)}
-              />
-            ))}
-          </div>
-        )}
+      {/* Segment Table */}
+      <div className="flex-1 bg-[#FFFFFF] rounded-3xl shadow-sm border border-[#DADCE0] overflow-hidden flex flex-col">
+        {/* Grid Header */}
+        <div className="flex items-center px-6 py-3.5 bg-[#F8F9FA] border-b border-[#DADCE0] text-xs font-semibold text-[#5F6368] uppercase tracking-wider shrink-0 select-none">
+          <div className="w-16 text-center shrink-0">#</div>
+          <div className="w-12 text-center shrink-0">Status</div>
+          <div className="flex-1 px-6">Source</div>
+          <div className="flex-1 px-6">Target</div>
+          <div className="w-20 text-center shrink-0">Match</div>
+        </div>
+
+        {/* Segment List */}
+        <div className="flex-1 overflow-y-auto">
+          {filteredSegments.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full text-[#80868B] py-20">
+              <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} className="mb-4" />
+              <p className="text-base font-medium">No segments match your filter</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E8EAED]">
+              {filteredSegments.map((segment, index) => (
+                <SegmentRow
+                  key={segment.id}
+                  segment={segment}
+                  index={index}
+                  displayIndex={index + 1}
+                  isSelected={index === currentSegmentIndex}
+                  onSelect={() => selectSegment(index)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

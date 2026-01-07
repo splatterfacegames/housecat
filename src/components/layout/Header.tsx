@@ -1,124 +1,48 @@
 /**
  * Header Component
  * 
- * Top navigation bar with project controls and global actions.
+ * Google Blue themed top app bar.
  */
 
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import {
-  Bars3Icon,
-  Cog6ToothIcon,
-  FolderOpenIcon,
-  ArrowDownTrayIcon,
-  ArrowUpTrayIcon,
-  BookmarkIcon,
-} from '@heroicons/react/24/outline';
+
+// MUI Icons
+import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
   const { currentProject } = useProjectStore();
-  const { 
-    openSettingsModal, 
-    openNewProjectModal,
-    openImportFileModal,
-    openExportFileModal,
-    openCheckpointModal,
-    toggleLeftPanel,
-    leftPanelOpen,
-  } = useUIStore();
+  const { openNewProjectModal, openSettingsModal } = useUIStore();
 
   return (
-    <header className="h-12 bg-[var(--bg-secondary)] border-b border-[var(--border-color)] flex items-center justify-between px-3">
-      {/* Left section */}
-      <div className="flex items-center gap-2">
-        {/* Toggle sidebar button */}
-        {currentProject && (
-          <button
-            onClick={toggleLeftPanel}
-            className={`p-2 rounded hover:bg-[var(--bg-hover)] transition-colors ${
-              leftPanelOpen ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'
-            }`}
-            title={leftPanelOpen ? 'Hide sidebar' : 'Show sidebar'}
-          >
-            <Bars3Icon className="w-5 h-5" />
-          </button>
-        )}
-
-        {/* Logo/Brand */}
-        <div className="flex items-center gap-2">
-          <span className="text-lg font-bold text-[var(--accent-primary)]">
-            HouseCat
-          </span>
-          <span className="text-xs text-[var(--text-muted)] hidden sm:inline">
-            CAT Tool
-          </span>
+    <header className="h-16 px-8 flex items-center justify-between bg-white border-b border-[#DADCE0] select-none shrink-0 shadow-sm">
+      {/* Left: Logo/Brand */}
+      <div className="flex items-center gap-4">
+        <div className="w-9 h-9 rounded-lg bg-[#1A73E8] flex items-center justify-center text-white font-bold text-sm">
+          HC
         </div>
+        <span className="text-[#202124] font-semibold text-base">
+          {currentProject ? currentProject.name : 'HouseCat'}
+        </span>
       </div>
 
-      {/* Center section - Project name */}
-      {currentProject && (
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-[var(--text-secondary)]">
-            {currentProject.name}
-          </span>
-          <span className="text-[var(--text-muted)]">
-            ({currentProject.source_lang} → {currentProject.target_lang})
-          </span>
-        </div>
-      )}
-
-      {/* Right section - Actions */}
-      <div className="flex items-center gap-1">
-        {!currentProject ? (
-          <>
-            <button
-              onClick={openNewProjectModal}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 transition-opacity"
-            >
-              <FolderOpenIcon className="w-4 h-4" />
-              <span className="hidden sm:inline">New Project</span>
-            </button>
-          </>
-        ) : (
-          <>
-            {/* Import */}
-            <button
-              onClick={openImportFileModal}
-              className="p-2 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-              title="Import file"
-            >
-              <ArrowDownTrayIcon className="w-5 h-5" />
-            </button>
-
-            {/* Export */}
-            <button
-              onClick={openExportFileModal}
-              className="p-2 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-              title="Export file"
-            >
-              <ArrowUpTrayIcon className="w-5 h-5" />
-            </button>
-
-            {/* Create checkpoint */}
-            <button
-              onClick={openCheckpointModal}
-              className="p-2 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-              title="Create checkpoint"
-            >
-              <BookmarkIcon className="w-5 h-5" />
-            </button>
-
-            <div className="w-px h-6 bg-[var(--border-color)] mx-1" />
-          </>
-        )}
-
-        {/* Settings */}
+      {/* Right: Actions */}
+      <div className="flex items-center gap-2">
+        <button
+          onClick={openNewProjectModal}
+          className="flex items-center gap-2 px-4 py-2 bg-[#1A73E8] text-white rounded-full text-sm font-medium hover:bg-[#1557B0] transition-colors shadow-sm"
+        >
+          <AddOutlinedIcon sx={{ fontSize: 18, color: 'white' }} />
+          <span>New Project</span>
+        </button>
+        
         <button
           onClick={openSettingsModal}
-          className="p-2 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+          className="p-2 rounded-full text-[#5F6368] hover:bg-[#F1F3F4] transition-colors"
           title="Settings"
         >
-          <Cog6ToothIcon className="w-5 h-5" />
+          <SettingsOutlinedIcon sx={{ fontSize: 22 }} />
         </button>
       </div>
     </header>

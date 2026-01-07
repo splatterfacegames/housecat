@@ -1,6 +1,7 @@
 //! Branch operations
 
 use git2::{BranchType, Signature};
+use serde::{Deserialize, Serialize};
 
 use super::{GitError, GitRepo, GitResult};
 
@@ -86,7 +87,7 @@ impl GitRepo {
         self.repo.merge(&[&fetch_commit], None, None)?;
         
         // Check for conflicts
-        let index = self.repo.index()?;
+        let mut index = self.repo.index()?;
         if index.has_conflicts() {
             return Ok(MergeResult::Conflict);
         }
@@ -116,7 +117,7 @@ impl GitRepo {
 }
 
 /// Result of a merge operation
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeResult {
     /// Already up to date
     UpToDate,

@@ -1,6 +1,5 @@
 //! XLIFF 1.2 and 2.0 parser
 
-use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::fs::File;
 
@@ -219,7 +218,7 @@ impl XliffParser {
         let mut segments = Vec::new();
         let mut source_lang = None;
         let mut target_lang = None;
-        let mut metadata = FileMetadata::default();
+        let metadata = FileMetadata::default();
         
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;

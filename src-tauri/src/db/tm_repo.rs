@@ -7,7 +7,7 @@ use crate::models::{
     LanguageCode, TmType, TranslationMemory, TranslationUnit, TuMetadata,
 };
 
-use super::{Database, DbError, DbResult};
+use super::{Database, DbResult};
 
 /// TM Repository for database operations
 pub struct TmRepository<'a> {

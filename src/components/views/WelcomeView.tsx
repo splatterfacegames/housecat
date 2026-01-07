@@ -1,158 +1,128 @@
 /**
  * Welcome View
  * 
- * Shown when no project is open. Displays recent projects and quick actions.
+ * Google Blue themed dashboard for project management.
  */
 
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import {
-  FolderPlusIcon,
-  FolderOpenIcon,
-  ClockIcon,
-  DocumentTextIcon,
-} from '@heroicons/react/24/outline';
+import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import AddIcon from '@mui/icons-material/Add';
 
 export function WelcomeView() {
-  const { projects, openProject, isLoading } = useProjectStore();
+  const { projects, openProject } = useProjectStore();
   const { openNewProjectModal } = useUIStore();
 
   // Sort projects by modified date
   const recentProjects = [...projects]
-    .sort((a, b) => new Date(b.modified_at).getTime() - new Date(a.modified_at).getTime())
-    .slice(0, 5);
+    .sort((a, b) => new Date(b.modified_at).getTime() - new Date(a.modified_at).getTime());
 
   return (
-    <div className="h-full flex items-center justify-center bg-[var(--bg-primary)]">
-      <div className="max-w-2xl w-full mx-auto px-8">
-        {/* Hero section */}
-        <div className="text-center mb-12">
-          <h1 className="text-4xl font-bold text-[var(--accent-primary)] mb-3">
-            HouseCat
-          </h1>
-          <p className="text-lg text-[var(--text-secondary)]">
-            Free, open-source CAT tool for independent translators
-          </p>
-          <p className="text-sm text-[var(--text-muted)] mt-2">
-            Your translations, your TM, your clients
-          </p>
-        </div>
-
-        {/* Quick actions */}
-        <div className="grid grid-cols-2 gap-4 mb-12">
-          <button
-            onClick={openNewProjectModal}
-            className="flex items-center gap-4 p-6 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-primary)] transition-colors group"
-          >
-            <div className="p-3 rounded-lg bg-[var(--accent-primary)] bg-opacity-10 group-hover:bg-opacity-20 transition-colors">
-              <FolderPlusIcon className="w-8 h-8 text-[var(--accent-primary)]" />
-            </div>
-            <div className="text-left">
-              <h3 className="font-medium text-[var(--text-primary)]">
-                New Project
-              </h3>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Start a new translation project
-              </p>
-            </div>
-          </button>
-
-          <button
-            onClick={() => {
-              // TODO: Implement file picker for opening existing project
-            }}
-            className="flex items-center gap-4 p-6 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-primary)] transition-colors group"
-          >
-            <div className="p-3 rounded-lg bg-[var(--accent-primary)] bg-opacity-10 group-hover:bg-opacity-20 transition-colors">
-              <FolderOpenIcon className="w-8 h-8 text-[var(--accent-primary)]" />
-            </div>
-            <div className="text-left">
-              <h3 className="font-medium text-[var(--text-primary)]">
-                Open Project
-              </h3>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Open an existing project folder
-              </p>
-            </div>
-          </button>
-        </div>
-
-        {/* Recent projects */}
-        {recentProjects.length > 0 && (
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] uppercase mb-4">
-              <ClockIcon className="w-4 h-4" />
-              Recent Projects
-            </h2>
-            <div className="space-y-2">
-              {recentProjects.map((project) => (
-                <button
-                  key={project.id}
-                  onClick={() => openProject(project.id)}
-                  disabled={isLoading}
-                  className="w-full flex items-center gap-4 p-4 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] hover:border-[var(--accent-primary)] transition-colors text-left disabled:opacity-50"
-                >
-                  <DocumentTextIcon className="w-6 h-6 text-[var(--text-muted)]" />
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-medium text-[var(--text-primary)] truncate">
-                      {project.name}
-                    </h3>
-                    <p className="text-sm text-[var(--text-secondary)]">
-                      {project.source_lang} → {project.target_lang}
-                    </p>
-                  </div>
-                  <div className="text-right text-sm text-[var(--text-muted)]">
-                    <div>
-                      {project.stats.translated_segments} / {project.stats.total_segments}
-                    </div>
-                    <div>
-                      {formatDate(project.modified_at)}
-                    </div>
-                  </div>
-                </button>
-              ))}
+    <div className="h-full flex flex-col bg-white text-[#202124] p-8">
+      {/* Main Content Area */}
+      <div className="flex-1 max-w-5xl mx-auto w-full flex flex-col">
+          
+          {/* Header & Actions */}
+          <div className="flex items-center justify-between mb-8">
+            <h1 className="text-2xl font-normal text-[#202124] mt-2">Projects</h1>
+            <div className="flex gap-3">
+              <button
+                onClick={() => {/* TODO: open file dialog */}}
+                className="flex items-center gap-2 px-4 py-2 border border-[#DADCE0] text-[#5F6368] rounded-full text-sm font-medium hover:bg-[#F1F3F4] transition-colors"
+              >
+                <FolderOpenOutlinedIcon sx={{ fontSize: 18 }} />
+                <span>Open</span>
+              </button>
+              <button
+                onClick={openNewProjectModal}
+                className="flex items-center gap-2 px-4 py-2 bg-[#1A73E8] text-white rounded-full text-sm font-medium hover:bg-[#1557B0] transition-colors shadow-sm"
+              >
+                <AddIcon sx={{ fontSize: 18, color: 'white' }} />
+                <span>New Project</span>
+              </button>
             </div>
           </div>
-        )}
 
-        {/* Empty state */}
-        {projects.length === 0 && (
-          <div className="text-center text-[var(--text-muted)]">
-            <p>No recent projects</p>
-            <p className="text-sm mt-1">
-              Create a new project to get started
-            </p>
-          </div>
-        )}
+          {/* Project Table */}
+          <div className="flex-1 bg-white rounded-2xl border border-[#DADCE0] overflow-hidden">
+            {/* Table Header */}
+            <div className="grid grid-cols-[1fr_200px_150px_150px] gap-4 px-8 py-4 bg-[#F8F9FA] border-b border-[#DADCE0] text-xs font-medium text-[#5F6368] uppercase tracking-wide">
+              <div>Name</div>
+              <div>Languages</div>
+              <div>Progress</div>
+              <div className="text-right">Modified</div>
+            </div>
 
-        {/* Features highlight */}
-        <div className="mt-12 grid grid-cols-3 gap-6 text-center text-sm">
-          <div>
-            <div className="font-medium text-[var(--text-primary)]">Dual TM System</div>
-            <div className="text-[var(--text-muted)]">Master + Project TMs</div>
+            {/* Project List */}
+            <div className="divide-y divide-[#E8EAED]">
+              {recentProjects.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-24 text-[#5F6368]">
+                  <DescriptionOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} className="mb-4 text-[#1A73E8]" />
+                  <p className="text-base font-medium text-[#202124]">No projects yet</p>
+                  <p className="text-sm mt-1 text-[#80868B]">Create your first project to get started</p>
+                  <button
+                    onClick={openNewProjectModal}
+                    className="mt-6 flex items-center gap-2 px-5 py-2.5 bg-[#1A73E8] text-white rounded-full text-sm font-medium hover:bg-[#1557B0] transition-colors shadow-sm"
+                  >
+                    <AddIcon sx={{ fontSize: 18, color: 'white' }} />
+                    <span>Create Project</span>
+                  </button>
+                </div>
+              ) : (
+                recentProjects.map((project) => {
+                  const progressPercent = project.stats.total_segments > 0
+                    ? (project.stats.translated_segments / project.stats.total_segments) * 100
+                    : 0;
+                  
+                  return (
+                    <button
+                      key={project.id}
+                      onClick={() => openProject(project.id)}
+                      className="w-full grid grid-cols-[1fr_200px_150px_150px] gap-4 px-8 py-5 text-left hover:bg-[#F8F9FA] transition-colors"
+                    >
+                      {/* Name */}
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-lg bg-[#D2E3FC] flex items-center justify-center">
+                          <DescriptionOutlinedIcon sx={{ fontSize: 20 }} className="text-[#1A73E8]" />
+                        </div>
+                        <div>
+                          <div className="font-medium text-[#202124]">{project.name}</div>
+                          <div className="text-xs text-[#80868B]">{project.stats.total_segments} segments</div>
+                        </div>
+                      </div>
+
+                      {/* Languages */}
+                      <div className="flex items-center">
+                        <span className="px-2 py-1 bg-[#F1F3F4] rounded text-xs font-medium text-[#5F6368]">
+                          {project.source_lang} → {project.target_lang}
+                        </span>
+                      </div>
+
+                      {/* Progress */}
+                      <div className="flex items-center gap-3">
+                        <div className="flex-1 h-2 bg-[#E8EAED] rounded-full overflow-hidden">
+                          <div 
+                            className="h-full bg-[#1A73E8] rounded-full"
+                            style={{ width: `${progressPercent}%` }}
+                          />
+                        </div>
+                        <span className="text-xs font-medium text-[#5F6368] w-10">
+                          {progressPercent.toFixed(0)}%
+                        </span>
+                      </div>
+
+                      {/* Modified */}
+                      <div className="flex items-center justify-end text-sm text-[#80868B]">
+                        {new Date(project.modified_at).toLocaleDateString()}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
-          <div>
-            <div className="font-medium text-[var(--text-primary)]">Version Control</div>
-            <div className="text-[var(--text-muted)]">Built-in Git integration</div>
-          </div>
-          <div>
-            <div className="font-medium text-[var(--text-primary)]">Local-First</div>
-            <div className="text-[var(--text-muted)]">Your data stays yours</div>
-          </div>
-        </div>
       </div>
     </div>
   );
-}
-
-function formatDate(dateString: string): string {
-  const date = new Date(dateString);
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return `${days} days ago`;
-  return date.toLocaleDateString();
 }

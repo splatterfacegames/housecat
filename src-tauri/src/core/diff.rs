@@ -161,7 +161,7 @@ fn build_char_diff_ops(old: &[char], new: &[char], lcs: &[char]) -> Vec<CharDiff
 
 /// Merge consecutive operations of the same type
 fn merge_ops(ops: Vec<CharDiffOp>) -> Vec<CharDiffOp> {
-    let mut merged = Vec::new();
+    let mut merged: Vec<CharDiffOp> = Vec::new();
     
     for op in ops {
         if let Some(last) = merged.last_mut() {

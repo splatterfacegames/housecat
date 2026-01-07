@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::{LanguageCode, QaProfile, VoiceProfile};
+use super::mt::MtProviderConfig;
 
 /// A translation project
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,21 +111,6 @@ impl Default for ProjectSettings {
             custom_fields: Vec::new(),
         }
     }
-}
-
-/// MT provider configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MtProviderConfig {
-    /// Provider type
-    pub provider: MtProviderType,
-    /// API key (encrypted at rest)
-    pub api_key: Option<String>,
-    /// API endpoint (for self-hosted)
-    pub endpoint: Option<String>,
-    /// Model name (for OpenAI, Ollama)
-    pub model: Option<String>,
-    /// Enable/disable
-    pub enabled: bool,
 }
 
 /// MT provider types

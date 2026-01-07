@@ -60,7 +60,7 @@ function App() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[var(--bg-primary)]">
+    <div className="h-full flex flex-col bg-slate-50">
       {/* Header */}
       <Header />
       

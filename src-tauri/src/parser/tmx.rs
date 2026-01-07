@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::fs::File;
-use std::io::Write;
 
 use quick_xml::events::{Event, BytesStart, BytesEnd, BytesText};
 use quick_xml::reader::Reader;

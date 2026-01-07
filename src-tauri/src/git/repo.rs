@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use git2::{Repository, Signature, IndexAddOption};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -23,7 +24,7 @@ pub type GitResult<T> = Result<T, GitError>;
 
 /// Git repository wrapper for translation projects
 pub struct GitRepo {
-    repo: Repository,
+    pub(crate) repo: Repository,
     path: PathBuf,
 }
 
@@ -140,7 +141,7 @@ impl GitRepo {
 }
 
 /// Branch information
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BranchInfo {
     pub name: String,
     pub is_head: bool,

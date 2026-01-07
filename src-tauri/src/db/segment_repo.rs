@@ -3,7 +3,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
-use crate::models::{MatchInfo, MatchType, Segment, SegmentMetadata, SegmentNote, SegmentStatus};
+use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus};
 
 use super::{Database, DbResult};
 

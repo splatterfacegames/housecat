@@ -1,6 +1,7 @@
 //! Diff operations for comparing versions
 
 use git2::Oid;
+use serde::{Deserialize, Serialize};
 
 use super::{GitRepo, GitResult};
 
@@ -18,11 +19,11 @@ impl GitRepo {
         let mut files = Vec::new();
 
         diff.foreach(
-            &mut |delta, _| {
+            &mut |delta: git2::DiffDelta, _: f32| {
                 let file = FileDiff {
                     path: delta.new_file().path()
                         .or_else(|| delta.old_file().path())
-                        .map(|p| p.to_string_lossy().to_string())
+                        .map(|p: &std::path::Path| p.to_string_lossy().to_string())
                         .unwrap_or_default(),
                     status: match delta.status() {
                         git2::Delta::Added => FileStatus::Added,
@@ -32,7 +33,7 @@ impl GitRepo {
                         git2::Delta::Copied => FileStatus::Copied,
                         _ => FileStatus::Unknown,
                     },
-                    old_path: delta.old_file().path().map(|p| p.to_string_lossy().to_string()),
+                    old_path: delta.old_file().path().map(|p: &std::path::Path| p.to_string_lossy().to_string()),
                     additions: 0,
                     deletions: 0,
                 };
@@ -65,11 +66,11 @@ impl GitRepo {
         let mut files = Vec::new();
 
         diff.foreach(
-            &mut |delta, _| {
+            &mut |delta: git2::DiffDelta, _: f32| {
                 let file = FileDiff {
                     path: delta.new_file().path()
                         .or_else(|| delta.old_file().path())
-                        .map(|p| p.to_string_lossy().to_string())
+                        .map(|p: &std::path::Path| p.to_string_lossy().to_string())
                         .unwrap_or_default(),
                     status: match delta.status() {
                         git2::Delta::Added => FileStatus::Added,
@@ -110,7 +111,7 @@ impl GitRepo {
         let commit = self.repo.find_commit(oid)?;
         let tree = commit.tree()?;
 
-        let entry = match tree.get_path(std::path::Path::new(file_path)) {
+        let entry: git2::TreeEntry = match tree.get_path(std::path::Path::new(file_path)) {
             Ok(e) => e,
             Err(_) => return Ok(None),
         };
@@ -133,7 +134,7 @@ impl GitRepo {
 
         let mut patch = String::new();
         
-        diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+        diff.print(git2::DiffFormat::Patch, |_delta: git2::DiffDelta, _hunk: Option<git2::DiffHunk>, line: git2::DiffLine| {
             let origin = line.origin();
             if origin == '+' || origin == '-' || origin == ' ' {
                 patch.push(origin);
@@ -147,7 +148,7 @@ impl GitRepo {
 }
 
 /// Diff between two versions
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionDiff {
     pub from_ref: String,
     pub to_ref: String,
@@ -158,7 +159,7 @@ pub struct VersionDiff {
 }
 
 /// Single file diff
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiff {
     pub path: String,
     pub status: FileStatus,
@@ -168,7 +169,7 @@ pub struct FileDiff {
 }
 
 /// File status in diff
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileStatus {
     Added,
     Deleted,

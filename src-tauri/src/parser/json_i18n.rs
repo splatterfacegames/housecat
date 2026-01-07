@@ -1,6 +1,5 @@
 //! JSON i18n parser (various formats)
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::fs::File;
 use std::io::Write;
@@ -8,7 +7,7 @@ use std::io::Write;
 use serde_json::{Value, Map};
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
 
 /// JSON i18n parser supporting multiple formats
 pub struct JsonI18nParser {
@@ -126,39 +125,22 @@ impl BilingualParser for JsonI18nParser {
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
-        let mut map = Map::new();
+        let mut root = Value::Object(Map::new());
 
         for segment in &file.segments {
             let key = segment.id.clone().unwrap_or_else(|| segment.context.clone().unwrap_or_default());
             let text = if segment.target.is_empty() {
-                &segment.source
+                segment.source.clone()
             } else {
-                &segment.target
+                segment.target.clone()
             };
 
-            // Handle nested keys
+            // Handle nested keys using JSON pointer-style insertion
             let parts: Vec<&str> = key.split('.').collect();
-            if parts.len() == 1 {
-                map.insert(key, Value::String(text.clone()));
-            } else {
-                // Build nested structure
-                let mut current = &mut map;
-                for (i, part) in parts.iter().enumerate() {
-                    if i == parts.len() - 1 {
-                        current.insert(part.to_string(), Value::String(text.clone()));
-                    } else {
-                        if !current.contains_key(*part) {
-                            current.insert(part.to_string(), Value::Object(Map::new()));
-                        }
-                        if let Some(Value::Object(inner)) = current.get_mut(*part) {
-                            current = inner;
-                        }
-                    }
-                }
-            }
+            Self::insert_nested(&mut root, &parts, text);
         }
 
-        let json = serde_json::to_string_pretty(&Value::Object(map))?;
+        let json = serde_json::to_string_pretty(&root)?;
         let mut output = File::create(path)?;
         output.write_all(json.as_bytes())?;
 
@@ -167,6 +149,42 @@ impl BilingualParser for JsonI18nParser {
 
     fn extensions(&self) -> &[&str] {
         &["json"]
+    }
+}
+
+impl JsonI18nParser {
+    /// Helper to insert a value at a nested path
+    fn insert_nested(root: &mut Value, parts: &[&str], value: String) {
+        if parts.is_empty() {
+            return;
+        }
+
+        if parts.len() == 1 {
+            if let Value::Object(map) = root {
+                map.insert(parts[0].to_string(), Value::String(value));
+            }
+            return;
+        }
+
+        // Navigate/create nested structure
+        let mut current = root;
+        for (i, part) in parts.iter().enumerate() {
+            if i == parts.len() - 1 {
+                // Last part - insert the value
+                if let Value::Object(map) = current {
+                    map.insert(part.to_string(), Value::String(value));
+                }
+                return;
+            } else {
+                // Intermediate part - ensure object exists
+                if let Value::Object(map) = current {
+                    if !map.contains_key(*part) {
+                        map.insert(part.to_string(), Value::Object(Map::new()));
+                    }
+                    current = map.get_mut(*part).unwrap();
+                }
+            }
+        }
     }
 }
 

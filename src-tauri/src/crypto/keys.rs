@@ -52,7 +52,7 @@ impl SecretKey {
 
     /// Derive a key from a password using Argon2
     pub fn derive_from_password(password: &str, salt: &[u8]) -> CryptoResult<Self> {
-        use argon2::{Argon2, password_hash::PasswordHasher};
+        use argon2::Argon2;
         
         // Use Argon2id for key derivation
         let argon2 = Argon2::default();

@@ -7,7 +7,7 @@ use std::io::Write;
 use regex::Regex;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
 
 /// SRT parser
 pub struct SrtParser;

@@ -77,7 +77,7 @@ impl TermbaseParser for TbxParser {
                         b"termEntry" | b"conceptEntry" => {
                             if let Some(entry) = current_entry.take() {
                                 // Convert to ParsedTermEntry
-                                if let (Some(src_term), Some(src_lang_str)) = (&entry.terms.iter().find(|(_, l)| source_lang.as_ref().map(|s| s == *l).unwrap_or(true)), &entry.terms.first().map(|(_, l)| l)) {
+                                if let (Some(_src_term), Some(_src_lang_str)) = (&entry.terms.iter().find(|(_, l)| source_lang.as_ref().map(|s| s == l).unwrap_or(true)), &entry.terms.first().map(|(_, l)| l)) {
                                     if source_lang.is_none() && entry.terms.len() >= 2 {
                                         source_lang = Some(entry.terms[0].1.clone());
                                         target_lang = Some(entry.terms[1].1.clone());

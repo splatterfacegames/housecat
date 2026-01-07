@@ -2,10 +2,10 @@
 
 use async_trait::async_trait;
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{
-    Formality, GlossaryHint, MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse,
+    Formality, MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse,
     map_language_code,
 };
 

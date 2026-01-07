@@ -66,7 +66,7 @@ impl Segmenter {
         }
 
         let mut segments = Vec::new();
-        let mut current_segment = String::new();
+        let _current_segment = String::new();
         
         // First, split by paragraph (double newlines)
         let paragraphs: Vec<&str> = text.split("\n\n").collect();
