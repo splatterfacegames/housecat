@@ -1,0 +1,190 @@
+/**
+ * UI Store
+ * 
+ * Manages UI state including current view, modals, panels,
+ * and other transient UI state.
+ */
+
+import { create } from 'zustand';
+import { devtools, persist } from 'zustand/middleware';
+import type { Theme } from '../types';
+
+type ViewType = 
+  | 'editor'
+  | 'project-settings'
+  | 'tm'
+  | 'glossary'
+  | 'git'
+  | 'qa';
+
+type PanelType = 'tm' | 'glossary' | 'qa' | 'notes';
+
+interface UIState {
+  // Navigation
+  currentView: ViewType;
+  
+  // Theme
+  theme: Theme;
+  
+  // Panels
+  leftPanelOpen: boolean;
+  leftPanelWidth: number;
+  rightPanelOpen: boolean;
+  rightPanelWidth: number;
+  activeRightPanel: PanelType;
+  
+  // Modals
+  settingsModalOpen: boolean;
+  newProjectModalOpen: boolean;
+  importFileModalOpen: boolean;
+  exportFileModalOpen: boolean;
+  newTmModalOpen: boolean;
+  newGlossaryModalOpen: boolean;
+  checkpointModalOpen: boolean;
+  
+  // Editor UI state
+  showSourcePreview: boolean;
+  showTargetPreview: boolean;
+  splitViewHorizontal: boolean;
+  
+  // Notifications
+  notifications: Notification[];
+  
+  // Actions
+  setCurrentView: (view: ViewType) => void;
+  setTheme: (theme: Theme) => void;
+  
+  // Panel actions
+  toggleLeftPanel: () => void;
+  setLeftPanelWidth: (width: number) => void;
+  toggleRightPanel: () => void;
+  setRightPanelWidth: (width: number) => void;
+  setActiveRightPanel: (panel: PanelType) => void;
+  
+  // Modal actions
+  openSettingsModal: () => void;
+  closeSettingsModal: () => void;
+  openNewProjectModal: () => void;
+  closeNewProjectModal: () => void;
+  openImportFileModal: () => void;
+  closeImportFileModal: () => void;
+  openExportFileModal: () => void;
+  closeExportFileModal: () => void;
+  openNewTmModal: () => void;
+  closeNewTmModal: () => void;
+  openNewGlossaryModal: () => void;
+  closeNewGlossaryModal: () => void;
+  openCheckpointModal: () => void;
+  closeCheckpointModal: () => void;
+  
+  // Editor UI actions
+  toggleSourcePreview: () => void;
+  toggleTargetPreview: () => void;
+  toggleSplitViewOrientation: () => void;
+  
+  // Notification actions
+  addNotification: (notification: Omit<Notification, 'id'>) => void;
+  removeNotification: (id: string) => void;
+  clearNotifications: () => void;
+}
+
+interface Notification {
+  id: string;
+  type: 'success' | 'error' | 'warning' | 'info';
+  title: string;
+  message?: string;
+  duration?: number;
+}
+
+export const useUIStore = create<UIState>()(
+  devtools(
+    persist(
+      (set) => ({
+        // Initial state
+        currentView: 'editor',
+        theme: 'dark',
+        
+        leftPanelOpen: true,
+        leftPanelWidth: 240,
+        rightPanelOpen: true,
+        rightPanelWidth: 320,
+        activeRightPanel: 'tm',
+        
+        settingsModalOpen: false,
+        newProjectModalOpen: false,
+        importFileModalOpen: false,
+        exportFileModalOpen: false,
+        newTmModalOpen: false,
+        newGlossaryModalOpen: false,
+        checkpointModalOpen: false,
+        
+        showSourcePreview: true,
+        showTargetPreview: true,
+        splitViewHorizontal: false,
+        
+        notifications: [],
+
+        // Navigation
+        setCurrentView: (view) => set({ currentView: view }),
+        setTheme: (theme) => set({ theme }),
+
+        // Panel actions
+        toggleLeftPanel: () => set((state) => ({ leftPanelOpen: !state.leftPanelOpen })),
+        setLeftPanelWidth: (width) => set({ leftPanelWidth: width }),
+        toggleRightPanel: () => set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
+        setRightPanelWidth: (width) => set({ rightPanelWidth: width }),
+        setActiveRightPanel: (panel) => set({ activeRightPanel: panel, rightPanelOpen: true }),
+
+        // Modal actions
+        openSettingsModal: () => set({ settingsModalOpen: true }),
+        closeSettingsModal: () => set({ settingsModalOpen: false }),
+        openNewProjectModal: () => set({ newProjectModalOpen: true }),
+        closeNewProjectModal: () => set({ newProjectModalOpen: false }),
+        openImportFileModal: () => set({ importFileModalOpen: true }),
+        closeImportFileModal: () => set({ importFileModalOpen: false }),
+        openExportFileModal: () => set({ exportFileModalOpen: true }),
+        closeExportFileModal: () => set({ exportFileModalOpen: false }),
+        openNewTmModal: () => set({ newTmModalOpen: true }),
+        closeNewTmModal: () => set({ newTmModalOpen: false }),
+        openNewGlossaryModal: () => set({ newGlossaryModalOpen: true }),
+        closeNewGlossaryModal: () => set({ newGlossaryModalOpen: false }),
+        openCheckpointModal: () => set({ checkpointModalOpen: true }),
+        closeCheckpointModal: () => set({ checkpointModalOpen: false }),
+
+        // Editor UI actions
+        toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),
+        toggleTargetPreview: () => set((state) => ({ showTargetPreview: !state.showTargetPreview })),
+        toggleSplitViewOrientation: () => set((state) => ({ splitViewHorizontal: !state.splitViewHorizontal })),
+
+        // Notification actions
+        addNotification: (notification) =>
+          set((state) => ({
+            notifications: [
+              ...state.notifications,
+              { ...notification, id: crypto.randomUUID() },
+            ],
+          })),
+        removeNotification: (id) =>
+          set((state) => ({
+            notifications: state.notifications.filter((n) => n.id !== id),
+          })),
+        clearNotifications: () => set({ notifications: [] }),
+      }),
+      {
+        name: 'housecat-ui',
+        partialize: (state) => ({
+          theme: state.theme,
+          leftPanelOpen: state.leftPanelOpen,
+          leftPanelWidth: state.leftPanelWidth,
+          rightPanelOpen: state.rightPanelOpen,
+          rightPanelWidth: state.rightPanelWidth,
+          activeRightPanel: state.activeRightPanel,
+          showSourcePreview: state.showSourcePreview,
+          showTargetPreview: state.showTargetPreview,
+          splitViewHorizontal: state.splitViewHorizontal,
+        }),
+      }
+    ),
+    { name: 'ui-store' }
+  )
+);

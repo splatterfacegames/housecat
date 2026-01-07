@@ -1,0 +1,200 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom CSS Variables */
+:root {
+  /* Dark theme (default) */
+  --bg-primary: #0f0f0f;
+  --bg-secondary: #1a1a1a;
+  --bg-tertiary: #252525;
+  --bg-hover: #2a2a2a;
+  
+  --text-primary: #ffffff;
+  --text-secondary: #a0a0a0;
+  --text-muted: #666666;
+  
+  --border-color: #333333;
+  --border-focus: #4a9eff;
+  
+  --accent-primary: #4a9eff;
+  --accent-success: #22c55e;
+  --accent-warning: #f59e0b;
+  --accent-error: #ef4444;
+  
+  /* Match type colors */
+  --match-100: #22c55e;
+  --match-101: #10b981;
+  --match-102: #059669;
+  --match-fuzzy-high: #3b82f6;
+  --match-fuzzy-mid: #6366f1;
+  --match-fuzzy-low: #8b5cf6;
+  --match-mt: #f59e0b;
+  
+  /* Segment status colors */
+  --status-initial: #6b7280;
+  --status-draft: #f59e0b;
+  --status-translated: #3b82f6;
+  --status-reviewed: #8b5cf6;
+  --status-approved: #22c55e;
+  --status-locked: #64748b;
+}
+
+/* Light theme */
+[data-theme="light"] {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f5f5f5;
+  --bg-tertiary: #ebebeb;
+  --bg-hover: #e0e0e0;
+  
+  --text-primary: #1a1a1a;
+  --text-secondary: #666666;
+  --text-muted: #999999;
+  
+  --border-color: #dddddd;
+  --border-focus: #4a9eff;
+}
+
+/* Base styles */
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Selection */
+::selection {
+  background-color: var(--accent-primary);
+  color: white;
+}
+
+/* Focus styles */
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* Editor-specific fonts */
+.editor-font {
+  font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
+}
+
+/* Utility classes */
+.scrollbar-thin {
+  scrollbar-width: thin;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Animation classes */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideIn {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.2s ease-out;
+}
+
+.animate-slide-in {
+  animation: slideIn 0.2s ease-out;
+}
+
+/* Match percentage badge colors */
+.match-100 { background-color: var(--match-100); }
+.match-101 { background-color: var(--match-101); }
+.match-102 { background-color: var(--match-102); }
+.match-fuzzy-high { background-color: var(--match-fuzzy-high); }
+.match-fuzzy-mid { background-color: var(--match-fuzzy-mid); }
+.match-fuzzy-low { background-color: var(--match-fuzzy-low); }
+.match-mt { background-color: var(--match-mt); }
+
+/* Segment status indicators */
+.status-initial { color: var(--status-initial); }
+.status-draft { color: var(--status-draft); }
+.status-translated { color: var(--status-translated); }
+.status-reviewed { color: var(--status-reviewed); }
+.status-approved { color: var(--status-approved); }
+.status-locked { color: var(--status-locked); }
+
+/* Diff highlighting */
+.diff-added {
+  background-color: rgba(34, 197, 94, 0.2);
+  color: var(--accent-success);
+}
+
+.diff-removed {
+  background-color: rgba(239, 68, 68, 0.2);
+  color: var(--accent-error);
+  text-decoration: line-through;
+}
+
+/* Tag highlighting in source/target */
+.inline-tag {
+  background-color: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-family: monospace;
+  font-size: 0.85em;
+  color: var(--accent-primary);
+}
+
+/* QA issue styling */
+.qa-error {
+  border-left: 3px solid var(--accent-error);
+  background-color: rgba(239, 68, 68, 0.1);
+}
+
+.qa-warning {
+  border-left: 3px solid var(--accent-warning);
+  background-color: rgba(245, 158, 11, 0.1);
+}
+
+.qa-info {
+  border-left: 3px solid var(--accent-primary);
+  background-color: rgba(74, 158, 255, 0.1);
+}

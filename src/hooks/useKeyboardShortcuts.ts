@@ -1,0 +1,217 @@
+/**
+ * Keyboard Shortcuts Hook
+ * 
+ * Global keyboard shortcuts for the application.
+ */
+
+import { useEffect, useCallback } from 'react';
+import { useEditorStore } from '../stores/editorStore';
+import { useUIStore } from '../stores/uiStore';
+import { useTmStore } from '../stores/tmStore';
+
+export function useKeyboardShortcuts() {
+  const {
+    confirmSegment,
+    copySourceToTarget,
+    nextSegment,
+    previousSegment,
+    nextUntranslated,
+    saveSegment,
+    insertMatch,
+  } = useEditorStore();
+  
+  const {
+    openSettingsModal,
+    openNewProjectModal,
+    openImportFileModal,
+    openCheckpointModal,
+    toggleLeftPanel,
+    toggleRightPanel,
+    setActiveRightPanel,
+  } = useUIStore();
+  
+  const { currentMatches } = useTmStore();
+
+  const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    const isMod = e.ctrlKey || e.metaKey;
+    
+    // Ignore shortcuts when typing in input fields (except for specific ones)
+    const target = e.target as HTMLElement;
+    const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+
+    // Global shortcuts (work even in input fields)
+    if (isMod && e.key === 's') {
+      e.preventDefault();
+      saveSegment();
+      return;
+    }
+
+    // Shortcuts that work in input fields
+    if (isInput) {
+      // Ctrl/Cmd + Enter: Confirm segment
+      if (isMod && e.key === 'Enter') {
+        e.preventDefault();
+        confirmSegment();
+        return;
+      }
+
+      // Ctrl/Cmd + Arrow keys for navigation
+      if (isMod && e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          nextUntranslated();
+        } else {
+          nextSegment();
+        }
+        return;
+      }
+
+      if (isMod && e.key === 'ArrowUp') {
+        e.preventDefault();
+        previousSegment();
+        return;
+      }
+
+      // Ctrl/Cmd + Shift + C: Copy source
+      if (isMod && e.shiftKey && e.key === 'C') {
+        e.preventDefault();
+        copySourceToTarget();
+        return;
+      }
+
+      // Ctrl/Cmd + 1-9: Insert TM match
+      if (isMod && e.key >= '1' && e.key <= '9') {
+        e.preventDefault();
+        const matchIndex = parseInt(e.key) - 1;
+        if (currentMatches[matchIndex]) {
+          insertMatch(currentMatches[matchIndex].tu.target);
+        }
+        return;
+      }
+
+      return;
+    }
+
+    // Shortcuts that only work outside input fields
+    
+    // Ctrl/Cmd + N: New project
+    if (isMod && e.key === 'n') {
+      e.preventDefault();
+      openNewProjectModal();
+      return;
+    }
+
+    // Ctrl/Cmd + I: Import file
+    if (isMod && e.key === 'i') {
+      e.preventDefault();
+      openImportFileModal();
+      return;
+    }
+
+    // Ctrl/Cmd + ,: Settings
+    if (isMod && e.key === ',') {
+      e.preventDefault();
+      openSettingsModal();
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + S: Create checkpoint
+    if (isMod && e.shiftKey && e.key === 'S') {
+      e.preventDefault();
+      openCheckpointModal();
+      return;
+    }
+
+    // Ctrl/Cmd + B: Toggle sidebar
+    if (isMod && e.key === 'b') {
+      e.preventDefault();
+      toggleLeftPanel();
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + B: Toggle right panel
+    if (isMod && e.shiftKey && e.key === 'B') {
+      e.preventDefault();
+      toggleRightPanel();
+      return;
+    }
+
+    // F1: TM panel
+    if (e.key === 'F1') {
+      e.preventDefault();
+      setActiveRightPanel('tm');
+      return;
+    }
+
+    // F2: QA panel
+    if (e.key === 'F2') {
+      e.preventDefault();
+      setActiveRightPanel('qa');
+      return;
+    }
+
+    // F3: Glossary panel
+    if (e.key === 'F3') {
+      e.preventDefault();
+      setActiveRightPanel('glossary');
+      return;
+    }
+
+    // Arrow keys for navigation (when not in input)
+    if (e.key === 'ArrowDown') {
+      nextSegment();
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      previousSegment();
+      return;
+    }
+
+    // Enter: Focus editor
+    if (e.key === 'Enter') {
+      const editor = document.querySelector('textarea');
+      editor?.focus();
+      return;
+    }
+  }, [
+    confirmSegment,
+    copySourceToTarget,
+    nextSegment,
+    previousSegment,
+    nextUntranslated,
+    saveSegment,
+    insertMatch,
+    currentMatches,
+    openSettingsModal,
+    openNewProjectModal,
+    openImportFileModal,
+    openCheckpointModal,
+    toggleLeftPanel,
+    toggleRightPanel,
+    setActiveRightPanel,
+  ]);
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleKeyDown]);
+}
+
+// Export keyboard shortcut reference for help dialog
+export const KEYBOARD_SHORTCUTS = [
+  { keys: 'Ctrl/Cmd + Enter', action: 'Confirm segment and move to next' },
+  { keys: 'Ctrl/Cmd + S', action: 'Save current segment' },
+  { keys: 'Ctrl/Cmd + Shift + C', action: 'Copy source to target' },
+  { keys: 'Ctrl/Cmd + ↓', action: 'Next segment' },
+  { keys: 'Ctrl/Cmd + ↑', action: 'Previous segment' },
+  { keys: 'Ctrl/Cmd + Shift + ↓', action: 'Next untranslated segment' },
+  { keys: 'Ctrl/Cmd + 1-9', action: 'Insert TM match' },
+  { keys: 'Ctrl/Cmd + N', action: 'New project' },
+  { keys: 'Ctrl/Cmd + I', action: 'Import file' },
+  { keys: 'Ctrl/Cmd + ,', action: 'Open settings' },
+  { keys: 'Ctrl/Cmd + B', action: 'Toggle sidebar' },
+  { keys: 'F1', action: 'TM panel' },
+  { keys: 'F2', action: 'QA panel' },
+  { keys: 'F3', action: 'Glossary panel' },
+];

@@ -1,0 +1,56 @@
+// Application Settings types
+
+export interface AppSettings {
+  theme: Theme;
+  language: string;
+  auto_save: boolean;
+  auto_save_interval: number;
+  show_source_preview: boolean;
+  show_target_preview: boolean;
+  font_size: number;
+  editor_font_family: string;
+}
+
+export type Theme = 'dark' | 'light' | 'system';
+
+export interface MtSettings {
+  default_provider?: MtProvider;
+  deepl?: DeepLSettings;
+  openai?: OpenAISettings;
+  ollama?: OllamaSettings;
+}
+
+export type MtProvider = 'deepl' | 'openai' | 'ollama';
+
+export interface DeepLSettings {
+  api_key: string;
+  formality: Formality;
+  use_free_api: boolean;
+}
+
+export type Formality = 'default' | 'formal' | 'informal';
+
+export interface OpenAISettings {
+  api_key: string;
+  model: string;
+  temperature: number;
+  custom_prompt?: string;
+}
+
+export interface OllamaSettings {
+  endpoint: string;
+  model: string;
+}
+
+export interface KeyboardShortcuts {
+  confirm_segment: string;
+  copy_source: string;
+  next_segment: string;
+  prev_segment: string;
+  next_untranslated: string;
+  insert_match: string;
+  toggle_qa_panel: string;
+  toggle_tm_panel: string;
+  save_project: string;
+  create_checkpoint: string;
+}
