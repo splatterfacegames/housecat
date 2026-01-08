@@ -191,7 +191,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Segment context preview (show surrounding segments in SourcePanel)
 - [x] Segment index/ID display
 - [x] Jump to segment by number
-- [ ] Segment bookmarking
+- [x] Segment bookmarking
 - [ ] Drag and drop files onto editor - OmegaT feature
 
 #### Display Options (OmegaT Features)
@@ -203,7 +203,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Mark untranslated segments (violet background)
 - [ ] Mark auto-populated segments (different background)
 - [ ] Mark repeated segments (gray background)
-- [ ] Mark segments with notes (cyan background)
+- [x] Mark segments with notes (cyan background)
 - [ ] Mark glossary matches (underline in source)
 - [ ] Mark LanguageTool issues (underline)
 - [ ] Display source segments: all vs current only
@@ -342,7 +342,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
 - [x] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
 - [x] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
-- [ ] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
+- [x] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
 - [x] Insert TM match (Ctrl+1/2/3/4/5)
 - [x] Replace with TM match (Ctrl+R) - OmegaT feature
 - [x] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
@@ -384,15 +384,15 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Glossary panel - term highlighting in source segment
 - [ ] Glossary panel - definition on hover
 - [ ] Glossary panel - forbidden term warning
-- [ ] Glossary panel - quick add term button
+- [x] Glossary panel - quick add term button
 - [x] MT suggestions panel
 - [ ] MT panel - provider indicator
 - [ ] MT panel - confidence score (if available)
-- [ ] MT panel - retry button
+- [x] MT panel - retry button
 - [x] QA warnings panel (basic)
 - [x] QA panel - severity icons (error/warning/info)
 - [x] QA panel - click to jump to issue
-- [ ] QA panel - ignore warning option
+- [x] QA panel - ignore warning option
 - [ ] QA panel - auto-fix button (where applicable)
 - [x] Notes/comments panel
 - [x] Notes panel - add comment
@@ -436,7 +436,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Use as default translation command
 
 #### Panel Management
-- [ ] Collapsible panels
+- [x] Collapsible panels
 - [ ] Panel reordering (drag-and-drop)
 - [ ] Panel size adjustment
 - [ ] Remember panel state

@@ -20,6 +20,9 @@ type ViewType =
 type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
 type TmPanelTab = 'matches' | 'concordance';
 
+/** Track which panels have their content collapsed (header only) */
+type CollapsedPanels = Record<PanelType, boolean>;
+
 interface ExportFileContext {
   fileId: string;
   filename: string;
@@ -48,6 +51,7 @@ interface UIState {
   rightPanelWidth: number;
   activeRightPanel: PanelType;
   tmPanelTab: TmPanelTab;
+  collapsedPanels: CollapsedPanels;
   
   // Last search for F3 repeat
   lastSearch: LastSearch | null;
@@ -91,6 +95,8 @@ interface UIState {
   setActiveRightPanel: (panel: PanelType) => void;
   setTmPanelTab: (tab: TmPanelTab) => void;
   openConcordanceSearch: () => void;
+  togglePanelCollapsed: (panel: PanelType) => void;
+  isPanelCollapsed: (panel: PanelType) => boolean;
   
   // Modal actions
   openSettingsModal: () => void;
@@ -163,6 +169,13 @@ export const useUIStore = create<UIState>()(
         rightPanelWidth: 320,
         activeRightPanel: 'tm',
         tmPanelTab: 'matches' as TmPanelTab,
+        collapsedPanels: {
+          tm: false,
+          glossary: false,
+          qa: false,
+          mt: false,
+          notes: false,
+        } as CollapsedPanels,
         
         lastSearch: null,
         
@@ -206,6 +219,13 @@ export const useUIStore = create<UIState>()(
           rightPanelOpen: true, 
           tmPanelTab: 'concordance' 
         }),
+        togglePanelCollapsed: (panel: PanelType) => set((state) => ({
+          collapsedPanels: {
+            ...state.collapsedPanels,
+            [panel]: !state.collapsedPanels[panel],
+          },
+        })),
+        isPanelCollapsed: (panel: PanelType) => get().collapsedPanels[panel],
 
         // Modal actions
         openSettingsModal: () => set({ settingsModalOpen: true }),
@@ -276,6 +296,7 @@ export const useUIStore = create<UIState>()(
           rightPanelOpen: state.rightPanelOpen,
           rightPanelWidth: state.rightPanelWidth,
           activeRightPanel: state.activeRightPanel,
+          collapsedPanels: state.collapsedPanels,
           showSourcePreview: state.showSourcePreview,
           showTargetPreview: state.showTargetPreview,
           splitViewHorizontal: state.splitViewHorizontal,

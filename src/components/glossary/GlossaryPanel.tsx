@@ -8,16 +8,19 @@
 import { useState, useEffect } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useUIStore } from '../../stores/uiStore';
 import { glossaryApi } from '../../lib/api';
 import type { GlossaryEntry } from '../../types';
 
 // MUI Icons
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 
 export function GlossaryPanel() {
   const { currentSegment } = useEditorStore();
   const { currentProject } = useProjectStore();
+  const { openAddGlossaryTermModal } = useUIStore();
   const [matchingTerms, setMatchingTerms] = useState<GlossaryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -73,11 +76,20 @@ export function GlossaryPanel() {
           <span className="text-xs font-semibold text-surface-900 dark:text-surface-100 uppercase tracking-wide">
             Glossary
           </span>
-          {matchingTerms.length > 0 && (
-            <span className="px-2 py-0.5 text-[10px] bg-primary dark:bg-primary-300 text-white dark:text-primary-900 rounded-full font-semibold">
-              {matchingTerms.length}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {matchingTerms.length > 0 && (
+              <span className="px-2 py-0.5 text-[10px] bg-primary dark:bg-primary-300 text-white dark:text-primary-900 rounded-full font-semibold">
+                {matchingTerms.length}
+              </span>
+            )}
+            <button
+              onClick={openAddGlossaryTermModal}
+              className="p-1.5 rounded-full text-surface-700 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-800 transition-colors"
+              title="Add new term (Ctrl+Shift+G)"
+            >
+              <AddOutlinedIcon sx={{ fontSize: 18 }} />
+            </button>
+          </div>
         </div>
         
         {/* Search */}

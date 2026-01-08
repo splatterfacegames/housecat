@@ -68,6 +68,9 @@ interface EditorState {
   // Navigation history state
   navigationHistory: number[];  // Array of segment indices
   navigationHistoryIndex: number;  // Current position in history (-1 means at latest)
+  
+  // Bookmark state
+  bookmarkedSegments: Set<string>;  // Set of segment IDs that are bookmarked
 
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
@@ -124,6 +127,13 @@ interface EditorState {
   canHistoryBack: () => boolean;
   canHistoryForward: () => boolean;
   
+  // Bookmark actions
+  toggleBookmark: (segmentId?: string) => void;
+  isBookmarked: (segmentId: string) => boolean;
+  nextBookmark: () => Promise<void>;
+  previousBookmark: () => Promise<void>;
+  clearAllBookmarks: () => void;
+  
   // Utility
   clearError: () => void;
 }
@@ -152,6 +162,7 @@ export const useEditorStore = create<EditorState>()(
       redoStack: [],
       navigationHistory: [],
       navigationHistoryIndex: -1,
+      bookmarkedSegments: new Set<string>(),
 
       // Load segments by file
       loadSegments: async (fileId) => {
@@ -1122,6 +1133,94 @@ export const useEditorStore = create<EditorState>()(
       canHistoryForward: () => {
         const { navigationHistory, navigationHistoryIndex } = get();
         return navigationHistoryIndex !== -1 && navigationHistoryIndex < navigationHistory.length - 1;
+      },
+
+      // Toggle bookmark on a segment (defaults to current segment)
+      toggleBookmark: (segmentId?: string) => {
+        const { currentSegment, bookmarkedSegments } = get();
+        const targetId = segmentId || currentSegment?.id;
+        if (!targetId) return;
+        
+        const newBookmarks = new Set(bookmarkedSegments);
+        if (newBookmarks.has(targetId)) {
+          newBookmarks.delete(targetId);
+        } else {
+          newBookmarks.add(targetId);
+        }
+        
+        set({ bookmarkedSegments: newBookmarks });
+      },
+
+      // Check if a segment is bookmarked
+      isBookmarked: (segmentId: string) => {
+        return get().bookmarkedSegments.has(segmentId);
+      },
+
+      // Navigate to next bookmarked segment
+      nextBookmark: async () => {
+        const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
+        
+        if (bookmarkedSegments.size === 0) return;
+        
+        // Find next bookmarked segment after current position
+        for (let i = currentSegmentIndex + 1; i < filteredSegments.length; i++) {
+          const segment = filteredSegments[i];
+          if (segment && bookmarkedSegments.has(segment.id)) {
+            if (isDirty) {
+              await get().saveSegment();
+            }
+            await get().selectSegment(i);
+            return;
+          }
+        }
+        
+        // Wrap around to beginning
+        for (let i = 0; i < currentSegmentIndex; i++) {
+          const segment = filteredSegments[i];
+          if (segment && bookmarkedSegments.has(segment.id)) {
+            if (isDirty) {
+              await get().saveSegment();
+            }
+            await get().selectSegment(i);
+            return;
+          }
+        }
+      },
+
+      // Navigate to previous bookmarked segment
+      previousBookmark: async () => {
+        const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
+        
+        if (bookmarkedSegments.size === 0) return;
+        
+        // Find previous bookmarked segment before current position
+        for (let i = currentSegmentIndex - 1; i >= 0; i--) {
+          const segment = filteredSegments[i];
+          if (segment && bookmarkedSegments.has(segment.id)) {
+            if (isDirty) {
+              await get().saveSegment();
+            }
+            await get().selectSegment(i);
+            return;
+          }
+        }
+        
+        // Wrap around to end
+        for (let i = filteredSegments.length - 1; i > currentSegmentIndex; i--) {
+          const segment = filteredSegments[i];
+          if (segment && bookmarkedSegments.has(segment.id)) {
+            if (isDirty) {
+              await get().saveSegment();
+            }
+            await get().selectSegment(i);
+            return;
+          }
+        }
+      },
+
+      // Clear all bookmarks
+      clearAllBookmarks: () => {
+        set({ bookmarkedSegments: new Set<string>() });
       },
 
       // Clear error

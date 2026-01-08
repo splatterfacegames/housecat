@@ -37,6 +37,9 @@ export function useKeyboardShortcuts() {
     historyForward,
     canHistoryBack,
     canHistoryForward,
+    toggleBookmark,
+    nextBookmark,
+    previousBookmark,
   } = useEditorStore();
   
   const {
@@ -59,8 +62,9 @@ export function useKeyboardShortcuts() {
     openAddGlossaryTermModal,
   } = useUIStore();
   
-  const { currentMatches } = useTmStore();
+  const { currentMatches, goToMatchSource } = useTmStore();
   const { currentResult: mtResult } = useMtStore();
+  const { selectSegmentById } = useEditorStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
@@ -214,6 +218,17 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Cmd + Shift + M: Go to source of selected TM match
+      if (isMod && e.shiftKey && e.key === 'M') {
+        e.preventDefault();
+        const segmentId = goToMatchSource();
+        if (segmentId) {
+          selectSegmentById(segmentId);
+        }
+        // If no segment ID, the match is from external TM - no navigation possible
+        return;
+      }
+
       return;
     }
 
@@ -319,8 +334,8 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Ctrl/Cmd + B: Toggle sidebar
-    if (isMod && e.key === 'b') {
+    // Ctrl/Cmd + \: Toggle sidebar (changed from Ctrl+B)
+    if (isMod && e.key === '\\') {
       e.preventDefault();
       toggleLeftPanel();
       return;
@@ -377,6 +392,27 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'G') {
       e.preventDefault();
       openAddGlossaryTermModal();
+      return;
+    }
+
+    // Ctrl/Cmd + B: Toggle bookmark on current segment
+    if (isMod && !e.shiftKey && e.key === 'b') {
+      e.preventDefault();
+      toggleBookmark();
+      return;
+    }
+
+    // Alt + B: Next bookmark
+    if (e.altKey && !e.shiftKey && e.key === 'b') {
+      e.preventDefault();
+      nextBookmark();
+      return;
+    }
+
+    // Shift + Alt + B: Previous bookmark
+    if (e.altKey && e.shiftKey && e.key === 'B') {
+      e.preventDefault();
+      previousBookmark();
       return;
     }
 
@@ -540,7 +576,12 @@ export function useKeyboardShortcuts() {
     historyForward,
     canHistoryBack,
     canHistoryForward,
+    toggleBookmark,
+    nextBookmark,
+    previousBookmark,
     mtResult,
+    goToMatchSource,
+    selectSegmentById,
   ]);
 
   useEffect(() => {
@@ -566,7 +607,10 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + N', action: 'New project' },
   { keys: 'Ctrl/Cmd + I', action: 'Import file' },
   { keys: 'Ctrl/Cmd + ,', action: 'Open settings' },
-  { keys: 'Ctrl/Cmd + B', action: 'Toggle sidebar' },
+  { keys: 'Ctrl/Cmd + \\', action: 'Toggle sidebar' },
+  { keys: 'Ctrl/Cmd + B', action: 'Toggle bookmark on current segment' },
+  { keys: 'Alt + B', action: 'Next bookmark' },
+  { keys: 'Shift + Alt + B', action: 'Previous bookmark' },
   { keys: 'F1', action: 'TM panel' },
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Find next (or Glossary panel if no search)' },
@@ -604,6 +648,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + P', action: 'History back (previous visited)' },
   { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
   { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
+  { keys: 'Ctrl/Cmd + Shift + M', action: 'Go to source of selected TM match' },
   { keys: 'Tab', action: 'Toggle focus between source and target' },
   { keys: '?', action: 'Show keyboard shortcuts' },
 ];

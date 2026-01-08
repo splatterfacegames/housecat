@@ -14,6 +14,7 @@ interface TmState {
   // State
   tms: TranslationMemory[];
   currentMatches: TmMatch[];
+  selectedMatchIndex: number;  // Currently selected match (0-based)
   concordanceResults: TranslationUnit[];
   isLoading: boolean;
   isSearching: boolean;
@@ -40,6 +41,8 @@ interface TmState {
     followingSource?: string
   ) => Promise<void>;
   clearMatches: () => void;
+  selectMatch: (index: number) => void;
+  getSelectedMatch: () => TmMatch | null;
   
   // Concordance search
   concordanceSearch: (
@@ -65,6 +68,9 @@ interface TmState {
     contextNext?: string
   ) => Promise<TranslationUnit>;
   
+  // Navigation
+  goToMatchSource: () => string | null;  // Returns segment ID or null if not available
+  
   // Utility
   clearError: () => void;
 }
@@ -75,6 +81,7 @@ export const useTmStore = create<TmState>()(
       // Initial state
       tms: [],
       currentMatches: [],
+      selectedMatchIndex: 0,
       concordanceResults: [],
       isLoading: false,
       isSearching: false,
@@ -167,7 +174,21 @@ export const useTmStore = create<TmState>()(
 
       // Clear current matches
       clearMatches: () => {
-        set({ currentMatches: [] });
+        set({ currentMatches: [], selectedMatchIndex: 0 });
+      },
+
+      // Select a match by index
+      selectMatch: (index: number) => {
+        const { currentMatches } = get();
+        if (index >= 0 && index < currentMatches.length) {
+          set({ selectedMatchIndex: index });
+        }
+      },
+
+      // Get the currently selected match
+      getSelectedMatch: () => {
+        const { currentMatches, selectedMatchIndex } = get();
+        return currentMatches[selectedMatchIndex] || null;
       },
 
       // Concordance search
@@ -268,6 +289,24 @@ export const useTmStore = create<TmState>()(
           });
           throw error;
         }
+      },
+
+      // Go to source of selected match
+      // Returns segment ID if available, null otherwise
+      goToMatchSource: () => {
+        const { currentMatches, selectedMatchIndex } = get();
+        const match = currentMatches[selectedMatchIndex];
+        if (!match) return null;
+        
+        // Check if the TU has a segment_id in its metadata properties (internal project TM)
+        const segmentId = match.tu.metadata?.properties?.segment_id;
+        if (segmentId) {
+          return segmentId;
+        }
+        
+        // For external TMs, we don't have segment reference
+        // This would need backend support to track origin
+        return null;
       },
 
       // Clear error

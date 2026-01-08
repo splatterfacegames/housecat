@@ -23,6 +23,9 @@ import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
+import BookmarkIcon from '@mui/icons-material/Bookmark';
+import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
+import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -55,6 +58,8 @@ export const SegmentRow = memo(function SegmentRow({
     setEditingTarget,
     selectSegmentById,
     segmentsWithQaIssues,
+    isBookmarked,
+    toggleBookmark,
   } = useEditorStore();
   const { openPropagationModal } = useUIStore();
   
@@ -66,6 +71,15 @@ export const SegmentRow = memo(function SegmentRow({
   
   // Check if this segment has QA issues
   const hasQaIssues = segmentsWithQaIssues.has(segment.id);
+  
+  // Check if this segment is bookmarked
+  const segmentIsBookmarked = isBookmarked(segment.id);
+  
+  // Handle bookmark toggle
+  const handleToggleBookmark = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    toggleBookmark(segment.id);
+  }, [segment.id, toggleBookmark]);
   
   // Handle right-click
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
@@ -102,9 +116,14 @@ export const SegmentRow = memo(function SegmentRow({
     setSegmentStatus(segment.id, newStatus);
   };
   
+  // Check if segment has notes
+  const hasNotes = segment.notes && segment.notes.length > 0;
+  
   // Status background color logic (M3 colors)
   const getStatusBg = () => {
     if (isSelected) return 'bg-primary/20 dark:bg-primary/30';
+    // Cyan background for segments with notes
+    if (hasNotes) return 'bg-cyan-100 dark:bg-cyan-900/30';
     if (segment.status === 'approved') return 'bg-success/10 dark:bg-success/20';
     if (segment.status === 'translated') return 'bg-surface dark:bg-surface-container';
     if (segment.locked) return 'bg-surface-containerHigh dark:bg-surface-containerHighest opacity-75';
@@ -122,9 +141,25 @@ export const SegmentRow = memo(function SegmentRow({
           : 'border-l-4 border-l-transparent hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest'
       } ${getStatusBg()}`}
     >
-      {/* 1. ID Column with Lock Button */}
+      {/* 1. ID Column with Lock and Bookmark Buttons */}
       <div className="w-16 shrink-0 flex items-center justify-center text-sm text-surface-onSurfaceVariant font-mono relative">
         {segment.segment_number + 1}
+        {/* Bookmark button - visible on hover or when bookmarked */}
+        <button
+          onClick={handleToggleBookmark}
+          className={`absolute left-0 top-1/2 -translate-y-1/2 p-1 rounded-full transition-all ${
+            segmentIsBookmarked
+              ? 'opacity-100 text-primary hover:bg-primary/10'
+              : 'opacity-0 group-hover:opacity-60 hover:!opacity-100 text-surface-onSurfaceVariant hover:bg-surface-containerHighest dark:hover:bg-surface-containerLowest'
+          }`}
+          title={segmentIsBookmarked ? 'Remove bookmark (Ctrl+B)' : 'Add bookmark (Ctrl+B)'}
+        >
+          {segmentIsBookmarked ? (
+            <BookmarkIcon sx={{ fontSize: 14 }} />
+          ) : (
+            <BookmarkBorderIcon sx={{ fontSize: 14 }} />
+          )}
+        </button>
         {/* Lock button - visible on hover or when locked */}
         <button
           onClick={(e) => {
@@ -146,7 +181,7 @@ export const SegmentRow = memo(function SegmentRow({
         </button>
       </div>
 
-      {/* 2. Status Column - with click-to-change functionality and QA indicator */}
+      {/* 2. Status Column - with click-to-change functionality and QA/Notes indicators */}
       <div className="w-12 shrink-0 flex items-center justify-center relative">
         <StatusIndicator 
           status={segment.status} 
@@ -160,6 +195,15 @@ export const SegmentRow = memo(function SegmentRow({
             title="This segment has QA issues"
           >
             <ReportProblemOutlinedIcon sx={{ fontSize: 12 }} />
+          </div>
+        )}
+        {/* Notes indicator */}
+        {hasNotes && !hasQaIssues && (
+          <div 
+            className="absolute -top-0.5 -right-0.5 text-cyan-600 dark:text-cyan-400"
+            title="This segment has notes"
+          >
+            <StickyNote2OutlinedIcon sx={{ fontSize: 12 }} />
           </div>
         )}
       </div>

@@ -273,9 +273,17 @@ export function MTPanel() {
         {mtError && (
           <div className="flex items-start gap-2 p-4 rounded-2xl bg-error-container dark:bg-error-dark/30 border border-error/30 dark:border-error-light/30 text-error dark:text-error-light">
             <ErrorOutlineIcon sx={{ fontSize: 18 }} className="mt-0.5 shrink-0" />
-            <div>
+            <div className="flex-1">
               <div className="font-medium text-sm">Translation failed</div>
               <div className="text-xs mt-1 opacity-80">{mtError}</div>
+              <button
+                onClick={translate}
+                disabled={isTranslating}
+                className="mt-2 flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-error/20 dark:bg-error-light/20 hover:bg-error/30 dark:hover:bg-error-light/30 rounded-full transition-colors"
+              >
+                <RefreshOutlinedIcon sx={{ fontSize: 14 }} className={isTranslating ? 'animate-spin' : ''} />
+                Retry
+              </button>
             </div>
           </div>
         )}
@@ -305,16 +313,31 @@ export function MTPanel() {
                   </span>
                 )}
               </div>
-              <button 
-                className="text-surface-800 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-primary-100 dark:hover:bg-primary-800"
-                title="Insert (Ctrl+M)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleInsert();
-                }}
-              >
-                <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
-              </button>
+              <div className="flex items-center gap-1">
+                {isStale && (
+                  <button 
+                    className="text-primary dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-800 p-1 rounded-full transition-colors"
+                    title="Re-translate current segment"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      translate();
+                    }}
+                    disabled={isTranslating}
+                  >
+                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} className={isTranslating ? 'animate-spin' : ''} />
+                  </button>
+                )}
+                <button 
+                  className="text-surface-800 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-primary-100 dark:hover:bg-primary-800"
+                  title="Insert (Ctrl+M)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleInsert();
+                  }}
+                >
+                  <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+                </button>
+              </div>
             </div>
 
             {/* Translation result */}
