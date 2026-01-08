@@ -1,0 +1,388 @@
+/**
+ * MT Panel Component
+ * 
+ * Machine Translation panel with provider selection, translation button,
+ * and MT result display with insert action.
+ * 
+ * Material Design 3 styled to match TMPanel.
+ */
+
+import { useState, useCallback } from 'react';
+import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
+import { mtApi, glossaryApi } from '../../lib/api';
+import type { TranslationResponse, MtProvider, GlossaryHint } from '../../types';
+
+// MUI Icons
+import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
+import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
+import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
+
+// Provider configurations
+const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
+  { id: 'deepl', name: 'DeepL', icon: '🌐', description: 'High-quality neural MT' },
+  { id: 'openai', name: 'OpenAI', icon: '🤖', description: 'GPT-powered translation' },
+  { id: 'ollama', name: 'Ollama', icon: '🦙', description: 'Local LLM (offline)' },
+];
+
+interface MtState {
+  isTranslating: boolean;
+  result: TranslationResponse | null;
+  error: string | null;
+  lastTranslatedSource: string | null;
+}
+
+export function MTPanel() {
+  const [provider, setProvider] = useState<MtProvider>('deepl');
+  const [mtState, setMtState] = useState<MtState>({
+    isTranslating: false,
+    result: null,
+    error: null,
+    lastTranslatedSource: null,
+  });
+  const [showSettings, setShowSettings] = useState(false);
+  
+  // API keys stored locally (in real app, would be from settings store)
+  const [apiKeys, setApiKeys] = useState({
+    deepl: '',
+    openai: '',
+    ollamaEndpoint: 'http://localhost:11434',
+    ollamaModel: 'llama3.2',
+  });
+
+  const { currentSegment, insertMatch } = useEditorStore();
+  const { currentProject } = useProjectStore();
+
+  const translate = useCallback(async () => {
+    if (!currentSegment || !currentProject) return;
+
+    setMtState(prev => ({ ...prev, isTranslating: true, error: null }));
+
+    try {
+      // Get glossary hints for better translation
+      let glossaryHints: GlossaryHint[] = [];
+      const glossaryIds = currentProject.settings.glossary_ids;
+      
+      if (glossaryIds?.length) {
+        try {
+          const entries = await glossaryApi.findMatchingTerms(
+            currentSegment.source,
+            glossaryIds
+          );
+          glossaryHints = entries.map(e => ({
+            source: e.source_term,
+            target: e.target_term,
+          }));
+        } catch {
+          // Glossary hints are optional, continue without them
+        }
+      }
+
+      let response: TranslationResponse;
+
+      switch (provider) {
+        case 'deepl':
+          if (!apiKeys.deepl) {
+            throw new Error('DeepL API key not configured');
+          }
+          response = await mtApi.translateWithDeepL(
+            apiKeys.deepl,
+            currentSegment.source,
+            currentProject.source_lang,
+            currentProject.target_lang
+          );
+          break;
+
+        case 'openai':
+          if (!apiKeys.openai) {
+            throw new Error('OpenAI API key not configured');
+          }
+          response = await mtApi.translateWithOpenAI(
+            apiKeys.openai,
+            currentSegment.source,
+            currentProject.source_lang,
+            currentProject.target_lang,
+            undefined, // default model
+            glossaryHints
+          );
+          break;
+
+        case 'ollama':
+          response = await mtApi.translateWithOllama(
+            currentSegment.source,
+            currentProject.source_lang,
+            currentProject.target_lang,
+            apiKeys.ollamaEndpoint,
+            apiKeys.ollamaModel
+          );
+          break;
+
+        default:
+          throw new Error(`Unknown provider: ${provider}`);
+      }
+
+      setMtState({
+        isTranslating: false,
+        result: response,
+        error: null,
+        lastTranslatedSource: currentSegment.source,
+      });
+    } catch (error) {
+      setMtState(prev => ({
+        ...prev,
+        isTranslating: false,
+        error: error instanceof Error ? error.message : 'Translation failed',
+      }));
+    }
+  }, [currentSegment, currentProject, provider, apiKeys]);
+
+  const handleInsert = useCallback(() => {
+    if (mtState.result) {
+      insertMatch(mtState.result.translated_text);
+    }
+  }, [mtState.result, insertMatch]);
+
+  const isStale = currentSegment?.source !== mtState.lastTranslatedSource;
+
+  return (
+    <div className="h-full flex flex-col bg-[#FFFBFE] text-[#1D1B20]">
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-3.5 bg-[#F7F2FA] border-b border-[#CAC4D0]">
+        <div className="flex items-center gap-2">
+          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} className="text-[#6750A4]" />
+          <span className="text-xs font-semibold uppercase tracking-wide text-[#49454F]">
+            Machine Translation
+          </span>
+        </div>
+        <button
+          onClick={() => setShowSettings(!showSettings)}
+          className={`p-1.5 rounded-full transition-colors ${
+            showSettings 
+              ? 'bg-[#E8DEF8] text-[#6750A4]' 
+              : 'text-[#49454F] hover:bg-[#E6E0E9]'
+          }`}
+          title="MT Settings"
+        >
+          <SettingsOutlinedIcon sx={{ fontSize: 18 }} />
+        </button>
+      </div>
+
+      {/* Settings panel (collapsible) */}
+      {showSettings && (
+        <div className="p-4 bg-[#F7F2FA] border-b border-[#CAC4D0] space-y-3">
+          <div className="text-xs font-medium text-[#49454F] uppercase tracking-wide mb-2">
+            API Configuration
+          </div>
+          
+          {/* DeepL API Key */}
+          <div>
+            <label className="text-xs text-[#49454F] mb-1 block">DeepL API Key</label>
+            <input
+              type="password"
+              value={apiKeys.deepl}
+              onChange={(e) => setApiKeys(prev => ({ ...prev, deepl: e.target.value }))}
+              placeholder="Enter DeepL API key..."
+              className="w-full px-3 py-2 text-sm bg-[#FFFBFE] border border-[#CAC4D0] rounded-lg focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8]"
+            />
+          </div>
+
+          {/* OpenAI API Key */}
+          <div>
+            <label className="text-xs text-[#49454F] mb-1 block">OpenAI API Key</label>
+            <input
+              type="password"
+              value={apiKeys.openai}
+              onChange={(e) => setApiKeys(prev => ({ ...prev, openai: e.target.value }))}
+              placeholder="Enter OpenAI API key..."
+              className="w-full px-3 py-2 text-sm bg-[#FFFBFE] border border-[#CAC4D0] rounded-lg focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8]"
+            />
+          </div>
+
+          {/* Ollama Settings */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-xs text-[#49454F] mb-1 block">Ollama Endpoint</label>
+              <input
+                type="text"
+                value={apiKeys.ollamaEndpoint}
+                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaEndpoint: e.target.value }))}
+                placeholder="http://localhost:11434"
+                className="w-full px-3 py-2 text-sm bg-[#FFFBFE] border border-[#CAC4D0] rounded-lg focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8]"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-[#49454F] mb-1 block">Ollama Model</label>
+              <input
+                type="text"
+                value={apiKeys.ollamaModel}
+                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
+                placeholder="llama3.2"
+                className="w-full px-3 py-2 text-sm bg-[#FFFBFE] border border-[#CAC4D0] rounded-lg focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8]"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Provider Selection */}
+      <div className="p-3 border-b border-[#E6E0E9]">
+        <div className="flex gap-2">
+          {PROVIDERS.map((p) => (
+            <button
+              key={p.id}
+              onClick={() => setProvider(p.id)}
+              className={`flex-1 px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${
+                provider === p.id
+                  ? 'bg-[#E8DEF8] text-[#6750A4] border border-[#6750A4]'
+                  : 'bg-[#F7F2FA] text-[#49454F] border border-transparent hover:bg-[#E6E0E9]'
+              }`}
+              title={p.description}
+            >
+              <span className="mr-1">{p.icon}</span>
+              {p.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Translate Button */}
+      <div className="p-4">
+        <button
+          onClick={translate}
+          disabled={!currentSegment || mtState.isTranslating}
+          className={`w-full flex items-center justify-center gap-2 px-4 py-3 rounded-full font-medium text-sm transition-all ${
+            !currentSegment || mtState.isTranslating
+              ? 'bg-[#E6E0E9] text-[#79747E] cursor-not-allowed'
+              : 'bg-[#6750A4] text-white hover:bg-[#7965AF] active:bg-[#5B4397] shadow-md hover:shadow-lg'
+          }`}
+        >
+          {mtState.isTranslating ? (
+            <>
+              <RefreshOutlinedIcon sx={{ fontSize: 18 }} className="animate-spin" />
+              Translating...
+            </>
+          ) : (
+            <>
+              <TranslateOutlinedIcon sx={{ fontSize: 18 }} />
+              Translate with {PROVIDERS.find(p => p.id === provider)?.name}
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Result / Error Display */}
+      <div className="flex-1 overflow-y-auto px-4 pb-4">
+        {mtState.error && (
+          <div className="flex items-start gap-2 p-4 rounded-2xl bg-[#F9DEDC] border border-[#F2B8B5] text-[#B3261E]">
+            <ErrorOutlineIcon sx={{ fontSize: 18 }} className="mt-0.5 shrink-0" />
+            <div>
+              <div className="font-medium text-sm">Translation failed</div>
+              <div className="text-xs mt-1 opacity-80">{mtState.error}</div>
+            </div>
+          </div>
+        )}
+
+        {mtState.result && (
+          <div 
+            className={`group rounded-2xl border overflow-hidden transition-all cursor-pointer ${
+              isStale 
+                ? 'border-[#CAC4D0] bg-[#F7F2FA] opacity-60' 
+                : 'border-[#CAC4D0] bg-[#FFFBFE] hover:border-[#6750A4] hover:shadow-md'
+            }`}
+            onClick={handleInsert}
+          >
+            {/* Result header */}
+            <div className="flex items-center justify-between px-4 py-2.5 bg-[#F7F2FA] border-b border-[#E6E0E9]">
+              <div className="flex items-center gap-2">
+                <CheckCircleOutlinedIcon sx={{ fontSize: 16 }} className="text-[#188038]" />
+                <span className="text-[10px] font-bold text-white bg-[#6750A4] px-2 py-0.5 rounded-full">
+                  MT
+                </span>
+                <span className="text-[10px] text-[#79747E] uppercase">
+                  {mtState.result.provider}
+                </span>
+                {isStale && (
+                  <span className="text-[10px] text-[#B3261E] font-medium">
+                    (outdated)
+                  </span>
+                )}
+              </div>
+              <button 
+                className="text-[#49454F] hover:text-[#6750A4] opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-[#E8DEF8]"
+                title="Insert (Ctrl+M)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleInsert();
+                }}
+              >
+                <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+              </button>
+            </div>
+
+            {/* Translation result */}
+            <div className="p-4 text-sm">
+              <div className="text-[#1D1B20] leading-relaxed">
+                {mtState.result.translated_text}
+              </div>
+              
+              {/* Confidence indicator */}
+              {mtState.result.confidence !== undefined && (
+                <div className="mt-3 flex items-center gap-2">
+                  <div className="flex-1 h-1 bg-[#E6E0E9] rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-[#6750A4] rounded-full transition-all"
+                      style={{ width: `${mtState.result.confidence * 100}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-[#79747E]">
+                    {Math.round(mtState.result.confidence * 100)}% confident
+                  </span>
+                </div>
+              )}
+
+              {/* Alternatives */}
+              {mtState.result.alternatives && mtState.result.alternatives.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-[#E6E0E9]">
+                  <div className="text-[10px] text-[#79747E] uppercase tracking-wide mb-2">
+                    Alternatives
+                  </div>
+                  <div className="space-y-1">
+                    {mtState.result.alternatives.map((alt, idx) => (
+                      <button
+                        key={idx}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          insertMatch(alt);
+                        }}
+                        className="block w-full text-left text-xs text-[#49454F] hover:text-[#6750A4] hover:bg-[#F7F2FA] px-2 py-1.5 rounded-lg transition-colors"
+                      >
+                        {alt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Empty state */}
+        {!mtState.result && !mtState.error && !mtState.isTranslating && (
+          <div className="flex flex-col items-center justify-center h-48 text-[#79747E]">
+            <TranslateOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} className="mb-3" />
+            <p className="text-sm">No translation yet</p>
+            <p className="text-xs mt-1 opacity-60">
+              Select a segment and click Translate
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default MTPanel;
