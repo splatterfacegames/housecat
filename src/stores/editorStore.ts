@@ -7,8 +7,11 @@
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import type { Segment, SegmentStatus, SegmentWithContext } from '../types';
+import type { Segment, SegmentStatus, SegmentWithContext, MatchType } from '../types';
 import { segmentApi } from '../lib/api';
+
+/** Match type filter values */
+export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
 
 interface EditorState {
   // State
@@ -23,6 +26,7 @@ interface EditorState {
 
   // Filter state
   filterStatus: SegmentStatus | 'all';
+  filterMatchType: MatchFilter;
   searchQuery: string;
   filteredSegments: Segment[];
 
@@ -45,6 +49,7 @@ interface EditorState {
   
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
+  setFilterMatchType: (matchType: MatchFilter) => void;
   setSearchQuery: (query: string) => void;
   
   // Utility
@@ -64,6 +69,7 @@ export const useEditorStore = create<EditorState>()(
       isLoading: false,
       error: null,
       filterStatus: 'all',
+      filterMatchType: 'all',
       searchQuery: '',
       filteredSegments: [],
 
@@ -72,7 +78,7 @@ export const useEditorStore = create<EditorState>()(
         set({ isLoading: true, error: null });
         try {
           const segments = await segmentApi.listByFile(fileId);
-          const filtered = applyFilters(segments, 'all', '');
+          const filtered = applyFilters(segments, 'all', 'all', '');
           set({
             segments,
             filteredSegments: filtered,
@@ -101,7 +107,7 @@ export const useEditorStore = create<EditorState>()(
         set({ isLoading: true, error: null });
         try {
           const segments = await segmentApi.listByProject(projectId);
-          const filtered = applyFilters(segments, 'all', '');
+          const filtered = applyFilters(segments, 'all', 'all', '');
           set({
             segments,
             filteredSegments: filtered,
@@ -322,8 +328,8 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter status
       setFilterStatus: (status) => {
-        const { segments, searchQuery } = get();
-        const filtered = applyFilters(segments, status, searchQuery);
+        const { segments, searchQuery, filterMatchType } = get();
+        const filtered = applyFilters(segments, status, filterMatchType, searchQuery);
         set({
           filterStatus: status,
           filteredSegments: filtered,
@@ -333,10 +339,23 @@ export const useEditorStore = create<EditorState>()(
         });
       },
 
+      // Set filter match type
+      setFilterMatchType: (matchType) => {
+        const { segments, filterStatus, searchQuery } = get();
+        const filtered = applyFilters(segments, filterStatus, matchType, searchQuery);
+        set({
+          filterMatchType: matchType,
+          filteredSegments: filtered,
+          currentSegmentIndex: 0,
+          currentSegment: filtered[0] || null,
+          editingTarget: filtered[0]?.target || '',
+        });
+      },
+
       // Set search query
       setSearchQuery: (query) => {
-        const { segments, filterStatus } = get();
-        const filtered = applyFilters(segments, filterStatus, query);
+        const { segments, filterStatus, filterMatchType } = get();
+        const filtered = applyFilters(segments, filterStatus, filterMatchType, query);
         set({
           searchQuery: query,
           filteredSegments: filtered,
@@ -359,14 +378,41 @@ export const useEditorStore = create<EditorState>()(
 function applyFilters(
   segments: Segment[],
   status: SegmentStatus | 'all',
+  matchType: MatchFilter,
   query: string
 ): Segment[] {
   let filtered = segments;
 
+  // Filter by status
   if (status !== 'all') {
     filtered = filtered.filter((s) => s.status === status);
   }
 
+  // Filter by match type
+  if (matchType !== 'all') {
+    filtered = filtered.filter((s) => {
+      const hasMatch = s.match_info && s.match_info.match_type !== 'none';
+      
+      switch (matchType) {
+        case 'has_match':
+          return hasMatch;
+        case 'no_match':
+          return !hasMatch;
+        case 'exact':
+          return s.match_info?.match_type === 'exact' ||
+                 s.match_info?.match_type === 'context_101' ||
+                 s.match_info?.match_type === 'context_102';
+        case 'fuzzy':
+          return s.match_info?.match_type === 'fuzzy';
+        case 'mt':
+          return s.match_info?.match_type === 'mt';
+        default:
+          return s.match_info?.match_type === matchType;
+      }
+    });
+  }
+
+  // Filter by search query
   if (query.trim()) {
     const lowerQuery = query.toLowerCase();
     filtered = filtered.filter(

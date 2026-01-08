@@ -81,6 +81,8 @@ export function SegmentGrid() {
     selectSegment,
     filterStatus,
     setFilterStatus,
+    filterMatchType,
+    setFilterMatchType,
     searchQuery,
     setSearchQuery,
   } = useEditorStore();
@@ -152,6 +154,15 @@ export function SegmentGrid() {
     { value: 'approved', label: 'Approved' },
   ] as const;
 
+  const matchTypes = [
+    { value: 'all', label: 'All Matches' },
+    { value: 'has_match', label: 'Has Match' },
+    { value: 'no_match', label: 'No Match' },
+    { value: 'exact', label: '100%+ Exact' },
+    { value: 'fuzzy', label: 'Fuzzy' },
+    { value: 'mt', label: 'MT' },
+  ] as const;
+
   // Data to pass to row renderer
   const itemData: RowData = {
     segments: filteredSegments,
@@ -167,7 +178,7 @@ export function SegmentGrid() {
       <div className="flex items-center justify-between px-5 py-3.5 bg-[#FFFFFF] rounded-full shadow-sm border border-[#DADCE0] mb-5">
         
         {/* Left: Filters */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-[#1A73E8]" />
           <select
             value={filterStatus}
@@ -177,6 +188,17 @@ export function SegmentGrid() {
             {statuses.map((status) => (
               <option key={status.value} value={status.value}>
                 {status.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={filterMatchType}
+            onChange={(e) => setFilterMatchType(e.target.value as typeof filterMatchType)}
+            className="bg-[#F1F3F4] border border-[#DADCE0] text-[#202124] text-sm rounded-full px-4 py-2 focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all cursor-pointer"
+          >
+            {matchTypes.map((matchType) => (
+              <option key={matchType.value} value={matchType.value}>
+                {matchType.label}
               </option>
             ))}
           </select>
