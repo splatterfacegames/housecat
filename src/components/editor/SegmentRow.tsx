@@ -119,14 +119,27 @@ export const SegmentRow = memo(function SegmentRow({
   // Check if segment has notes
   const hasNotes = segment.notes && segment.notes.length > 0;
   
+  // Check if segment is repeated (has identical source elsewhere)
+  const isRepeated = identicalSegments.length > 0;
+  
+  // Check translation status
+  const hasTranslation = segment.target && segment.target.trim() !== '';
+  const isUntranslated = segment.status === 'initial' && !hasTranslation;
+  
   // Status background color logic (M3 colors)
+  // Priority: selected > notes > locked > approved > translated > repeated > untranslated > default
   const getStatusBg = () => {
     if (isSelected) return 'bg-primary/20 dark:bg-primary/30';
-    // Cyan background for segments with notes
+    // Cyan background for segments with notes (highest priority after selection)
     if (hasNotes) return 'bg-cyan-100 dark:bg-cyan-900/30';
-    if (segment.status === 'approved') return 'bg-success/10 dark:bg-success/20';
-    if (segment.status === 'translated') return 'bg-surface dark:bg-surface-container';
     if (segment.locked) return 'bg-surface-containerHigh dark:bg-surface-containerHighest opacity-75';
+    if (segment.status === 'approved') return 'bg-success/10 dark:bg-success/20';
+    // Yellow background for translated segments (has content)
+    if (hasTranslation) return 'bg-yellow-50 dark:bg-yellow-900/20';
+    // Gray background for repeated segments (same source appears elsewhere)
+    if (isRepeated) return 'bg-gray-100 dark:bg-gray-800/50';
+    // Violet background for untranslated segments
+    if (isUntranslated) return 'bg-violet-50 dark:bg-violet-900/20';
     return 'bg-surface dark:bg-surface-container';
   };
 
