@@ -18,6 +18,8 @@ export function useKeyboardShortcuts() {
     nextUntranslated,
     nextTranslated,
     previousUntranslated,
+    nextWithNote,
+    previousWithNote,
     saveSegment,
     insertMatch,
     undo,
@@ -28,6 +30,7 @@ export function useKeyboardShortcuts() {
     lockSegment,
     setEditingTarget,
     cycleCase,
+    insertAllMissingTags,
   } = useEditorStore();
   
   const {
@@ -46,6 +49,7 @@ export function useKeyboardShortcuts() {
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
+    openConcordanceSearch,
   } = useUIStore();
   
   const { currentMatches } = useTmStore();
@@ -176,6 +180,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Cmd + Shift + T: Insert all missing tags
+      if (isMod && e.shiftKey && e.key === 'T') {
+        e.preventDefault();
+        insertAllMissingTags();
+        return;
+      }
+
       return;
     }
 
@@ -288,6 +299,28 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Alt + E: Focus editor
+    if (isMod && e.altKey && e.key === 'e') {
+      e.preventDefault();
+      const editor = document.querySelector('textarea');
+      editor?.focus();
+      return;
+    }
+
+    // Ctrl/Cmd + Alt + N: Next segment with note
+    if (isMod && e.altKey && e.key === 'n') {
+      e.preventDefault();
+      nextWithNote();
+      return;
+    }
+
+    // Ctrl/Cmd + Alt + P: Previous segment with note
+    if (isMod && e.altKey && e.key === 'p') {
+      e.preventDefault();
+      previousWithNote();
+      return;
+    }
+
     // Ctrl/Cmd + Shift + B: Toggle right panel
     if (isMod && e.shiftKey && e.key === 'B') {
       e.preventDefault();
@@ -313,6 +346,13 @@ export function useKeyboardShortcuts() {
     if (e.key === 'F3') {
       e.preventDefault();
       setActiveRightPanel('glossary');
+      return;
+    }
+
+    // Ctrl/Cmd + F3: Open concordance search
+    if (isMod && e.key === 'F3') {
+      e.preventDefault();
+      openConcordanceSearch();
       return;
     }
 
@@ -377,6 +417,8 @@ export function useKeyboardShortcuts() {
     nextUntranslated,
     nextTranslated,
     previousUntranslated,
+    nextWithNote,
+    previousWithNote,
     saveSegment,
     insertMatch,
     undo,
@@ -387,6 +429,7 @@ export function useKeyboardShortcuts() {
     lockSegment,
     setEditingTarget,
     cycleCase,
+    insertAllMissingTags,
     currentMatches,
     openSettingsModal,
     openNewProjectModal,
@@ -403,6 +446,7 @@ export function useKeyboardShortcuts() {
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
+    openConcordanceSearch,
   ]);
 
   useEffect(() => {
@@ -431,6 +475,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F1', action: 'TM panel' },
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Glossary panel' },
+  { keys: 'Ctrl/Cmd + F3', action: 'Open concordance search' },
   { keys: 'F4', action: 'MT panel' },
   { keys: 'F5', action: 'Notes panel' },
   { keys: 'F6', action: 'MT panel (alternative)' },
@@ -441,6 +486,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F8', action: 'Insert next missing tag' },
   { keys: 'Shift + F8', action: 'Insert all missing tags' },
   { keys: 'Ctrl/Cmd + T', action: 'Insert next missing tag (alternative)' },
+  { keys: 'Ctrl/Cmd + Shift + T', action: 'Insert all missing tags' },
   { keys: 'Ctrl/Cmd + Z', action: 'Undo (segment-level)' },
   { keys: 'Ctrl/Cmd + Y', action: 'Redo (segment-level)' },
   { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
@@ -452,5 +498,8 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
   { keys: 'Ctrl/Cmd + Alt + T', action: 'Pre-translate project' },
   { keys: 'Ctrl/Cmd + H', action: 'Find and replace' },
+  { keys: 'Ctrl/Cmd + Alt + E', action: 'Focus editor' },
+  { keys: 'Ctrl/Cmd + Alt + N', action: 'Next segment with note' },
+  { keys: 'Ctrl/Cmd + Alt + P', action: 'Previous segment with note' },
   { keys: '?', action: 'Show keyboard shortcuts' },
 ];

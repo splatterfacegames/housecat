@@ -18,6 +18,7 @@ type ViewType =
   | 'qa';
 
 type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
+type TmPanelTab = 'matches' | 'concordance';
 
 interface ExportFileContext {
   fileId: string;
@@ -37,6 +38,7 @@ interface UIState {
   rightPanelOpen: boolean;
   rightPanelWidth: number;
   activeRightPanel: PanelType;
+  tmPanelTab: TmPanelTab;
   
   // Modals
   settingsModalOpen: boolean;
@@ -74,6 +76,8 @@ interface UIState {
   toggleRightPanel: () => void;
   setRightPanelWidth: (width: number) => void;
   setActiveRightPanel: (panel: PanelType) => void;
+  setTmPanelTab: (tab: TmPanelTab) => void;
+  openConcordanceSearch: () => void;
   
   // Modal actions
   openSettingsModal: () => void;
@@ -139,6 +143,7 @@ export const useUIStore = create<UIState>()(
         rightPanelOpen: true,
         rightPanelWidth: 320,
         activeRightPanel: 'tm',
+        tmPanelTab: 'matches' as TmPanelTab,
         
         settingsModalOpen: false,
         newProjectModalOpen: false,
@@ -173,6 +178,12 @@ export const useUIStore = create<UIState>()(
         toggleRightPanel: () => set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
         setRightPanelWidth: (width) => set({ rightPanelWidth: width }),
         setActiveRightPanel: (panel) => set({ activeRightPanel: panel, rightPanelOpen: true }),
+        setTmPanelTab: (tab) => set({ tmPanelTab: tab }),
+        openConcordanceSearch: () => set({ 
+          activeRightPanel: 'tm', 
+          rightPanelOpen: true, 
+          tmPanelTab: 'concordance' 
+        }),
 
         // Modal actions
         openSettingsModal: () => set({ settingsModalOpen: true }),

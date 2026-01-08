@@ -6,10 +6,11 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useUIStore } from '../../stores/uiStore';
 import { generateFuzzyDiff } from '../../lib/diff';
 import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
 
@@ -25,12 +26,20 @@ import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 
 export function TMPanel() {
-  const [activeTab, setActiveTab] = useState<'matches' | 'concordance'>('matches');
   const [concordanceQuery, setConcordanceQuery] = useState('');
+  const concordanceInputRef = useRef<HTMLInputElement>(null);
   
   const { currentMatches, concordanceResults, isSearching, concordanceSearch } = useTmStore();
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
+  const { tmPanelTab, setTmPanelTab } = useUIStore();
+  
+  // Focus concordance input when switching to concordance tab
+  useEffect(() => {
+    if (tmPanelTab === 'concordance') {
+      setTimeout(() => concordanceInputRef.current?.focus(), 50);
+    }
+  }, [tmPanelTab]);
 
   const handleConcordanceSearch = () => {
     if (!currentProject || !concordanceQuery.trim()) return;
@@ -49,9 +58,9 @@ export function TMPanel() {
       {/* Tab header */}
       <div className="flex border-b border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700 text-xs font-semibold uppercase tracking-wide">
         <button
-          onClick={() => setActiveTab('matches')}
+          onClick={() => setTmPanelTab('matches')}
           className={`flex-1 px-4 py-3.5 transition-colors ${
-            activeTab === 'matches'
+            tmPanelTab === 'matches'
               ? 'text-primary dark:text-primary-300 border-b-2 border-primary dark:border-primary-300 bg-surface dark:bg-surface-800'
               : 'text-surface-800 dark:text-surface-400 hover:text-surface-900 dark:hover:text-surface-200 hover:bg-surface-200 dark:hover:bg-surface-600'
           }`}
@@ -59,9 +68,9 @@ export function TMPanel() {
           Matches ({currentMatches.length})
         </button>
         <button
-          onClick={() => setActiveTab('concordance')}
+          onClick={() => setTmPanelTab('concordance')}
           className={`flex-1 px-4 py-3.5 transition-colors ${
-            activeTab === 'concordance'
+            tmPanelTab === 'concordance'
               ? 'text-primary dark:text-primary-300 border-b-2 border-primary dark:border-primary-300 bg-surface dark:bg-surface-800'
               : 'text-surface-800 dark:text-surface-400 hover:text-surface-900 dark:hover:text-surface-200 hover:bg-surface-200 dark:hover:bg-surface-600'
           }`}
@@ -72,7 +81,7 @@ export function TMPanel() {
 
       {/* Content */}
       <div className="flex-1 overflow-hidden">
-        {activeTab === 'matches' ? (
+        {tmPanelTab === 'matches' ? (
           <MatchList matches={currentMatches} onInsert={insertMatch} />
         ) : (
           <ConcordancePanel
@@ -81,6 +90,7 @@ export function TMPanel() {
             results={concordanceResults}
             isSearching={isSearching}
             onSearch={handleConcordanceSearch}
+            inputRef={concordanceInputRef}
           />
         )}
       </div>
@@ -331,6 +341,7 @@ interface ConcordancePanelProps {
   results: TranslationUnit[];
   isSearching: boolean;
   onSearch: () => void;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 function ConcordancePanel({
@@ -339,6 +350,7 @@ function ConcordancePanel({
   results,
   isSearching,
   onSearch,
+  inputRef,
 }: ConcordancePanelProps) {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -353,6 +365,7 @@ function ConcordancePanel({
         <div className="relative">
           <SearchOutlinedIcon sx={{ fontSize: 18 }} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-700 dark:text-surface-500" />
           <input
+            ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}

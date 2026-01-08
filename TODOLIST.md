@@ -270,7 +270,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Copy source to target (Ctrl+Shift+C)
 - [x] Clear target (Ctrl+Delete)
 - [x] Target character/word count (CJK-aware)
-- [ ] Max length indicator (when defined)
+- [x] Max length indicator (when defined)
 - [ ] Auto-complete from TM/glossary
 
 #### Auto-Completion (OmegaT Features)
@@ -307,7 +307,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Merge segments
 - [ ] Overwrite mode toggle (INS/OVR) - OmegaT feature
 - [ ] Cursor lock toggle (LCK/UNL) - lock cursor in segment - OmegaT feature
-- [ ] Case switching (lower/UPPER/Title/Sentence case, Shift+F3) - OmegaT feature
+- [x] Case switching (lower/UPPER/Title/Sentence case, Shift+F3) - OmegaT feature
 - [ ] Register identical translation (mark translation = source intentionally) - OmegaT feature
 - [ ] Set empty translation (mark as intentionally untranslated) - OmegaT feature
 - [ ] Export selection to file - OmegaT feature
@@ -339,7 +339,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Navigate next untranslated (Ctrl+Shift+Down or Ctrl+U)
 - [x] Navigate next translated (Ctrl+Shift+U) - OmegaT feature
 - [x] Navigate to segment by number (Ctrl+J) - OmegaT feature
-- [ ] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
+- [x] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
 - [ ] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
 - [ ] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
 - [ ] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
@@ -349,9 +349,9 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Copy source (Ctrl+Shift+C)
 - [ ] Replace with source (Ctrl+Shift+R) - OmegaT feature
 - [ ] Select source text (Ctrl+Shift+A) - OmegaT feature
-- [ ] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
+- [x] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
 - [x] Insert next missing tag (Ctrl+T or F8)
-- [ ] Open concordance search (Ctrl+F3 or F3)
+- [x] Open concordance search (Ctrl+F3 or F3)
 - [ ] Add term to glossary (Ctrl+Shift+G) - OmegaT feature
 - [ ] Search dictionaries (Alt+Shift+D) - OmegaT feature
 - [x] Toggle QA panel (F7)
@@ -362,7 +362,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Toggle Notes panel (F5)
 - [ ] Focus source/target (Tab)
 - [ ] Focus notepad (Ctrl+Alt+N) - OmegaT feature
-- [ ] Focus editor (Ctrl+Alt+E) - OmegaT feature
+- [x] Focus editor (Ctrl+Alt+E) - OmegaT feature
 - [ ] Trados-compatible shortcut profile
 - [ ] memoQ-compatible shortcut profile
 - [ ] OmegaT-compatible shortcut profile

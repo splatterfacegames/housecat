@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi } from '../lib/api';
+import { getMissingTags } from '../lib/tagUtils';
 
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
@@ -71,6 +72,8 @@ interface EditorState {
   nextUntranslated: () => Promise<void>;
   nextTranslated: () => Promise<void>;
   previousUntranslated: () => Promise<void>;
+  nextWithNote: () => Promise<void>;
+  previousWithNote: () => Promise<void>;
   
   // Editing actions
   setEditingTarget: (target: string) => void;
@@ -81,6 +84,7 @@ interface EditorState {
   lockSegment: (locked: boolean) => Promise<void>;
   setSegmentStatus: (segmentId: string, status: SegmentStatus) => Promise<void>;
   cycleCase: () => void;
+  insertAllMissingTags: () => void;
   
   // Propagation actions
   getIdenticalSegments: (segmentId: string) => Segment[];
@@ -274,6 +278,30 @@ export const useEditorStore = create<EditorState>()(
         }
       },
 
+      // Navigate to next segment with notes
+      nextWithNote: async () => {
+        const { currentSegmentIndex, filteredSegments } = get();
+        const nextIndex = filteredSegments.findIndex(
+          (s, i) => i > currentSegmentIndex && s.notes && s.notes.length > 0
+        );
+        if (nextIndex !== -1) {
+          await get().selectSegment(nextIndex);
+        }
+      },
+
+      // Navigate to previous segment with notes
+      previousWithNote: async () => {
+        const { currentSegmentIndex, filteredSegments } = get();
+        // Search backwards from current position
+        for (let i = currentSegmentIndex - 1; i >= 0; i--) {
+          const segment = filteredSegments[i];
+          if (segment?.notes && segment.notes.length > 0) {
+            await get().selectSegment(i);
+            return;
+          }
+        }
+      },
+
       // Set editing target (called on every keystroke)
       setEditingTarget: (target) => {
         const { currentSegment } = get();
@@ -418,6 +446,23 @@ export const useEditorStore = create<EditorState>()(
         
         set({
           editingTarget: newText,
+          isDirty: true,
+        });
+      },
+
+      // Insert all missing tags at the end of target
+      insertAllMissingTags: () => {
+        const { currentSegment, editingTarget } = get();
+        if (!currentSegment) return;
+        
+        const missingTags = getMissingTags(currentSegment.source, editingTarget);
+        if (missingTags.length === 0) return;
+        
+        const allTags = missingTags.map(t => t.content).join('');
+        const newValue = editingTarget + allTags;
+        
+        set({
+          editingTarget: newValue,
           isDirty: true,
         });
       },

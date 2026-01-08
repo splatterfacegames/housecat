@@ -204,6 +204,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     return cjkChars + westernWords;
   }, [editingTarget]);
   const charCount = editingTarget.length;
+  
+  // Max length check
+  const maxLength = segment.metadata?.max_length;
+  const isOverLimit = maxLength !== undefined && charCount > maxLength;
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -261,15 +265,20 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               )}
             </div>
           )}
-          <span className="text-xs text-surface-500 dark:text-surface-500">
-            {wordCount} words · {charCount} chars
+          <span className={`text-xs ${
+            isOverLimit 
+              ? 'text-red-600 font-medium' 
+              : 'text-surface-500 dark:text-surface-500'
+          }`}>
+            {wordCount} words · {charCount}{maxLength ? `/${maxLength}` : ''} chars
+            {isOverLimit && ' (over limit!)'}
           </span>
           <StatusBadge status={segment.status} />
         </div>
       </div>
 
       {/* Editor */}
-      <div className="flex-1 p-4">
+      <div className={`flex-1 p-4 ${isOverLimit ? 'bg-red-50 dark:bg-red-900/20' : ''}`}>
         <textarea
           ref={textareaRef}
           value={editingTarget}
@@ -281,7 +290,9 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           }}
           disabled={segment.locked}
           placeholder="Enter translation..."
-          className="w-full h-full resize-none bg-transparent text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed focus:outline-none placeholder:text-surface-400 dark:placeholder:text-surface-500 disabled:opacity-50"
+          className={`w-full h-full resize-none bg-transparent text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed focus:outline-none placeholder:text-surface-400 dark:placeholder:text-surface-500 disabled:opacity-50 ${
+            isOverLimit ? 'text-red-700 dark:text-red-300' : ''
+          }`}
           spellCheck="true"
         />
       </div>
