@@ -186,10 +186,10 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Segment filtering by QA warnings
 - [x] Segment filtering by match type (100%, fuzzy, MT, no match)
 - [x] Segment search (source/target text, regex support)
-- [ ] Segment locking UI
+- [x] Segment locking UI
 - [x] Batch segment operations (confirm all, clear all targets)
-- [ ] Segment context preview (show surrounding segments)
-- [ ] Segment index/ID display
+- [x] Segment context preview (show surrounding segments in SourcePanel)
+- [x] Segment index/ID display
 - [x] Jump to segment by number
 - [ ] Segment bookmarking
 - [ ] Drag and drop files onto editor - OmegaT feature
@@ -214,23 +214,23 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Restore default window layout
 
 #### Source Panel
-- [ ] SourcePanel component (dedicated source display)
-- [ ] Source text with inline tag visualization
-- [ ] Term highlighting from glossary
-- [ ] Copy source button
-- [ ] Source character/word count
+- [x] SourcePanel component (dedicated source display)
+- [x] Source text with inline tag visualization
+- [x] Term highlighting from glossary
+- [x] Copy source button
+- [x] Source character/word count (CJK-aware)
 
 #### Target Editor
 - [x] Basic text input
 - [x] Auto-save with debouncing
-- [ ] TargetCell component with proper focus management
-- [ ] Inline tag visualization (colored placeholders)
-- [ ] Tag insertion via keyboard (F8 or dedicated key)
+- [x] TargetCell component with proper focus management
+- [x] Inline tag visualization (colored placeholders via TagRenderer)
+- [x] Tag insertion via keyboard (F8 or dedicated key)
 - [ ] Tag deletion with confirmation
 - [ ] Tag reordering via drag-and-drop
-- [ ] Tag validation (matching source tags)
-- [ ] Missing tag warnings (inline)
-- [ ] Undo/redo support (Ctrl+Z/Ctrl+Y) - segment-level only
+- [x] Tag validation (matching source tags - missing tag count shown)
+- [x] Missing tag warnings (inline - shown in header)
+- [x] Undo/redo support (Ctrl+Z/Ctrl+Y) - segment-level only
 
 #### Edit Operations (OmegaT Features)
 - [ ] Replace with match or selection (Ctrl+R)
@@ -267,9 +267,9 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Search history dropdown
 - [ ] Repeat last search (F3)
 - [ ] External search integration (web lookup)
-- [ ] Copy source to target (Ctrl+Insert or Ctrl+Shift+S)
+- [x] Copy source to target (Ctrl+Shift+C)
 - [ ] Clear target (Ctrl+Delete)
-- [ ] Target character/word count
+- [x] Target character/word count (CJK-aware)
 - [ ] Max length indicator (when defined)
 - [ ] Auto-complete from TM/glossary
 
@@ -334,29 +334,32 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 
 #### Keyboard Shortcuts
 - [x] Basic keyboard navigation
-- [ ] Confirm segment (Ctrl+Enter)
-- [ ] Navigate next/previous (Ctrl+Down/Up)
-- [ ] Navigate next untranslated (Ctrl+Shift+Down or Ctrl+U)
-- [ ] Navigate next translated (Ctrl+Shift+U) - OmegaT feature
-- [ ] Navigate to segment by number (Ctrl+J) - OmegaT feature
+- [x] Confirm segment (Ctrl+Enter)
+- [x] Navigate next/previous (Ctrl+Down/Up)
+- [x] Navigate next untranslated (Ctrl+Shift+Down or Ctrl+U)
+- [x] Navigate next translated (Ctrl+Shift+U) - OmegaT feature
+- [x] Navigate to segment by number (Ctrl+J) - OmegaT feature
 - [ ] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
 - [ ] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
 - [ ] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
 - [ ] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
-- [ ] Insert TM match (Ctrl+1/2/3/4/5)
+- [x] Insert TM match (Ctrl+1/2/3/4/5)
 - [ ] Replace with TM match (Ctrl+R) - OmegaT feature
 - [ ] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
-- [ ] Copy source (Ctrl+Insert or Ctrl+Shift+I)
+- [x] Copy source (Ctrl+Shift+C)
 - [ ] Replace with source (Ctrl+Shift+R) - OmegaT feature
 - [ ] Select source text (Ctrl+Shift+A) - OmegaT feature
 - [ ] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
-- [ ] Insert next missing tag (Ctrl+T) - OmegaT feature
+- [x] Insert next missing tag (Ctrl+T or F8)
 - [ ] Open concordance search (Ctrl+F3 or F3)
 - [ ] Add term to glossary (Ctrl+Shift+G) - OmegaT feature
 - [ ] Search dictionaries (Alt+Shift+D) - OmegaT feature
 - [ ] Toggle QA panel (F7)
-- [ ] Toggle TM panel (F2)
-- [ ] Toggle MT panel (F9)
+- [x] Toggle TM panel (F1)
+- [x] Toggle QA panel (F2)
+- [x] Toggle Glossary panel (F3)
+- [x] Toggle MT panel (F4)
+- [x] Toggle Notes panel (F5)
 - [ ] Focus source/target (Tab)
 - [ ] Focus notepad (Ctrl+Alt+N) - OmegaT feature
 - [ ] Focus editor (Ctrl+Alt+E) - OmegaT feature
@@ -364,30 +367,30 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] memoQ-compatible shortcut profile
 - [ ] OmegaT-compatible shortcut profile
 - [ ] Customizable shortcuts with conflict detection
-- [ ] Shortcut cheat sheet modal (F1 or ?)
+- [x] Shortcut cheat sheet modal (Shift+?)
 
 #### Panels (Right Sidebar)
 - [x] TM matches panel (basic)
-- [ ] TM matches panel - match source indication (Master/Project/Client with icons)
-- [ ] TM matches panel - context match highlighting (101%/102% badge)
-- [ ] TM matches panel - fuzzy diff highlighting
+- [x] TM matches panel - match source indication (Master/Project/Client with icons)
+- [x] TM matches panel - context match highlighting (101%/102% badge)
+- [x] TM matches panel - fuzzy diff highlighting
 - [x] TM matches panel - one-click insert
 - [ ] TM matches panel - origin info (project, date)
 - [ ] TM matches panel - three percentages display (stemming, no-stemming, full text)
-- [ ] TM matches panel - keyboard select match (Alt+Up/Down, Ctrl+1-5)
-- [ ] TM matches panel - match penalty display (from penalty folders)
+- [x] TM matches panel - keyboard select match (Ctrl+1-5)
+- [x] TM matches panel - match penalty display (from penalty folders)
 - [ ] TM matches panel - MT indicator (red background for tm/mt/ matches)
 - [x] Glossary panel (basic)
-- [ ] Glossary panel - term highlighting in source segment
+- [x] Glossary panel - term highlighting in source segment
 - [ ] Glossary panel - definition on hover
 - [ ] Glossary panel - forbidden term warning
 - [ ] Glossary panel - quick add term button
-- [ ] MT suggestions panel
+- [x] MT suggestions panel
 - [ ] MT panel - provider indicator
 - [ ] MT panel - confidence score (if available)
 - [ ] MT panel - retry button
 - [x] QA warnings panel (basic)
-- [ ] QA panel - severity icons (error/warning/info)
+- [x] QA panel - severity icons (error/warning/info)
 - [ ] QA panel - click to jump to issue
 - [ ] QA panel - ignore warning option
 - [ ] QA panel - auto-fix button (where applicable)
