@@ -18,6 +18,8 @@ import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
 import { PropagationDialog } from '../editor/PropagationDialog';
 import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
+import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
+import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -38,6 +40,8 @@ export function EditorView() {
     closePropagationModal,
     jumpToSegmentModalOpen,
     closeJumpToSegmentModal,
+    searchSegmentModalOpen,
+    closeSearchSegmentModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -71,6 +75,7 @@ export function EditorView() {
       case 'tm': return <TMPanel />;
       case 'qa': return <QAPanel />;
       case 'glossary': return <GlossaryPanel />;
+      case 'notes': return <NotesPanel />;
       default: return <TMPanel />;
     }
   };
@@ -148,6 +153,12 @@ export function EditorView() {
       <JumpToSegmentDialog
         isOpen={jumpToSegmentModalOpen}
         onClose={closeJumpToSegmentModal}
+      />
+
+      {/* Search Segment Dialog */}
+      <SearchSegmentDialog
+        isOpen={searchSegmentModalOpen}
+        onClose={closeSearchSegmentModal}
       />
     </div>
   );

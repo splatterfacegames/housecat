@@ -4,7 +4,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::db::SegmentRepository;
-use crate::models::{Segment, SegmentStatus};
+use crate::models::{Segment, SegmentNote, SegmentStatus, NoteType};
 
 use super::AppState;
 
@@ -106,4 +106,42 @@ pub struct SegmentWithContext {
     pub previous: Option<Segment>,
     pub current: Segment,
     pub next: Option<Segment>,
+}
+
+#[tauri::command]
+pub async fn add_segment_note(
+    state: State<'_, AppState>,
+    segment_id: String,
+    content: String,
+    note_type: String,
+) -> Result<SegmentNote, String> {
+    let uuid = Uuid::parse_str(&segment_id).map_err(|e| e.to_string())?;
+    
+    let note_kind = match note_type.as_str() {
+        "instruction" => NoteType::Instruction,
+        "warning" => NoteType::Warning,
+        "context" => NoteType::Context,
+        _ => NoteType::Comment,
+    };
+    
+    let note = SegmentNote::new(content, note_kind);
+    let repo = SegmentRepository::new(&state.db);
+    repo.add_segment_note(&uuid, &note).map_err(|e| e.to_string())?;
+    
+    Ok(note)
+}
+
+#[tauri::command]
+pub async fn get_segment_notes(
+    state: State<'_, AppState>,
+    segment_id: String,
+) -> Result<Vec<SegmentNote>, String> {
+    let uuid = Uuid::parse_str(&segment_id).map_err(|e| e.to_string())?;
+    let repo = SegmentRepository::new(&state.db);
+    
+    let segment = repo.get_segment(&uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("Segment not found")?;
+    
+    Ok(segment.notes)
 }

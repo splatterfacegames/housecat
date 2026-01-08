@@ -44,6 +44,8 @@ fn main() {
             housecat_lib::commands::confirm_segment,
             housecat_lib::commands::lock_segment,
             housecat_lib::commands::get_segment_with_context,
+            housecat_lib::commands::add_segment_note,
+            housecat_lib::commands::get_segment_notes,
             // TM commands
             housecat_lib::commands::create_tm,
             housecat_lib::commands::get_tm,

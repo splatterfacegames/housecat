@@ -27,6 +27,7 @@ export function useKeyboardShortcuts() {
     openCheckpointModal,
     openPropagationModal,
     openJumpToSegmentModal,
+    openSearchSegmentModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -138,6 +139,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + F: Search segments
+    if (isMod && e.key === 'f') {
+      e.preventDefault();
+      openSearchSegmentModal();
+      return;
+    }
+
     // Ctrl/Cmd + B: Toggle sidebar
     if (isMod && e.key === 'b') {
       e.preventDefault();
@@ -180,6 +188,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // F5: Notes panel
+    if (e.key === 'F5') {
+      e.preventDefault();
+      setActiveRightPanel('notes');
+      return;
+    }
+
     // Arrow keys for navigation (when not in input)
     if (e.key === 'ArrowDown') {
       nextSegment();
@@ -212,6 +227,7 @@ export function useKeyboardShortcuts() {
     openCheckpointModal,
     openPropagationModal,
     openJumpToSegmentModal,
+    openSearchSegmentModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -240,6 +256,8 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Glossary panel' },
   { keys: 'F4', action: 'MT panel' },
+  { keys: 'F5', action: 'Notes panel' },
   { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
   { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
+  { keys: 'Ctrl/Cmd + F', action: 'Search segments (with regex support)' },
 ];

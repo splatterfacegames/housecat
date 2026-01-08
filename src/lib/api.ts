@@ -13,6 +13,8 @@ import type {
   Segment,
   SegmentWithContext,
   SegmentStatus,
+  SegmentNote,
+  NoteType,
   TranslationMemory,
   TranslationUnit,
   TmMatch,
@@ -93,6 +95,16 @@ export const segmentApi = {
 
   getWithContext: (id: string): Promise<SegmentWithContext> =>
     invoke('get_segment_with_context', { id }),
+
+  addNote: (
+    segmentId: string,
+    content: string,
+    noteType: NoteType = 'comment'
+  ): Promise<SegmentNote> =>
+    invoke('add_segment_note', { segmentId, content, noteType }),
+
+  getNotes: (segmentId: string): Promise<SegmentNote[]> =>
+    invoke('get_segment_notes', { segmentId }),
 };
 
 // =============================================================================

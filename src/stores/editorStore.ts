@@ -65,6 +65,10 @@ interface EditorState {
   undoLastPropagation: () => Promise<void>;
   batchPropagate: () => Promise<{ propagated: number; skipped: number }>;
   
+  // Batch operations
+  confirmAllSegments: () => Promise<{ confirmed: number; skipped: number }>;
+  clearAllTargets: () => Promise<{ cleared: number; skipped: number }>;
+  
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
   setFilterMatchType: (matchType: MatchFilter) => void;
@@ -611,6 +615,113 @@ export const useEditorStore = create<EditorState>()(
         });
         
         return { propagated, skipped };
+      },
+
+      // Confirm all segments with translations
+      confirmAllSegments: async () => {
+        const { segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        
+        // Find all segments that have translations and are not already reviewed/approved
+        const segmentsToConfirm = segments.filter(s => 
+          s.target && 
+          s.target.trim() !== '' &&
+          !s.locked &&
+          s.status !== 'reviewed' &&
+          s.status !== 'approved'
+        );
+        
+        let confirmed = 0;
+        let skipped = 0;
+        const errors: string[] = [];
+        const confirmedIds = new Set<string>();
+        
+        for (const segment of segmentsToConfirm) {
+          try {
+            await segmentApi.confirm(segment.id);
+            confirmedIds.add(segment.id);
+            confirmed++;
+          } catch (err) {
+            errors.push(`Failed to confirm segment ${segment.segment_number + 1}`);
+            skipped++;
+          }
+        }
+        
+        if (errors.length > 0) {
+          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+        }
+        
+        // Update local state
+        const updatedSegments = segments.map(s => {
+          if (confirmedIds.has(s.id)) {
+            return { ...s, status: 'reviewed' as SegmentStatus };
+          }
+          return s;
+        });
+        
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        
+        set({
+          segments: updatedSegments,
+          filteredSegments: filtered,
+          currentSegment: currentSegment && confirmedIds.has(currentSegment.id)
+            ? { ...currentSegment, status: 'reviewed' as SegmentStatus }
+            : currentSegment,
+        });
+        
+        return { confirmed, skipped };
+      },
+
+      // Clear all targets (reset to empty)
+      clearAllTargets: async () => {
+        const { segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        
+        // Find all segments that have translations and are not locked
+        const segmentsToClear = segments.filter(s => 
+          s.target && 
+          s.target.trim() !== '' &&
+          !s.locked
+        );
+        
+        let cleared = 0;
+        let skipped = 0;
+        const errors: string[] = [];
+        const clearedIds = new Set<string>();
+        
+        for (const segment of segmentsToClear) {
+          try {
+            await segmentApi.updateTarget(segment.id, '', 'initial');
+            clearedIds.add(segment.id);
+            cleared++;
+          } catch (err) {
+            errors.push(`Failed to clear segment ${segment.segment_number + 1}`);
+            skipped++;
+          }
+        }
+        
+        if (errors.length > 0) {
+          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+        }
+        
+        // Update local state
+        const updatedSegments = segments.map(s => {
+          if (clearedIds.has(s.id)) {
+            return { ...s, target: '', status: 'initial' as SegmentStatus };
+          }
+          return s;
+        });
+        
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        
+        set({
+          segments: updatedSegments,
+          filteredSegments: filtered,
+          editingTarget: currentSegment && clearedIds.has(currentSegment.id) ? '' : get().editingTarget,
+          currentSegment: currentSegment && clearedIds.has(currentSegment.id)
+            ? { ...currentSegment, target: '', status: 'initial' as SegmentStatus }
+            : currentSegment,
+        });
+        
+        return { cleared, skipped };
       },
 
       // Clear error

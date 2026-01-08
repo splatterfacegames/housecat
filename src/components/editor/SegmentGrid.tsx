@@ -21,6 +21,8 @@ import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
 import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
 import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
+import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 
 import { toast } from '../ui/Toast';
 
@@ -89,9 +91,13 @@ export function SegmentGrid() {
     searchQuery,
     setSearchQuery,
     batchPropagate,
+    confirmAllSegments,
+    clearAllTargets,
   } = useEditorStore();
   
   const [isPropagating, setIsPropagating] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
   
   // Handle batch propagation
   const handleBatchPropagate = async () => {
@@ -112,6 +118,54 @@ export function SegmentGrid() {
       toast.error('Batch propagation failed');
     } finally {
       setIsPropagating(false);
+    }
+  };
+  
+  // Handle confirm all
+  const handleConfirmAll = async () => {
+    setIsConfirming(true);
+    try {
+      const result = await confirmAllSegments();
+      if (result.confirmed > 0) {
+        toast.success(`Confirmed ${result.confirmed} segment${result.confirmed !== 1 ? 's' : ''}`, {
+          title: 'Batch Confirm Complete',
+        });
+      } else {
+        toast.info('No segments to confirm', {
+          title: 'Batch Confirm',
+        });
+      }
+    } catch (err) {
+      console.error('Batch confirm failed:', err);
+      toast.error('Batch confirm failed');
+    } finally {
+      setIsConfirming(false);
+    }
+  };
+  
+  // Handle clear all targets
+  const handleClearAll = async () => {
+    if (!window.confirm('Are you sure you want to clear ALL translations? This cannot be undone.')) {
+      return;
+    }
+    
+    setIsClearing(true);
+    try {
+      const result = await clearAllTargets();
+      if (result.cleared > 0) {
+        toast.success(`Cleared ${result.cleared} segment${result.cleared !== 1 ? 's' : ''}`, {
+          title: 'Clear Complete',
+        });
+      } else {
+        toast.info('No segments to clear', {
+          title: 'Clear All',
+        });
+      }
+    } catch (err) {
+      console.error('Clear all failed:', err);
+      toast.error('Clear all failed');
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -234,16 +288,36 @@ export function SegmentGrid() {
             {filteredSegments.length} segments
           </span>
           
-          {/* Batch Propagate Button */}
-          <button
-            onClick={handleBatchPropagate}
-            disabled={isPropagating}
-            className="flex items-center gap-1.5 ml-4 px-3 py-1.5 text-sm font-medium text-[#1A73E8] bg-[#E8F0FE] hover:bg-[#D2E3FC] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Propagate all identical segments"
-          >
-            <CallSplitOutlinedIcon sx={{ fontSize: 18 }} />
-            {isPropagating ? 'Propagating...' : 'Propagate All'}
-          </button>
+          {/* Batch Actions */}
+          <div className="flex items-center gap-1 ml-4 border-l border-[#DADCE0] pl-4">
+            <button
+              onClick={handleBatchPropagate}
+              disabled={isPropagating}
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1A73E8] bg-[#E8F0FE] hover:bg-[#D2E3FC] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Propagate all identical segments"
+            >
+              <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
+              {isPropagating ? '...' : 'Propagate'}
+            </button>
+            <button
+              onClick={handleConfirmAll}
+              disabled={isConfirming}
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#188038] bg-[#E6F4EA] hover:bg-[#CEEAD6] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Confirm all segments with translations"
+            >
+              <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              {isConfirming ? '...' : 'Confirm All'}
+            </button>
+            <button
+              onClick={handleClearAll}
+              disabled={isClearing}
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#C5221F] bg-[#FCE8E6] hover:bg-[#FCDAD6] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Clear all translations (cannot be undone)"
+            >
+              <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              {isClearing ? '...' : 'Clear All'}
+            </button>
+          </div>
         </div>
 
         {/* Right: Search */}

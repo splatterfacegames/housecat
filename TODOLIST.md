@@ -185,9 +185,9 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Segment filtering by status (untranslated, draft, translated, reviewed, locked)
 - [ ] Segment filtering by QA warnings
 - [x] Segment filtering by match type (100%, fuzzy, MT, no match)
-- [ ] Segment search (source/target text, regex support)
+- [x] Segment search (source/target text, regex support)
 - [ ] Segment locking UI
-- [ ] Batch segment operations (confirm all, clear all targets)
+- [x] Batch segment operations (confirm all, clear all targets)
 - [ ] Segment context preview (show surrounding segments)
 - [ ] Segment index/ID display
 - [x] Jump to segment by number
@@ -371,7 +371,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] TM matches panel - match source indication (Master/Project/Client with icons)
 - [ ] TM matches panel - context match highlighting (101%/102% badge)
 - [ ] TM matches panel - fuzzy diff highlighting
-- [ ] TM matches panel - one-click insert
+- [x] TM matches panel - one-click insert
 - [ ] TM matches panel - origin info (project, date)
 - [ ] TM matches panel - three percentages display (stemming, no-stemming, full text)
 - [ ] TM matches panel - keyboard select match (Alt+Up/Down, Ctrl+1-5)
@@ -391,9 +391,9 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] QA panel - click to jump to issue
 - [ ] QA panel - ignore warning option
 - [ ] QA panel - auto-fix button (where applicable)
-- [ ] Notes/comments panel
-- [ ] Notes panel - add comment
-- [ ] Notes panel - comment history
+- [x] Notes/comments panel
+- [x] Notes panel - add comment
+- [x] Notes panel - comment history
 - [ ] Concordance search panel
 - [ ] Reference panel (future - style references)
 - [ ] Voice profile panel (future)

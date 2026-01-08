@@ -49,6 +49,7 @@ interface UIState {
   checkpointModalOpen: boolean;
   propagationModalOpen: boolean;
   jumpToSegmentModalOpen: boolean;
+  searchSegmentModalOpen: boolean;
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -88,6 +89,8 @@ interface UIState {
   closePropagationModal: () => void;
   openJumpToSegmentModal: () => void;
   closeJumpToSegmentModal: () => void;
+  openSearchSegmentModal: () => void;
+  closeSearchSegmentModal: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -132,6 +135,7 @@ export const useUIStore = create<UIState>()(
         checkpointModalOpen: false,
         propagationModalOpen: false,
         jumpToSegmentModalOpen: false,
+        searchSegmentModalOpen: false,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -172,6 +176,8 @@ export const useUIStore = create<UIState>()(
         closePropagationModal: () => set({ propagationModalOpen: false }),
         openJumpToSegmentModal: () => set({ jumpToSegmentModalOpen: true }),
         closeJumpToSegmentModal: () => set({ jumpToSegmentModalOpen: false }),
+        openSearchSegmentModal: () => set({ searchSegmentModalOpen: true }),
+        closeSearchSegmentModal: () => set({ searchSegmentModalOpen: false }),
 
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),
