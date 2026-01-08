@@ -14,6 +14,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
+import { useUIStore } from '../../stores/uiStore';
 
 // MUI Icons
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
@@ -40,13 +41,14 @@ interface SearchMatch {
 
 export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProps) {
   const { segments, filteredSegments, selectSegment } = useEditorStore();
+  const { setLastSearch, lastSearch } = useUIStore();
   
-  // Search options
-  const [searchText, setSearchText] = useState('');
-  const [searchScope, setSearchScope] = useState<SearchScope>('both');
-  const [useRegex, setUseRegex] = useState(false);
-  const [caseSensitive, setCaseSensitive] = useState(false);
-  const [wholeWord, setWholeWord] = useState(false);
+  // Search options - initialize from last search if available
+  const [searchText, setSearchText] = useState(lastSearch?.query ?? '');
+  const [searchScope, setSearchScope] = useState<SearchScope>(lastSearch?.scope ?? 'both');
+  const [useRegex, setUseRegex] = useState(lastSearch?.useRegex ?? false);
+  const [caseSensitive, setCaseSensitive] = useState(lastSearch?.caseSensitive ?? false);
+  const [wholeWord, setWholeWord] = useState(lastSearch?.wholeWord ?? false);
   
   // Search results
   const [matches, setMatches] = useState<SearchMatch[]>([]);
@@ -124,6 +126,15 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
       
       setMatches(results);
       setCurrentMatchIndex(0);
+      
+      // Save search for F3 repeat
+      setLastSearch({
+        query: searchText,
+        scope: searchScope,
+        useRegex,
+        caseSensitive,
+        wholeWord,
+      });
       
       // Auto-jump to first result
       if (results.length > 0 && results[0]) {

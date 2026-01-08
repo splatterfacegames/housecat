@@ -25,6 +25,15 @@ interface ExportFileContext {
   filename: string;
 }
 
+/** Stored search options for repeat search */
+interface LastSearch {
+  query: string;
+  scope: 'both' | 'source' | 'target';
+  useRegex: boolean;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+}
+
 interface UIState {
   // Navigation
   currentView: ViewType;
@@ -39,6 +48,9 @@ interface UIState {
   rightPanelWidth: number;
   activeRightPanel: PanelType;
   tmPanelTab: TmPanelTab;
+  
+  // Last search for F3 repeat
+  lastSearch: LastSearch | null;
   
   // Modals
   settingsModalOpen: boolean;
@@ -119,6 +131,10 @@ interface UIState {
   toggleTargetPreview: () => void;
   toggleSplitViewOrientation: () => void;
   
+  // Search actions
+  setLastSearch: (search: LastSearch) => void;
+  getLastSearch: () => LastSearch | null;
+  
   // Notification actions
   addNotification: (notification: Omit<Notification, 'id'>) => void;
   removeNotification: (id: string) => void;
@@ -136,7 +152,7 @@ interface Notification {
 export const useUIStore = create<UIState>()(
   devtools(
     persist(
-      (set) => ({
+      (set, get) => ({
         // Initial state
         currentView: 'editor',
         theme: 'dark',
@@ -147,6 +163,8 @@ export const useUIStore = create<UIState>()(
         rightPanelWidth: 320,
         activeRightPanel: 'tm',
         tmPanelTab: 'matches' as TmPanelTab,
+        
+        lastSearch: null,
         
         settingsModalOpen: false,
         newProjectModalOpen: false,
@@ -230,6 +248,10 @@ export const useUIStore = create<UIState>()(
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),
         toggleTargetPreview: () => set((state) => ({ showTargetPreview: !state.showTargetPreview })),
         toggleSplitViewOrientation: () => set((state) => ({ splitViewHorizontal: !state.splitViewHorizontal })),
+
+        // Search actions
+        setLastSearch: (search) => set({ lastSearch: search }),
+        getLastSearch: () => get().lastSearch,
 
         // Notification actions
         addNotification: (notification) =>

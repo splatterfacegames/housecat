@@ -5,7 +5,7 @@
  * Includes copy source button and character/word count.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useRef, useCallback, useEffect } from 'react';
 import type { Segment, SegmentWithContext } from '../../types';
 import { TagRenderer } from './TagRenderer';
 import { useEditorStore } from '../../stores/editorStore';
@@ -44,6 +44,7 @@ function countChars(text: string): number {
 
 export function SourcePanel({ segment, context }: SourcePanelProps) {
   const { copySourceToTarget } = useEditorStore();
+  const sourceTextRef = useRef<HTMLDivElement>(null);
   
   const stats = useMemo(() => ({
     words: countWords(segment.source),
@@ -53,6 +54,31 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
   const handleCopySource = () => {
     copySourceToTarget();
   };
+
+  // Select source text for partial copying (Ctrl+Shift+A)
+  const selectSourceText = useCallback(() => {
+    if (!sourceTextRef.current) return;
+    
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(sourceTextRef.current);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }, []);
+
+  // Listen for select source text shortcut
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Ctrl/Cmd + Shift + A: Select source text
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'A') {
+        e.preventDefault();
+        selectSourceText();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectSourceText]);
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -95,7 +121,12 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
         )}
 
         {/* Current segment */}
-        <div className="text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed">
+        <div 
+          ref={sourceTextRef}
+          className="text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed select-text focus:outline-none focus:ring-2 focus:ring-primary/30 rounded"
+          data-source-text
+          tabIndex={0}
+        >
           <TagRenderer text={segment.source} />
         </div>
 

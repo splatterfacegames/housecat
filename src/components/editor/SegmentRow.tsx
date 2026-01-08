@@ -22,6 +22,7 @@ import { useUIStore } from '../../stores/uiStore';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -231,9 +232,19 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
     return 'bg-amber-800 text-white';
   };
 
+  // MT badge with icon
+  if (type === 'mt') {
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-full ${getColorClass()}`}>
+        <SmartToyOutlinedIcon sx={{ fontSize: 12 }} />
+        MT
+      </span>
+    );
+  }
+
   return (
     <span className={`px-3 py-1 text-xs font-semibold rounded-full ${getColorClass()}`}>
-      {type === 'mt' ? 'MT' : `${percentage}%`}
+      {percentage}%
     </span>
   );
 }

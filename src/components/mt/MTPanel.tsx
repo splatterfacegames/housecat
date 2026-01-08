@@ -11,8 +11,9 @@
 import { useState, useCallback } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useMtStore } from '../../stores/mtStore';
 import { mtApi, glossaryApi } from '../../lib/api';
-import type { TranslationResponse, MtProvider, GlossaryHint } from '../../types';
+import type { TranslationResponse, GlossaryHint, MtProvider } from '../../types';
 
 // MUI Icons
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
@@ -30,21 +31,19 @@ const PROVIDERS: { id: MtProvider; name: string; icon: string; description: stri
   { id: 'ollama', name: 'Ollama', icon: '🦙', description: 'Local LLM (offline)' },
 ];
 
-interface MtState {
-  isTranslating: boolean;
-  result: TranslationResponse | null;
-  error: string | null;
-  lastTranslatedSource: string | null;
-}
-
 export function MTPanel() {
-  const [provider, setProvider] = useState<MtProvider>('deepl');
-  const [mtState, setMtState] = useState<MtState>({
-    isTranslating: false,
-    result: null,
-    error: null,
-    lastTranslatedSource: null,
-  });
+  const {
+    currentResult,
+    lastTranslatedSource,
+    isTranslating,
+    error: mtError,
+    provider,
+    setResult,
+    setTranslating,
+    setError,
+    setProvider,
+  } = useMtStore();
+  
   const [showSettings, setShowSettings] = useState(false);
   
   // API keys stored locally (in real app, would be from settings store)
@@ -61,7 +60,8 @@ export function MTPanel() {
   const translate = useCallback(async () => {
     if (!currentSegment || !currentProject) return;
 
-    setMtState(prev => ({ ...prev, isTranslating: true, error: null }));
+    setTranslating(true);
+    setError(null);
 
     try {
       // Get glossary hints for better translation
@@ -126,28 +126,21 @@ export function MTPanel() {
           throw new Error(`Unknown provider: ${provider}`);
       }
 
-      setMtState({
-        isTranslating: false,
-        result: response,
-        error: null,
-        lastTranslatedSource: currentSegment.source,
-      });
+      setResult(response, currentSegment.source);
+      setTranslating(false);
     } catch (error) {
-      setMtState(prev => ({
-        ...prev,
-        isTranslating: false,
-        error: error instanceof Error ? error.message : 'Translation failed',
-      }));
+      setTranslating(false);
+      setError(error instanceof Error ? error.message : 'Translation failed');
     }
-  }, [currentSegment, currentProject, provider, apiKeys]);
+  }, [currentSegment, currentProject, provider, apiKeys, setResult, setTranslating, setError]);
 
   const handleInsert = useCallback(() => {
-    if (mtState.result) {
-      insertMatch(mtState.result.translated_text);
+    if (currentResult) {
+      insertMatch(currentResult.translated_text);
     }
-  }, [mtState.result, insertMatch]);
+  }, [currentResult, insertMatch]);
 
-  const isStale = currentSegment?.source !== mtState.lastTranslatedSource;
+  const isStale = currentSegment?.source !== lastTranslatedSource;
 
   return (
     <div className="h-full flex flex-col bg-surface dark:bg-surface-900 text-surface-900 dark:text-surface-100">
@@ -254,14 +247,14 @@ export function MTPanel() {
       <div className="p-4">
         <button
           onClick={translate}
-          disabled={!currentSegment || mtState.isTranslating}
+          disabled={!currentSegment || isTranslating}
           className={`w-full flex items-center justify-center gap-2 px-4 py-3 rounded-full font-medium text-sm transition-all ${
-            !currentSegment || mtState.isTranslating
+            !currentSegment || isTranslating
               ? 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-500 cursor-not-allowed'
               : 'bg-primary dark:bg-primary-300 text-white dark:text-primary-900 hover:bg-primary-dark dark:hover:bg-primary-400 active:bg-primary-800 shadow-md hover:shadow-lg'
           }`}
         >
-          {mtState.isTranslating ? (
+          {isTranslating ? (
             <>
               <RefreshOutlinedIcon sx={{ fontSize: 18 }} className="animate-spin" />
               Translating...
@@ -277,17 +270,17 @@ export function MTPanel() {
 
       {/* Result / Error Display */}
       <div className="flex-1 overflow-y-auto px-4 pb-4">
-        {mtState.error && (
+        {mtError && (
           <div className="flex items-start gap-2 p-4 rounded-2xl bg-error-container dark:bg-error-dark/30 border border-error/30 dark:border-error-light/30 text-error dark:text-error-light">
             <ErrorOutlineIcon sx={{ fontSize: 18 }} className="mt-0.5 shrink-0" />
             <div>
               <div className="font-medium text-sm">Translation failed</div>
-              <div className="text-xs mt-1 opacity-80">{mtState.error}</div>
+              <div className="text-xs mt-1 opacity-80">{mtError}</div>
             </div>
           </div>
         )}
 
-        {mtState.result && (
+        {currentResult && (
           <div 
             className={`group rounded-2xl border overflow-hidden transition-all cursor-pointer ${
               isStale 
@@ -304,7 +297,7 @@ export function MTPanel() {
                   MT
                 </span>
                 <span className="text-[10px] text-surface-700 dark:text-surface-500 uppercase">
-                  {mtState.result.provider}
+                  {currentResult.provider}
                 </span>
                 {isStale && (
                   <span className="text-[10px] text-error dark:text-error-light font-medium">
@@ -327,32 +320,32 @@ export function MTPanel() {
             {/* Translation result */}
             <div className="p-4 text-sm">
               <div className="text-surface-900 dark:text-surface-100 leading-relaxed">
-                {mtState.result.translated_text}
+                {currentResult.translated_text}
               </div>
               
               {/* Confidence indicator */}
-              {mtState.result.confidence !== undefined && (
+              {currentResult.confidence !== undefined && (
                 <div className="mt-3 flex items-center gap-2">
                   <div className="flex-1 h-1 bg-surface-300 dark:bg-surface-600 rounded-full overflow-hidden">
                     <div 
                       className="h-full bg-primary dark:bg-primary-300 rounded-full transition-all"
-                      style={{ width: `${mtState.result.confidence * 100}%` }}
+                      style={{ width: `${currentResult.confidence * 100}%` }}
                     />
                   </div>
                   <span className="text-[10px] text-surface-700 dark:text-surface-500">
-                    {Math.round(mtState.result.confidence * 100)}% confident
+                    {Math.round(currentResult.confidence * 100)}% confident
                   </span>
                 </div>
               )}
 
               {/* Alternatives */}
-              {mtState.result.alternatives && mtState.result.alternatives.length > 0 && (
+              {currentResult.alternatives && currentResult.alternatives.length > 0 && (
                 <div className="mt-3 pt-3 border-t border-surface-300 dark:border-surface-600">
                   <div className="text-[10px] text-surface-700 dark:text-surface-500 uppercase tracking-wide mb-2">
                     Alternatives
                   </div>
                   <div className="space-y-1">
-                    {mtState.result.alternatives.map((alt, idx) => (
+                    {currentResult.alternatives.map((alt: string, idx: number) => (
                       <button
                         key={idx}
                         onClick={(e) => {
@@ -372,7 +365,7 @@ export function MTPanel() {
         )}
 
         {/* Empty state */}
-        {!mtState.result && !mtState.error && !mtState.isTranslating && (
+        {!currentResult && !mtError && !isTranslating && (
           <div className="flex flex-col items-center justify-center h-48 text-surface-700 dark:text-surface-500">
             <TranslateOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} className="mb-3" />
             <p className="text-sm">No translation yet</p>

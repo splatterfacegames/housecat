@@ -8,7 +8,7 @@
  * - Variables (%s, %d, etc.)
  */
 
-import React, { memo } from 'react';
+import React, { memo, useCallback, useState } from 'react';
 
 interface TagRendererProps {
   text: string;
@@ -179,19 +179,40 @@ function getTagColor(tagId?: string | undefined): { bg: string; text: string; bo
 }
 
 /**
- * Render a single tag element
+ * Render a single tag element with click-to-copy functionality
  */
 function TagElement({ part }: { part: ParsedPart }) {
+  const [copied, setCopied] = useState(false);
   const color = getTagColor(part.tagId);
   
-  const baseClasses = 'inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono select-none cursor-help transition-all hover:scale-105';
+  const handleClick = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    // Copy the raw tag content to clipboard
+    navigator.clipboard.writeText(part.content).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1000);
+    }).catch(() => {
+      // Fallback: select the text
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(e.currentTarget);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+  }, [part.content]);
+  
+  const baseClasses = 'inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono cursor-pointer transition-all hover:scale-105 active:scale-95';
+  const copiedClasses = copied ? 'ring-2 ring-green-500 ring-offset-1' : '';
   
   switch (part.type) {
     case 'tag-open':
       return (
         <span
-          className={`${baseClasses} ${color.bg} ${color.text} border ${color.border}`}
-          title={`Opening tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+          className={`${baseClasses} ${copiedClasses} ${color.bg} ${color.text} border ${color.border}`}
+          title={`Click to copy: ${part.content}`}
+          onClick={handleClick}
         >
           <span className="opacity-60">{'<'}</span>
           {part.tagId || part.tagName || '?'}
@@ -202,8 +223,9 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'tag-close':
       return (
         <span
-          className={`${baseClasses} ${color.bg} ${color.text} border ${color.border}`}
-          title={`Closing tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+          className={`${baseClasses} ${copiedClasses} ${color.bg} ${color.text} border ${color.border}`}
+          title={`Click to copy: ${part.content}`}
+          onClick={handleClick}
         >
           <span className="opacity-60">{'</'}</span>
           {part.tagId || part.tagName || '?'}
@@ -214,8 +236,9 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'tag-standalone':
       return (
         <span
-          className={`${baseClasses} bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600`}
-          title={`Standalone tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+          className={`${baseClasses} ${copiedClasses} bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600`}
+          title={`Click to copy: ${part.content}`}
+          onClick={handleClick}
         >
           <span className="opacity-60">{'<'}</span>
           {part.tagId || part.tagName || '?'}
@@ -226,8 +249,9 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'placeholder':
       return (
         <span
-          className={`${baseClasses} bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700`}
-          title={`Placeholder: ${part.content}`}
+          className={`${baseClasses} ${copiedClasses} bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700`}
+          title={`Click to copy: ${part.content}`}
+          onClick={handleClick}
         >
           {part.content}
         </span>
@@ -236,8 +260,9 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'variable':
       return (
         <span
-          className={`${baseClasses} bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700`}
-          title={`Variable: ${part.content}`}
+          className={`${baseClasses} ${copiedClasses} bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700`}
+          title={`Click to copy: ${part.content}`}
+          onClick={handleClick}
         >
           {part.content}
         </span>

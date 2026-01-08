@@ -233,11 +233,11 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Undo/redo support (Ctrl+Z/Ctrl+Y) - segment-level only
 
 #### Edit Operations (OmegaT Features)
-- [ ] Replace with match or selection (Ctrl+R)
-- [ ] Insert match or selection at cursor (Ctrl+I)
+- [x] Replace with match or selection (Ctrl+R)
+- [x] Insert match or selection at cursor (Ctrl+I)
 - [x] Replace entire target with source (Ctrl+Shift+R)
-- [ ] Insert source at cursor (Ctrl+Shift+I)
-- [ ] Select source text (Ctrl+Shift+A)
+- [x] Insert source at cursor (Ctrl+Shift+I)
+- [x] Select source text (Ctrl+Shift+A)
 - [ ] Replace with machine translation (Ctrl+M)
 - [ ] Create glossary entry from selection (Ctrl+Shift+G)
 - [x] Remove translation (Ctrl+Shift+X) - delete target
@@ -265,7 +265,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Replace all occurrences
 - [ ] Replace preview before applying
 - [ ] Search history dropdown
-- [ ] Repeat last search (F3)
+- [x] Repeat last search (F3)
 - [ ] External search integration (web lookup)
 - [x] Copy source to target (Ctrl+Shift+C)
 - [x] Clear target (Ctrl+Delete)
@@ -320,15 +320,15 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Opening/closing tag pairing visualization
 - [x] Standalone tag styling
 - [x] Placeholder tag styling
-- [ ] Tag click to select/copy
+- [x] Tag click to select/copy
 
 #### Status Indicator
 - [x] StatusIndicator component
 - [x] Color-coded status dots/icons
 - [x] Status tooltip on hover
 - [x] Click to change status
-- [ ] Match percentage display
-- [ ] MT indicator icon
+- [x] Match percentage display
+- [x] MT indicator icon
 - [x] QA warning indicator
 - [x] Lock indicator
 
@@ -341,14 +341,14 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Navigate to segment by number (Ctrl+J) - OmegaT feature
 - [x] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
 - [x] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
-- [ ] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
+- [x] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
 - [ ] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
 - [x] Insert TM match (Ctrl+1/2/3/4/5)
 - [x] Replace with TM match (Ctrl+R) - OmegaT feature
-- [ ] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
+- [x] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
 - [x] Copy source (Ctrl+Shift+C)
 - [ ] Replace with source (Ctrl+Shift+R) - OmegaT feature
-- [ ] Select source text (Ctrl+Shift+A) - OmegaT feature
+- [x] Select source text (Ctrl+Shift+A) - OmegaT feature
 - [x] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
 - [x] Insert next missing tag (Ctrl+T or F8)
 - [x] Open concordance search (Ctrl+F3 or F3)
@@ -360,7 +360,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Toggle Glossary panel (F3)
 - [x] Toggle MT panel (F4)
 - [x] Toggle Notes panel (F5)
-- [ ] Focus source/target (Tab)
+- [x] Focus source/target (Tab)
 - [ ] Focus notepad (Ctrl+Alt+N) - OmegaT feature
 - [x] Focus editor (Ctrl+Alt+E) - OmegaT feature
 - [ ] Trados-compatible shortcut profile

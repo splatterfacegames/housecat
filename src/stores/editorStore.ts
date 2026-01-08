@@ -33,6 +33,9 @@ export interface HistoryEntry {
 /** Maximum history entries to keep per segment */
 const MAX_HISTORY_PER_SEGMENT = 50;
 
+/** Maximum navigation history length */
+const MAX_NAVIGATION_HISTORY = 100;
+
 interface EditorState {
   // State
   segments: Segment[];
@@ -61,6 +64,10 @@ interface EditorState {
   // Undo/redo state
   undoStack: HistoryEntry[];
   redoStack: HistoryEntry[];
+  
+  // Navigation history state
+  navigationHistory: number[];  // Array of segment indices
+  navigationHistoryIndex: number;  // Current position in history (-1 means at latest)
 
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
@@ -111,6 +118,12 @@ interface EditorState {
   canRedo: () => boolean;
   pushHistory: (previousValue: string, newValue: string) => void;
   
+  // Navigation history actions
+  historyBack: () => Promise<void>;
+  historyForward: () => Promise<void>;
+  canHistoryBack: () => boolean;
+  canHistoryForward: () => boolean;
+  
   // Utility
   clearError: () => void;
 }
@@ -137,6 +150,8 @@ export const useEditorStore = create<EditorState>()(
       lastPropagation: null,
       undoStack: [],
       redoStack: [],
+      navigationHistory: [],
+      navigationHistoryIndex: -1,
 
       // Load segments by file
       loadSegments: async (fileId) => {
@@ -192,7 +207,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Select segment by index
       selectSegment: async (index) => {
-        const { filteredSegments, isDirty } = get();
+        const { filteredSegments, isDirty, navigationHistory, currentSegmentIndex } = get();
         
         if (index < 0 || index >= filteredSegments.length) return;
         
@@ -204,11 +219,30 @@ export const useEditorStore = create<EditorState>()(
         const segment = filteredSegments[index];
         if (!segment) return;
         
+        // Push to navigation history (only if different from current)
+        let newHistory = [...navigationHistory];
+        if (newHistory.length === 0 || newHistory[newHistory.length - 1] !== currentSegmentIndex) {
+          // Add current position to history before moving
+          if (filteredSegments[currentSegmentIndex]) {
+            newHistory.push(currentSegmentIndex);
+          }
+        }
+        // Add the new position
+        if (newHistory.length === 0 || newHistory[newHistory.length - 1] !== index) {
+          newHistory.push(index);
+        }
+        // Trim history if too long
+        if (newHistory.length > MAX_NAVIGATION_HISTORY) {
+          newHistory = newHistory.slice(-MAX_NAVIGATION_HISTORY);
+        }
+        
         set({
           currentSegmentIndex: index,
           currentSegment: segment,
           editingTarget: segment.target,
           isDirty: false,
+          navigationHistory: newHistory,
+          navigationHistoryIndex: -1, // Reset to latest
         });
         
         // Load context
@@ -1004,6 +1038,90 @@ export const useEditorStore = create<EditorState>()(
         if (!currentSegment || redoStack.length === 0) return false;
         const lastEntry = redoStack[redoStack.length - 1];
         return !!lastEntry && lastEntry.segmentId === currentSegment.id;
+      },
+
+      // Navigate back in history
+      historyBack: async () => {
+        const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
+        
+        if (navigationHistory.length === 0) return;
+        
+        // Calculate the new index
+        const currentIdx = navigationHistoryIndex === -1 
+          ? navigationHistory.length - 1 
+          : navigationHistoryIndex;
+        
+        if (currentIdx <= 0) return; // Already at the beginning
+        
+        const newIdx = currentIdx - 1;
+        const targetSegmentIndex = navigationHistory[newIdx];
+        
+        if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
+        
+        // Auto-save if dirty
+        if (isDirty) {
+          await get().saveSegment();
+        }
+        
+        const segment = filteredSegments[targetSegmentIndex];
+        if (!segment) return;
+        
+        set({
+          navigationHistoryIndex: newIdx,
+          currentSegmentIndex: targetSegmentIndex,
+          currentSegment: segment,
+          editingTarget: segment.target,
+          isDirty: false,
+        });
+      },
+
+      // Navigate forward in history
+      historyForward: async () => {
+        const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
+        
+        if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {
+          return; // Already at the latest
+        }
+        
+        const newIdx = navigationHistoryIndex + 1;
+        const targetSegmentIndex = navigationHistory[newIdx];
+        
+        if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
+        
+        // Auto-save if dirty
+        if (isDirty) {
+          await get().saveSegment();
+        }
+        
+        const segment = filteredSegments[targetSegmentIndex];
+        if (!segment) return;
+        
+        // If we're at the end, reset to -1
+        const finalIdx = newIdx === navigationHistory.length - 1 ? -1 : newIdx;
+        
+        set({
+          navigationHistoryIndex: finalIdx,
+          currentSegmentIndex: targetSegmentIndex,
+          currentSegment: segment,
+          editingTarget: segment.target,
+          isDirty: false,
+        });
+      },
+
+      // Check if can go back in history
+      canHistoryBack: () => {
+        const { navigationHistory, navigationHistoryIndex } = get();
+        if (navigationHistory.length === 0) return false;
+        const currentIdx = navigationHistoryIndex === -1 
+          ? navigationHistory.length - 1 
+          : navigationHistoryIndex;
+        return currentIdx > 0;
+      },
+
+      // Check if can go forward in history
+      canHistoryForward: () => {
+        const { navigationHistory, navigationHistoryIndex } = get();
+        return navigationHistoryIndex !== -1 && navigationHistoryIndex < navigationHistory.length - 1;
       },
 
       // Clear error

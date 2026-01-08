@@ -118,6 +118,49 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     }, 0);
   }, [missingTags, editingTarget, setEditingTarget, maybePushHistory]);
 
+  // Insert source text at cursor position (Ctrl+Shift+I)
+  const insertSourceAtCursor = useCallback(() => {
+    if (!textareaRef.current) return;
+    
+    // Push history before inserting source
+    maybePushHistory(editingTarget, 'insert_source');
+    
+    const textarea = textareaRef.current;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const textToInsert = segment.source;
+    const newValue = editingTarget.slice(0, start) + textToInsert + editingTarget.slice(end);
+    
+    setEditingTarget(newValue);
+    
+    setTimeout(() => {
+      const newPos = start + textToInsert.length;
+      textarea.setSelectionRange(newPos, newPos);
+      textarea.focus();
+    }, 0);
+  }, [segment.source, editingTarget, setEditingTarget, maybePushHistory]);
+
+  // Insert TM match at cursor position (Ctrl+I)
+  const insertMatchAtCursor = useCallback((matchTarget: string) => {
+    if (!textareaRef.current) return;
+    
+    // Push history before inserting match
+    maybePushHistory(editingTarget, 'insert_match');
+    
+    const textarea = textareaRef.current;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const newValue = editingTarget.slice(0, start) + matchTarget + editingTarget.slice(end);
+    
+    setEditingTarget(newValue);
+    
+    setTimeout(() => {
+      const newPos = start + matchTarget.length;
+      textarea.setSelectionRange(newPos, newPos);
+      textarea.focus();
+    }, 0);
+  }, [editingTarget, setEditingTarget, maybePushHistory]);
+
   // Keyboard shortcuts
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // Ctrl/Cmd + Enter: Confirm segment
@@ -189,7 +232,23 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       lockSegment(!segment.locked);
       return;
     }
-  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked]);
+
+    // Ctrl/Cmd + Shift + I: Insert source at cursor
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'I') {
+      e.preventDefault();
+      insertSourceAtCursor();
+      return;
+    }
+
+    // Ctrl/Cmd + I: Insert best TM match at cursor
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'i') {
+      e.preventDefault();
+      if (currentMatches.length > 0 && currentMatches[0]) {
+        insertMatchAtCursor(currentMatches[0].tu.target);
+      }
+      return;
+    }
+  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {

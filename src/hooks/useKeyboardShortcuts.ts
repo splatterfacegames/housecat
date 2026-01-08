@@ -8,6 +8,7 @@ import { useEffect, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { useTmStore } from '../stores/tmStore';
+import { useMtStore } from '../stores/mtStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -32,6 +33,10 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
+    historyBack,
+    historyForward,
+    canHistoryBack,
+    canHistoryForward,
   } = useEditorStore();
   
   const {
@@ -55,6 +60,7 @@ export function useKeyboardShortcuts() {
   } = useUIStore();
   
   const { currentMatches } = useTmStore();
+  const { currentResult: mtResult } = useMtStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
@@ -195,6 +201,15 @@ export function useKeyboardShortcuts() {
         if (currentMatches[0]) {
           insertMatch(currentMatches[0].tu.target);
           saveSegment();
+        }
+        return;
+      }
+
+      // Ctrl/Cmd + M: Insert MT suggestion
+      if (isMod && !e.shiftKey && e.key === 'm') {
+        e.preventDefault();
+        if (mtResult) {
+          insertMatch(mtResult.translated_text);
         }
         return;
       }
@@ -340,6 +355,24 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Shift + P: History back (previous visited segment)
+    if (isMod && e.shiftKey && e.key === 'P') {
+      e.preventDefault();
+      if (canHistoryBack()) {
+        historyBack();
+      }
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + N: History forward (next visited segment)
+    if (isMod && e.shiftKey && e.key === 'N') {
+      e.preventDefault();
+      if (canHistoryForward()) {
+        historyForward();
+      }
+      return;
+    }
+
     // Ctrl/Cmd + Shift + G: Add glossary term
     if (isMod && e.shiftKey && e.key === 'G') {
       e.preventDefault();
@@ -368,10 +401,17 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // F3: Glossary panel
-    if (e.key === 'F3') {
+    // F3: Find next (repeat last search) or Glossary panel if no search
+    if (e.key === 'F3' && !isMod) {
       e.preventDefault();
-      setActiveRightPanel('glossary');
+      // If there's a last search, open search dialog to continue searching
+      // Otherwise, open glossary panel
+      const lastSearch = useUIStore.getState().lastSearch;
+      if (lastSearch && lastSearch.query) {
+        openSearchSegmentModal();
+      } else {
+        setActiveRightPanel('glossary');
+      }
       return;
     }
 
@@ -435,6 +475,27 @@ export function useKeyboardShortcuts() {
       editor?.focus();
       return;
     }
+
+    // Tab: Toggle focus between source panel and target editor
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const editor = document.querySelector('textarea') as HTMLTextAreaElement | null;
+      const sourceText = document.querySelector('[data-source-text]') as HTMLElement | null;
+      
+      if (document.activeElement === editor && sourceText) {
+        // Focus source (select source text)
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(sourceText);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        sourceText.focus();
+      } else if (editor) {
+        // Focus target editor
+        editor.focus();
+      }
+      return;
+    }
   }, [
     confirmSegment,
     copySourceToTarget,
@@ -475,6 +536,11 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
+    historyBack,
+    historyForward,
+    canHistoryBack,
+    canHistoryForward,
+    mtResult,
   ]);
 
   useEffect(() => {
@@ -503,7 +569,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + B', action: 'Toggle sidebar' },
   { keys: 'F1', action: 'TM panel' },
   { keys: 'F2', action: 'QA panel' },
-  { keys: 'F3', action: 'Glossary panel' },
+  { keys: 'F3', action: 'Find next (or Glossary panel if no search)' },
   { keys: 'Ctrl/Cmd + F3', action: 'Open concordance search' },
   { keys: 'F4', action: 'MT panel' },
   { keys: 'F5', action: 'Notes panel' },
@@ -532,5 +598,12 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Alt + P', action: 'Previous segment with note' },
   { keys: 'Ctrl/Cmd + Shift + K', action: 'Next unique segment' },
   { keys: 'Ctrl/Cmd + Shift + G', action: 'Add glossary term' },
+  { keys: 'Ctrl/Cmd + Shift + I', action: 'Insert source at cursor' },
+  { keys: 'Ctrl/Cmd + I', action: 'Insert TM match at cursor' },
+  { keys: 'Ctrl/Cmd + Shift + A', action: 'Select source text' },
+  { keys: 'Ctrl/Cmd + Shift + P', action: 'History back (previous visited)' },
+  { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
+  { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
+  { keys: 'Tab', action: 'Toggle focus between source and target' },
   { keys: '?', action: 'Show keyboard shortcuts' },
 ];
