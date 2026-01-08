@@ -6,14 +6,17 @@
  * - Source text with glossary highlighting
  * - Target text with tag rendering
  * - Match percentage badge
+ * - Right-click context menu for segment operations
  */
 
-import { memo } from 'react';
+import { memo, useState, useCallback } from 'react';
 import type { Segment, GlossaryEntry, SegmentStatus } from '../../types';
 import { highlightTags } from './TagRenderer';
 import { SourceText } from './SourceText';
 import { StatusIndicator } from './StatusIndicator';
+import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
+import { useUIStore } from '../../stores/uiStore';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -37,7 +40,52 @@ export const SegmentRow = memo(function SegmentRow({
   void _index;
   void _displayIndex;
   
-  const { setSegmentStatus } = useEditorStore();
+  const { 
+    setSegmentStatus, 
+    copySourceToTarget, 
+    confirmSegment,
+    lockSegment,
+    getIdenticalSegments,
+    setEditingTarget,
+    selectSegmentById,
+  } = useEditorStore();
+  const { openPropagationModal } = useUIStore();
+  
+  // Context menu state
+  const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
+  
+  // Get identical segments count for this segment
+  const identicalSegments = getIdenticalSegments(segment.id);
+  
+  // Handle right-click
+  const handleContextMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    // First select this segment
+    selectSegmentById(segment.id);
+    // Then show context menu
+    setContextMenuPosition({ x: e.clientX, y: e.clientY });
+  }, [segment.id, selectSegmentById]);
+  
+  // Context menu handlers
+  const handleCopySource = useCallback(() => {
+    selectSegmentById(segment.id).then(() => copySourceToTarget());
+  }, [segment.id, selectSegmentById, copySourceToTarget]);
+  
+  const handlePropagate = useCallback(() => {
+    selectSegmentById(segment.id).then(() => openPropagationModal());
+  }, [segment.id, selectSegmentById, openPropagationModal]);
+  
+  const handleToggleLock = useCallback(() => {
+    selectSegmentById(segment.id).then(() => lockSegment(!segment.locked));
+  }, [segment.id, segment.locked, selectSegmentById, lockSegment]);
+  
+  const handleConfirm = useCallback(() => {
+    selectSegmentById(segment.id).then(() => confirmSegment());
+  }, [segment.id, selectSegmentById, confirmSegment]);
+  
+  const handleClearTarget = useCallback(() => {
+    selectSegmentById(segment.id).then(() => setEditingTarget(''));
+  }, [segment.id, selectSegmentById, setEditingTarget]);
   
   // Handle status change
   const handleStatusChange = (newStatus: SegmentStatus) => {
@@ -54,8 +102,10 @@ export const SegmentRow = memo(function SegmentRow({
   };
 
   return (
+    <>
     <div
       onClick={onSelect}
+      onContextMenu={handleContextMenu}
       className={`flex group items-stretch min-h-[4rem] text-sm cursor-pointer transition-all ${
         isSelected 
           ? 'bg-[#D2E3FC] border-l-4 border-l-[#1A73E8]' 
@@ -109,6 +159,21 @@ export const SegmentRow = memo(function SegmentRow({
         )}
       </div>
     </div>
+    
+    {/* Context Menu */}
+    <SegmentContextMenu
+      position={contextMenuPosition}
+      hasTranslation={!!segment.target}
+      isLocked={segment.locked}
+      identicalCount={identicalSegments.length}
+      onClose={() => setContextMenuPosition(null)}
+      onCopySource={handleCopySource}
+      onPropagate={handlePropagate}
+      onToggleLock={handleToggleLock}
+      onConfirm={handleConfirm}
+      onClearTarget={handleClearTarget}
+    />
+    </>
   );
 });
 

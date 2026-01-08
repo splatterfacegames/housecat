@@ -25,6 +25,7 @@ export function useKeyboardShortcuts() {
     openNewProjectModal,
     openImportFileModal,
     openCheckpointModal,
+    openPropagationModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -122,6 +123,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Shift + P: Propagate translation
+    if (isMod && e.shiftKey && e.key === 'P') {
+      e.preventDefault();
+      openPropagationModal();
+      return;
+    }
+
     // Ctrl/Cmd + B: Toggle sidebar
     if (isMod && e.key === 'b') {
       e.preventDefault();
@@ -194,6 +202,7 @@ export function useKeyboardShortcuts() {
     openNewProjectModal,
     openImportFileModal,
     openCheckpointModal,
+    openPropagationModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -222,4 +231,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Glossary panel' },
   { keys: 'F4', action: 'MT panel' },
+  { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
 ];

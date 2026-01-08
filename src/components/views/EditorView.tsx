@@ -16,6 +16,7 @@ import { TargetEditor } from '../editor/TargetEditor';
 import { TMPanel } from '../tm/TMPanel';
 import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
+import { PropagationDialog } from '../editor/PropagationDialog';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -25,12 +26,15 @@ export function EditorView() {
     currentSegment,
     segmentContext,
     filteredSegments,
+    getIdenticalSegments,
   } = useEditorStore();
   const { 
     rightPanelOpen, 
     rightPanelWidth, 
     activeRightPanel,
     splitViewHorizontal,
+    propagationModalOpen,
+    closePropagationModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -128,6 +132,14 @@ export function EditorView() {
           {renderRightPanel()}
         </div>
       )}
+
+      {/* Propagation Dialog */}
+      <PropagationDialog
+        isOpen={propagationModalOpen}
+        onClose={closePropagationModal}
+        sourceSegment={currentSegment}
+        identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id) : []}
+      />
     </div>
   );
 }
