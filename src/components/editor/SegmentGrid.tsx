@@ -255,17 +255,17 @@ export function SegmentGrid() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#F8F9FA] p-6">
+    <div className="h-full flex flex-col bg-surface-container dark:bg-surface-containerLowest p-6">
       {/* Toolbar / Filter Bar */}
-      <div className="flex items-center justify-between px-5 py-3.5 bg-[#FFFFFF] rounded-full shadow-sm border border-[#DADCE0] mb-5">
+      <div className="flex items-center justify-between px-5 py-3.5 bg-surface dark:bg-surface-container rounded-full shadow-sm border border-outline-variant mb-5">
         
         {/* Left: Filters */}
         <div className="flex items-center gap-3">
-          <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-[#1A73E8]" />
+          <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-primary" />
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
-            className="bg-[#F1F3F4] border border-[#DADCE0] text-[#202124] text-sm rounded-full px-4 py-2 focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all cursor-pointer"
+            className="bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant text-surface-onSurface text-sm rounded-full px-4 py-2 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
           >
             {statuses.map((status) => (
               <option key={status.value} value={status.value}>
@@ -276,7 +276,7 @@ export function SegmentGrid() {
           <select
             value={filterMatchType}
             onChange={(e) => setFilterMatchType(e.target.value as typeof filterMatchType)}
-            className="bg-[#F1F3F4] border border-[#DADCE0] text-[#202124] text-sm rounded-full px-4 py-2 focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all cursor-pointer"
+            className="bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant text-surface-onSurface text-sm rounded-full px-4 py-2 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
           >
             {matchTypes.map((matchType) => (
               <option key={matchType.value} value={matchType.value}>
@@ -284,16 +284,16 @@ export function SegmentGrid() {
               </option>
             ))}
           </select>
-          <span className="text-sm text-[#5F6368] ml-2 border-l border-[#DADCE0] pl-4">
+          <span className="text-sm text-surface-onSurfaceVariant ml-2 border-l border-outline-variant pl-4">
             {filteredSegments.length} segments
           </span>
           
           {/* Batch Actions */}
-          <div className="flex items-center gap-1 ml-4 border-l border-[#DADCE0] pl-4">
+          <div className="flex items-center gap-1 ml-4 border-l border-outline-variant pl-4">
             <button
               onClick={handleBatchPropagate}
               disabled={isPropagating}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1A73E8] bg-[#E8F0FE] hover:bg-[#D2E3FC] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-primary bg-primary/10 hover:bg-primary/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               title="Propagate all identical segments"
             >
               <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
@@ -302,7 +302,7 @@ export function SegmentGrid() {
             <button
               onClick={handleConfirmAll}
               disabled={isConfirming}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#188038] bg-[#E6F4EA] hover:bg-[#CEEAD6] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-success bg-success/10 hover:bg-success/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               title="Confirm all segments with translations"
             >
               <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
@@ -311,7 +311,7 @@ export function SegmentGrid() {
             <button
               onClick={handleClearAll}
               disabled={isClearing}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#C5221F] bg-[#FCE8E6] hover:bg-[#FCDAD6] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-error bg-error/10 hover:bg-error/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               title="Clear all translations (cannot be undone)"
             >
               <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
@@ -322,21 +322,21 @@ export function SegmentGrid() {
 
         {/* Right: Search */}
         <div className="relative w-72">
-          <SearchOutlinedIcon sx={{ fontSize: 20 }} className="absolute left-4 top-1/2 -translate-y-1/2 text-[#80868B]" />
+          <SearchOutlinedIcon sx={{ fontSize: 20 }} className="absolute left-4 top-1/2 -translate-y-1/2 text-surface-onSurfaceVariant" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search source or target..."
-            className="w-full pl-11 pr-4 py-2.5 text-sm bg-[#F1F3F4] border border-[#DADCE0] rounded-full text-[#202124] placeholder-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all"
+            className="w-full pl-11 pr-4 py-2.5 text-sm bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant rounded-full text-surface-onSurface placeholder-surface-onSurfaceVariant focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
           />
         </div>
       </div>
 
       {/* Segment Table */}
-      <div className="flex-1 bg-[#FFFFFF] rounded-3xl shadow-sm border border-[#DADCE0] overflow-hidden flex flex-col">
+      <div className="flex-1 bg-surface dark:bg-surface-container rounded-3xl shadow-sm border border-outline-variant overflow-hidden flex flex-col">
         {/* Grid Header */}
-        <div className="flex items-center px-6 py-3.5 bg-[#F8F9FA] border-b border-[#DADCE0] text-xs font-semibold text-[#5F6368] uppercase tracking-wider shrink-0 select-none">
+        <div className="flex items-center px-6 py-3.5 bg-surface-container dark:bg-surface-containerHigh border-b border-outline-variant text-xs font-semibold text-surface-onSurfaceVariant uppercase tracking-wider shrink-0 select-none">
           <div className="w-16 text-center shrink-0">#</div>
           <div className="w-12 text-center shrink-0">Status</div>
           <div className="flex-1 px-6">Source</div>
@@ -347,7 +347,7 @@ export function SegmentGrid() {
         {/* Virtualized Segment List */}
         <div className="flex-1">
           {filteredSegments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-[#80868B] py-20">
+            <div className="flex flex-col items-center justify-center h-full text-surface-onSurfaceVariant py-20">
               <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} className="mb-4" />
               <p className="text-base font-medium">No segments match your filter</p>
             </div>
@@ -363,7 +363,7 @@ export function SegmentGrid() {
                   estimatedItemSize={ESTIMATED_ROW_HEIGHT}
                   itemData={itemData}
                   overscanCount={5}
-                  className="divide-y divide-[#E8EAED]"
+                  className="divide-y divide-outline-variant"
                 >
                   {VirtualRow}
                 </List>
