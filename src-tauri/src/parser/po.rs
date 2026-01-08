@@ -1,0 +1,506 @@
+//! PO (GNU gettext) parser
+//! 
+//! Parses .po and .pot files used in GNU gettext internationalization.
+//! Format specification: https://www.gnu.org/software/gettext/manual/html_node/PO-Files.html
+
+use std::path::Path;
+use std::fs::File;
+use std::io::Write;
+
+use crate::models::FileFormat;
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+
+/// PO/POT parser
+pub struct PoParser;
+
+impl PoParser {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Unescape PO string (handle \n, \", \\, etc.)
+    fn unescape(s: &str) -> String {
+        let mut result = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => result.push('\n'),
+                    Some('t') => result.push('\t'),
+                    Some('r') => result.push('\r'),
+                    Some('"') => result.push('"'),
+                    Some('\\') => result.push('\\'),
+                    Some(other) => {
+                        result.push('\\');
+                        result.push(other);
+                    }
+                    None => result.push('\\'),
+                }
+            } else {
+                result.push(c);
+            }
+        }
+        
+        result
+    }
+
+    /// Escape string for PO format
+    fn escape(s: &str) -> String {
+        let mut result = String::with_capacity(s.len() * 2);
+        
+        for c in s.chars() {
+            match c {
+                '\n' => result.push_str("\\n"),
+                '\t' => result.push_str("\\t"),
+                '\r' => result.push_str("\\r"),
+                '"' => result.push_str("\\\""),
+                '\\' => result.push_str("\\\\"),
+                _ => result.push(c),
+            }
+        }
+        
+        result
+    }
+
+    /// Format a multiline string for PO output
+    fn format_multiline(prefix: &str, s: &str) -> String {
+        let escaped = Self::escape(s);
+        
+        // If short enough, single line
+        if !escaped.contains("\\n") && escaped.len() < 70 {
+            return format!("{} \"{}\"\n", prefix, escaped);
+        }
+        
+        // Split into multiple lines
+        let mut result = format!("{} \"\"\n", prefix);
+        
+        for (i, part) in escaped.split("\\n").enumerate() {
+            if i > 0 || !part.is_empty() {
+                let suffix = if i < escaped.matches("\\n").count() { "\\n" } else { "" };
+                result.push_str(&format!("\"{}{}\"\n", part, suffix));
+            }
+        }
+        
+        result
+    }
+}
+
+impl Default for PoParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BilingualParser for PoParser {
+    fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
+        let data = std::fs::read(path)?;
+        self.parse_bytes(&data)
+    }
+
+    fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
+        let content = String::from_utf8_lossy(data);
+        let mut segments = Vec::new();
+        let metadata = FileMetadata::default();
+        
+        // Parse state
+        let mut current_msgctxt: Option<String> = None;
+        let mut current_msgid = String::new();
+        let mut current_msgid_plural: Option<String> = None;
+        let mut current_msgstr = String::new();
+        let mut current_msgstr_plural: Vec<String> = Vec::new();
+        let mut current_comments: Vec<String> = Vec::new();
+        let mut current_flags: Vec<String> = Vec::new();
+        let mut current_references: Vec<String> = Vec::new();
+        let mut in_msgid = false;
+        let mut in_msgid_plural = false;
+        let mut in_msgstr = false;
+        let mut in_msgstr_plural: Option<usize> = None;
+        let mut in_msgctxt = false;
+        
+        let source_lang: Option<String> = None;
+        let mut target_lang: Option<String> = None;
+        
+        let flush_entry = |segments: &mut Vec<ParsedSegment>,
+                          msgctxt: &Option<String>,
+                          msgid: &str,
+                          msgid_plural: &Option<String>,
+                          msgstr: &str,
+                          msgstr_plural: &[String],
+                          comments: &[String],
+                          flags: &[String],
+                          references: &[String]| {
+            // Skip empty msgid (header entry)
+            if msgid.is_empty() {
+                return;
+            }
+            
+            let mut properties = std::collections::HashMap::new();
+            
+            if let Some(ctx) = msgctxt {
+                properties.insert("msgctxt".to_string(), ctx.clone());
+            }
+            
+            if let Some(plural) = msgid_plural {
+                properties.insert("msgid_plural".to_string(), plural.clone());
+            }
+            
+            if !msgstr_plural.is_empty() {
+                for (i, pl) in msgstr_plural.iter().enumerate() {
+                    properties.insert(format!("msgstr_{}", i), pl.clone());
+                }
+            }
+            
+            if !flags.is_empty() {
+                properties.insert("flags".to_string(), flags.join(","));
+            }
+            
+            if !references.is_empty() {
+                properties.insert("references".to_string(), references.join(" "));
+            }
+            
+            segments.push(ParsedSegment {
+                id: msgctxt.clone(),
+                source: msgid.to_string(),
+                target: msgstr.to_string(),
+                state: if flags.contains(&"fuzzy".to_string()) {
+                    Some("needs-translation".to_string())
+                } else if msgstr.is_empty() {
+                    Some("initial".to_string())
+                } else {
+                    Some("translated".to_string())
+                },
+                notes: comments.to_vec(),
+                context: msgctxt.clone(),
+                max_length: None,
+                properties,
+            });
+        };
+        
+        for line in content.lines() {
+            let line = line.trim();
+            
+            // Empty line - flush current entry
+            if line.is_empty() {
+                flush_entry(&mut segments, &current_msgctxt, &current_msgid,
+                           &current_msgid_plural, &current_msgstr, &current_msgstr_plural,
+                           &current_comments, &current_flags, &current_references);
+                
+                current_msgctxt = None;
+                current_msgid.clear();
+                current_msgid_plural = None;
+                current_msgstr.clear();
+                current_msgstr_plural.clear();
+                current_comments.clear();
+                current_flags.clear();
+                current_references.clear();
+                in_msgid = false;
+                in_msgid_plural = false;
+                in_msgstr = false;
+                in_msgstr_plural = None;
+                in_msgctxt = false;
+                continue;
+            }
+            
+            // Comments
+            if line.starts_with('#') {
+                if line.starts_with("#.") {
+                    // Extracted comment
+                    current_comments.push(line[2..].trim().to_string());
+                } else if line.starts_with("#:") {
+                    // Reference
+                    current_references.push(line[2..].trim().to_string());
+                } else if line.starts_with("#,") {
+                    // Flags
+                    for flag in line[2..].split(',') {
+                        current_flags.push(flag.trim().to_string());
+                    }
+                } else if line.starts_with("# ") || line == "#" {
+                    // Translator comment
+                    current_comments.push(line[1..].trim().to_string());
+                }
+                continue;
+            }
+            
+            // Message context
+            if line.starts_with("msgctxt ") {
+                in_msgctxt = true;
+                in_msgid = false;
+                in_msgid_plural = false;
+                in_msgstr = false;
+                in_msgstr_plural = None;
+                
+                if let Some(quoted) = extract_quoted(line, "msgctxt ") {
+                    current_msgctxt = Some(Self::unescape(&quoted));
+                }
+                continue;
+            }
+            
+            // Message ID
+            if line.starts_with("msgid ") {
+                in_msgid = true;
+                in_msgctxt = false;
+                in_msgid_plural = false;
+                in_msgstr = false;
+                in_msgstr_plural = None;
+                
+                if let Some(quoted) = extract_quoted(line, "msgid ") {
+                    current_msgid = Self::unescape(&quoted);
+                }
+                continue;
+            }
+            
+            // Plural message ID
+            if line.starts_with("msgid_plural ") {
+                in_msgid_plural = true;
+                in_msgid = false;
+                in_msgctxt = false;
+                in_msgstr = false;
+                in_msgstr_plural = None;
+                
+                if let Some(quoted) = extract_quoted(line, "msgid_plural ") {
+                    current_msgid_plural = Some(Self::unescape(&quoted));
+                }
+                continue;
+            }
+            
+            // Message string (singular or indexed)
+            if line.starts_with("msgstr") {
+                in_msgid = false;
+                in_msgid_plural = false;
+                in_msgctxt = false;
+                
+                if line.starts_with("msgstr[") {
+                    // Plural form msgstr[N]
+                    if let Some(idx_end) = line.find(']') {
+                        if let Ok(idx) = line[7..idx_end].parse::<usize>() {
+                            in_msgstr_plural = Some(idx);
+                            in_msgstr = false;
+                            
+                            while current_msgstr_plural.len() <= idx {
+                                current_msgstr_plural.push(String::new());
+                            }
+                            
+                            if let Some(quoted) = extract_quoted(line, &format!("msgstr[{}] ", idx)) {
+                                current_msgstr_plural[idx] = Self::unescape(&quoted);
+                            }
+                        }
+                    }
+                } else {
+                    // Singular msgstr
+                    in_msgstr = true;
+                    in_msgstr_plural = None;
+                    
+                    if let Some(quoted) = extract_quoted(line, "msgstr ") {
+                        current_msgstr = Self::unescape(&quoted);
+                    }
+                }
+                continue;
+            }
+            
+            // Continuation line (quoted string)
+            if line.starts_with('"') && line.ends_with('"') && line.len() >= 2 {
+                let quoted = &line[1..line.len()-1];
+                let unescaped = Self::unescape(quoted);
+                
+                if in_msgctxt {
+                    if let Some(ref mut ctx) = current_msgctxt {
+                        ctx.push_str(&unescaped);
+                    }
+                } else if in_msgid {
+                    current_msgid.push_str(&unescaped);
+                } else if in_msgid_plural {
+                    if let Some(ref mut pl) = current_msgid_plural {
+                        pl.push_str(&unescaped);
+                    }
+                } else if in_msgstr {
+                    current_msgstr.push_str(&unescaped);
+                } else if let Some(idx) = in_msgstr_plural {
+                    if idx < current_msgstr_plural.len() {
+                        current_msgstr_plural[idx].push_str(&unescaped);
+                    }
+                }
+            }
+        }
+        
+        // Flush last entry
+        flush_entry(&mut segments, &current_msgctxt, &current_msgid,
+                   &current_msgid_plural, &current_msgstr, &current_msgstr_plural,
+                   &current_comments, &current_flags, &current_references);
+        
+        // Try to parse header for language info
+        if let Some(first_segment) = segments.first() {
+            if first_segment.source.is_empty() {
+                // This is the header entry
+                for line in first_segment.target.lines() {
+                    if line.starts_with("Language:") {
+                        target_lang = Some(line[9..].trim().to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(ParsedFile {
+            segments,
+            source_lang,
+            target_lang,
+            format: FileFormat::Po,
+            metadata,
+        })
+    }
+
+    fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        let mut output = File::create(path)?;
+        
+        // Write header if not present
+        let has_header = file.segments.first().map(|s| s.source.is_empty()).unwrap_or(false);
+        
+        if !has_header {
+            writeln!(output, "# SOME DESCRIPTIVE TITLE.")?;
+            writeln!(output, "# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER")?;
+            writeln!(output, "# This file is distributed under the same license as the PACKAGE package.")?;
+            writeln!(output, "# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.")?;
+            writeln!(output, "#")?;
+            writeln!(output, "msgid \"\"")?;
+            writeln!(output, "msgstr \"\"")?;
+            writeln!(output, "\"Content-Type: text/plain; charset=UTF-8\\n\"")?;
+            writeln!(output, "\"Content-Transfer-Encoding: 8bit\\n\"")?;
+            if let Some(ref lang) = file.target_lang {
+                writeln!(output, "\"Language: {}\\n\"", lang)?;
+            }
+            writeln!(output)?;
+        }
+        
+        for segment in &file.segments {
+            // Skip header entry in output (already written)
+            if segment.source.is_empty() && !has_header {
+                continue;
+            }
+            
+            // Write comments
+            for note in &segment.notes {
+                writeln!(output, "#. {}", note)?;
+            }
+            
+            // Write references
+            if let Some(refs) = segment.properties.get("references") {
+                writeln!(output, "#: {}", refs)?;
+            }
+            
+            // Write flags
+            if let Some(flags) = segment.properties.get("flags") {
+                writeln!(output, "#, {}", flags)?;
+            } else if segment.state.as_deref() == Some("needs-translation") {
+                writeln!(output, "#, fuzzy")?;
+            }
+            
+            // Write msgctxt
+            if let Some(ref ctx) = segment.context {
+                write!(output, "{}", Self::format_multiline("msgctxt", ctx))?;
+            }
+            
+            // Write msgid
+            write!(output, "{}", Self::format_multiline("msgid", &segment.source))?;
+            
+            // Write msgid_plural if present
+            if let Some(plural) = segment.properties.get("msgid_plural") {
+                write!(output, "{}", Self::format_multiline("msgid_plural", plural))?;
+            }
+            
+            // Write msgstr (or msgstr[N] for plurals)
+            if segment.properties.contains_key("msgid_plural") {
+                // Plural forms
+                for i in 0..10 {
+                    let key = format!("msgstr_{}", i);
+                    if let Some(val) = segment.properties.get(&key) {
+                        write!(output, "{}", Self::format_multiline(&format!("msgstr[{}]", i), val))?;
+                    } else if i == 0 {
+                        // At least msgstr[0] is required
+                        write!(output, "{}", Self::format_multiline("msgstr[0]", &segment.target))?;
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                write!(output, "{}", Self::format_multiline("msgstr", &segment.target))?;
+            }
+            
+            writeln!(output)?;
+        }
+
+        Ok(())
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["po", "pot"]
+    }
+}
+
+/// Extract quoted string from a line like 'prefix "content"'
+fn extract_quoted(line: &str, prefix: &str) -> Option<String> {
+    let rest = line.strip_prefix(prefix)?;
+    let trimmed = rest.trim();
+    
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        Some(trimmed[1..trimmed.len()-1].to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PO_SAMPLE: &str = r#"# Translation file
+# Copyright (C) 2024
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+#: src/main.c:10
+#, fuzzy
+msgid "Hello, world!"
+msgstr "こんにちは、世界！"
+
+#. Developer comment
+#: src/main.c:20
+msgctxt "menu"
+msgid "File"
+msgstr "ファイル"
+
+#: src/main.c:30
+msgid "One item"
+msgid_plural "Multiple items"
+msgstr[0] "1件"
+msgstr[1] "複数件"
+"#;
+
+    #[test]
+    fn test_parse_po() {
+        let parser = PoParser::new();
+        let result = parser.parse_bytes(PO_SAMPLE.as_bytes()).unwrap();
+        
+        // Should have 3 entries (header is skipped for empty msgid entries)
+        assert!(result.segments.len() >= 2);
+        
+        // Check first real entry
+        let hello = result.segments.iter().find(|s| s.source == "Hello, world!").unwrap();
+        assert_eq!(hello.target, "こんにちは、世界！");
+        assert_eq!(hello.state.as_deref(), Some("needs-translation")); // fuzzy flag
+        
+        // Check entry with context
+        let file_entry = result.segments.iter().find(|s| s.source == "File").unwrap();
+        assert_eq!(file_entry.target, "ファイル");
+        assert_eq!(file_entry.context.as_deref(), Some("menu"));
+    }
+
+    #[test]
+    fn test_escape_unescape() {
+        let original = "Hello\nWorld\twith \"quotes\" and \\backslash";
+        let escaped = PoParser::escape(original);
+        let unescaped = PoParser::unescape(&escaped);
+        assert_eq!(original, unescaped);
+    }
+}

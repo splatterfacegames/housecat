@@ -11,6 +11,9 @@ pub mod vtt;
 pub mod markdown;
 pub mod yaml;
 pub mod android_xml;
+pub mod po;
+pub mod resx;
+pub mod properties;
 pub mod common;
 
 pub use common::*;
@@ -25,3 +28,6 @@ pub use vtt::VttParser;
 pub use markdown::MarkdownParser;
 pub use yaml::YamlParser;
 pub use android_xml::AndroidXmlParser;
+pub use po::PoParser;
+pub use resx::ResxParser;
+pub use properties::PropertiesParser;

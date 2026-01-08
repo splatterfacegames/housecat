@@ -11,6 +11,7 @@ use crate::parser::{
     BilingualParser, TmParser, detect_format,
     XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser, 
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
+    PoParser, ResxParser, PropertiesParser,
     ParsedFile,
 };
 
@@ -127,6 +128,15 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         FileFormat::AndroidXml => {
             AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
         }
+        FileFormat::Po => {
+            PoParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Resx => {
+            ResxParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Properties => {
+            PropertiesParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
         FileFormat::Xml => {
             // Check if it's an Android XML by path heuristics
             if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
@@ -199,6 +209,9 @@ pub async fn export_file(
         "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "po" | "pot" => PoParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "resx" | "resw" => ResxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "properties" => PropertiesParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }
 }
