@@ -17,6 +17,7 @@ import { TMPanel } from '../tm/TMPanel';
 import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
 import { PropagationDialog } from '../editor/PropagationDialog';
+import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -35,6 +36,8 @@ export function EditorView() {
     splitViewHorizontal,
     propagationModalOpen,
     closePropagationModal,
+    jumpToSegmentModalOpen,
+    closeJumpToSegmentModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -139,6 +142,12 @@ export function EditorView() {
         onClose={closePropagationModal}
         sourceSegment={currentSegment}
         identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id) : []}
+      />
+
+      {/* Jump to Segment Dialog */}
+      <JumpToSegmentDialog
+        isOpen={jumpToSegmentModalOpen}
+        onClose={closeJumpToSegmentModal}
       />
     </div>
   );

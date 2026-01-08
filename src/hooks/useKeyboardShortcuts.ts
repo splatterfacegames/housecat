@@ -26,6 +26,7 @@ export function useKeyboardShortcuts() {
     openImportFileModal,
     openCheckpointModal,
     openPropagationModal,
+    openJumpToSegmentModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -130,6 +131,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + J: Jump to segment
+    if (isMod && e.key === 'j') {
+      e.preventDefault();
+      openJumpToSegmentModal();
+      return;
+    }
+
     // Ctrl/Cmd + B: Toggle sidebar
     if (isMod && e.key === 'b') {
       e.preventDefault();
@@ -203,6 +211,7 @@ export function useKeyboardShortcuts() {
     openImportFileModal,
     openCheckpointModal,
     openPropagationModal,
+    openJumpToSegmentModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -232,4 +241,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F3', action: 'Glossary panel' },
   { keys: 'F4', action: 'MT panel' },
   { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
+  { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
 ];
