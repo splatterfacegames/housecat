@@ -27,6 +27,7 @@ export function useKeyboardShortcuts() {
     currentSegment,
     lockSegment,
     setEditingTarget,
+    cycleCase,
   } = useEditorStore();
   
   const {
@@ -165,6 +166,13 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         setEditingTarget('');
         saveSegment();
+        return;
+      }
+
+      // Shift + F3: Cycle case (lower -> UPPER -> Title -> Sentence)
+      if (e.shiftKey && e.key === 'F3') {
+        e.preventDefault();
+        cycleCase();
         return;
       }
 
@@ -378,6 +386,7 @@ export function useKeyboardShortcuts() {
     currentSegment,
     lockSegment,
     setEditingTarget,
+    cycleCase,
     currentMatches,
     openSettingsModal,
     openNewProjectModal,
@@ -437,6 +446,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
   { keys: 'Ctrl/Cmd + Delete', action: 'Clear target' },
   { keys: 'Ctrl/Cmd + Shift + X', action: 'Remove translation (clear + save)' },
+  { keys: 'Shift + F3', action: 'Cycle case (lower/UPPER/Title/Sentence)' },
   { keys: 'Ctrl/Cmd + L', action: 'Toggle segment lock' },
   { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },

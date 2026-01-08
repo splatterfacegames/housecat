@@ -80,6 +80,7 @@ interface EditorState {
   insertMatch: (target: string) => void;
   lockSegment: (locked: boolean) => Promise<void>;
   setSegmentStatus: (segmentId: string, status: SegmentStatus) => Promise<void>;
+  cycleCase: () => void;
   
   // Propagation actions
   getIdenticalSegments: (segmentId: string) => Segment[];
@@ -380,6 +381,43 @@ export const useEditorStore = create<EditorState>()(
       insertMatch: (target) => {
         set({
           editingTarget: target,
+          isDirty: true,
+        });
+      },
+
+      // Cycle through case transformations: lower -> UPPER -> Title -> Sentence
+      cycleCase: () => {
+        const { editingTarget } = get();
+        if (!editingTarget) return;
+        
+        const text = editingTarget;
+        const isAllLower = text === text.toLowerCase();
+        const isAllUpper = text === text.toUpperCase();
+        const isTitleCase = text.split(/\s+/).every(word => {
+          if (word.length === 0) return true;
+          const firstChar = word.charAt(0);
+          if (!firstChar) return true;
+          return firstChar === firstChar.toUpperCase() && word.slice(1) === word.slice(1).toLowerCase();
+        });
+        
+        let newText: string;
+        
+        if (isAllLower) {
+          // lower -> UPPER
+          newText = text.toUpperCase();
+        } else if (isAllUpper) {
+          // UPPER -> Title Case
+          newText = text.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+        } else if (isTitleCase) {
+          // Title -> Sentence case (capitalize first letter only)
+          newText = text.toLowerCase().replace(/^\w/, c => c.toUpperCase());
+        } else {
+          // Any other -> lower
+          newText = text.toLowerCase();
+        }
+        
+        set({
+          editingTarget: newText,
           isDirty: true,
         });
       },
