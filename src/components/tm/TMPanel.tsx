@@ -11,7 +11,7 @@ import { useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { generateFuzzyDiff } from '../../lib/diff';
-import type { TmMatch, TranslationUnit } from '../../types';
+import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
 
 // MUI Icons
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
@@ -20,6 +20,8 @@ import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import DiamondOutlinedIcon from '@mui/icons-material/DiamondOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
+import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
+import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 
 export function TMPanel() {
   const [activeTab, setActiveTab] = useState<'matches' | 'concordance'>('matches');
@@ -163,7 +165,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
           <span className="text-[10px] font-mono text-surface-700 dark:text-surface-500 w-4">
             {index + 1}
           </span>
-          <TmSourceIcon fromProjectTm={match.from_project_tm} matchType={match.match_type} />
+          <TmSourceIcon tmSource={match.tm_source} fromProjectTm={match.from_project_tm} matchType={match.match_type} />
           <MatchBadge type={match.match_type} percentage={match.match_percentage} />
           {match.tu.metadata.project && (
             <span className="text-[10px] text-surface-700 dark:text-surface-500 truncate max-w-[100px]" title={match.tu.metadata.project}>
@@ -228,31 +230,51 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
 }
 
 /** TM Source Icon - indicates where the match came from */
-function TmSourceIcon({ fromProjectTm, matchType }: { fromProjectTm: boolean | undefined; matchType: string }) {
-  // MT matches get their own icon
-  if (matchType === 'mt') {
-    return (
-      <span title="Machine Translation" className="text-match-mt">
-        <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
-      </span>
-    );
-  }
+function TmSourceIcon({ tmSource, fromProjectTm, matchType }: { 
+  tmSource: TmSourceType | undefined; 
+  fromProjectTm: boolean | undefined; 
+  matchType: string;
+}) {
+  // Use explicit tm_source if available, otherwise fall back to legacy logic
+  const source = tmSource ?? (matchType === 'mt' ? 'mt' : fromProjectTm ? 'project' : 'master');
   
-  // Project TM (client work)
-  if (fromProjectTm) {
-    return (
-      <span title="Project TM" className="text-secondary">
-        <FolderOutlinedIcon sx={{ fontSize: 14 }} />
-      </span>
-    );
+  switch (source) {
+    case 'mt':
+      return (
+        <span title="Machine Translation" className="text-match-mt">
+          <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
+        </span>
+      );
+    
+    case 'client':
+      return (
+        <span title="Client TM (quarantined)" className="text-warning">
+          <PersonOutlinedIcon sx={{ fontSize: 14 }} />
+        </span>
+      );
+    
+    case 'project':
+      return (
+        <span title="Project TM" className="text-secondary">
+          <FolderOutlinedIcon sx={{ fontSize: 14 }} />
+        </span>
+      );
+    
+    case 'reference':
+      return (
+        <span title="Reference TM (read-only)" className="text-surface-600 dark:text-surface-400">
+          <MenuBookOutlinedIcon sx={{ fontSize: 14 }} />
+        </span>
+      );
+    
+    case 'master':
+    default:
+      return (
+        <span title="Master TM (your career corpus)" className="text-success">
+          <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
+        </span>
+      );
   }
-  
-  // Master TM (your proprietary asset)
-  return (
-    <span title="Master TM" className="text-success">
-      <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
-    </span>
-  );
 }
 
 function DiffDisplay({ chunks }: { chunks: { text: string; type: string }[] }) {

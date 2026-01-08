@@ -23,13 +23,14 @@ interface ParsedPart {
 }
 
 // Color palette for paired tags (cycling through for different tag IDs)
+// Supports both light and dark modes
 const TAG_COLORS = [
-  { bg: 'bg-blue-100', text: 'text-blue-700', border: 'border-blue-300' },
-  { bg: 'bg-purple-100', text: 'text-purple-700', border: 'border-purple-300' },
-  { bg: 'bg-green-100', text: 'text-green-700', border: 'border-green-300' },
-  { bg: 'bg-orange-100', text: 'text-orange-700', border: 'border-orange-300' },
-  { bg: 'bg-pink-100', text: 'text-pink-700', border: 'border-pink-300' },
-  { bg: 'bg-cyan-100', text: 'text-cyan-700', border: 'border-cyan-300' },
+  { bg: 'bg-blue-100 dark:bg-blue-900/50', text: 'text-blue-700 dark:text-blue-300', border: 'border-blue-300 dark:border-blue-700' },
+  { bg: 'bg-purple-100 dark:bg-purple-900/50', text: 'text-purple-700 dark:text-purple-300', border: 'border-purple-300 dark:border-purple-700' },
+  { bg: 'bg-green-100 dark:bg-green-900/50', text: 'text-green-700 dark:text-green-300', border: 'border-green-300 dark:border-green-700' },
+  { bg: 'bg-orange-100 dark:bg-orange-900/50', text: 'text-orange-700 dark:text-orange-300', border: 'border-orange-300 dark:border-orange-700' },
+  { bg: 'bg-pink-100 dark:bg-pink-900/50', text: 'text-pink-700 dark:text-pink-300', border: 'border-pink-300 dark:border-pink-700' },
+  { bg: 'bg-cyan-100 dark:bg-cyan-900/50', text: 'text-cyan-700 dark:text-cyan-300', border: 'border-cyan-300 dark:border-cyan-700' },
 ];
 
 
@@ -213,7 +214,7 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'tag-standalone':
       return (
         <span
-          className={`${baseClasses} bg-gray-100 text-gray-700 border border-gray-300`}
+          className={`${baseClasses} bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600`}
           title={`Standalone tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
         >
           <span className="opacity-60">{'<'}</span>
@@ -225,7 +226,7 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'placeholder':
       return (
         <span
-          className={`${baseClasses} bg-amber-100 text-amber-700 border border-amber-300`}
+          className={`${baseClasses} bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700`}
           title={`Placeholder: ${part.content}`}
         >
           {part.content}
@@ -235,7 +236,7 @@ function TagElement({ part }: { part: ParsedPart }) {
     case 'variable':
       return (
         <span
-          className={`${baseClasses} bg-rose-100 text-rose-700 border border-rose-300`}
+          className={`${baseClasses} bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700`}
           title={`Variable: ${part.content}`}
         >
           {part.content}

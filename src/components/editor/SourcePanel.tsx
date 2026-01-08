@@ -1,10 +1,11 @@
 /**
  * Source Panel Component
  * 
- * Displays the source text with context.
+ * Displays the source text with context and tag visualization.
  */
 
 import type { Segment, SegmentWithContext } from '../../types';
+import { TagRenderer } from './TagRenderer';
 
 interface SourcePanelProps {
   segment: Segment;
@@ -33,14 +34,14 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
               Previous segment
             </div>
             <div className="text-sm text-[var(--text-secondary)] opacity-60">
-              {context.previous.source}
+              <TagRenderer text={context.previous.source} />
             </div>
           </div>
         )}
 
         {/* Current segment */}
         <div className="text-base text-[var(--text-primary)] editor-font leading-relaxed">
-          {highlightTagsEnhanced(segment.source)}
+          <TagRenderer text={segment.source} />
         </div>
 
         {/* Segment metadata */}
@@ -59,53 +60,11 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
               Next segment
             </div>
             <div className="text-sm text-[var(--text-secondary)] opacity-60">
-              {context.next.source}
+              <TagRenderer text={context.next.source} />
             </div>
           </div>
         )}
       </div>
     </div>
   );
-}
-
-function highlightTagsEnhanced(text: string): React.ReactNode {
-  // Enhanced tag highlighting with different colors for different tag types
-  const tagRegex = /(<[^>]+>|\{[^}]+\}|\[[^\]]+\]|%[ds@]|\$\{[^}]+\})/g;
-  const parts = text.split(tagRegex);
-
-  return parts.map((part, index) => {
-    if (part.match(/^<[^>]+>$/)) {
-      // XML-like tags
-      return (
-        <span key={index} className="inline-tag bg-blue-500 bg-opacity-10 text-blue-400">
-          {part}
-        </span>
-      );
-    }
-    if (part.match(/^\{[^}]+\}$/) || part.match(/^\$\{[^}]+\}$/)) {
-      // Curly brace placeholders
-      return (
-        <span key={index} className="inline-tag bg-purple-500 bg-opacity-10 text-purple-400">
-          {part}
-        </span>
-      );
-    }
-    if (part.match(/^\[[^\]]+\]$/)) {
-      // Square bracket placeholders
-      return (
-        <span key={index} className="inline-tag bg-green-500 bg-opacity-10 text-green-400">
-          {part}
-        </span>
-      );
-    }
-    if (part.match(/^%[ds@]$/)) {
-      // Printf-style placeholders
-      return (
-        <span key={index} className="inline-tag bg-orange-500 bg-opacity-10 text-orange-400">
-          {part}
-        </span>
-      );
-    }
-    return part;
-  });
 }

@@ -91,6 +91,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Cmd + U: Next untranslated (alternative shortcut)
+      if (isMod && e.key === 'u') {
+        e.preventDefault();
+        nextUntranslated();
+        return;
+      }
+
       // Ctrl/Cmd + 1-9: Insert TM match
       if (isMod && e.key >= '1' && e.key <= '9') {
         e.preventDefault();
@@ -135,6 +142,13 @@ export function useKeyboardShortcuts() {
     if (isMod && e.key === 'i') {
       e.preventDefault();
       openImportFileModal();
+      return;
+    }
+
+    // Ctrl/Cmd + U: Next untranslated
+    if (isMod && e.key === 'u') {
+      e.preventDefault();
+      nextUntranslated();
       return;
     }
 
@@ -318,6 +332,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + ↓', action: 'Next segment' },
   { keys: 'Ctrl/Cmd + ↑', action: 'Previous segment' },
   { keys: 'Ctrl/Cmd + Shift + ↓', action: 'Next untranslated segment' },
+  { keys: 'Ctrl/Cmd + U', action: 'Next untranslated segment (alternative)' },
   { keys: 'Ctrl/Cmd + 1-9', action: 'Insert TM match' },
   { keys: 'Ctrl/Cmd + N', action: 'New project' },
   { keys: 'Ctrl/Cmd + I', action: 'Import file' },

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
+import { useKeyboardShortcuts } from './hooks';
 
 // Layout components
 import { Sidebar } from './components/layout/Sidebar';
@@ -35,6 +36,9 @@ function App() {
   } = useUIStore();
   const { loadSettings } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
+
+  // Enable global keyboard shortcuts
+  useKeyboardShortcuts();
 
   // Load settings and projects on mount
   useEffect(() => {
