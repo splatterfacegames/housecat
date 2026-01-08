@@ -21,6 +21,7 @@ import { useUIStore } from '../../stores/uiStore';
 // MUI Icons
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
+import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -52,6 +53,7 @@ export const SegmentRow = memo(function SegmentRow({
     getIdenticalSegments,
     setEditingTarget,
     selectSegmentById,
+    segmentsWithQaIssues,
   } = useEditorStore();
   const { openPropagationModal } = useUIStore();
   
@@ -60,6 +62,9 @@ export const SegmentRow = memo(function SegmentRow({
   
   // Get identical segments count for this segment
   const identicalSegments = getIdenticalSegments(segment.id);
+  
+  // Check if this segment has QA issues
+  const hasQaIssues = segmentsWithQaIssues.has(segment.id);
   
   // Handle right-click
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
@@ -140,13 +145,22 @@ export const SegmentRow = memo(function SegmentRow({
         </button>
       </div>
 
-      {/* 2. Status Column - with click-to-change functionality */}
-      <div className="w-12 shrink-0 flex items-center justify-center">
+      {/* 2. Status Column - with click-to-change functionality and QA indicator */}
+      <div className="w-12 shrink-0 flex items-center justify-center relative">
         <StatusIndicator 
           status={segment.status} 
           locked={segment.locked}
           onStatusChange={handleStatusChange}
         />
+        {/* QA warning indicator */}
+        {hasQaIssues && (
+          <div 
+            className="absolute -top-0.5 -right-0.5 text-warning"
+            title="This segment has QA issues"
+          >
+            <ReportProblemOutlinedIcon sx={{ fontSize: 12 }} />
+          </div>
+        )}
       </div>
 
       {/* 3. Source Column - with glossary term highlighting */}

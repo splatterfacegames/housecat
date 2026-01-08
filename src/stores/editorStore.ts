@@ -7,8 +7,8 @@
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import type { Segment, SegmentStatus, SegmentWithContext, MatchType } from '../types';
-import { segmentApi } from '../lib/api';
+import type { Segment, SegmentStatus, SegmentWithContext, MatchType, BatchQaResult } from '../types';
+import { segmentApi, qaApi } from '../lib/api';
 
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
@@ -46,8 +46,13 @@ interface EditorState {
   // Filter state
   filterStatus: SegmentStatus | 'all';
   filterMatchType: MatchFilter;
+  filterQaIssues: boolean;
   searchQuery: string;
   filteredSegments: Segment[];
+  
+  // QA state
+  segmentsWithQaIssues: Set<string>;
+  qaLoading: boolean;
   
   // Propagation state
   lastPropagation: PropagationResult | null;
@@ -89,7 +94,9 @@ interface EditorState {
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
   setFilterMatchType: (matchType: MatchFilter) => void;
+  setFilterQaIssues: (enabled: boolean) => void;
   setSearchQuery: (query: string) => void;
+  loadQaResults: (projectId: string) => Promise<void>;
   
   // Undo/redo actions
   undo: () => void;
@@ -116,8 +123,11 @@ export const useEditorStore = create<EditorState>()(
       error: null,
       filterStatus: 'all',
       filterMatchType: 'all',
+      filterQaIssues: false,
       searchQuery: '',
       filteredSegments: [],
+      segmentsWithQaIssues: new Set<string>(),
+      qaLoading: false,
       lastPropagation: null,
       undoStack: [],
       redoStack: [],
@@ -127,7 +137,7 @@ export const useEditorStore = create<EditorState>()(
         set({ isLoading: true, error: null });
         try {
           const segments = await segmentApi.listByFile(fileId);
-          const filtered = applyFilters(segments, 'all', 'all', '');
+          const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
           set({
             segments,
             filteredSegments: filtered,
@@ -156,7 +166,7 @@ export const useEditorStore = create<EditorState>()(
         set({ isLoading: true, error: null });
         try {
           const segments = await segmentApi.listByProject(projectId);
-          const filtered = applyFilters(segments, 'all', 'all', '');
+          const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
           set({
             segments,
             filteredSegments: filtered,
@@ -427,8 +437,8 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter status
       setFilterStatus: (status) => {
-        const { segments, searchQuery, filterMatchType } = get();
-        const filtered = applyFilters(segments, status, filterMatchType, searchQuery);
+        const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
+        const filtered = applyFilters(segments, status, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
           filterStatus: status,
           filteredSegments: filtered,
@@ -440,8 +450,8 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter match type
       setFilterMatchType: (matchType) => {
-        const { segments, filterStatus, searchQuery } = get();
-        const filtered = applyFilters(segments, filterStatus, matchType, searchQuery);
+        const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues } = get();
+        const filtered = applyFilters(segments, filterStatus, matchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
           filterMatchType: matchType,
           filteredSegments: filtered,
@@ -453,8 +463,8 @@ export const useEditorStore = create<EditorState>()(
 
       // Set search query
       setSearchQuery: (query) => {
-        const { segments, filterStatus, filterMatchType } = get();
-        const filtered = applyFilters(segments, filterStatus, filterMatchType, query);
+        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
+        const filtered = applyFilters(segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, query);
         set({
           searchQuery: query,
           filteredSegments: filtered,
@@ -462,6 +472,37 @@ export const useEditorStore = create<EditorState>()(
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
         });
+      },
+
+      // Set QA issues filter
+      setFilterQaIssues: (enabled) => {
+        const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery } = get();
+        const filtered = applyFilters(segments, filterStatus, filterMatchType, enabled, segmentsWithQaIssues, searchQuery);
+        set({
+          filterQaIssues: enabled,
+          filteredSegments: filtered,
+          currentSegmentIndex: 0,
+          currentSegment: filtered[0] || null,
+          editingTarget: filtered[0]?.target || '',
+        });
+      },
+
+      // Load QA results for filtering
+      loadQaResults: async (projectId) => {
+        set({ qaLoading: true });
+        try {
+          const result: BatchQaResult = await qaApi.runBatch(projectId);
+          const issueIds = new Set<string>();
+          for (const qaResult of result.results) {
+            if (qaResult.issues && qaResult.issues.length > 0) {
+              issueIds.add(qaResult.segment_id);
+            }
+          }
+          set({ segmentsWithQaIssues: issueIds, qaLoading: false });
+        } catch (error) {
+          console.error('Failed to load QA results:', error);
+          set({ qaLoading: false });
+        }
       },
 
       // Get identical segments (same source text)
@@ -481,7 +522,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Propagate translation to identical segments
       propagateTranslation: async (fromSegmentId, toSegmentIds) => {
-        const { segments, currentSegment, filterStatus, filterMatchType, searchQuery } = get();
+        const { segments, currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
         const sourceSegment = segments.find(s => s.id === fromSegmentId);
         
         if (!sourceSegment || !sourceSegment.target) {
@@ -513,7 +554,7 @@ export const useEditorStore = create<EditorState>()(
           return s;
         });
 
-        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         
         const result: PropagationResult = {
           sourceSegmentId: fromSegmentId,
@@ -537,7 +578,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last propagation
       undoLastPropagation: async () => {
-        const { lastPropagation, segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        const { lastPropagation, segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
         
         if (!lastPropagation) {
           throw new Error('No propagation to undo');
@@ -565,7 +606,7 @@ export const useEditorStore = create<EditorState>()(
           return s;
         });
 
-        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
 
         set({
           segments: updatedSegments,
@@ -579,7 +620,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Batch propagate all identical segments in the project
       batchPropagate: async () => {
-        const { segments, filterStatus, filterMatchType, searchQuery } = get();
+        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
         
         // Find all segments that have translations
         const translatedSegments = segments.filter(s => s.target && !s.locked);
@@ -656,7 +697,7 @@ export const useEditorStore = create<EditorState>()(
           return s;
         });
         
-        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         
         set({
           segments: updatedSegments,
@@ -668,7 +709,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm all segments with translations
       confirmAllSegments: async () => {
-        const { segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
         
         // Find all segments that have translations and are not already reviewed/approved
         const segmentsToConfirm = segments.filter(s => 
@@ -707,7 +748,7 @@ export const useEditorStore = create<EditorState>()(
           return s;
         });
         
-        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         
         set({
           segments: updatedSegments,
@@ -722,7 +763,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Clear all targets (reset to empty)
       clearAllTargets: async () => {
-        const { segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
         
         // Find all segments that have translations and are not locked
         const segmentsToClear = segments.filter(s => 
@@ -759,7 +800,7 @@ export const useEditorStore = create<EditorState>()(
           return s;
         });
         
-        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         
         set({
           segments: updatedSegments,
@@ -868,6 +909,8 @@ function applyFilters(
   segments: Segment[],
   status: SegmentStatus | 'all',
   matchType: MatchFilter,
+  filterQaIssues: boolean,
+  segmentsWithQaIssues: Set<string>,
   query: string
 ): Segment[] {
   let filtered = segments;
@@ -899,6 +942,11 @@ function applyFilters(
           return s.match_info?.match_type === matchType;
       }
     });
+  }
+
+  // Filter by QA issues
+  if (filterQaIssues) {
+    filtered = filtered.filter((s) => segmentsWithQaIssues.has(s.id));
   }
 
   // Filter by search query

@@ -23,6 +23,7 @@ import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
 import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
 import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
+import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 
 import { toast } from '../ui/Toast';
 
@@ -81,6 +82,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
 
 export function SegmentGrid() {
   const { 
+    segments,
     filteredSegments, 
     currentSegmentIndex,
     selectSegment,
@@ -88,12 +90,25 @@ export function SegmentGrid() {
     setFilterStatus,
     filterMatchType,
     setFilterMatchType,
+    filterQaIssues,
+    setFilterQaIssues,
+    qaLoading,
+    loadQaResults,
+    segmentsWithQaIssues,
     searchQuery,
     setSearchQuery,
     batchPropagate,
     confirmAllSegments,
     clearAllTargets,
   } = useEditorStore();
+  
+  // Calculate segment stats
+  const stats = {
+    total: segments.length,
+    translated: segments.filter(s => s.target && s.target.trim() !== '').length,
+    reviewed: segments.filter(s => s.status === 'reviewed' || s.status === 'approved').length,
+  };
+  const progressPercent = stats.total > 0 ? Math.round((stats.translated / stats.total) * 100) : 0;
   
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
@@ -284,9 +299,46 @@ export function SegmentGrid() {
               </option>
             ))}
           </select>
-          <span className="text-sm text-surface-onSurfaceVariant ml-2 border-l border-outline-variant pl-4">
-            {filteredSegments.length} segments
-          </span>
+          
+          {/* QA Filter Toggle */}
+          <button
+            onClick={() => {
+              if (!filterQaIssues && currentProject?.id) {
+                // Load QA results when enabling filter
+                loadQaResults(currentProject.id);
+              }
+              setFilterQaIssues(!filterQaIssues);
+            }}
+            disabled={qaLoading}
+            className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-full border transition-all ${
+              filterQaIssues
+                ? 'bg-warning/15 border-warning text-warning font-medium'
+                : 'bg-surface-containerHigh dark:bg-surface-containerHighest border-outline-variant text-surface-onSurfaceVariant hover:border-warning hover:text-warning'
+            } ${qaLoading ? 'opacity-50 cursor-wait' : 'cursor-pointer'}`}
+            title={filterQaIssues ? 'Show all segments' : 'Show only segments with QA issues'}
+          >
+            <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />
+            {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
+          </button>
+          
+          <div className="flex items-center gap-3 ml-2 border-l border-outline-variant pl-4">
+            <span className="text-sm text-surface-onSurfaceVariant">
+              {filteredSegments.length} segments
+            </span>
+            {stats.total > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="w-20 h-1.5 bg-surface-containerHighest rounded-full overflow-hidden">
+                  <div 
+                    className="h-full bg-primary transition-all duration-300"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+                <span className="text-xs text-surface-onSurfaceVariant font-medium">
+                  {progressPercent}%
+                </span>
+              </div>
+            )}
+          </div>
           
           {/* Batch Actions */}
           <div className="flex items-center gap-1 ml-4 border-l border-outline-variant pl-4">
