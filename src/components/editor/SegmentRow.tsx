@@ -4,8 +4,9 @@
  * Material Design 3 styled segment row.
  */
 
-import React, { memo } from 'react';
+import { memo } from 'react';
 import type { Segment } from '../../types';
+import { highlightTags } from './TagRenderer';
 
 // MUI Icons
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -130,27 +131,4 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
   );
 }
 
-function highlightTags(text: string): React.ReactNode {
-  // Matches tags <...> and placeholders {..} or [..]
-  const tagRegex = /((?:<[^>]+>)|(?:\{[^}]+\})|(?:\[[^\]]+\]))/g;
-  const parts = text.split(tagRegex);
 
-  return (
-    <>
-      {parts.map((part, index) => {
-        if (tagRegex.test(part)) {
-          return (
-            <span 
-              key={index} 
-              className="inline-flex items-center mx-1 px-2 py-0.5 rounded-lg text-xs font-mono bg-[#D2E3FC] text-[#1A73E8] border border-[#DADCE0] select-none cursor-help" 
-              title="Tag"
-            >
-              {part}
-            </span>
-          );
-        }
-        return <span key={index}>{part}</span>;
-      })}
-    </>
-  );
-}

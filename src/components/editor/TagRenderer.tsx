@@ -1,0 +1,297 @@
+/**
+ * Tag Renderer Component
+ * 
+ * Renders inline tags with proper visualization:
+ * - Paired tags (opening/closing) with matching colors
+ * - Standalone tags (self-closing)
+ * - Placeholders ({0}, {1}, etc.)
+ * - Variables (%s, %d, etc.)
+ */
+
+import React, { memo } from 'react';
+
+interface TagRendererProps {
+  text: string;
+  className?: string;
+}
+
+interface ParsedPart {
+  type: 'text' | 'tag-open' | 'tag-close' | 'tag-standalone' | 'placeholder' | 'variable';
+  content: string;
+  tagId?: string | undefined;
+  tagName?: string | undefined;
+}
+
+// Color palette for paired tags (cycling through for different tag IDs)
+const TAG_COLORS = [
+  { bg: 'bg-blue-100', text: 'text-blue-700', border: 'border-blue-300' },
+  { bg: 'bg-purple-100', text: 'text-purple-700', border: 'border-purple-300' },
+  { bg: 'bg-green-100', text: 'text-green-700', border: 'border-green-300' },
+  { bg: 'bg-orange-100', text: 'text-orange-700', border: 'border-orange-300' },
+  { bg: 'bg-pink-100', text: 'text-pink-700', border: 'border-pink-300' },
+  { bg: 'bg-cyan-100', text: 'text-cyan-700', border: 'border-cyan-300' },
+];
+
+
+
+/**
+ * Parse text and identify all tag types
+ */
+function parseText(text: string): ParsedPart[] {
+  const parts: ParsedPart[] = [];
+  let lastIndex = 0;
+  
+  // Combined regex for all tag patterns
+  const combinedPattern = new RegExp(
+    // XLIFF tags
+    '(<(?:g|bx|bpt)\\s+[^>]*id=["\']?(\\d+)["\']?[^>]*>)|' +
+    '(</(?:g|ex|ept)>)|' +
+    '(<(?:x|ph|it)\\s+[^>]*id=["\']?(\\d+)["\']?[^>]*/?>)|' +
+    // HTML tags
+    '(<(?:b|i|u|strong|em|span|a|sub|sup|font)(?:\\s[^>]*)?>)|' +
+    '(</(?:b|i|u|strong|em|span|a|sub|sup|font)>)|' +
+    '(<(?:br|hr|img|wbr)(?:\\s[^>]*)?/?>)|' +
+    // Generic numbered tags
+    '(<(\\d+)>)|' +
+    '(</(\\d+)>)|' +
+    '(<(\\d+)\\s*/>)|' +
+    // Placeholders and variables
+    '(\\{+\\d+\\}+|\\{\\{?[\\w.-]+\\}?\\})|' +
+    '(%[-+0-9]*\\.?[0-9]*[diouxXeEfFgGaAcspn%]|%\\d+\\$[-+0-9]*\\.?[0-9]*[diouxXeEfFgGaAcspn])|' +
+    // Square bracket placeholders
+    '(\\[[^\\]]+\\])',
+    'gi'
+  );
+  
+  let match;
+  while ((match = combinedPattern.exec(text)) !== null) {
+    // Add text before this match
+    if (match.index > lastIndex) {
+      parts.push({
+        type: 'text',
+        content: text.slice(lastIndex, match.index),
+      });
+    }
+    
+    const fullMatch = match[0];
+    let part: ParsedPart;
+    
+    // Determine tag type based on which capture group matched
+    if (fullMatch.match(/^<(g|bx|bpt)\s/i)) {
+      const idMatch = fullMatch.match(/id=["']?(\d+)["']?/i);
+      part = {
+        type: 'tag-open',
+        content: fullMatch,
+        tagId: idMatch?.[1],
+        tagName: fullMatch.match(/^<(\w+)/)?.[1],
+      };
+    } else if (fullMatch.match(/^<\/(g|ex|ept)>/i)) {
+      part = {
+        type: 'tag-close',
+        content: fullMatch,
+        tagName: fullMatch.match(/<\/(\w+)>/)?.[1],
+      };
+    } else if (fullMatch.match(/^<(x|ph|it)\s/i)) {
+      const idMatch = fullMatch.match(/id=["']?(\d+)["']?/i);
+      part = {
+        type: 'tag-standalone',
+        content: fullMatch,
+        tagId: idMatch?.[1],
+        tagName: fullMatch.match(/^<(\w+)/)?.[1],
+      };
+    } else if (fullMatch.match(/^<(b|i|u|strong|em|span|a|sub|sup|font)(\s|>)/i)) {
+      part = {
+        type: 'tag-open',
+        content: fullMatch,
+        tagName: fullMatch.match(/^<(\w+)/)?.[1],
+      };
+    } else if (fullMatch.match(/^<\/(b|i|u|strong|em|span|a|sub|sup|font)>/i)) {
+      part = {
+        type: 'tag-close',
+        content: fullMatch,
+        tagName: fullMatch.match(/<\/(\w+)>/)?.[1],
+      };
+    } else if (fullMatch.match(/^<(br|hr|img|wbr)/i)) {
+      part = {
+        type: 'tag-standalone',
+        content: fullMatch,
+        tagName: fullMatch.match(/^<(\w+)/)?.[1],
+      };
+    } else if (fullMatch.match(/^<\d+>$/)) {
+      part = {
+        type: 'tag-open',
+        content: fullMatch,
+        tagId: fullMatch.match(/<(\d+)>/)?.[1],
+      };
+    } else if (fullMatch.match(/^<\/\d+>$/)) {
+      part = {
+        type: 'tag-close',
+        content: fullMatch,
+        tagId: fullMatch.match(/<\/(\d+)>/)?.[1],
+      };
+    } else if (fullMatch.match(/^<\d+\s*\/>$/)) {
+      part = {
+        type: 'tag-standalone',
+        content: fullMatch,
+        tagId: fullMatch.match(/<(\d+)/)?.[1],
+      };
+    } else if (fullMatch.match(/^[{%]/)) {
+      part = {
+        type: fullMatch.startsWith('%') ? 'variable' : 'placeholder',
+        content: fullMatch,
+      };
+    } else if (fullMatch.match(/^\[/)) {
+      part = {
+        type: 'placeholder',
+        content: fullMatch,
+      };
+    } else {
+      part = {
+        type: 'text',
+        content: fullMatch,
+      };
+    }
+    
+    parts.push(part);
+    lastIndex = match.index + fullMatch.length;
+  }
+  
+  // Add remaining text
+  if (lastIndex < text.length) {
+    parts.push({
+      type: 'text',
+      content: text.slice(lastIndex),
+    });
+  }
+  
+  return parts;
+}
+
+/**
+ * Get color scheme for a tag based on its ID
+ */
+function getTagColor(tagId?: string | undefined): { bg: string; text: string; border: string } {
+  const defaultColor = TAG_COLORS[0]!;
+  if (!tagId) return defaultColor;
+  const index = parseInt(tagId, 10) % TAG_COLORS.length;
+  return TAG_COLORS[index] ?? defaultColor;
+}
+
+/**
+ * Render a single tag element
+ */
+function TagElement({ part }: { part: ParsedPart }) {
+  const color = getTagColor(part.tagId);
+  
+  const baseClasses = 'inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono select-none cursor-help transition-all hover:scale-105';
+  
+  switch (part.type) {
+    case 'tag-open':
+      return (
+        <span
+          className={`${baseClasses} ${color.bg} ${color.text} border ${color.border}`}
+          title={`Opening tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+        >
+          <span className="opacity-60">{'<'}</span>
+          {part.tagId || part.tagName || '?'}
+          <span className="opacity-60">{'>'}</span>
+        </span>
+      );
+    
+    case 'tag-close':
+      return (
+        <span
+          className={`${baseClasses} ${color.bg} ${color.text} border ${color.border}`}
+          title={`Closing tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+        >
+          <span className="opacity-60">{'</'}</span>
+          {part.tagId || part.tagName || '?'}
+          <span className="opacity-60">{'>'}</span>
+        </span>
+      );
+    
+    case 'tag-standalone':
+      return (
+        <span
+          className={`${baseClasses} bg-gray-100 text-gray-700 border border-gray-300`}
+          title={`Standalone tag${part.tagId ? ` (ID: ${part.tagId})` : ''}${part.tagName ? ` - ${part.tagName}` : ''}`}
+        >
+          <span className="opacity-60">{'<'}</span>
+          {part.tagId || part.tagName || '?'}
+          <span className="opacity-60">{'/>'}</span>
+        </span>
+      );
+    
+    case 'placeholder':
+      return (
+        <span
+          className={`${baseClasses} bg-amber-100 text-amber-700 border border-amber-300`}
+          title={`Placeholder: ${part.content}`}
+        >
+          {part.content}
+        </span>
+      );
+    
+    case 'variable':
+      return (
+        <span
+          className={`${baseClasses} bg-rose-100 text-rose-700 border border-rose-300`}
+          title={`Variable: ${part.content}`}
+        >
+          {part.content}
+        </span>
+      );
+    
+    default:
+      return <>{part.content}</>;
+  }
+}
+
+/**
+ * Main TagRenderer component
+ */
+export const TagRenderer = memo(function TagRenderer({ text, className = '' }: TagRendererProps) {
+  const parts = parseText(text);
+  
+  return (
+    <span className={className}>
+      {parts.map((part, index) => (
+        <React.Fragment key={index}>
+          {part.type === 'text' ? (
+            <span>{part.content}</span>
+          ) : (
+            <TagElement part={part} />
+          )}
+        </React.Fragment>
+      ))}
+    </span>
+  );
+});
+
+/**
+ * Simple tag highlighter for quick rendering (used in segment grid)
+ * Less detailed but faster
+ */
+export function highlightTags(text: string): React.ReactNode {
+  const parts = parseText(text);
+  
+  if (parts.length === 1 && parts[0]?.type === 'text') {
+    return text;
+  }
+  
+  return (
+    <>
+      {parts.map((part, index) => (
+        <React.Fragment key={index}>
+          {part.type === 'text' ? (
+            <span>{part.content}</span>
+          ) : (
+            <TagElement part={part} />
+          )}
+        </React.Fragment>
+      ))}
+    </>
+  );
+}
+
+export default TagRenderer;
