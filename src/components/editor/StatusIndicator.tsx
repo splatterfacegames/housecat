@@ -117,11 +117,14 @@ export function StatusIndicator({
     setIsOpen(false);
   };
 
-  // Locked state
+  // Locked state - show status with lock badge overlay
   if (locked) {
     return (
-      <div className="relative flex items-center justify-center" title="Locked">
-        <LockOutlinedIcon sx={{ fontSize: 18 }} className="text-surface-onSurfaceVariant" />
+      <div className="relative flex items-center justify-center" title={`${status} (Locked)`}>
+        {renderStatusIcon(status)}
+        <div className="absolute -bottom-0.5 -right-0.5 bg-surface dark:bg-surface-container rounded-full p-0.5">
+          <LockOutlinedIcon sx={{ fontSize: 10 }} className="text-amber-600 dark:text-amber-500" />
+        </div>
       </div>
     );
   }

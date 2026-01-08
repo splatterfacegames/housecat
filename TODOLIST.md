@@ -330,7 +330,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Match percentage display
 - [ ] MT indicator icon
 - [x] QA warning indicator
-- [ ] Lock indicator
+- [x] Lock indicator
 
 #### Keyboard Shortcuts
 - [x] Basic keyboard navigation
