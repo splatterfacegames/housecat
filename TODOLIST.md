@@ -57,7 +57,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 #### TM Operations
 - [x] TMX import parser
 - [x] TMX export
-- [ ] Large TM import progress indicator
+- [x] Large TM import progress indicator
 - [ ] Background TM indexing with progress
 - [ ] TM maintenance (deduplication)
 - [ ] TM cleanup (remove obsolete entries)
@@ -67,11 +67,12 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] TM entry editing (source/target modification)
 
 #### Auto-Propagation
-- [ ] Identify identical segments in project
-- [ ] Propagate translations to identical segments
-- [ ] Propagation confirmation dialog
+- [x] Identify identical segments in project
+- [x] Propagate translations to identical segments
+- [x] Propagation confirmation dialog
 - [ ] Batch propagation for entire project
-- [ ] Propagation undo support
+- [x] Propagation undo support
+- [x] Batch propagation for entire project
 - [ ] Auto-propagation toggle in project properties
 - [ ] Save auto-populated status (remember which segments came from auto-populate)
 - [ ] Highlight auto-populated segments differently
@@ -181,15 +182,15 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Source/target column layout
 - [x] Segment status indicators
 - [x] Virtual scrolling for large files (1000+ segments) using react-window
-- [ ] Segment filtering by status (untranslated, draft, translated, reviewed, locked)
+- [x] Segment filtering by status (untranslated, draft, translated, reviewed, locked)
 - [ ] Segment filtering by QA warnings
-- [ ] Segment filtering by match type (100%, fuzzy, MT, no match)
+- [x] Segment filtering by match type (100%, fuzzy, MT, no match)
 - [ ] Segment search (source/target text, regex support)
 - [ ] Segment locking UI
 - [ ] Batch segment operations (confirm all, clear all targets)
 - [ ] Segment context preview (show surrounding segments)
 - [ ] Segment index/ID display
-- [ ] Jump to segment by number
+- [x] Jump to segment by number
 - [ ] Segment bookmarking
 - [ ] Drag and drop files onto editor - OmegaT feature
 
@@ -322,10 +323,10 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Tag click to select/copy
 
 #### Status Indicator
-- [ ] StatusIndicator component
-- [ ] Color-coded status dots/icons
-- [ ] Status tooltip on hover
-- [ ] Click to change status
+- [x] StatusIndicator component
+- [x] Color-coded status dots/icons
+- [x] Status tooltip on hover
+- [x] Click to change status
 - [ ] Match percentage display
 - [ ] MT indicator icon
 - [ ] QA warning indicator
@@ -517,11 +518,11 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Tag display in red for visibility
 
 #### Content Checks
-- [ ] Number consistency check (with locale awareness)
-- [ ] Punctuation consistency check (end punctuation)
+- [x] Number consistency check (with locale awareness)
+- [x] Punctuation consistency check (end punctuation)
 - [ ] Terminology compliance check (glossary terms)
-- [ ] Double space detection
-- [ ] Leading/trailing space check
+- [x] Double space detection
+- [x] Leading/trailing space check
 - [ ] Capitalization check (sentence start)
 - [ ] Bracket/quote consistency (paired characters)
 - [ ] Length check (character/word limits)
