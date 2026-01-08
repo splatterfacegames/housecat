@@ -195,22 +195,22 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Drag and drop files onto editor - OmegaT feature
 
 #### Display Options (OmegaT Features)
-- [ ] Show/hide non-breaking spaces (visible marker)
-- [ ] Show/hide whitespace characters
-- [ ] Show/hide paragraph delimitation markers
-- [ ] Show/hide Bidi control characters (LRM, RLM, etc.)
-- [ ] Mark translated segments (yellow background)
-- [ ] Mark untranslated segments (violet background)
+- [x] Show/hide non-breaking spaces (visible marker)
+- [x] Show/hide whitespace characters
+- [x] Show/hide paragraph delimitation markers
+- [x] Show/hide Bidi control characters (LRM, RLM, etc.)
+- [x] Mark translated segments (yellow background)
+- [x] Mark untranslated segments (violet background)
 - [ ] Mark auto-populated segments (different background)
-- [ ] Mark repeated segments (gray background)
+- [x] Mark repeated segments (gray background)
 - [x] Mark segments with notes (cyan background)
-- [ ] Mark glossary matches (underline in source)
+- [x] Mark glossary matches (underline in source)
 - [ ] Mark LanguageTool issues (underline)
 - [ ] Display source segments: all vs current only
 - [ ] Display modification info (time/author above segment)
 - [ ] Aggressive font fallback for CJK characters
-- [ ] Configurable source/target font size
-- [ ] Configurable source/target font family
+- [x] Configurable source/target font size
+- [x] Configurable source/target font family
 - [ ] Restore default window layout
 
 #### Source Panel
@@ -238,32 +238,32 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Replace entire target with source (Ctrl+Shift+R)
 - [x] Insert source at cursor (Ctrl+Shift+I)
 - [x] Select source text (Ctrl+Shift+A)
-- [ ] Replace with machine translation (Ctrl+M)
-- [ ] Create glossary entry from selection (Ctrl+Shift+G)
+- [x] Replace with machine translation (Ctrl+M)
+- [x] Create glossary entry from selection (Ctrl+Shift+G)
 - [x] Remove translation (Ctrl+Shift+X) - delete target
 - [ ] Use as default translation (for multiple translations)
 - [ ] Create alternative translation
 - [ ] Find and replace (project-wide, Ctrl+H)
 
 #### Search & Replace (OmegaT Features)
-- [ ] Search dialog with options (Ctrl+F)
-- [ ] Replace dialog (Ctrl+K or Ctrl+H)
-- [ ] Literal/exact text search
-- [ ] Regular expression search (Java regex)
-- [ ] Case-sensitive toggle
-- [ ] Whole word matching toggle
-- [ ] Search scope: source text only
-- [ ] Search scope: target text only
+- [x] Search dialog with options (Ctrl+F)
+- [x] Replace dialog (Ctrl+K or Ctrl+H)
+- [x] Literal/exact text search
+- [x] Regular expression search (Java regex)
+- [x] Case-sensitive toggle
+- [x] Whole word matching toggle
+- [x] Search scope: source text only
+- [x] Search scope: target text only
 - [ ] Search scope: notes/comments
 - [ ] Search scope: current file vs all files
 - [ ] Search in TM (concordance)
 - [ ] Search in glossaries
-- [ ] Search results pane with navigation
-- [ ] Click result to jump to segment
+- [x] Search results pane with navigation
+- [x] Click result to jump to segment
 - [ ] Filter editor to show only matches
 - [ ] Replace next occurrence
-- [ ] Replace all occurrences
-- [ ] Replace preview before applying
+- [x] Replace all occurrences
+- [x] Replace preview before applying
 - [ ] Search history dropdown
 - [x] Repeat last search (F3)
 - [ ] External search integration (web lookup)
@@ -274,14 +274,14 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Auto-complete from TM/glossary
 
 #### Auto-Completion (OmegaT Features)
-- [ ] Auto-completer popup on typing
-- [ ] Glossary entries auto-completion
+- [x] Auto-completer popup on typing
+- [x] Glossary entries auto-completion
 - [ ] Auto-text entries (frequently used phrases)
 - [ ] Character table (special characters)
-- [ ] History entries (previously used translations)
-- [ ] TM matches auto-completion
+- [x] History entries (previously used translations)
+- [x] TM matches auto-completion
 - [ ] Configurable auto-completion sources
-- [ ] Keyboard shortcut to trigger (Ctrl+Space)
+- [x] Keyboard shortcut to trigger (Ctrl+Space)
 
 #### Text Shortcuts (CafeTran Feature)
 - [ ] Shorthand expansion (abbreviation → full text)
@@ -347,7 +347,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Replace with TM match (Ctrl+R) - OmegaT feature
 - [x] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
 - [x] Copy source (Ctrl+Shift+C)
-- [ ] Replace with source (Ctrl+Shift+R) - OmegaT feature
+- [x] Replace with source (Ctrl+Shift+R) - OmegaT feature
 - [x] Select source text (Ctrl+Shift+A) - OmegaT feature
 - [x] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
 - [x] Insert next missing tag (Ctrl+T or F8)
@@ -382,12 +382,12 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] TM matches panel - MT indicator (red background for tm/mt/ matches)
 - [x] Glossary panel (basic)
 - [x] Glossary panel - term highlighting in source segment
-- [ ] Glossary panel - definition on hover
+- [x] Glossary panel - definition on hover
 - [ ] Glossary panel - forbidden term warning
 - [x] Glossary panel - quick add term button
 - [x] MT suggestions panel
-- [ ] MT panel - provider indicator
-- [ ] MT panel - confidence score (if available)
+- [x] MT panel - provider indicator
+- [x] MT panel - confidence score (if available)
 - [x] MT panel - retry button
 - [x] QA warnings panel (basic)
 - [x] QA panel - severity icons (error/warning/info)
@@ -510,7 +510,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 #### Tag Validation (OmegaT Features)
 - [x] Missing tags detection (source tag not in target)
 - [x] Extra tags detection (target tag not in source)
-- [ ] Misplaced tags detection (wrong order)
+- [x] Misplaced tags detection (wrong order)
 - [ ] Malformed tags detection (unpaired)
 - [ ] Paired tag validation (opening/closing match)
 - [ ] Standalone tag validation
@@ -527,11 +527,11 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Double space detection
 - [x] Leading/trailing space check
 - [x] Capitalization check (sentence start)
-- [ ] Bracket/quote consistency (paired characters)
-- [ ] Length check (character/word limits)
+- [x] Bracket/quote consistency (paired characters)
+- [x] Length check (character/word limits)
 - [ ] Regex-based custom rules
-- [ ] Untranslated segment detection
-- [ ] Identical source/target warning (for non-identical content)
+- [x] Untranslated segment detection
+- [x] Identical source/target warning (for non-identical content)
 - [x] Inconsistency check (same source, different targets)
 - [x] URL/email preservation check
 - [x] Date format consistency

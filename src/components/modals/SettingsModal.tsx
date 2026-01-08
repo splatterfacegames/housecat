@@ -14,7 +14,7 @@ export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
   const { closeSettingsModal, setTheme } = useUIStore();
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
-  const [activeTab, setActiveTab] = useState<'general' | 'editor' | 'mt'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'editor' | 'display' | 'mt'>('general');
 
   const handleSave = async () => {
     await saveSettings(localSettings);
@@ -47,7 +47,7 @@ export function SettingsModal() {
 
         {/* Tabs */}
         <div className="flex border-b border-surface-300 dark:border-surface-600">
-          {(['general', 'editor', 'mt'] as const).map((tab) => (
+          {(['general', 'editor', 'display', 'mt'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -69,6 +69,9 @@ export function SettingsModal() {
           )}
           {activeTab === 'editor' && (
             <EditorSettings settings={localSettings} updateSetting={updateSetting} />
+          )}
+          {activeTab === 'display' && (
+            <DisplaySettings settings={localSettings} updateSetting={updateSetting} />
           )}
           {activeTab === 'mt' && (
             <MTSettings />
@@ -220,6 +223,184 @@ function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
             Show target preview
           </span>
         </label>
+      </div>
+    </div>
+  );
+}
+
+function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
+  return (
+    <div className="space-y-6">
+      {/* Whitespace visualization */}
+      <div>
+        <h4 className="text-sm font-medium text-surface-900 dark:text-surface-100 mb-3">
+          Whitespace Visualization
+        </h4>
+        <div className="space-y-3">
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.show_whitespace}
+              onChange={(e) => updateSetting('show_whitespace', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Show whitespace characters (spaces, tabs)
+            </span>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.show_non_breaking_spaces}
+              onChange={(e) => updateSetting('show_non_breaking_spaces', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Show non-breaking spaces
+            </span>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.show_paragraph_markers}
+              onChange={(e) => updateSetting('show_paragraph_markers', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Show paragraph markers
+            </span>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.show_bidi_chars}
+              onChange={(e) => updateSetting('show_bidi_chars', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Show bidirectional control characters (LRM, RLM, etc.)
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* Font settings */}
+      <div>
+        <h4 className="text-sm font-medium text-surface-900 dark:text-surface-100 mb-3">
+          Font Settings
+        </h4>
+        <div className="grid grid-cols-2 gap-4">
+          {/* Source font size */}
+          <div>
+            <label className="block text-xs text-surface-700 dark:text-surface-300 mb-1">
+              Source Font Size: {settings.source_font_size}px
+            </label>
+            <input
+              type="range"
+              min="10"
+              max="24"
+              value={settings.source_font_size}
+              onChange={(e) => updateSetting('source_font_size', Number(e.target.value))}
+              className="w-full"
+            />
+          </div>
+          {/* Target font size */}
+          <div>
+            <label className="block text-xs text-surface-700 dark:text-surface-300 mb-1">
+              Target Font Size: {settings.target_font_size}px
+            </label>
+            <input
+              type="range"
+              min="10"
+              max="24"
+              value={settings.target_font_size}
+              onChange={(e) => updateSetting('target_font_size', Number(e.target.value))}
+              className="w-full"
+            />
+          </div>
+          {/* Source font family */}
+          <div>
+            <label className="block text-xs text-surface-700 dark:text-surface-300 mb-1">
+              Source Font
+            </label>
+            <select
+              value={settings.source_font_family}
+              onChange={(e) => updateSetting('source_font_family', e.target.value)}
+              className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+            >
+              <option value="system-ui">System UI</option>
+              <option value="'Noto Sans', sans-serif">Noto Sans</option>
+              <option value="'Noto Sans JP', sans-serif">Noto Sans JP (Japanese)</option>
+              <option value="'Noto Sans KR', sans-serif">Noto Sans KR (Korean)</option>
+              <option value="'Noto Sans SC', sans-serif">Noto Sans SC (Chinese Simplified)</option>
+              <option value="'Noto Sans TC', sans-serif">Noto Sans TC (Chinese Traditional)</option>
+              <option value="Arial, sans-serif">Arial</option>
+              <option value="'Times New Roman', serif">Times New Roman</option>
+            </select>
+          </div>
+          {/* Target font family */}
+          <div>
+            <label className="block text-xs text-surface-700 dark:text-surface-300 mb-1">
+              Target Font
+            </label>
+            <select
+              value={settings.target_font_family}
+              onChange={(e) => updateSetting('target_font_family', e.target.value)}
+              className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+            >
+              <option value="system-ui">System UI</option>
+              <option value="'Noto Sans', sans-serif">Noto Sans</option>
+              <option value="'Noto Sans JP', sans-serif">Noto Sans JP (Japanese)</option>
+              <option value="'Noto Sans KR', sans-serif">Noto Sans KR (Korean)</option>
+              <option value="'Noto Sans SC', sans-serif">Noto Sans SC (Chinese Simplified)</option>
+              <option value="'Noto Sans TC', sans-serif">Noto Sans TC (Chinese Traditional)</option>
+              <option value="Arial, sans-serif">Arial</option>
+              <option value="'Times New Roman', serif">Times New Roman</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Editor behavior */}
+      <div>
+        <h4 className="text-sm font-medium text-surface-900 dark:text-surface-100 mb-3">
+          Editor Behavior
+        </h4>
+        <div className="space-y-3">
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.go_to_next_untranslated_after_confirm}
+              onChange={(e) => updateSetting('go_to_next_untranslated_after_confirm', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Go to next untranslated segment after confirm
+            </span>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.insert_source_on_empty}
+              onChange={(e) => updateSetting('insert_source_on_empty', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Insert source text when target is empty
+            </span>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={settings.allow_translation_equal_source}
+              onChange={(e) => updateSetting('allow_translation_equal_source', e.target.checked)}
+              className="w-4 h-4"
+            />
+            <span className="text-sm text-surface-900 dark:text-surface-100">
+              Allow translation equal to source
+            </span>
+          </label>
+        </div>
       </div>
     </div>
   );

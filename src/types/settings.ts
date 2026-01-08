@@ -9,6 +9,21 @@ export interface AppSettings {
   show_target_preview: boolean;
   font_size: number;
   editor_font_family: string;
+  
+  // Display options (OmegaT-style)
+  show_whitespace: boolean;
+  show_non_breaking_spaces: boolean;
+  show_bidi_chars: boolean;
+  show_paragraph_markers: boolean;
+  source_font_size: number;
+  target_font_size: number;
+  source_font_family: string;
+  target_font_family: string;
+  
+  // Editor behavior
+  go_to_next_untranslated_after_confirm: boolean;
+  insert_source_on_empty: boolean;
+  allow_translation_equal_source: boolean;
 }
 
 export type Theme = 'dark' | 'light' | 'system';

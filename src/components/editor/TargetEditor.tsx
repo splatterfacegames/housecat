@@ -5,10 +5,11 @@
  * Supports inline tag insertion via F8 key.
  */
 
-import { useRef, useEffect, useCallback, useMemo } from 'react';
+import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useTmStore } from '../../stores/tmStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
+import { AutoComplete, useAutoComplete } from './AutoComplete';
 import type { Segment } from '../../types';
 import {
   CheckIcon,
@@ -28,6 +29,8 @@ interface TargetEditorProps {
 export function TargetEditor({ segment }: TargetEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastPushedValueRef = useRef<string | null>(null);
+  const [cursorPosition, setCursorPosition] = useState(0);
+  const autoComplete = useAutoComplete();
   
   const {
     editingTarget,
@@ -248,7 +251,22 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor]);
+
+    // Ctrl/Cmd + Space: Toggle auto-complete
+    if ((e.ctrlKey || e.metaKey) && e.key === ' ') {
+      e.preventDefault();
+      if (textareaRef.current) {
+        const textarea = textareaRef.current;
+        const rect = textarea.getBoundingClientRect();
+        // Position popup below the cursor line
+        const lineHeight = parseInt(getComputedStyle(textarea).lineHeight) || 24;
+        const lines = editingTarget.slice(0, textarea.selectionStart).split('\n').length;
+        autoComplete.toggle(rect.left + 20, rect.top + lines * lineHeight + 10);
+        setCursorPosition(textarea.selectionStart);
+      }
+      return;
+    }
+  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {
@@ -355,6 +373,31 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           spellCheck="true"
         />
       </div>
+
+      {/* Auto-complete popup */}
+      <AutoComplete
+        isOpen={autoComplete.isOpen}
+        currentText={editingTarget}
+        cursorPosition={cursorPosition}
+        onSelect={(text) => {
+          if (textareaRef.current) {
+            maybePushHistory(editingTarget, 'autocomplete');
+            const textarea = textareaRef.current;
+            const start = textarea.selectionStart;
+            const end = textarea.selectionEnd;
+            const newValue = editingTarget.slice(0, start) + text + editingTarget.slice(end);
+            setEditingTarget(newValue);
+            setTimeout(() => {
+              const newPos = start + text.length;
+              textarea.setSelectionRange(newPos, newPos);
+              textarea.focus();
+            }, 0);
+          }
+          autoComplete.close();
+        }}
+        onClose={autoComplete.close}
+        position={autoComplete.position}
+      />
 
       {/* Toolbar */}
       <div className="px-4 py-2 bg-surface-100 dark:bg-surface-700 border-t border-surface-300 dark:border-surface-600 flex items-center justify-between">
