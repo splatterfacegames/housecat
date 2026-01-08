@@ -1,0 +1,399 @@
+//! YAML parser for i18n/config file translation
+//!
+//! Extracts string values from YAML files while preserving structure.
+//! Commonly used for Rails i18n, Jekyll, Hugo, and config files.
+
+use std::path::Path;
+use std::fs::File;
+use std::io::Write;
+use std::collections::HashMap;
+
+use serde_yaml::{Value, Mapping};
+
+use crate::models::FileFormat;
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
+
+/// YAML parser
+pub struct YamlParser {
+    /// Key separator for nested paths
+    pub key_separator: String,
+    /// Skip keys matching these patterns (e.g., "_comment", "_note")
+    pub skip_patterns: Vec<String>,
+}
+
+impl YamlParser {
+    pub fn new() -> Self {
+        Self {
+            key_separator: ".".to_string(),
+            skip_patterns: vec![
+                "_comment".to_string(),
+                "_note".to_string(),
+            ],
+        }
+    }
+
+    /// Recursively extract string values from YAML
+    fn extract_strings(
+        &self,
+        value: &Value,
+        path: &str,
+        segments: &mut Vec<ParsedSegment>,
+        index: &mut u32,
+    ) {
+        match value {
+            Value::String(s) => {
+                if !s.trim().is_empty() && !self.should_skip(path) {
+                    *index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("key".to_string(), path.to_string());
+                    properties.insert("type".to_string(), "string".to_string());
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(index.to_string()),
+                        source: s.clone(),
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some(path.to_string()),
+                        max_length: None,
+                        properties,
+                    });
+                }
+            }
+            Value::Mapping(map) => {
+                for (key, val) in map {
+                    if let Value::String(key_str) = key {
+                        let new_path = if path.is_empty() {
+                            key_str.clone()
+                        } else {
+                            format!("{}{}{}", path, self.key_separator, key_str)
+                        };
+                        self.extract_strings(val, &new_path, segments, index);
+                    }
+                }
+            }
+            Value::Sequence(seq) => {
+                for (i, item) in seq.iter().enumerate() {
+                    let new_path = format!("{}[{}]", path, i);
+                    self.extract_strings(item, &new_path, segments, index);
+                }
+            }
+            // Skip numbers, booleans, null
+            _ => {}
+        }
+    }
+
+    /// Check if a key path should be skipped
+    fn should_skip(&self, path: &str) -> bool {
+        for pattern in &self.skip_patterns {
+            if path.contains(pattern) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Rebuild YAML structure with translated values
+    fn rebuild_yaml(&self, original: &Value, segments: &[ParsedSegment]) -> Value {
+        // Create a map of key paths to translated values
+        let translations: HashMap<String, String> = segments
+            .iter()
+            .filter_map(|s| {
+                let key = s.properties.get("key")?;
+                let text = if s.target.is_empty() { &s.source } else { &s.target };
+                Some((key.clone(), text.clone()))
+            })
+            .collect();
+        
+        self.rebuild_value(original, "", &translations)
+    }
+
+    fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
+        match value {
+            Value::String(_) => {
+                if let Some(translated) = translations.get(path) {
+                    Value::String(translated.clone())
+                } else {
+                    value.clone()
+                }
+            }
+            Value::Mapping(map) => {
+                let mut new_map = Mapping::new();
+                for (key, val) in map {
+                    if let Value::String(key_str) = key {
+                        let new_path = if path.is_empty() {
+                            key_str.clone()
+                        } else {
+                            format!("{}{}{}", path, self.key_separator, key_str)
+                        };
+                        new_map.insert(key.clone(), self.rebuild_value(val, &new_path, translations));
+                    } else {
+                        new_map.insert(key.clone(), val.clone());
+                    }
+                }
+                Value::Mapping(new_map)
+            }
+            Value::Sequence(seq) => {
+                let new_seq: Vec<Value> = seq
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let new_path = format!("{}[{}]", path, i);
+                        self.rebuild_value(item, &new_path, translations)
+                    })
+                    .collect();
+                Value::Sequence(new_seq)
+            }
+            _ => value.clone(),
+        }
+    }
+}
+
+impl Default for YamlParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BilingualParser for YamlParser {
+    fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
+        let data = std::fs::read(path)?;
+        self.parse_bytes(&data)
+    }
+
+    fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
+        let content = String::from_utf8_lossy(data);
+        let yaml: Value = serde_yaml::from_str(&content)
+            .map_err(|e| ParserError::InvalidFormat(format!("YAML parse error: {}", e)))?;
+        
+        let mut segments = Vec::new();
+        let mut index = 0u32;
+        
+        self.extract_strings(&yaml, "", &mut segments, &mut index);
+        
+        // Try to detect language from top-level key (Rails i18n convention)
+        let source_lang = if let Value::Mapping(map) = &yaml {
+            if map.len() == 1 {
+                map.keys().next().and_then(|k| {
+                    if let Value::String(s) = k {
+                        // Check if it looks like a language code
+                        if s.len() == 2 || s.contains('-') || s.contains('_') {
+                            Some(s.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(ParsedFile {
+            segments,
+            source_lang,
+            target_lang: None,
+            format: FileFormat::Yaml,
+            metadata: FileMetadata::default(),
+        })
+    }
+
+    fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        // For proper roundtrip, we'd need the original YAML structure
+        // Here we create a flat key-value structure as fallback
+        
+        let mut output = File::create(path)?;
+        
+        // If we have key paths, try to rebuild structure
+        // Otherwise, output as flat YAML
+        let has_keys = file.segments.iter().any(|s| s.properties.contains_key("key"));
+        
+        if has_keys {
+            // Build nested structure from key paths
+            let mut root = Value::Mapping(Mapping::new());
+            
+            for seg in &file.segments {
+                if let Some(key_path) = seg.properties.get("key") {
+                    let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                    self.set_value_at_path(&mut root, key_path, Value::String(text.clone()));
+                }
+            }
+            
+            let yaml_str = serde_yaml::to_string(&root)
+                .map_err(|e| ParserError::InvalidFormat(format!("YAML write error: {}", e)))?;
+            write!(output, "{}", yaml_str)?;
+        } else {
+            // Simple key-value format
+            for seg in &file.segments {
+                let key = seg.id.clone().unwrap_or_default();
+                let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                writeln!(output, "{}: \"{}\"", key, text.replace('\"', "\\\""))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["yaml", "yml"]
+    }
+}
+
+impl YamlParser {
+    /// Set a value at a path using recursive approach
+    fn set_value_at_path(&self, root: &mut Value, path: &str, value: Value) {
+        let parts: Vec<&str> = path.split(&self.key_separator).collect();
+        Self::set_nested_value(root, &parts, 0, value);
+    }
+    
+    /// Recursively set a value at a nested path
+    fn set_nested_value(current: &mut Value, parts: &[&str], depth: usize, value: Value) {
+        if depth >= parts.len() {
+            return;
+        }
+        
+        let part = parts[depth];
+        let is_last = depth == parts.len() - 1;
+        
+        // Check if it's an array index
+        if part.ends_with(']') {
+            if let Some(bracket_pos) = part.find('[') {
+                let key = &part[..bracket_pos];
+                let idx_str = &part[bracket_pos + 1..part.len() - 1];
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    // Navigate to/create array
+                    if !key.is_empty() {
+                        if let Value::Mapping(map) = current {
+                            let key_val = Value::String(key.to_string());
+                            if !map.contains_key(&key_val) {
+                                map.insert(key_val.clone(), Value::Sequence(Vec::new()));
+                            }
+                            if let Some(arr) = map.get_mut(&key_val) {
+                                Self::set_in_array(arr, idx, is_last, parts, depth, value);
+                            }
+                        }
+                    } else {
+                        Self::set_in_array(current, idx, is_last, parts, depth, value);
+                    }
+                }
+            }
+        } else {
+            // Regular key
+            if let Value::Mapping(map) = current {
+                let key_val = Value::String(part.to_string());
+                if is_last {
+                    map.insert(key_val, value);
+                } else {
+                    if !map.contains_key(&key_val) {
+                        map.insert(key_val.clone(), Value::Mapping(Mapping::new()));
+                    }
+                    if let Some(next) = map.get_mut(&key_val) {
+                        Self::set_nested_value(next, parts, depth + 1, value);
+                    }
+                }
+            }
+        }
+    }
+    
+    fn set_in_array(arr: &mut Value, idx: usize, is_last: bool, parts: &[&str], depth: usize, value: Value) {
+        if let Value::Sequence(seq) = arr {
+            while seq.len() <= idx {
+                seq.push(Value::Null);
+            }
+            if is_last {
+                seq[idx] = value;
+            } else {
+                if matches!(seq[idx], Value::Null) {
+                    seq[idx] = Value::Mapping(Mapping::new());
+                }
+                Self::set_nested_value(&mut seq[idx], parts, depth + 1, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const YAML_SIMPLE: &str = r#"
+greeting: Hello
+farewell: Goodbye
+"#;
+
+    #[test]
+    fn test_parse_simple_yaml() {
+        let parser = YamlParser::new();
+        let result = parser.parse_bytes(YAML_SIMPLE.as_bytes()).unwrap();
+        
+        assert_eq!(result.segments.len(), 2);
+        assert!(result.segments.iter().any(|s| s.source == "Hello"));
+        assert!(result.segments.iter().any(|s| s.source == "Goodbye"));
+    }
+
+    const YAML_NESTED: &str = r#"
+messages:
+  welcome: Welcome to our app
+  errors:
+    not_found: Page not found
+    server: Server error
+  buttons:
+    submit: Submit
+    cancel: Cancel
+"#;
+
+    #[test]
+    fn test_parse_nested_yaml() {
+        let parser = YamlParser::new();
+        let result = parser.parse_bytes(YAML_NESTED.as_bytes()).unwrap();
+        
+        assert_eq!(result.segments.len(), 5);
+        
+        // Check key paths are preserved
+        let welcome = result.segments.iter().find(|s| s.source == "Welcome to our app").unwrap();
+        assert_eq!(welcome.properties.get("key"), Some(&"messages.welcome".to_string()));
+        
+        let not_found = result.segments.iter().find(|s| s.source == "Page not found").unwrap();
+        assert_eq!(not_found.properties.get("key"), Some(&"messages.errors.not_found".to_string()));
+    }
+
+    const YAML_RAILS: &str = r#"
+en:
+  hello: Hello World
+  views:
+    home: Home
+    about: About Us
+"#;
+
+    #[test]
+    fn test_parse_rails_i18n() {
+        let parser = YamlParser::new();
+        let result = parser.parse_bytes(YAML_RAILS.as_bytes()).unwrap();
+        
+        // Should detect language from top-level key
+        assert_eq!(result.source_lang, Some("en".to_string()));
+        assert_eq!(result.segments.len(), 3);
+    }
+
+    const YAML_WITH_ARRAY: &str = r#"
+items:
+  - First item
+  - Second item
+  - Third item
+"#;
+
+    #[test]
+    fn test_parse_yaml_array() {
+        let parser = YamlParser::new();
+        let result = parser.parse_bytes(YAML_WITH_ARRAY.as_bytes()).unwrap();
+        
+        assert_eq!(result.segments.len(), 3);
+        
+        let first = result.segments.iter().find(|s| s.source == "First item").unwrap();
+        assert_eq!(first.properties.get("key"), Some(&"items[0]".to_string()));
+    }
+}

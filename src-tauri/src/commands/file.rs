@@ -9,7 +9,8 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
 use crate::parser::{
     BilingualParser, TmParser, detect_format,
-    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser, SrtParser, AndroidXmlParser,
+    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser, 
+    SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     ParsedFile,
 };
 
@@ -114,6 +115,15 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         FileFormat::Srt => {
             SrtParser::new().parse_file(path).map_err(|e| e.to_string())
         }
+        FileFormat::Vtt => {
+            VttParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Markdown => {
+            MarkdownParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Yaml => {
+            YamlParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
         FileFormat::AndroidXml => {
             AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
         }
@@ -185,6 +195,9 @@ pub async fn export_file(
         "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "json" => JsonI18nParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "srt" => SrtParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "vtt" => VttParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }

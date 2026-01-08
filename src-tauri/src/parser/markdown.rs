@@ -1,0 +1,508 @@
+//! Markdown parser for documentation translation
+//!
+//! Extracts translatable text from Markdown files while preserving
+//! structure and formatting. Segments by paragraph/heading.
+
+use std::path::Path;
+use std::fs::File;
+use std::io::Write;
+use std::collections::HashMap;
+
+use regex::Regex;
+
+use crate::models::FileFormat;
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+
+/// Segment type in Markdown
+#[derive(Debug, Clone, PartialEq)]
+enum SegmentType {
+    Heading(u8),      // Level 1-6
+    Paragraph,
+    ListItem,
+    BlockQuote,
+    CodeBlock,        // Usually not translated
+    TableCell,
+    FrontMatter,      // YAML front matter
+}
+
+impl SegmentType {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Heading(1) => "h1",
+            Self::Heading(2) => "h2",
+            Self::Heading(3) => "h3",
+            Self::Heading(4) => "h4",
+            Self::Heading(5) => "h5",
+            Self::Heading(6) => "h6",
+            Self::Heading(_) => "heading",
+            Self::Paragraph => "paragraph",
+            Self::ListItem => "list-item",
+            Self::BlockQuote => "blockquote",
+            Self::CodeBlock => "code",
+            Self::TableCell => "table-cell",
+            Self::FrontMatter => "frontmatter",
+        }
+    }
+}
+
+/// Markdown parser
+pub struct MarkdownParser {
+    /// Extract code blocks for translation (usually false)
+    pub translate_code: bool,
+    /// Extract front matter for translation
+    pub translate_frontmatter: bool,
+}
+
+impl MarkdownParser {
+    pub fn new() -> Self {
+        Self {
+            translate_code: false,
+            translate_frontmatter: false,
+        }
+    }
+
+    /// Create parser with all text extraction enabled
+    pub fn extract_all() -> Self {
+        Self {
+            translate_code: true,
+            translate_frontmatter: true,
+        }
+    }
+}
+
+impl Default for MarkdownParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BilingualParser for MarkdownParser {
+    fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
+        let data = std::fs::read(path)?;
+        self.parse_bytes(&data)
+    }
+
+    fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
+        let content = String::from_utf8_lossy(data);
+        let mut segments = Vec::new();
+        let mut segment_index = 0u32;
+        
+        let lines: Vec<&str> = content.lines().collect();
+        let mut i = 0;
+        
+        // Check for YAML front matter
+        if !lines.is_empty() && lines[0] == "---" {
+            let mut fm_lines = Vec::new();
+            i = 1;
+            while i < lines.len() && lines[i] != "---" {
+                fm_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1; // Skip closing ---
+            }
+            
+            if self.translate_frontmatter && !fm_lines.is_empty() {
+                segment_index += 1;
+                let mut properties = HashMap::new();
+                properties.insert("type".to_string(), "frontmatter".to_string());
+                
+                segments.push(ParsedSegment {
+                    id: Some(segment_index.to_string()),
+                    source: fm_lines.join("\n"),
+                    target: String::new(),
+                    state: None,
+                    notes: Vec::new(),
+                    context: Some("YAML front matter".to_string()),
+                    max_length: None,
+                    properties,
+                });
+            }
+        }
+        
+        let heading_re = Regex::new(r"^(#{1,6})\s+(.+)$").unwrap();
+        let list_re = Regex::new(r"^(\s*)([-*+]|\d+\.)\s+(.+)$").unwrap();
+        let blockquote_re = Regex::new(r"^>\s*(.*)$").unwrap();
+        let code_fence_re = Regex::new(r"^```").unwrap();
+        let table_row_re = Regex::new(r"^\|(.+)\|$").unwrap();
+        
+        while i < lines.len() {
+            let line = lines[i];
+            
+            // Skip empty lines
+            if line.trim().is_empty() {
+                i += 1;
+                continue;
+            }
+            
+            // Code blocks
+            if code_fence_re.is_match(line) {
+                let lang = line.trim_start_matches('`').trim();
+                let mut code_lines = Vec::new();
+                i += 1;
+                while i < lines.len() && !code_fence_re.is_match(lines[i]) {
+                    code_lines.push(lines[i]);
+                    i += 1;
+                }
+                if i < lines.len() {
+                    i += 1; // Skip closing ```
+                }
+                
+                if self.translate_code && !code_lines.is_empty() {
+                    segment_index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("type".to_string(), "code".to_string());
+                    if !lang.is_empty() {
+                        properties.insert("language".to_string(), lang.to_string());
+                    }
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(segment_index.to_string()),
+                        source: code_lines.join("\n"),
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some(format!("Code block ({})", if lang.is_empty() { "plain" } else { lang })),
+                        max_length: None,
+                        properties,
+                    });
+                }
+                continue;
+            }
+            
+            // Headings
+            if let Some(caps) = heading_re.captures(line) {
+                let level = caps.get(1).unwrap().as_str().len() as u8;
+                let text = caps.get(2).unwrap().as_str().trim();
+                
+                if !text.is_empty() {
+                    segment_index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("type".to_string(), format!("h{}", level));
+                    properties.insert("original_line".to_string(), (i + 1).to_string());
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(segment_index.to_string()),
+                        source: text.to_string(),
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some(format!("Heading {}", level)),
+                        max_length: None,
+                        properties,
+                    });
+                }
+                i += 1;
+                continue;
+            }
+            
+            // List items
+            if let Some(caps) = list_re.captures(line) {
+                let indent = caps.get(1).unwrap().as_str();
+                let marker = caps.get(2).unwrap().as_str();
+                let text = caps.get(3).unwrap().as_str().trim();
+                
+                if !text.is_empty() {
+                    segment_index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("type".to_string(), "list-item".to_string());
+                    properties.insert("indent".to_string(), indent.to_string());
+                    properties.insert("marker".to_string(), marker.to_string());
+                    properties.insert("original_line".to_string(), (i + 1).to_string());
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(segment_index.to_string()),
+                        source: text.to_string(),
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some("List item".to_string()),
+                        max_length: None,
+                        properties,
+                    });
+                }
+                i += 1;
+                continue;
+            }
+            
+            // Block quotes - can span multiple lines
+            if blockquote_re.is_match(line) {
+                let mut quote_lines = Vec::new();
+                while i < lines.len() {
+                    if let Some(caps) = blockquote_re.captures(lines[i]) {
+                        quote_lines.push(caps.get(1).unwrap().as_str());
+                        i += 1;
+                    } else if lines[i].trim().is_empty() {
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                
+                let text = quote_lines.join("\n").trim().to_string();
+                if !text.is_empty() {
+                    segment_index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("type".to_string(), "blockquote".to_string());
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(segment_index.to_string()),
+                        source: text,
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some("Block quote".to_string()),
+                        max_length: None,
+                        properties,
+                    });
+                }
+                continue;
+            }
+            
+            // Table rows
+            if table_row_re.is_match(line) {
+                // Skip separator rows (|---|---|)
+                if line.contains("---") || line.contains("===") {
+                    i += 1;
+                    continue;
+                }
+                
+                let cells: Vec<&str> = line
+                    .trim_start_matches('|')
+                    .trim_end_matches('|')
+                    .split('|')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                
+                for (cell_idx, cell) in cells.iter().enumerate() {
+                    if !cell.is_empty() {
+                        segment_index += 1;
+                        let mut properties = HashMap::new();
+                        properties.insert("type".to_string(), "table-cell".to_string());
+                        properties.insert("row".to_string(), (i + 1).to_string());
+                        properties.insert("column".to_string(), (cell_idx + 1).to_string());
+                        
+                        segments.push(ParsedSegment {
+                            id: Some(segment_index.to_string()),
+                            source: cell.to_string(),
+                            target: String::new(),
+                            state: None,
+                            notes: Vec::new(),
+                            context: Some(format!("Table cell (row {}, col {})", i + 1, cell_idx + 1)),
+                            max_length: None,
+                            properties,
+                        });
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            
+            // Regular paragraphs - collect consecutive non-empty, non-special lines
+            let mut para_lines = Vec::new();
+            let start_line = i;
+            while i < lines.len() {
+                let current = lines[i];
+                if current.trim().is_empty() 
+                    || heading_re.is_match(current)
+                    || list_re.is_match(current)
+                    || blockquote_re.is_match(current)
+                    || code_fence_re.is_match(current)
+                    || table_row_re.is_match(current)
+                {
+                    break;
+                }
+                para_lines.push(current);
+                i += 1;
+            }
+            
+            if !para_lines.is_empty() {
+                let text = para_lines.join(" ").trim().to_string();
+                if !text.is_empty() {
+                    segment_index += 1;
+                    let mut properties = HashMap::new();
+                    properties.insert("type".to_string(), "paragraph".to_string());
+                    properties.insert("original_line".to_string(), (start_line + 1).to_string());
+                    
+                    segments.push(ParsedSegment {
+                        id: Some(segment_index.to_string()),
+                        source: text,
+                        target: String::new(),
+                        state: None,
+                        notes: Vec::new(),
+                        context: Some("Paragraph".to_string()),
+                        max_length: None,
+                        properties,
+                    });
+                }
+            }
+        }
+
+        Ok(ParsedFile {
+            segments,
+            source_lang: None,
+            target_lang: None,
+            format: FileFormat::Markdown,
+            metadata: FileMetadata::default(),
+        })
+    }
+
+    fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        let mut output = File::create(path)?;
+        
+        // Group segments by type for reconstruction
+        // Note: This is a simplified export - for true roundtrip,
+        // we'd need to preserve the original structure more carefully
+        
+        // Write front matter if present
+        for seg in &file.segments {
+            if seg.properties.get("type").map(|s| s.as_str()) == Some("frontmatter") {
+                writeln!(output, "---")?;
+                let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                writeln!(output, "{}", text)?;
+                writeln!(output, "---")?;
+                writeln!(output)?;
+            }
+        }
+        
+        // Write other segments in order
+        for seg in &file.segments {
+            let seg_type = seg.properties.get("type").map(|s| s.as_str());
+            let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+            
+            match seg_type {
+                Some("frontmatter") => continue, // Already handled
+                Some("h1") => writeln!(output, "# {}\n", text)?,
+                Some("h2") => writeln!(output, "## {}\n", text)?,
+                Some("h3") => writeln!(output, "### {}\n", text)?,
+                Some("h4") => writeln!(output, "#### {}\n", text)?,
+                Some("h5") => writeln!(output, "##### {}\n", text)?,
+                Some("h6") => writeln!(output, "###### {}\n", text)?,
+                Some("list-item") => {
+                    let indent = seg.properties.get("indent").map(|s| s.as_str()).unwrap_or("");
+                    let marker = seg.properties.get("marker").map(|s| s.as_str()).unwrap_or("-");
+                    writeln!(output, "{}{} {}", indent, marker, text)?;
+                }
+                Some("blockquote") => {
+                    for line in text.lines() {
+                        writeln!(output, "> {}", line)?;
+                    }
+                    writeln!(output)?;
+                }
+                Some("code") => {
+                    let lang = seg.properties.get("language").map(|s| s.as_str()).unwrap_or("");
+                    writeln!(output, "```{}", lang)?;
+                    writeln!(output, "{}", text)?;
+                    writeln!(output, "```\n")?;
+                }
+                Some("table-cell") => {
+                    // Table cells are tricky - would need to reconstruct the whole table
+                    // For now, just output as-is
+                    write!(output, "| {} ", text)?;
+                }
+                Some("paragraph") | _ => {
+                    writeln!(output, "{}\n", text)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["md", "markdown"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MD_SAMPLE: &str = r#"---
+title: Test Document
+author: HouseCat
+---
+
+# Main Heading
+
+This is a paragraph with some text.
+It continues on this line.
+
+## Second Heading
+
+- First item
+- Second item
+- Third item
+
+> This is a blockquote
+> spanning multiple lines
+
+| Header 1 | Header 2 |
+|----------|----------|
+| Cell 1   | Cell 2   |
+
+```rust
+fn main() {
+    println!("Hello");
+}
+```
+
+Final paragraph.
+"#;
+
+    #[test]
+    fn test_parse_markdown() {
+        let parser = MarkdownParser::new();
+        let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
+        
+        // Should have: 2 headings, 1 paragraph, 3 list items, 1 blockquote, table cells, final para
+        assert!(result.segments.len() >= 8);
+        
+        // Check first segment is h1
+        assert_eq!(result.segments[0].properties.get("type").map(|s| s.as_str()), Some("h1"));
+        assert_eq!(result.segments[0].source, "Main Heading");
+    }
+
+    #[test]
+    fn test_parse_markdown_with_frontmatter() {
+        let parser = MarkdownParser {
+            translate_code: false,
+            translate_frontmatter: true,
+        };
+        let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
+        
+        // First segment should be frontmatter
+        assert_eq!(result.segments[0].properties.get("type").map(|s| s.as_str()), Some("frontmatter"));
+    }
+
+    #[test]
+    fn test_parse_markdown_with_code() {
+        let parser = MarkdownParser {
+            translate_code: true,
+            translate_frontmatter: false,
+        };
+        let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
+        
+        // Should have a code segment
+        let has_code = result.segments.iter().any(|s| 
+            s.properties.get("type").map(|t| t.as_str()) == Some("code")
+        );
+        assert!(has_code);
+    }
+
+    const MD_SIMPLE: &str = r#"# Hello
+
+World
+"#;
+
+    #[test]
+    fn test_parse_simple_markdown() {
+        let parser = MarkdownParser::new();
+        let result = parser.parse_bytes(MD_SIMPLE.as_bytes()).unwrap();
+        
+        assert_eq!(result.segments.len(), 2);
+        assert_eq!(result.segments[0].source, "Hello");
+        assert_eq!(result.segments[1].source, "World");
+    }
+}
