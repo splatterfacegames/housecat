@@ -26,6 +26,7 @@ export function useKeyboardShortcuts() {
     canRedo,
     currentSegment,
     lockSegment,
+    setEditingTarget,
   } = useEditorStore();
   
   const {
@@ -95,6 +96,14 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Cmd + Shift + R: Replace with source (copy + save)
+      if (isMod && e.shiftKey && e.key === 'R') {
+        e.preventDefault();
+        copySourceToTarget();
+        saveSegment();
+        return;
+      }
+
       // Ctrl/Cmd + U: Next untranslated (alternative shortcut)
       if (isMod && !e.shiftKey && e.key === 'u') {
         e.preventDefault();
@@ -141,6 +150,21 @@ export function useKeyboardShortcuts() {
           e.preventDefault();
           redo();
         }
+        return;
+      }
+
+      // Ctrl/Cmd + Delete: Clear target
+      if (isMod && e.key === 'Delete') {
+        e.preventDefault();
+        setEditingTarget('');
+        return;
+      }
+
+      // Ctrl/Cmd + Shift + X: Remove translation (clear + save)
+      if (isMod && e.shiftKey && e.key === 'X') {
+        e.preventDefault();
+        setEditingTarget('');
+        saveSegment();
         return;
       }
 
@@ -298,6 +322,21 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // F6: MT panel (alternative)
+    if (e.key === 'F6') {
+      e.preventDefault();
+      setActiveRightPanel('mt');
+      return;
+    }
+
+    // F7: Toggle right panel (QA focus)
+    if (e.key === 'F7') {
+      e.preventDefault();
+      setActiveRightPanel('qa');
+      toggleRightPanel();
+      return;
+    }
+
     // ?: Show keyboard shortcuts
     if (e.key === '?' && e.shiftKey) {
       e.preventDefault();
@@ -338,6 +377,7 @@ export function useKeyboardShortcuts() {
     canRedo,
     currentSegment,
     lockSegment,
+    setEditingTarget,
     currentMatches,
     openSettingsModal,
     openNewProjectModal,
@@ -367,6 +407,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Enter', action: 'Confirm segment and move to next' },
   { keys: 'Ctrl/Cmd + S', action: 'Save current segment' },
   { keys: 'Ctrl/Cmd + Shift + C', action: 'Copy source to target' },
+  { keys: 'Ctrl/Cmd + Shift + R', action: 'Replace with source (copy + save)' },
   { keys: 'Ctrl/Cmd + ↓', action: 'Next segment' },
   { keys: 'Ctrl/Cmd + ↑', action: 'Previous segment' },
   { keys: 'Ctrl/Cmd + Shift + ↓', action: 'Next untranslated segment' },
@@ -383,6 +424,8 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F3', action: 'Glossary panel' },
   { keys: 'F4', action: 'MT panel' },
   { keys: 'F5', action: 'Notes panel' },
+  { keys: 'F6', action: 'MT panel (alternative)' },
+  { keys: 'F7', action: 'Toggle QA panel' },
   { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
   { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
   { keys: 'Ctrl/Cmd + F', action: 'Search segments (with regex support)' },
@@ -392,6 +435,8 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Z', action: 'Undo (segment-level)' },
   { keys: 'Ctrl/Cmd + Y', action: 'Redo (segment-level)' },
   { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
+  { keys: 'Ctrl/Cmd + Delete', action: 'Clear target' },
+  { keys: 'Ctrl/Cmd + Shift + X', action: 'Remove translation (clear + save)' },
   { keys: 'Ctrl/Cmd + L', action: 'Toggle segment lock' },
   { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
