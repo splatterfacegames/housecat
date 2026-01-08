@@ -28,16 +28,16 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 
 #### Context Matching (101%/102%)
 - [x] Context matching data structures
-- [ ] 101% match implementation (preceding segment context)
-- [ ] 102% match implementation (preceding + following context)
-- [ ] Context hash storage and indexing
-- [ ] Context-aware TM lookup queries
+- [x] 101% match implementation (preceding segment context)
+- [x] 102% match implementation (preceding + following context)
+- [x] Context hash storage and indexing
+- [x] Context-aware TM lookup queries
 
 #### Dual TM System
 - [x] Master TM concept in data model
 - [x] Project TM isolation
 - [ ] Client TM quarantine (clearly marked, isolated)
-- [ ] TM source transparency in match results (show origin with icons)
+- [x] TM source transparency in match results (show origin with icons)
 - [ ] Selective merge from Project TM to Master TM
 - [ ] TM merge conflict detection
 - [ ] TM entry provenance tracking (project name, date, client)
@@ -180,7 +180,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Basic segment grid component
 - [x] Source/target column layout
 - [x] Segment status indicators
-- [ ] Virtual scrolling for large files (1000+ segments) using react-window
+- [x] Virtual scrolling for large files (1000+ segments) using react-window
 - [ ] Segment filtering by status (untranslated, draft, translated, reviewed, locked)
 - [ ] Segment filtering by QA warnings
 - [ ] Segment filtering by match type (100%, fuzzy, MT, no match)
@@ -313,12 +313,12 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Insert Bidi control characters (LRM, RLM, LRE, RLE, PDF) - OmegaT feature
 
 #### Tag Renderer
-- [ ] TagRenderer component for inline tags
-- [ ] Visual tag representation (colored badges)
-- [ ] Tag ID display on hover
-- [ ] Opening/closing tag pairing visualization
-- [ ] Standalone tag styling
-- [ ] Placeholder tag styling
+- [x] TagRenderer component for inline tags
+- [x] Visual tag representation (colored badges)
+- [x] Tag ID display on hover
+- [x] Opening/closing tag pairing visualization
+- [x] Standalone tag styling
+- [x] Placeholder tag styling
 - [ ] Tag click to select/copy
 
 #### Status Indicator
