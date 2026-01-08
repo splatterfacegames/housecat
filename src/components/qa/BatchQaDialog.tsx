@@ -8,6 +8,7 @@
  * - Click to navigate to segment
  * - Filter by issue severity
  * 
+ * Google Blue styled with dark mode support.
  * Triggered by Ctrl+Shift+V keyboard shortcut.
  */
 
@@ -158,11 +159,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const SeverityIcon = ({ severity }: { severity: QaSeverity }) => {
     switch (severity) {
       case 'error':
-        return <ErrorOutlineIcon sx={{ fontSize: 18 }} className="text-[#B3261E]" />;
+        return <ErrorOutlineIcon sx={{ fontSize: 18 }} className="text-error dark:text-error-light" />;
       case 'warning':
-        return <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} className="text-[#7D5700]" />;
+        return <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} className="text-warning-dark dark:text-warning-light" />;
       default:
-        return <InfoOutlinedIcon sx={{ fontSize: 18 }} className="text-[#6750A4]" />;
+        return <InfoOutlinedIcon sx={{ fontSize: 18 }} className="text-primary dark:text-primary-300" />;
     }
   };
 
@@ -188,23 +189,23 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             {result && (
               <>
                 <div className="flex items-center gap-2">
-                  <ErrorOutlineIcon sx={{ fontSize: 20 }} className="text-[#B3261E]" />
+                  <ErrorOutlineIcon sx={{ fontSize: 20 }} className="text-error dark:text-error-light" />
                   <span className="text-sm">
-                    <span className="font-semibold text-[#B3261E]">{result.total_errors}</span>
+                    <span className="font-semibold text-error dark:text-error-light">{result.total_errors}</span>
                     <span className="text-surface-onSurfaceVariant ml-1">errors</span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} className="text-[#7D5700]" />
+                  <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} className="text-warning-dark dark:text-warning-light" />
                   <span className="text-sm">
-                    <span className="font-semibold text-[#7D5700]">{result.total_warnings}</span>
+                    <span className="font-semibold text-warning-dark dark:text-warning-light">{result.total_warnings}</span>
                     <span className="text-surface-onSurfaceVariant ml-1">warnings</span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <InfoOutlinedIcon sx={{ fontSize: 20 }} className="text-[#6750A4]" />
+                  <InfoOutlinedIcon sx={{ fontSize: 20 }} className="text-primary dark:text-primary-300" />
                   <span className="text-sm">
-                    <span className="font-semibold text-[#6750A4]">{result.total_info}</span>
+                    <span className="font-semibold text-primary dark:text-primary-300">{result.total_info}</span>
                     <span className="text-surface-onSurfaceVariant ml-1">info</span>
                   </span>
                 </div>
@@ -270,7 +271,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             <span className="text-lg">Checking all segments...</span>
           </div>
         ) : result && result.segments_with_issues === 0 ? (
-          <div className="flex flex-col items-center justify-center h-64 text-[#1E6F1E]">
+          <div className="flex flex-col items-center justify-center h-64 text-success dark:text-success-light">
             <CheckCircleOutlineIcon sx={{ fontSize: 64, opacity: 0.4 }} className="mb-4" />
             <span className="text-xl font-medium">All checks passed!</span>
             <span className="text-sm text-surface-onSurfaceVariant mt-2">
@@ -316,7 +317,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                     onClick={() => jumpToSegment(item.segmentId)}
                     className="w-full flex items-center text-left hover:bg-surface-containerHigh transition-colors group"
                   >
-                    <div className="w-20 px-3 py-3 text-sm font-mono text-primary group-hover:underline">
+                    <div className="w-20 px-3 py-3 text-sm font-mono text-primary dark:text-primary-300 group-hover:underline">
                       #{item.segmentNumber}
                     </div>
                     <div className="w-24 px-3 py-3">
@@ -328,7 +329,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                     <div className="flex-1 px-3 py-3 text-sm text-surface-onSurface truncate">
                       {item.issue.message}
                       {item.issue.suggestion && (
-                        <span className="ml-2 text-xs text-[#6750A4] bg-[#E8DEF8] px-2 py-0.5 rounded">
+                        <span className="ml-2 text-xs text-primary dark:text-primary-300 bg-primary-100 dark:bg-primary-800 px-2 py-0.5 rounded">
                           Fix: {item.issue.suggestion}
                         </span>
                       )}

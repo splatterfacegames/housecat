@@ -1,7 +1,8 @@
 /**
  * Glossary Panel Component
  * 
- * Material Design 3 styled terminology management.
+ * Google Blue styled terminology management.
+ * Supports both light and dark modes.
  */
 
 import { useState, useEffect } from 'react';
@@ -65,15 +66,15 @@ export function GlossaryPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#FFFBFE]">
+    <div className="h-full flex flex-col bg-surface dark:bg-surface-900">
       {/* Header */}
-      <div className="p-4 border-b border-[#CAC4D0] bg-[#F7F2FA]">
+      <div className="p-4 border-b border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700">
         <div className="flex items-center justify-between mb-3">
-          <span className="text-xs font-semibold text-[#1D1B20] uppercase tracking-wide">
+          <span className="text-xs font-semibold text-surface-900 dark:text-surface-100 uppercase tracking-wide">
             Glossary
           </span>
           {matchingTerms.length > 0 && (
-            <span className="px-2 py-0.5 text-[10px] bg-[#6750A4] text-white rounded-full font-semibold">
+            <span className="px-2 py-0.5 text-[10px] bg-primary dark:bg-primary-300 text-white dark:text-primary-900 rounded-full font-semibold">
               {matchingTerms.length}
             </span>
           )}
@@ -81,14 +82,14 @@ export function GlossaryPanel() {
         
         {/* Search */}
         <div className="relative">
-          <SearchOutlinedIcon sx={{ fontSize: 18 }} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#79747E]" />
+          <SearchOutlinedIcon sx={{ fontSize: 18 }} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-700 dark:text-surface-500" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
             placeholder="Search terms..."
-            className="w-full pl-10 pr-4 py-2.5 bg-[#FFFBFE] border border-[#CAC4D0] rounded-full text-xs text-[#1D1B20] focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8] transition-all"
+            className="w-full pl-10 pr-4 py-2.5 bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-full text-xs text-surface-900 dark:text-surface-100 focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800 transition-all"
           />
         </div>
       </div>
@@ -96,7 +97,7 @@ export function GlossaryPanel() {
       {/* Content */}
       <div className="flex-1 overflow-y-auto">
         {isLoading ? (
-          <div className="flex items-center justify-center h-32 text-[#79747E] text-xs">
+          <div className="flex items-center justify-center h-32 text-surface-700 dark:text-surface-500 text-xs">
             Loading...
           </div>
         ) : searchQuery && searchResults.length > 0 ? (
@@ -104,7 +105,7 @@ export function GlossaryPanel() {
         ) : matchingTerms.length > 0 ? (
           <TermList terms={matchingTerms} title="Matched Terms" />
         ) : (
-          <div className="flex flex-col items-center justify-center h-48 text-[#79747E]">
+          <div className="flex flex-col items-center justify-center h-48 text-surface-700 dark:text-surface-500">
             <MenuBookOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} className="mb-3" />
             <span className="text-sm">No terms found</span>
           </div>
@@ -122,39 +123,39 @@ interface TermListProps {
 function TermList({ terms, title }: TermListProps) {
   return (
     <div>
-      <div className="px-4 py-2.5 text-[10px] font-bold text-[#49454F] uppercase tracking-wider bg-[#F3EDF7]">
+      <div className="px-4 py-2.5 text-[10px] font-bold text-surface-800 dark:text-surface-400 uppercase tracking-wider bg-surface-200 dark:bg-surface-700">
         {title}
       </div>
-      <div className="divide-y divide-[#E6E0E9]">
+      <div className="divide-y divide-surface-300 dark:divide-surface-600">
         {terms.map((term) => (
-          <div key={term.id} className="p-4 hover:bg-[#F7F2FA] transition-colors">
+          <div key={term.id} className="p-4 hover:bg-surface-100 dark:hover:bg-surface-800 transition-colors">
             <div className="flex items-baseline justify-between mb-2">
-              <span className="text-sm font-medium text-[#1D1B20]">
+              <span className="text-sm font-medium text-surface-900 dark:text-surface-100">
                 {term.source_term}
               </span>
               <span className={`text-[10px] px-2.5 py-0.5 rounded-full uppercase tracking-wide font-semibold ${
                 term.status === 'approved'
-                  ? 'bg-[#D3E8D3] text-[#1E6F1E]'
+                  ? 'bg-success-container dark:bg-success-dark/30 text-success dark:text-success-light'
                   : term.status === 'pending'
-                  ? 'bg-[#FEE9C2] text-[#7D5700]'
-                  : 'bg-[#E6E0E9] text-[#49454F]'
+                  ? 'bg-warning-container dark:bg-warning-dark/30 text-warning-dark dark:text-warning-light'
+                  : 'bg-surface-300 dark:bg-surface-600 text-surface-800 dark:text-surface-400'
               }`}>
                 {term.status}
               </span>
             </div>
             
-            <div className="flex items-center gap-2 text-sm text-[#6750A4] font-medium pl-3 border-l-2 border-[#6750A4] mb-1.5">
+            <div className="flex items-center gap-2 text-sm text-primary dark:text-primary-300 font-medium pl-3 border-l-2 border-primary dark:border-primary-300 mb-1.5">
               {term.target_term}
             </div>
             
             {term.definition && (
-              <div className="text-xs text-[#49454F] mt-2 leading-relaxed">
+              <div className="text-xs text-surface-800 dark:text-surface-400 mt-2 leading-relaxed">
                 {term.definition}
               </div>
             )}
             
             {term.notes && (
-              <div className="text-[10px] text-[#79747E] mt-2 italic border-t border-[#E6E0E9] pt-2">
+              <div className="text-[10px] text-surface-700 dark:text-surface-500 mt-2 italic border-t border-surface-300 dark:border-surface-600 pt-2">
                 Note: {term.notes}
               </div>
             )}

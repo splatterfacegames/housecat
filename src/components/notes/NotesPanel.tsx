@@ -1,8 +1,9 @@
 /**
  * Notes Panel Component
  * 
- * Material Design 3 styled panel for viewing and adding segment notes/comments.
+ * Google Blue styled panel for viewing and adding segment notes/comments.
  * Supports different note types: Comment, Instruction, Warning, Context.
+ * Supports both light and dark modes.
  */
 
 import { useState, useEffect } from 'react';
@@ -23,26 +24,26 @@ const NOTE_TYPE_CONFIG: Record<NoteType, { label: string; icon: typeof CommentOu
   comment: { 
     label: 'Comment', 
     icon: CommentOutlinedIcon, 
-    color: 'text-[#6750A4]',
-    bgColor: 'bg-[#E8DEF8]'
+    color: 'text-primary dark:text-primary-300',
+    bgColor: 'bg-primary-100 dark:bg-primary-800'
   },
   instruction: { 
     label: 'Instruction', 
     icon: SchoolOutlinedIcon, 
-    color: 'text-[#0061A4]',
-    bgColor: 'bg-[#D1E4FF]'
+    color: 'text-info dark:text-info-light',
+    bgColor: 'bg-info-container dark:bg-info-dark/30'
   },
   warning: { 
     label: 'Warning', 
     icon: WarningAmberOutlinedIcon, 
-    color: 'text-[#7D5700]',
-    bgColor: 'bg-[#FFEFD5]'
+    color: 'text-warning-dark dark:text-warning-light',
+    bgColor: 'bg-warning-container dark:bg-warning-dark/30'
   },
   qa: { 
     label: 'Context', 
     icon: InfoOutlinedIcon, 
-    color: 'text-[#006E1C]',
-    bgColor: 'bg-[#D3E8D3]'
+    color: 'text-success dark:text-success-light',
+    bgColor: 'bg-success-container dark:bg-success-dark/30'
   },
 };
 
@@ -95,7 +96,7 @@ export function NotesPanel() {
 
   if (!currentSegment) {
     return (
-      <div className="h-full flex flex-col items-center justify-center text-[#79747E] text-sm bg-[#FFFBFE]">
+      <div className="h-full flex flex-col items-center justify-center text-surface-700 dark:text-surface-500 text-sm bg-surface dark:bg-surface-900">
         <NoteAddOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} className="mb-3" />
         <p>Select a segment to view notes</p>
       </div>
@@ -103,16 +104,16 @@ export function NotesPanel() {
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#FFFBFE] text-[#1D1B20]">
+    <div className="h-full flex flex-col bg-surface dark:bg-surface-900 text-surface-900 dark:text-surface-100">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3.5 bg-[#F7F2FA] border-b border-[#CAC4D0]">
+      <div className="flex items-center justify-between px-4 py-3.5 bg-surface-100 dark:bg-surface-700 border-b border-surface-400 dark:border-surface-600">
         <div className="flex items-center gap-2">
-          <NoteAddOutlinedIcon sx={{ fontSize: 18 }} className="text-[#6750A4]" />
-          <span className="text-xs font-semibold uppercase tracking-wide text-[#49454F]">
+          <NoteAddOutlinedIcon sx={{ fontSize: 18 }} className="text-primary dark:text-primary-300" />
+          <span className="text-xs font-semibold uppercase tracking-wide text-surface-800 dark:text-surface-400">
             Notes ({notes.length})
           </span>
         </div>
-        <span className="text-xs text-[#79747E]">
+        <span className="text-xs text-surface-700 dark:text-surface-500">
           Segment #{currentSegment.segment_number + 1}
         </span>
       </div>
@@ -120,7 +121,7 @@ export function NotesPanel() {
       {/* Notes list */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {notes.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-32 text-[#79747E] text-xs">
+          <div className="flex flex-col items-center justify-center h-32 text-surface-700 dark:text-surface-500 text-xs">
             <CommentOutlinedIcon sx={{ fontSize: 24, opacity: 0.3 }} className="mb-2" />
             <p>No notes for this segment</p>
           </div>
@@ -132,7 +133,7 @@ export function NotesPanel() {
       </div>
 
       {/* Add note form */}
-      <div className="p-3 border-t border-[#CAC4D0] bg-[#F7F2FA]">
+      <div className="p-3 border-t border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700">
         {/* Note type selector */}
         <div className="flex gap-1 mb-2">
           {(Object.keys(NOTE_TYPE_CONFIG) as NoteType[]).map((type) => {
@@ -148,7 +149,7 @@ export function NotesPanel() {
                   flex items-center gap-1 px-2 py-1 text-xs rounded-full transition-colors
                   ${isSelected 
                     ? `${config.bgColor} ${config.color} font-medium` 
-                    : 'text-[#79747E] hover:bg-[#E6E0E9]'
+                    : 'text-surface-700 dark:text-surface-500 hover:bg-surface-200 dark:hover:bg-surface-600'
                   }
                 `}
                 title={config.label}
@@ -170,9 +171,9 @@ export function NotesPanel() {
             rows={2}
             className="
               w-full px-3 py-2 pr-10 text-sm
-              bg-[#FFFBFE] border border-[#CAC4D0] rounded-xl
-              text-[#1D1B20] placeholder-[#79747E]
-              focus:outline-none focus:border-[#6750A4] focus:ring-2 focus:ring-[#E8DEF8]
+              bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-xl
+              text-surface-900 dark:text-surface-100 placeholder-surface-700 dark:placeholder-surface-500
+              focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800
               transition-all resize-none
             "
           />
@@ -181,7 +182,7 @@ export function NotesPanel() {
             disabled={isAdding || !newNoteContent.trim()}
             className="
               absolute right-2 bottom-2 p-1.5 rounded-full
-              text-[#6750A4] hover:bg-[#E8DEF8]
+              text-primary dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-800
               disabled:opacity-30 disabled:cursor-not-allowed
               transition-colors
             "
@@ -218,19 +219,19 @@ function NoteCard({ note }: NoteCardProps) {
   };
 
   return (
-    <div className={`rounded-xl border border-[#CAC4D0] overflow-hidden ${config.bgColor}`}>
+    <div className={`rounded-xl border border-surface-400 dark:border-surface-600 overflow-hidden ${config.bgColor}`}>
       {/* Note header */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-white/50 border-b border-[#E6E0E9]">
+      <div className="flex items-center gap-2 px-3 py-2 bg-white/50 dark:bg-black/20 border-b border-surface-300 dark:border-surface-600">
         <Icon sx={{ fontSize: 14 }} className={config.color} />
         <span className={`text-xs font-medium ${config.color}`}>{config.label}</span>
         {note.author && (
-          <span className="text-xs text-[#79747E]">by {note.author}</span>
+          <span className="text-xs text-surface-700 dark:text-surface-500">by {note.author}</span>
         )}
-        <span className="text-xs text-[#79747E] ml-auto">{formatDate(note.created_at)}</span>
+        <span className="text-xs text-surface-700 dark:text-surface-500 ml-auto">{formatDate(note.created_at)}</span>
       </div>
       
       {/* Note content */}
-      <div className="px-3 py-2 text-sm text-[#1D1B20] whitespace-pre-wrap">
+      <div className="px-3 py-2 text-sm text-surface-900 dark:text-surface-100 whitespace-pre-wrap">
         {note.content}
       </div>
     </div>

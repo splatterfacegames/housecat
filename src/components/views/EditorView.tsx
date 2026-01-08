@@ -2,6 +2,7 @@
  * Editor View
  * 
  * Google Blue themed main workspace.
+ * Supports both light and dark modes.
  */
 
 import { useEffect } from 'react';
@@ -99,9 +100,9 @@ export function EditorView() {
 
   if (filteredSegments.length === 0) {
     return (
-      <div className="h-full flex items-center justify-center text-[#80868B] bg-[#F8F9FA]">
+      <div className="h-full flex items-center justify-center text-surface-700 dark:text-surface-500 bg-surface-100 dark:bg-surface-800">
         <div className="text-center">
-          <p className="text-xl font-medium text-[#5F6368]">No segments found</p>
+          <p className="text-xl font-medium text-surface-800 dark:text-surface-300">No segments found</p>
           <p className="text-base mt-2">Check your filters or import a file</p>
         </div>
       </div>
@@ -109,7 +110,7 @@ export function EditorView() {
   }
 
   return (
-    <div className="h-full flex overflow-hidden bg-[#F8F9FA]">
+    <div className="h-full flex overflow-hidden bg-surface-100 dark:bg-surface-800">
       {/* Center Workspace */}
       <div className="flex-1 flex flex-col min-w-0">
         
@@ -121,13 +122,13 @@ export function EditorView() {
         {/* Bottom: Active Segment Editor (Workbench) */}
         {currentSegment && (
           <div 
-            className={`bg-white shadow-lg z-10 flex m-4 mt-0 rounded-xl border border-[#DADCE0] overflow-hidden ${
+            className={`bg-surface dark:bg-surface-900 shadow-lg z-10 flex m-4 mt-0 rounded-xl border border-surface-400 dark:border-surface-600 overflow-hidden ${
               splitViewHorizontal ? 'flex-row' : 'flex-col'
             }`}
             style={{ height: '35%', minHeight: '200px' }}
           >
-            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2 border-r border-[#E8EAED]' : 'h-1/2 border-b border-[#E8EAED]'}`}>
-               <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E8EAED] flex items-center text-sm font-medium text-[#5F6368]">
+            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2 border-r border-surface-300 dark:border-surface-600' : 'h-1/2 border-b border-surface-300 dark:border-surface-600'}`}>
+               <div className="h-9 px-4 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center text-sm font-medium text-surface-800 dark:text-surface-300">
                  Source
                </div>
                <div className="h-[calc(100%-2.25rem)] overflow-auto p-4">
@@ -136,11 +137,11 @@ export function EditorView() {
             </div>
 
             <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2' : 'h-1/2'}`}>
-               <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E8EAED] flex items-center justify-between text-sm font-medium text-[#5F6368]">
+               <div className="h-9 px-4 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between text-sm font-medium text-surface-800 dark:text-surface-300">
                  <span>Target</span>
-                 <span className="text-[#1A73E8] text-xs bg-[#D2E3FC] px-2.5 py-0.5 rounded-full font-semibold">Editing</span>
+                 <span className="text-primary dark:text-primary-300 text-xs bg-primary-100 dark:bg-primary-800 px-2.5 py-0.5 rounded-full font-semibold">Editing</span>
                </div>
-               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4 bg-white">
+               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4 bg-surface dark:bg-surface-900">
                  <TargetEditor segment={currentSegment} />
                </div>
             </div>
@@ -151,7 +152,7 @@ export function EditorView() {
       {/* Right Sidebar (Tools) */}
       {rightPanelOpen && (
         <div 
-          className="bg-white flex flex-col z-20 shadow-lg m-4 ml-0 rounded-xl border border-[#DADCE0] overflow-hidden"
+          className="bg-surface dark:bg-surface-900 flex flex-col z-20 shadow-lg m-4 ml-0 rounded-xl border border-surface-400 dark:border-surface-600 overflow-hidden"
           style={{ width: rightPanelWidth }}
         >
           {renderRightPanel()}
