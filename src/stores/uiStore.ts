@@ -54,6 +54,7 @@ interface UIState {
   statisticsModalOpen: boolean;
   pretranslateModalOpen: boolean;
   findReplaceModalOpen: boolean;
+  keyboardShortcutsModalOpen: boolean;
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -103,6 +104,8 @@ interface UIState {
   closePretranslateModal: () => void;
   openFindReplaceModal: () => void;
   closeFindReplaceModal: () => void;
+  openKeyboardShortcutsModal: () => void;
+  closeKeyboardShortcutsModal: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -152,6 +155,7 @@ export const useUIStore = create<UIState>()(
         statisticsModalOpen: false,
         pretranslateModalOpen: false,
         findReplaceModalOpen: false,
+        keyboardShortcutsModalOpen: false,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -202,6 +206,8 @@ export const useUIStore = create<UIState>()(
         closePretranslateModal: () => set({ pretranslateModalOpen: false }),
         openFindReplaceModal: () => set({ findReplaceModalOpen: true }),
         closeFindReplaceModal: () => set({ findReplaceModalOpen: false }),
+        openKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: true }),
+        closeKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: false }),
 
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),

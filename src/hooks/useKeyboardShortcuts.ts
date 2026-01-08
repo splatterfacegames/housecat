@@ -36,6 +36,7 @@ export function useKeyboardShortcuts() {
     openStatisticsModal,
     openPretranslateModal,
     openFindReplaceModal,
+    openKeyboardShortcutsModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -249,6 +250,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // ?: Show keyboard shortcuts
+    if (e.key === '?' && e.shiftKey) {
+      e.preventDefault();
+      openKeyboardShortcutsModal();
+      return;
+    }
+
     // Arrow keys for navigation (when not in input)
     if (e.key === 'ArrowDown') {
       nextSegment();
@@ -290,6 +298,7 @@ export function useKeyboardShortcuts() {
     openStatisticsModal,
     openPretranslateModal,
     openFindReplaceModal,
+    openKeyboardShortcutsModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -333,4 +342,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
   { keys: 'Ctrl/Cmd + Alt + T', action: 'Pre-translate project' },
   { keys: 'Ctrl/Cmd + H', action: 'Find and replace' },
+  { keys: '?', action: 'Show keyboard shortcuts' },
 ];

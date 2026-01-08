@@ -24,6 +24,7 @@ import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
 import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
+import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
@@ -55,6 +56,8 @@ export function EditorView() {
     closePretranslateModal,
     findReplaceModalOpen,
     closeFindReplaceModal,
+    keyboardShortcutsModalOpen,
+    closeKeyboardShortcutsModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -197,6 +200,12 @@ export function EditorView() {
       <FindReplaceDialog
         isOpen={findReplaceModalOpen}
         onClose={closeFindReplaceModal}
+      />
+
+      {/* Keyboard Shortcuts Dialog */}
+      <KeyboardShortcutsDialog
+        isOpen={keyboardShortcutsModalOpen}
+        onClose={closeKeyboardShortcutsModal}
       />
     </div>
   );
