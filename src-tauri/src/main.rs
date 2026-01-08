@@ -37,6 +37,7 @@ fn main() {
             housecat_lib::commands::delete_project,
             housecat_lib::commands::get_project_stats,
             housecat_lib::commands::calculate_project_stats,
+            housecat_lib::commands::pretranslate_project,
             // Segment commands
             housecat_lib::commands::get_segment,
             housecat_lib::commands::list_segments_by_file,

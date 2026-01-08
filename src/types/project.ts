@@ -115,3 +115,33 @@ export interface ImportResult {
   source_lang?: string;
   target_lang?: string;
 }
+
+// Pre-translation types
+export interface PreTranslationSettings {
+  /** Apply TM matches above this threshold (0-100) */
+  tm_threshold: number;
+  /** Include 100% exact matches */
+  apply_exact_matches: boolean;
+  /** Include fuzzy matches (above threshold) */
+  apply_fuzzy_matches: boolean;
+  /** Include MT when no TM match found */
+  apply_mt: boolean;
+  /** MT provider to use: "deepl", "openai", "ollama" */
+  mt_provider?: string;
+  /** Only process untranslated segments */
+  only_untranslated: boolean;
+  /** Lock segments after pre-translation */
+  lock_after: boolean;
+  /** Status to set for pre-translated segments: "draft", "translated", "reviewed" */
+  target_status: string;
+}
+
+export interface PreTranslationResult {
+  total_segments: number;
+  processed_segments: number;
+  exact_matches: number;
+  fuzzy_matches: number;
+  mt_translations: number;
+  skipped_segments: number;
+  errors: string[];
+}

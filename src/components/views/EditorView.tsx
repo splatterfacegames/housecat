@@ -22,6 +22,7 @@ import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
 import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
 import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
+import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
@@ -49,6 +50,8 @@ export function EditorView() {
     closeBatchQaModal,
     statisticsModalOpen,
     closeStatisticsModal,
+    pretranslateModalOpen,
+    closePretranslateModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -179,6 +182,12 @@ export function EditorView() {
       <StatisticsDialog
         isOpen={statisticsModalOpen}
         onClose={closeStatisticsModal}
+      />
+
+      {/* Pre-Translation Dialog */}
+      <PreTranslationDialog
+        isOpen={pretranslateModalOpen}
+        onClose={closePretranslateModal}
       />
     </div>
   );

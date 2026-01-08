@@ -34,6 +34,7 @@ export function useKeyboardShortcuts() {
     openSearchSegmentModal,
     openBatchQaModal,
     openStatisticsModal,
+    openPretranslateModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -170,6 +171,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Alt + T: Pre-translate project
+    if (isMod && e.altKey && e.key === 't') {
+      e.preventDefault();
+      openPretranslateModal();
+      return;
+    }
+
     // Ctrl/Cmd + J: Jump to segment
     if (isMod && e.key === 'j') {
       e.preventDefault();
@@ -272,6 +280,7 @@ export function useKeyboardShortcuts() {
     openSearchSegmentModal,
     openBatchQaModal,
     openStatisticsModal,
+    openPretranslateModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -313,4 +322,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + L', action: 'Toggle segment lock' },
   { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
+  { keys: 'Ctrl/Cmd + Alt + T', action: 'Pre-translate project' },
 ];

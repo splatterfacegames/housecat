@@ -154,6 +154,27 @@ impl<'a> SegmentRepository<'a> {
         Ok(())
     }
 
+    /// Update segment target with match info (for pre-translation)
+    pub fn update_segment_with_match(
+        &self,
+        id: &Uuid,
+        target: &str,
+        status: SegmentStatus,
+        match_info: Option<MatchInfo>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        let match_info_json = match_info.map(|m| serde_json::to_string(&m).unwrap_or_default());
+        conn.execute(
+            r#"
+            UPDATE segments 
+            SET target = ?, status = ?, match_info = ?, modified_at = datetime('now')
+            WHERE id = ?
+            "#,
+            params![target, status_to_str(&status), match_info_json, id.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// Lock/unlock segment
     pub fn set_segment_locked(&self, id: &Uuid, locked: bool) -> DbResult<()> {
         let conn = self.db.get()?;

@@ -10,6 +10,8 @@ import type {
   Project,
   ProjectStats,
   DetailedProjectStats,
+  PreTranslationSettings,
+  PreTranslationResult,
   ImportResult,
   Segment,
   SegmentWithContext,
@@ -68,6 +70,13 @@ export const projectApi = {
 
   calculateDetailedStats: (projectId: string): Promise<DetailedProjectStats> =>
     invoke('calculate_project_stats', { projectId }),
+
+  pretranslate: (
+    projectId: string,
+    tmIds: string[],
+    settings: PreTranslationSettings
+  ): Promise<PreTranslationResult> =>
+    invoke('pretranslate_project', { projectId, tmIds, settings }),
 };
 
 // =============================================================================
