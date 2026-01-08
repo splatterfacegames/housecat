@@ -56,9 +56,14 @@ export function QAPanel() {
     <div className="h-full flex flex-col bg-surface dark:bg-surface-900">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700">
-        <span className="text-xs font-semibold text-surface-900 dark:text-surface-100 uppercase tracking-wide">
-          QA Check
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="text-xs font-semibold text-surface-900 dark:text-surface-100 uppercase tracking-wide">
+            QA Check
+          </span>
+          {qaResult && !qaResult.passed && qaResult.issues && (
+            <SeveritySummary issues={qaResult.issues} />
+          )}
+        </div>
         <button 
           onClick={runQaCheck} 
           disabled={isLoading}
@@ -95,6 +100,36 @@ export function QAPanel() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Compact severity summary badges */
+function SeveritySummary({ issues }: { issues: QaIssue[] }) {
+  const errors = issues.filter(i => i.severity === 'error').length;
+  const warnings = issues.filter(i => i.severity === 'warning').length;
+  const info = issues.filter(i => i.severity === 'info').length;
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {errors > 0 && (
+        <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-error-container dark:bg-error-dark/30 text-error dark:text-error-light">
+          <ErrorOutlineIcon sx={{ fontSize: 12 }} />
+          {errors}
+        </span>
+      )}
+      {warnings > 0 && (
+        <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-warning-container dark:bg-warning-dark/30 text-warning-dark dark:text-warning-light">
+          <WarningAmberOutlinedIcon sx={{ fontSize: 12 }} />
+          {warnings}
+        </span>
+      )}
+      {info > 0 && (
+        <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-info-container dark:bg-info-dark/30 text-primary dark:text-primary-300">
+          <InfoOutlinedIcon sx={{ fontSize: 12 }} />
+          {info}
+        </span>
+      )}
     </div>
   );
 }
