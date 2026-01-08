@@ -7,7 +7,7 @@
  * Uses react-window for efficient rendering of large lists.
  */
 
-import { useRef, useCallback, useEffect } from 'react';
+import { useRef, useCallback, useEffect, useState } from 'react';
 import { VariableSizeList as List, type ListChildComponentProps } from 'react-window';
 import AutoSizer from './AutoSizer';
 import { useEditorStore } from '../../stores/editorStore';
@@ -20,6 +20,9 @@ import type { Segment, GlossaryEntry } from '../../types';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
 import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
+import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
+
+import { toast } from '../ui/Toast';
 
 // Estimated row height (for initial render, before measurement)
 const ESTIMATED_ROW_HEIGHT = 80;
@@ -85,7 +88,32 @@ export function SegmentGrid() {
     setFilterMatchType,
     searchQuery,
     setSearchQuery,
+    batchPropagate,
   } = useEditorStore();
+  
+  const [isPropagating, setIsPropagating] = useState(false);
+  
+  // Handle batch propagation
+  const handleBatchPropagate = async () => {
+    setIsPropagating(true);
+    try {
+      const result = await batchPropagate();
+      if (result.propagated > 0) {
+        toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
+          title: 'Batch Propagation Complete',
+        });
+      } else {
+        toast.info('No segments to propagate', {
+          title: 'Batch Propagation',
+        });
+      }
+    } catch (err) {
+      console.error('Batch propagation failed:', err);
+      toast.error('Batch propagation failed');
+    } finally {
+      setIsPropagating(false);
+    }
+  };
 
   const { currentProject } = useProjectStore();
   
@@ -205,6 +233,17 @@ export function SegmentGrid() {
           <span className="text-sm text-[#5F6368] ml-2 border-l border-[#DADCE0] pl-4">
             {filteredSegments.length} segments
           </span>
+          
+          {/* Batch Propagate Button */}
+          <button
+            onClick={handleBatchPropagate}
+            disabled={isPropagating}
+            className="flex items-center gap-1.5 ml-4 px-3 py-1.5 text-sm font-medium text-[#1A73E8] bg-[#E8F0FE] hover:bg-[#D2E3FC] rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Propagate all identical segments"
+          >
+            <CallSplitOutlinedIcon sx={{ fontSize: 18 }} />
+            {isPropagating ? 'Propagating...' : 'Propagate All'}
+          </button>
         </div>
 
         {/* Right: Search */}

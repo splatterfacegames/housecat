@@ -63,6 +63,7 @@ interface EditorState {
   getIdenticalSegments: (segmentId: string) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
   undoLastPropagation: () => Promise<void>;
+  batchPropagate: () => Promise<{ propagated: number; skipped: number }>;
   
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
@@ -521,6 +522,95 @@ export const useEditorStore = create<EditorState>()(
             ? { ...currentSegment, target: '', status: 'initial' as SegmentStatus }
             : currentSegment,
         });
+      },
+
+      // Batch propagate all identical segments in the project
+      batchPropagate: async () => {
+        const { segments, filterStatus, filterMatchType, searchQuery } = get();
+        
+        // Find all segments that have translations
+        const translatedSegments = segments.filter(s => s.target && !s.locked);
+        
+        // Group segments by normalized source text
+        const sourceGroups = new Map<string, Segment[]>();
+        for (const segment of segments) {
+          const normalizedSource = segment.source.toLowerCase().trim();
+          if (!sourceGroups.has(normalizedSource)) {
+            sourceGroups.set(normalizedSource, []);
+          }
+          sourceGroups.get(normalizedSource)!.push(segment);
+        }
+        
+        let propagated = 0;
+        let skipped = 0;
+        const errors: string[] = [];
+        const updatedSegmentIds = new Set<string>();
+        
+        // For each group with multiple segments
+        for (const [, group] of sourceGroups) {
+          if (group.length <= 1) continue;
+          
+          // Find the first translated segment in the group
+          const sourceSegment = group.find(s => s.target && !s.locked);
+          if (!sourceSegment) {
+            skipped += group.length;
+            continue;
+          }
+          
+          // Propagate to all other segments in the group that don't have translations
+          for (const targetSegment of group) {
+            if (targetSegment.id === sourceSegment.id) continue;
+            if (targetSegment.locked) {
+              skipped++;
+              continue;
+            }
+            if (targetSegment.target) {
+              skipped++;
+              continue; // Already has translation
+            }
+            
+            try {
+              await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft');
+              updatedSegmentIds.add(targetSegment.id);
+              propagated++;
+            } catch (err) {
+              errors.push(`Failed to propagate to segment ${targetSegment.segment_number + 1}`);
+            }
+          }
+        }
+        
+        if (errors.length > 0) {
+          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+        }
+        
+        // Update local state
+        const translationMap = new Map<string, string>();
+        for (const segment of translatedSegments) {
+          const normalizedSource = segment.source.toLowerCase().trim();
+          if (!translationMap.has(normalizedSource)) {
+            translationMap.set(normalizedSource, segment.target);
+          }
+        }
+        
+        const updatedSegments = segments.map(s => {
+          if (updatedSegmentIds.has(s.id)) {
+            const normalizedSource = s.source.toLowerCase().trim();
+            const translation = translationMap.get(normalizedSource);
+            if (translation) {
+              return { ...s, target: translation, status: 'draft' as SegmentStatus };
+            }
+          }
+          return s;
+        });
+        
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        
+        set({
+          segments: updatedSegments,
+          filteredSegments: filtered,
+        });
+        
+        return { propagated, skipped };
       },
 
       // Clear error
