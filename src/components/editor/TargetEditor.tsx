@@ -198,13 +198,13 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-2 bg-[var(--bg-secondary)] border-b border-[var(--border-color)] flex items-center justify-between">
+      <div className="px-4 py-2 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-[var(--text-secondary)]">
+          <span className="text-sm font-medium text-surface-700 dark:text-surface-300">
             Target
           </span>
           {isDirty && (
-            <span className="text-xs text-[var(--accent-warning)]">
+            <span className="text-xs text-amber-500 dark:text-amber-400">
               (unsaved)
             </span>
           )}
@@ -214,7 +214,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-xs transition-colors ${
               segment.locked 
                 ? 'bg-amber-100 text-amber-700 hover:bg-amber-200' 
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
+                : 'text-surface-500 dark:text-surface-500 hover:bg-surface-200 dark:hover:bg-surface-600 hover:text-surface-700 dark:hover:text-surface-300'
             }`}
             title={segment.locked ? 'Click to unlock (Ctrl+L)' : 'Click to lock (Ctrl+L)'}
           >
@@ -251,7 +251,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               )}
             </div>
           )}
-          <span className="text-xs text-[var(--text-muted)]">
+          <span className="text-xs text-surface-500 dark:text-surface-500">
             {wordCount} words · {charCount} chars
           </span>
           <StatusBadge status={segment.status} />
@@ -271,19 +271,19 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           }}
           disabled={segment.locked}
           placeholder="Enter translation..."
-          className="w-full h-full resize-none bg-transparent text-base text-[var(--text-primary)] editor-font leading-relaxed focus:outline-none placeholder:text-[var(--text-muted)] disabled:opacity-50"
+          className="w-full h-full resize-none bg-transparent text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed focus:outline-none placeholder:text-surface-400 dark:placeholder:text-surface-500 disabled:opacity-50"
           spellCheck="true"
         />
       </div>
 
       {/* Toolbar */}
-      <div className="px-4 py-2 bg-[var(--bg-secondary)] border-t border-[var(--border-color)] flex items-center justify-between">
+      <div className="px-4 py-2 bg-surface-100 dark:bg-surface-700 border-t border-surface-300 dark:border-surface-600 flex items-center justify-between">
         <div className="flex items-center gap-2">
           {/* Copy source */}
           <button
             onClick={copySourceToTarget}
             disabled={segment.locked}
-            className="flex items-center gap-1 px-2 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded disabled:opacity-50"
+            className="flex items-center gap-1 px-2 py-1 text-xs text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded disabled:opacity-50"
             title="Copy source (Ctrl+Shift+C)"
           >
             <DocumentDuplicateIcon className="w-4 h-4" />
@@ -295,7 +295,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             <button
               onClick={() => insertMatch(currentMatches[0]!.tu.target)}
               disabled={segment.locked}
-              className="flex items-center gap-1 px-2 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded disabled:opacity-50"
+              className="flex items-center gap-1 px-2 py-1 text-xs text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded disabled:opacity-50"
               title="Insert best match (Ctrl+1)"
             >
               <ArrowDownIcon className="w-4 h-4" />
@@ -321,14 +321,14 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           {/* Navigation */}
           <button
             onClick={previousSegment}
-            className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded"
+            className="p-1.5 text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded"
             title="Previous segment (Ctrl+Up)"
           >
             <ArrowUpIcon className="w-4 h-4" />
           </button>
           <button
             onClick={nextSegment}
-            className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded"
+            className="p-1.5 text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded"
             title="Next segment (Ctrl+Down)"
           >
             <ArrowDownIcon className="w-4 h-4" />
@@ -338,7 +338,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           <button
             onClick={confirmSegment}
             disabled={segment.locked || !editingTarget.trim()}
-            className="flex items-center gap-1 px-3 py-1.5 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 disabled:opacity-50"
+            className="flex items-center gap-1 px-3 py-1.5 text-sm bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 disabled:opacity-50"
             title="Confirm and next (Ctrl+Enter)"
           >
             <CheckIcon className="w-4 h-4" />
@@ -353,13 +353,13 @@ export function TargetEditor({ segment }: TargetEditorProps) {
 function StatusBadge({ status }: { status: string }) {
   const getColor = () => {
     switch (status) {
-      case 'initial': return 'bg-[var(--status-initial)]';
-      case 'draft': return 'bg-[var(--status-draft)]';
-      case 'translated': return 'bg-[var(--status-translated)]';
-      case 'reviewed': return 'bg-[var(--status-reviewed)]';
-      case 'approved': return 'bg-[var(--status-approved)]';
-      case 'locked': return 'bg-[var(--status-locked)]';
-      default: return 'bg-[var(--text-secondary)]';
+      case 'initial': return 'bg-slate-400 dark:bg-slate-500';
+      case 'draft': return 'bg-blue-500 dark:bg-blue-400';
+      case 'translated': return 'bg-amber-500 dark:bg-amber-400';
+      case 'reviewed': return 'bg-emerald-500 dark:bg-emerald-400';
+      case 'approved': return 'bg-green-600 dark:bg-green-500';
+      case 'locked': return 'bg-red-500 dark:bg-red-400';
+      default: return 'bg-surface-500 dark:bg-surface-500';
     }
   };
 

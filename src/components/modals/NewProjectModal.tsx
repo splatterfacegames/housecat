@@ -65,15 +65,15 @@ export function NewProjectModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-md bg-[var(--bg-secondary)] rounded-lg shadow-xl">
+      <div className="w-full max-w-md bg-surface-100 dark:bg-surface-700 rounded-lg shadow-xl">
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--border-color)]">
-          <h2 className="text-lg font-medium text-[var(--text-primary)]">
+        <div className="flex items-center justify-between p-4 border-b border-surface-300 dark:border-surface-600">
+          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
             New Project
           </h2>
           <button
             onClick={closeNewProjectModal}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+            className="p-1 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-surface-700 dark:text-surface-300"
           >
             <XMarkIcon className="w-5 h-5" />
           </button>
@@ -83,14 +83,14 @@ export function NewProjectModal() {
         <div className="p-6 space-y-4">
           {/* Error message */}
           {error && (
-            <div className="p-3 bg-[var(--accent-error)] bg-opacity-10 border border-[var(--accent-error)] rounded text-sm text-[var(--accent-error)]">
+            <div className="p-3 bg-red-500/10 dark:bg-red-500/10 border border-red-500 dark:border-red-500 rounded text-sm text-red-600 dark:text-red-400">
               {error}
             </div>
           )}
 
           {/* Project name */}
           <div>
-            <label className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+            <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
               Project Name
             </label>
             <input
@@ -98,7 +98,7 @@ export function NewProjectModal() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My Translation Project"
-              className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+              className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
               autoFocus
             />
           </div>
@@ -106,13 +106,13 @@ export function NewProjectModal() {
           {/* Language pair */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+              <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
                 Source Language
               </label>
               <select
                 value={sourceLang}
                 onChange={(e) => setSourceLang(e.target.value)}
-                className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+                className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -122,13 +122,13 @@ export function NewProjectModal() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+              <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
                 Target Language
               </label>
               <select
                 value={targetLang}
                 onChange={(e) => setTargetLang(e.target.value)}
-                className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+                className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -140,14 +140,14 @@ export function NewProjectModal() {
           </div>
 
           {sourceLang === targetLang && (
-            <p className="text-xs text-[var(--accent-warning)]">
+            <p className="text-xs text-amber-500 dark:text-amber-400">
               Source and target language must be different
             </p>
           )}
 
           {/* Project folder */}
           <div>
-            <label className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+            <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
               Project Folder
             </label>
             <div className="flex gap-2">
@@ -156,31 +156,31 @@ export function NewProjectModal() {
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
                 placeholder="Select a folder..."
-                className="flex-1 px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+                className="flex-1 px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
                 readOnly
               />
               <button
                 onClick={handleSelectPath}
-                className="px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)] transition-colors"
+                className="px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-300 dark:hover:bg-surface-600 transition-colors"
               >
-                <FolderIcon className="w-5 h-5 text-[var(--text-secondary)]" />
+                <FolderIcon className="w-5 h-5 text-surface-700 dark:text-surface-300" />
               </button>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 p-4 border-t border-[var(--border-color)]">
+        <div className="flex justify-end gap-2 p-4 border-t border-surface-300 dark:border-surface-600">
           <button
             onClick={closeNewProjectModal}
-            className="px-4 py-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="px-4 py-2 text-sm text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100"
           >
             Cancel
           </button>
           <button
             onClick={handleCreate}
             disabled={!isValid || isLoading}
-            className="px-4 py-2 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 disabled:opacity-50"
+            className="px-4 py-2 text-sm bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 disabled:opacity-50"
           >
             {isLoading ? 'Creating...' : 'Create Project'}
           </button>

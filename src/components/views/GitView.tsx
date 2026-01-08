@@ -43,7 +43,7 @@ export function GitView() {
 
   if (!currentProject) {
     return (
-      <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
+      <div className="h-full flex items-center justify-center text-surface-500 dark:text-surface-500">
         No project open
       </div>
     );
@@ -54,14 +54,14 @@ export function GitView() {
       {/* Commit Graph */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="p-4 border-b border-[var(--border-color)] flex items-center justify-between">
-          <h2 className="text-lg font-medium text-[var(--text-primary)]">
+        <div className="p-4 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between">
+          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
             Version History
           </h2>
           <button
             onClick={loadCommitGraph}
             disabled={isLoading}
-            className="p-2 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-50"
+            className="p-2 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-surface-700 dark:text-surface-300 disabled:opacity-50"
             title="Refresh"
           >
             <ArrowPathIcon className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -70,15 +70,15 @@ export function GitView() {
 
         {/* Branches */}
         {commitGraph && commitGraph.branches.length > 0 && (
-          <div className="p-4 border-b border-[var(--border-color)]">
+          <div className="p-4 border-b border-surface-300 dark:border-surface-600">
             <div className="flex items-center gap-2 flex-wrap">
               {commitGraph.branches.map((branch) => (
                 <span
                   key={branch.name}
                   className={`px-2 py-1 text-xs rounded ${
                     branch.is_current
-                      ? 'bg-[var(--accent-primary)] text-white'
-                      : 'bg-[var(--bg-tertiary)] text-[var(--text-secondary)]'
+                      ? 'bg-primary dark:bg-primary-300 text-white'
+                      : 'bg-surface-200 dark:bg-surface-800 text-surface-700 dark:text-surface-300'
                   }`}
                 >
                   {branch.name}
@@ -91,32 +91,32 @@ export function GitView() {
         {/* Commit list */}
         <div className="flex-1 overflow-y-auto">
           {isLoading ? (
-            <div className="flex items-center justify-center h-32 text-[var(--text-muted)]">
+            <div className="flex items-center justify-center h-32 text-surface-500 dark:text-surface-500">
               Loading history...
             </div>
           ) : error ? (
-            <div className="flex flex-col items-center justify-center h-32 text-[var(--text-muted)]">
-              <p className="text-[var(--accent-error)]">{error}</p>
+            <div className="flex flex-col items-center justify-center h-32 text-surface-500 dark:text-surface-500">
+              <p className="text-red-600 dark:text-red-400">{error}</p>
               <button
                 onClick={loadCommitGraph}
-                className="mt-2 text-[var(--accent-primary)] hover:underline text-sm"
+                className="mt-2 text-primary dark:text-primary-300 hover:underline text-sm"
               >
                 Try again
               </button>
             </div>
           ) : !commitGraph || commitGraph.commits.length === 0 ? (
-            <div className="flex items-center justify-center h-32 text-[var(--text-muted)]">
+            <div className="flex items-center justify-center h-32 text-surface-500 dark:text-surface-500">
               No version history yet
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-color)]">
+            <div className="divide-y divide-surface-300 dark:divide-surface-600">
               {commitGraph.commits.map((node) => (
                 <button
                   key={node.commit.id}
                   onClick={() => setSelectedCommit(node.commit)}
-                  className={`w-full text-left p-4 hover:bg-[var(--bg-hover)] transition-colors ${
+                  className={`w-full text-left p-4 hover:bg-surface-200 dark:hover:bg-surface-600 transition-colors ${
                     selectedCommit?.id === node.commit.id
-                      ? 'bg-[var(--accent-primary)] bg-opacity-10'
+                      ? 'bg-primary/10 dark:bg-primary-300/10'
                       : ''
                   }`}
                 >
@@ -124,31 +124,29 @@ export function GitView() {
                     {/* Graph visualization placeholder */}
                     <div className="w-8 flex-shrink-0 flex items-center justify-center">
                       <div 
-                        className="w-3 h-3 rounded-full"
-                        style={{ 
-                          backgroundColor: node.colors[0] || 'var(--accent-primary)'
-                        }}
+                        className="w-3 h-3 rounded-full bg-primary dark:bg-primary-300"
+                        style={node.colors[0] ? { backgroundColor: node.colors[0] } : undefined}
                       />
                     </div>
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs text-[var(--accent-primary)]">
+                        <span className="font-mono text-xs text-primary dark:text-primary-300">
                           {node.commit.short_id}
                         </span>
                         {node.branch_name && (
-                          <span className="px-1.5 py-0.5 text-xs bg-[var(--bg-tertiary)] rounded">
+                          <span className="px-1.5 py-0.5 text-xs bg-surface-200 dark:bg-surface-800 rounded">
                             {node.branch_name}
                           </span>
                         )}
                         {node.is_merge && (
-                          <ArrowsRightLeftIcon className="w-4 h-4 text-[var(--text-muted)]" />
+                          <ArrowsRightLeftIcon className="w-4 h-4 text-surface-500 dark:text-surface-500" />
                         )}
                       </div>
-                      <div className="text-sm text-[var(--text-primary)] mt-1 truncate">
+                      <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 truncate">
                         {node.commit.message}
                       </div>
-                      <div className="text-xs text-[var(--text-muted)] mt-1">
+                      <div className="text-xs text-surface-500 dark:text-surface-500 mt-1">
                         {node.commit.author} · {formatTimestamp(node.commit.timestamp)}
                       </div>
                     </div>
@@ -162,54 +160,54 @@ export function GitView() {
 
       {/* Commit Details */}
       {selectedCommit && (
-        <div className="w-96 border-l border-[var(--border-color)] p-4 overflow-y-auto">
-          <h3 className="font-medium text-[var(--text-primary)] mb-4">
+        <div className="w-96 border-l border-surface-300 dark:border-surface-600 p-4 overflow-y-auto">
+          <h3 className="font-medium text-surface-900 dark:text-surface-100 mb-4">
             Commit Details
           </h3>
 
           <div className="space-y-4">
             <div>
-              <label className="text-xs text-[var(--text-muted)] uppercase">
+              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
                 SHA
               </label>
-              <div className="font-mono text-sm text-[var(--text-primary)] mt-1">
+              <div className="font-mono text-sm text-surface-900 dark:text-surface-100 mt-1">
                 {selectedCommit.id}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-[var(--text-muted)] uppercase">
+              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
                 Message
               </label>
-              <div className="text-sm text-[var(--text-primary)] mt-1 whitespace-pre-wrap">
+              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 whitespace-pre-wrap">
                 {selectedCommit.message}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-[var(--text-muted)] uppercase">
+              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
                 Author
               </label>
-              <div className="text-sm text-[var(--text-primary)] mt-1">
+              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1">
                 {selectedCommit.author}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-[var(--text-muted)] uppercase">
+              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
                 Date
               </label>
-              <div className="text-sm text-[var(--text-primary)] mt-1">
+              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1">
                 {new Date(selectedCommit.timestamp).toLocaleString()}
               </div>
             </div>
 
             {selectedCommit.parent_ids.length > 0 && (
               <div>
-                <label className="text-xs text-[var(--text-muted)] uppercase">
+                <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
                   Parents
                 </label>
-                <div className="text-sm text-[var(--text-primary)] mt-1 space-y-1">
+                <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 space-y-1">
                   {selectedCommit.parent_ids.map((id) => (
                     <div key={id} className="font-mono text-xs">
                       {id.substring(0, 7)}
@@ -220,10 +218,10 @@ export function GitView() {
             )}
 
             <div className="pt-4 flex gap-2">
-              <button className="flex-1 px-3 py-2 text-sm border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)]">
+              <button className="flex-1 px-3 py-2 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600">
                 Compare
               </button>
-              <button className="flex-1 px-3 py-2 text-sm border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)]">
+              <button className="flex-1 px-3 py-2 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600">
                 Rollback
               </button>
             </div>

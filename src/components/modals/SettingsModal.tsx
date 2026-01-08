@@ -31,30 +31,30 @@ export function SettingsModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-2xl bg-[var(--bg-secondary)] rounded-lg shadow-xl">
+      <div className="w-full max-w-2xl bg-surface-100 dark:bg-surface-700 rounded-lg shadow-xl">
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--border-color)]">
-          <h2 className="text-lg font-medium text-[var(--text-primary)]">
+        <div className="flex items-center justify-between p-4 border-b border-surface-300 dark:border-surface-600">
+          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
             Settings
           </h2>
           <button
             onClick={closeSettingsModal}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+            className="p-1 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-surface-700 dark:text-surface-300"
           >
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-[var(--border-color)]">
+        <div className="flex border-b border-surface-300 dark:border-surface-600">
           {(['general', 'editor', 'mt'] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
               className={`px-4 py-2 text-sm font-medium capitalize transition-colors ${
                 activeTab === tab
-                  ? 'text-[var(--accent-primary)] border-b-2 border-[var(--accent-primary)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'text-primary dark:text-primary-300 border-b-2 border-primary dark:border-primary-300'
+                  : 'text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100'
               }`}
             >
               {tab === 'mt' ? 'Machine Translation' : tab}
@@ -76,17 +76,17 @@ export function SettingsModal() {
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 p-4 border-t border-[var(--border-color)]">
+        <div className="flex justify-end gap-2 p-4 border-t border-surface-300 dark:border-surface-600">
           <button
             onClick={closeSettingsModal}
-            className="px-4 py-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="px-4 py-2 text-sm text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100"
           >
             Cancel
           </button>
           <button
             onClick={handleSave}
             disabled={isLoading}
-            className="px-4 py-2 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 disabled:opacity-50"
+            className="px-4 py-2 text-sm bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 disabled:opacity-50"
           >
             {isLoading ? 'Saving...' : 'Save'}
           </button>
@@ -106,7 +106,7 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
     <div className="space-y-6">
       {/* Theme */}
       <div>
-        <label className="block text-sm font-medium text-[var(--text-primary)] mb-2">
+        <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-2">
           Theme
         </label>
         <div className="flex gap-2">
@@ -116,8 +116,8 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
               onClick={() => updateSetting('theme', theme)}
               className={`px-4 py-2 text-sm rounded capitalize ${
                 settings.theme === theme
-                  ? 'bg-[var(--accent-primary)] text-white'
-                  : 'bg-[var(--bg-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'bg-primary dark:bg-primary-300 text-white'
+                  : 'bg-surface-200 dark:bg-surface-800 text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100'
               }`}
             >
               {theme}
@@ -135,13 +135,13 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
             onChange={(e) => updateSetting('auto_save', e.target.checked)}
             className="w-4 h-4"
           />
-          <span className="text-sm text-[var(--text-primary)]">
+          <span className="text-sm text-surface-900 dark:text-surface-100">
             Auto-save translations
           </span>
         </label>
         {settings.auto_save && (
           <div className="mt-2 ml-7">
-            <label className="text-xs text-[var(--text-secondary)]">
+            <label className="text-xs text-surface-700 dark:text-surface-300">
               Interval: {settings.auto_save_interval} seconds
             </label>
             <input
@@ -165,7 +165,7 @@ function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
     <div className="space-y-6">
       {/* Font size */}
       <div>
-        <label className="block text-sm font-medium text-[var(--text-primary)] mb-2">
+        <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-2">
           Font Size: {settings.font_size}px
         </label>
         <input
@@ -180,13 +180,13 @@ function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
 
       {/* Font family */}
       <div>
-        <label className="block text-sm font-medium text-[var(--text-primary)] mb-2">
+        <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-2">
           Editor Font
         </label>
         <select
           value={settings.editor_font_family}
           onChange={(e) => updateSetting('editor_font_family', e.target.value)}
-          className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+          className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
         >
           <option value="JetBrains Mono">JetBrains Mono</option>
           <option value="Fira Code">Fira Code</option>
@@ -205,7 +205,7 @@ function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
             onChange={(e) => updateSetting('show_source_preview', e.target.checked)}
             className="w-4 h-4"
           />
-          <span className="text-sm text-[var(--text-primary)]">
+          <span className="text-sm text-surface-900 dark:text-surface-100">
             Show source preview
           </span>
         </label>
@@ -216,7 +216,7 @@ function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
             onChange={(e) => updateSetting('show_target_preview', e.target.checked)}
             className="w-4 h-4"
           />
-          <span className="text-sm text-[var(--text-primary)]">
+          <span className="text-sm text-surface-900 dark:text-surface-100">
             Show target preview
           </span>
         </label>
@@ -229,35 +229,35 @@ function MTSettings() {
   // TODO: Implement MT settings
   return (
     <div className="space-y-6">
-      <p className="text-sm text-[var(--text-muted)]">
+      <p className="text-sm text-surface-500 dark:text-surface-500">
         Machine translation settings will be available here.
       </p>
       
       <div className="space-y-4">
-        <div className="p-4 bg-[var(--bg-tertiary)] rounded-lg">
-          <h4 className="font-medium text-[var(--text-primary)] mb-2">DeepL</h4>
+        <div className="p-4 bg-surface-200 dark:bg-surface-800 rounded-lg">
+          <h4 className="font-medium text-surface-900 dark:text-surface-100 mb-2">DeepL</h4>
           <input
             type="password"
             placeholder="API Key"
-            className="w-full px-3 py-2 bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+            className="w-full px-3 py-2 bg-surface-100 dark:bg-surface-700 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
           />
         </div>
 
-        <div className="p-4 bg-[var(--bg-tertiary)] rounded-lg">
-          <h4 className="font-medium text-[var(--text-primary)] mb-2">OpenAI</h4>
+        <div className="p-4 bg-surface-200 dark:bg-surface-800 rounded-lg">
+          <h4 className="font-medium text-surface-900 dark:text-surface-100 mb-2">OpenAI</h4>
           <input
             type="password"
             placeholder="API Key"
-            className="w-full px-3 py-2 bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+            className="w-full px-3 py-2 bg-surface-100 dark:bg-surface-700 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
           />
         </div>
 
-        <div className="p-4 bg-[var(--bg-tertiary)] rounded-lg">
-          <h4 className="font-medium text-[var(--text-primary)] mb-2">Ollama (Local)</h4>
+        <div className="p-4 bg-surface-200 dark:bg-surface-800 rounded-lg">
+          <h4 className="font-medium text-surface-900 dark:text-surface-100 mb-2">Ollama (Local)</h4>
           <input
             type="text"
             placeholder="Endpoint (default: http://localhost:11434)"
-            className="w-full px-3 py-2 bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+            className="w-full px-3 py-2 bg-surface-100 dark:bg-surface-700 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
           />
         </div>
       </div>
