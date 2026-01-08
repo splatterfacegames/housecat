@@ -94,11 +94,11 @@ export const SegmentRow = memo(function SegmentRow({
   
   // Status background color logic (M3 colors)
   const getStatusBg = () => {
-    if (isSelected) return 'bg-[#D2E3FC]';
-    if (segment.status === 'approved') return 'bg-[#E6F4EA]';
-    if (segment.status === 'translated') return 'bg-[#FFFFFF]';
-    if (segment.locked) return 'bg-[#F1F3F4] opacity-75';
-    return 'bg-[#FFFFFF]';
+    if (isSelected) return 'bg-primary/20 dark:bg-primary/30';
+    if (segment.status === 'approved') return 'bg-success/10 dark:bg-success/20';
+    if (segment.status === 'translated') return 'bg-surface dark:bg-surface-container';
+    if (segment.locked) return 'bg-surface-containerHigh dark:bg-surface-containerHighest opacity-75';
+    return 'bg-surface dark:bg-surface-container';
   };
 
   return (
@@ -108,12 +108,12 @@ export const SegmentRow = memo(function SegmentRow({
       onContextMenu={handleContextMenu}
       className={`flex group items-stretch min-h-[4rem] text-sm cursor-pointer transition-all ${
         isSelected 
-          ? 'bg-[#D2E3FC] border-l-4 border-l-[#1A73E8]' 
-          : 'border-l-4 border-l-transparent hover:bg-[#F1F3F4]'
+          ? 'bg-primary/20 dark:bg-primary/30 border-l-4 border-l-primary' 
+          : 'border-l-4 border-l-transparent hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest'
       } ${getStatusBg()}`}
     >
       {/* 1. ID Column */}
-      <div className="w-16 shrink-0 flex items-center justify-center text-sm text-[#80868B] font-mono">
+      <div className="w-16 shrink-0 flex items-center justify-center text-sm text-surface-onSurfaceVariant font-mono">
         {segment.segment_number + 1}
       </div>
 
@@ -128,7 +128,7 @@ export const SegmentRow = memo(function SegmentRow({
 
       {/* 3. Source Column - with glossary term highlighting */}
       <div className="flex-1 px-6 py-4 relative">
-        <div className="text-[#202124] leading-relaxed">
+        <div className="text-surface-onSurface leading-relaxed">
           <SourceText 
             text={segment.source} 
             glossaryTerms={glossaryTerms}
@@ -139,11 +139,11 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 4. Target Column */}
       <div className="flex-1 px-6 py-4 relative">
         {segment.target ? (
-          <div className="text-[#202124] leading-relaxed">
+          <div className="text-surface-onSurface leading-relaxed">
             {highlightTags(segment.target)}
           </div>
         ) : (
-          <div className="text-[#DADCE0] italic">
+          <div className="text-surface-onSurfaceVariant italic">
             Click to translate...
           </div>
         )}
@@ -179,13 +179,19 @@ export const SegmentRow = memo(function SegmentRow({
 
 function MatchBadge({ type, percentage }: { type: string; percentage: number }) {
   const getColorClass = () => {
-    if (percentage >= 100) return 'bg-[#188038] text-white';
-    if (type === 'context_101') return 'bg-[#166616] text-white';
-    if (type === 'context_102') return 'bg-[#0F5C0F] text-white';
-    if (percentage >= 90) return 'bg-[#E37400] text-white';
-    if (percentage >= 70) return 'bg-[#8B6914] text-white';
-    if (type === 'mt') return 'bg-[#1A73E8] text-white';
-    return 'bg-[#B45309] text-white';
+    // Context matches (102%, 101%) - darker green shades
+    if (type === 'context_102') return 'bg-green-800 text-white';
+    if (type === 'context_101') return 'bg-green-700 text-white';
+    // 100% match
+    if (percentage >= 100) return 'bg-success text-white';
+    // High fuzzy (90-99%)
+    if (percentage >= 90) return 'bg-amber-600 text-white';
+    // Medium fuzzy (70-89%)
+    if (percentage >= 70) return 'bg-amber-700 text-white';
+    // MT
+    if (type === 'mt') return 'bg-primary text-white';
+    // Low fuzzy
+    return 'bg-amber-800 text-white';
   };
 
   return (
