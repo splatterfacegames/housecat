@@ -1,16 +1,73 @@
 /**
  * Segment Grid Component
  * 
- * Material Design 3 styled translation segment grid.
+ * Material Design 3 styled translation segment grid with virtual scrolling
+ * for large file support (1000+ segments).
+ * 
+ * Uses react-window for efficient rendering of large lists.
  */
 
+import { useRef, useCallback, useEffect } from 'react';
+import { VariableSizeList as List, type ListChildComponentProps } from 'react-window';
+import AutoSizer from './AutoSizer';
 import { useEditorStore } from '../../stores/editorStore';
 import { SegmentRow } from './SegmentRow';
+import type { Segment } from '../../types';
 
 // MUI Icons
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
 import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
+
+// Estimated row height (for initial render, before measurement)
+const ESTIMATED_ROW_HEIGHT = 80;
+// Minimum row height
+const MIN_ROW_HEIGHT = 64;
+
+// Row height cache for measured heights
+const rowHeightCache = new Map<string, number>();
+
+interface RowData {
+  segments: Segment[];
+  currentSegmentIndex: number;
+  selectSegment: (index: number) => void;
+  measureRow: (index: number, height: number) => void;
+}
+
+/**
+ * Virtual row renderer for react-window
+ */
+function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
+  const { segments, currentSegmentIndex, selectSegment, measureRow } = data;
+  const segment = segments[index];
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  // Measure row after render
+  useEffect(() => {
+    if (rowRef.current && segment) {
+      const height = rowRef.current.getBoundingClientRect().height;
+      if (height > 0) {
+        measureRow(index, height);
+      }
+    }
+  }, [index, measureRow, segment?.source, segment?.target, segment]);
+
+  if (!segment) return null;
+
+  return (
+    <div style={style}>
+      <div ref={rowRef}>
+        <SegmentRow
+          segment={segment}
+          index={index}
+          displayIndex={index + 1}
+          isSelected={index === currentSegmentIndex}
+          onSelect={() => selectSegment(index)}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function SegmentGrid() {
   const { 
@@ -23,6 +80,52 @@ export function SegmentGrid() {
     setSearchQuery,
   } = useEditorStore();
 
+  const listRef = useRef<List<RowData>>(null);
+
+  // Get row height from cache or use estimate
+  const getRowHeight = useCallback((index: number): number => {
+    const segment = filteredSegments[index];
+    if (!segment) return ESTIMATED_ROW_HEIGHT;
+    
+    const cached = rowHeightCache.get(segment.id);
+    if (cached) return Math.max(cached, MIN_ROW_HEIGHT);
+
+    // Estimate based on content length
+    const sourceLength = segment.source?.length ?? 0;
+    const targetLength = segment.target?.length ?? 0;
+    const maxLength = Math.max(sourceLength, targetLength);
+    
+    // Rough estimate: ~50 chars per line, ~24px per line
+    const estimatedLines = Math.ceil(maxLength / 50);
+    return Math.max(MIN_ROW_HEIGHT, 40 + estimatedLines * 24);
+  }, [filteredSegments]);
+
+  // Measure and cache row height
+  const measureRow = useCallback((index: number, height: number) => {
+    const segment = filteredSegments[index];
+    if (!segment) return;
+
+    const cachedHeight = rowHeightCache.get(segment.id);
+    if (cachedHeight !== height) {
+      rowHeightCache.set(segment.id, height);
+      // Reset list cache to re-render with new heights
+      listRef.current?.resetAfterIndex(index);
+    }
+  }, [filteredSegments]);
+
+  // Scroll to selected segment when it changes
+  useEffect(() => {
+    if (currentSegmentIndex >= 0 && listRef.current) {
+      listRef.current.scrollToItem(currentSegmentIndex, 'smart');
+    }
+  }, [currentSegmentIndex]);
+
+  // Reset height cache when segments change
+  useEffect(() => {
+    rowHeightCache.clear();
+    listRef.current?.resetAfterIndex(0);
+  }, [filteredSegments]);
+
   const statuses = [
     { value: 'all', label: 'All Segments' },
     { value: 'initial', label: 'Untranslated' },
@@ -31,6 +134,14 @@ export function SegmentGrid() {
     { value: 'reviewed', label: 'Reviewed' },
     { value: 'approved', label: 'Approved' },
   ] as const;
+
+  // Data to pass to row renderer
+  const itemData: RowData = {
+    segments: filteredSegments,
+    currentSegmentIndex,
+    selectSegment,
+    measureRow,
+  };
 
   return (
     <div className="h-full flex flex-col bg-[#F8F9FA] p-6">
@@ -42,7 +153,7 @@ export function SegmentGrid() {
           <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-[#1A73E8]" />
           <select
             value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value as any)}
+            onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
             className="bg-[#F1F3F4] border border-[#DADCE0] text-[#202124] text-sm rounded-full px-4 py-2 focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all cursor-pointer"
           >
             {statuses.map((status) => (
@@ -80,26 +191,31 @@ export function SegmentGrid() {
           <div className="w-20 text-center shrink-0">Match</div>
         </div>
 
-        {/* Segment List */}
-        <div className="flex-1 overflow-y-auto">
+        {/* Virtualized Segment List */}
+        <div className="flex-1">
           {filteredSegments.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-[#80868B] py-20">
               <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} className="mb-4" />
               <p className="text-base font-medium">No segments match your filter</p>
             </div>
           ) : (
-            <div className="divide-y divide-[#E8EAED]">
-              {filteredSegments.map((segment, index) => (
-                <SegmentRow
-                  key={segment.id}
-                  segment={segment}
-                  index={index}
-                  displayIndex={index + 1}
-                  isSelected={index === currentSegmentIndex}
-                  onSelect={() => selectSegment(index)}
-                />
-              ))}
-            </div>
+            <AutoSizer>
+              {({ height, width }) => (
+                <List
+                  ref={listRef}
+                  height={height}
+                  width={width}
+                  itemCount={filteredSegments.length}
+                  itemSize={getRowHeight}
+                  estimatedItemSize={ESTIMATED_ROW_HEIGHT}
+                  itemData={itemData}
+                  overscanCount={5}
+                  className="divide-y divide-[#E8EAED]"
+                >
+                  {VirtualRow}
+                </List>
+              )}
+            </AutoSizer>
           )}
         </div>
       </div>
