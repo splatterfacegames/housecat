@@ -30,37 +30,37 @@ const STATUS_OPTIONS: { value: SegmentStatus; label: string; icon: React.ReactNo
     value: 'initial', 
     label: 'Untranslated', 
     icon: <RadioButtonUncheckedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#80868B]'
+    color: 'text-surface-onSurfaceVariant'
   },
   { 
     value: 'draft', 
     label: 'Draft', 
     icon: <EditOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#E37400]'
+    color: 'text-amber-600 dark:text-amber-500'
   },
   { 
     value: 'translated', 
     label: 'Translated', 
     icon: <HourglassEmptyOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#188038]'
+    color: 'text-success'
   },
   { 
     value: 'reviewed', 
     label: 'Reviewed', 
     icon: <CheckCircleIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#1A73E8]'
+    color: 'text-primary'
   },
   { 
     value: 'approved', 
     label: 'Approved', 
     icon: <VerifiedOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#188038]'
+    color: 'text-success'
   },
   { 
     value: 'rejected', 
     label: 'Rejected', 
     icon: <BlockOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-[#D93025]'
+    color: 'text-error'
   },
 ];
 
@@ -121,7 +121,7 @@ export function StatusIndicator({
   if (locked) {
     return (
       <div className="relative flex items-center justify-center" title="Locked">
-        <LockOutlinedIcon sx={{ fontSize: 18 }} className="text-[#80868B]" />
+        <LockOutlinedIcon sx={{ fontSize: 18 }} className="text-surface-onSurfaceVariant" />
       </div>
     );
   }
@@ -140,7 +140,7 @@ export function StatusIndicator({
       <button
         ref={buttonRef}
         onClick={handleClick}
-        className="flex items-center justify-center w-8 h-8 rounded-full hover:bg-[#E8EAED] transition-colors group"
+        className="flex items-center justify-center w-8 h-8 rounded-full hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest transition-colors group"
         title={`Status: ${status} (click to change)`}
       >
         {renderStatusIcon(status)}
@@ -150,7 +150,7 @@ export function StatusIndicator({
       {isOpen && (
         <div
           ref={menuRef}
-          className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 bg-white rounded-xl shadow-lg border border-[#DADCE0] py-1 min-w-[150px] animate-in fade-in-0 zoom-in-95 duration-150"
+          className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 bg-surface dark:bg-surface-container rounded-xl shadow-lg border border-outline-variant py-1 min-w-[150px] animate-in fade-in-0 zoom-in-95 duration-150"
         >
           {STATUS_OPTIONS.map((option) => (
             <button
@@ -161,14 +161,14 @@ export function StatusIndicator({
               }}
               className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
                 option.value === status
-                  ? 'bg-[#E8F0FE] text-[#1A73E8]'
-                  : 'text-[#202124] hover:bg-[#F1F3F4]'
+                  ? 'bg-primary/10 text-primary'
+                  : 'text-surface-onSurface hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest'
               }`}
             >
               <span className={option.color}>{option.icon}</span>
               <span>{option.label}</span>
               {option.value === status && (
-                <CheckOutlinedIcon sx={{ fontSize: 14 }} className="ml-auto text-[#1A73E8]" />
+                <CheckOutlinedIcon sx={{ fontSize: 14 }} className="ml-auto text-primary" />
               )}
             </button>
           ))}
@@ -181,18 +181,18 @@ export function StatusIndicator({
 function renderStatusIcon(status: SegmentStatus) {
   switch (status) {
     case 'approved':
-      return <CheckOutlinedIcon sx={{ fontSize: 20 }} className="text-[#188038]" />;
+      return <CheckOutlinedIcon sx={{ fontSize: 20 }} className="text-success" />;
     case 'reviewed':
-      return <CheckCircleIcon sx={{ fontSize: 20 }} className="text-[#1A73E8]" />;
+      return <CheckCircleIcon sx={{ fontSize: 20 }} className="text-primary" />;
     case 'translated':
-      return <div className="w-3 h-3 rounded-full bg-[#188038]" />;
+      return <div className="w-3 h-3 rounded-full bg-success" />;
     case 'draft':
-      return <div className="w-3 h-3 rounded-full bg-[#E37400]" />;
+      return <div className="w-3 h-3 rounded-full bg-amber-600 dark:bg-amber-500" />;
     case 'rejected':
-      return <div className="w-3 h-3 rounded-full bg-[#D93025]" />;
+      return <div className="w-3 h-3 rounded-full bg-error" />;
     case 'initial':
     default:
-      return <div className="w-3 h-3 rounded-full border-2 border-[#DADCE0]" />;
+      return <div className="w-3 h-3 rounded-full border-2 border-outline-variant" />;
   }
 }
 

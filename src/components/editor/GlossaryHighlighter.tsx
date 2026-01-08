@@ -36,35 +36,35 @@ function TermTooltip({ entry, children }: TermTooltipProps) {
       onMouseEnter={() => setIsVisible(true)}
       onMouseLeave={() => setIsVisible(false)}
     >
-      <span className="underline decoration-dotted decoration-[#6750A4] decoration-2 underline-offset-2 cursor-help">
+      <span className="underline decoration-dotted decoration-purple-500 dark:decoration-purple-400 decoration-2 underline-offset-2 cursor-help">
         {children}
       </span>
       
       {isVisible && (
         <div className="absolute z-tooltip bottom-full left-1/2 -translate-x-1/2 mb-2 pointer-events-none">
-          <div className="bg-[#1D1B20] text-white text-xs rounded-lg shadow-lg px-3 py-2 min-w-[150px] max-w-[280px]">
+          <div className="bg-gray-900 text-white text-xs rounded-lg shadow-lg px-3 py-2 min-w-[150px] max-w-[280px]">
             {/* Source term */}
             <div className="flex items-center gap-2 mb-1">
-              <span className="text-[#CAC4D0]">Source:</span>
+              <span className="text-gray-400">Source:</span>
               <span className="font-medium">{entry.source_term}</span>
             </div>
             
             {/* Target term */}
             <div className="flex items-center gap-2 mb-1">
-              <span className="text-[#CAC4D0]">Target:</span>
-              <span className="font-semibold text-[#D0BCFF]">{entry.target_term}</span>
+              <span className="text-gray-400">Target:</span>
+              <span className="font-semibold text-purple-300">{entry.target_term}</span>
             </div>
             
             {/* Definition */}
             {entry.definition && (
-              <div className="mt-2 pt-2 border-t border-[#49454F] text-[#E6E0E9] leading-relaxed">
+              <div className="mt-2 pt-2 border-t border-gray-700 text-gray-200 leading-relaxed">
                 {entry.definition}
               </div>
             )}
             
             {/* Notes */}
             {entry.notes && (
-              <div className="mt-1 text-[#CAC4D0] italic text-[10px]">
+              <div className="mt-1 text-gray-400 italic text-[10px]">
                 {entry.notes}
               </div>
             )}
@@ -73,10 +73,10 @@ function TermTooltip({ entry, children }: TermTooltipProps) {
             <div className="mt-2 flex justify-end">
               <span className={`text-[10px] px-2 py-0.5 rounded uppercase font-medium ${
                 entry.status === 'approved' 
-                  ? 'bg-[#2E5F2E] text-[#A8DAA8]'
+                  ? 'bg-green-800 text-green-300'
                   : entry.status === 'pending'
-                  ? 'bg-[#5F4B00] text-[#FFD966]'
-                  : 'bg-[#49454F] text-[#CAC4D0]'
+                  ? 'bg-amber-800 text-amber-300'
+                  : 'bg-gray-700 text-gray-300'
               }`}>
                 {entry.status}
               </span>
@@ -84,7 +84,7 @@ function TermTooltip({ entry, children }: TermTooltipProps) {
             
             {/* Arrow */}
             <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-px">
-              <div className="border-8 border-transparent border-t-[#1D1B20]" />
+              <div className="border-8 border-transparent border-t-gray-900" />
             </div>
           </div>
         </div>
