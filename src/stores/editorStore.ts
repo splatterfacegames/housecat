@@ -13,6 +13,14 @@ import { segmentApi } from '../lib/api';
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
 
+/** Propagation result for tracking */
+export interface PropagationResult {
+  sourceSegmentId: string;
+  targetSegmentIds: string[];
+  translatedText: string;
+  count: number;
+}
+
 interface EditorState {
   // State
   segments: Segment[];
@@ -29,6 +37,9 @@ interface EditorState {
   filterMatchType: MatchFilter;
   searchQuery: string;
   filteredSegments: Segment[];
+  
+  // Propagation state
+  lastPropagation: PropagationResult | null;
 
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
@@ -47,6 +58,11 @@ interface EditorState {
   insertMatch: (target: string) => void;
   lockSegment: (locked: boolean) => Promise<void>;
   setSegmentStatus: (segmentId: string, status: SegmentStatus) => Promise<void>;
+  
+  // Propagation actions
+  getIdenticalSegments: (segmentId: string) => Segment[];
+  propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
+  undoLastPropagation: () => Promise<void>;
   
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
@@ -73,6 +89,7 @@ export const useEditorStore = create<EditorState>()(
       filterMatchType: 'all',
       searchQuery: '',
       filteredSegments: [],
+      lastPropagation: null,
 
       // Load segments by file
       loadSegments: async (fileId) => {
@@ -390,6 +407,119 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: 0,
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
+        });
+      },
+
+      // Get identical segments (same source text)
+      getIdenticalSegments: (segmentId) => {
+        const { segments } = get();
+        const sourceSegment = segments.find(s => s.id === segmentId);
+        if (!sourceSegment) return [];
+        
+        // Find all segments with identical source text (excluding the source segment itself)
+        const normalizedSource = sourceSegment.source.toLowerCase().trim();
+        return segments.filter(s => 
+          s.id !== segmentId && 
+          s.source.toLowerCase().trim() === normalizedSource &&
+          !s.locked
+        );
+      },
+
+      // Propagate translation to identical segments
+      propagateTranslation: async (fromSegmentId, toSegmentIds) => {
+        const { segments, currentSegment, filterStatus, filterMatchType, searchQuery } = get();
+        const sourceSegment = segments.find(s => s.id === fromSegmentId);
+        
+        if (!sourceSegment || !sourceSegment.target) {
+          throw new Error('Source segment has no translation');
+        }
+
+        const translatedText = sourceSegment.target;
+        const targetStatus: SegmentStatus = 'draft'; // Propagated translations start as draft
+
+        // Update each target segment
+        const errors: string[] = [];
+        for (const targetId of toSegmentIds) {
+          try {
+            await segmentApi.updateTarget(targetId, translatedText, targetStatus);
+          } catch (err) {
+            errors.push(`Failed to propagate to segment ${targetId}`);
+          }
+        }
+
+        if (errors.length > 0) {
+          set({ error: errors.join('; ') });
+        }
+
+        // Update local state
+        const updatedSegments = segments.map(s => {
+          if (toSegmentIds.includes(s.id)) {
+            return { ...s, target: translatedText, status: targetStatus };
+          }
+          return s;
+        });
+
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+        
+        const result: PropagationResult = {
+          sourceSegmentId: fromSegmentId,
+          targetSegmentIds: toSegmentIds,
+          translatedText,
+          count: toSegmentIds.length - errors.length,
+        };
+
+        set({
+          segments: updatedSegments,
+          filteredSegments: filtered,
+          lastPropagation: result,
+          // Update current segment if it was one of the targets
+          currentSegment: currentSegment && toSegmentIds.includes(currentSegment.id)
+            ? { ...currentSegment, target: translatedText, status: targetStatus }
+            : currentSegment,
+        });
+
+        return result;
+      },
+
+      // Undo last propagation
+      undoLastPropagation: async () => {
+        const { lastPropagation, segments, filterStatus, filterMatchType, searchQuery, currentSegment } = get();
+        
+        if (!lastPropagation) {
+          throw new Error('No propagation to undo');
+        }
+
+        // Clear targets on propagated segments
+        const errors: string[] = [];
+        for (const targetId of lastPropagation.targetSegmentIds) {
+          try {
+            await segmentApi.updateTarget(targetId, '', 'initial');
+          } catch (err) {
+            errors.push(`Failed to undo propagation on segment ${targetId}`);
+          }
+        }
+
+        if (errors.length > 0) {
+          set({ error: errors.join('; ') });
+        }
+
+        // Update local state
+        const updatedSegments = segments.map(s => {
+          if (lastPropagation.targetSegmentIds.includes(s.id)) {
+            return { ...s, target: '', status: 'initial' as SegmentStatus };
+          }
+          return s;
+        });
+
+        const filtered = applyFilters(updatedSegments, filterStatus, filterMatchType, searchQuery);
+
+        set({
+          segments: updatedSegments,
+          filteredSegments: filtered,
+          lastPropagation: null,
+          currentSegment: currentSegment && lastPropagation.targetSegmentIds.includes(currentSegment.id)
+            ? { ...currentSegment, target: '', status: 'initial' as SegmentStatus }
+            : currentSegment,
         });
       },
 
