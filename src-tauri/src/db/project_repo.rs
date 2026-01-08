@@ -447,6 +447,7 @@ fn format_to_str(format: &FileFormat) -> &'static str {
         FileFormat::Markdown => "markdown",
         FileFormat::Idml => "idml",
         FileFormat::Mif => "mif",
+        FileFormat::AndroidXml => "android_xml",
         FileFormat::Unknown => "unknown",
     }
 }
@@ -475,6 +476,7 @@ fn str_to_format(s: &str) -> FileFormat {
         "markdown" => FileFormat::Markdown,
         "idml" => FileFormat::Idml,
         "mif" => FileFormat::Mif,
+        "android_xml" | "androidxml" => FileFormat::AndroidXml,
         _ => FileFormat::Unknown,
     }
 }

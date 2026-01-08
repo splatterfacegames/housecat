@@ -186,12 +186,9 @@ pub trait TermbaseParser {
     fn write_file(&self, path: &Path, tb: &ParsedTermbase) -> ParserResult<()>;
 }
 
-/// Detect file format from extension
+/// Detect file format from path (considers filename and path patterns for smart detection)
 pub fn detect_format(path: &Path) -> FileFormat {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(FileFormat::from_extension)
-        .unwrap_or(FileFormat::Unknown)
+    FileFormat::from_path(path)
 }
 
 /// Strip inline tags from text (for display/matching)

@@ -15,6 +15,7 @@ import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 
 export function Sidebar() {
   const { currentProject, files, currentFile, selectFile } = useProjectStore();
@@ -23,6 +24,7 @@ export function Sidebar() {
     setCurrentView, 
     leftPanelWidth,
     openImportFileModal,
+    openExportFileModal,
   } = useUIStore();
 
   if (!currentProject) return null;
@@ -94,21 +96,34 @@ export function Sidebar() {
               {files.map((file) => {
                 const isSelected = currentFile?.id === file.id;
                 return (
-                  <li key={file.id}>
-                    <button
-                      onClick={() => selectFile(file)}
-                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all ${
-                        isSelected
-                          ? 'bg-[#D2E3FC] text-[#1A73E8]'
-                          : 'text-[#5F6368] hover:bg-[#F1F3F4]'
-                      }`}
-                    >
-                      <InsertDriveFileOutlinedIcon 
-                        sx={{ fontSize: 18 }} 
-                        className={isSelected ? 'text-[#1A73E8]' : 'text-[#80868B]'} 
-                      />
-                      <span className="truncate font-medium">{file.filename}</span>
-                    </button>
+                  <li key={file.id} className="group">
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => selectFile(file)}
+                        className={`flex-1 flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all ${
+                          isSelected
+                            ? 'bg-[#D2E3FC] text-[#1A73E8]'
+                            : 'text-[#5F6368] hover:bg-[#F1F3F4]'
+                        }`}
+                      >
+                        <InsertDriveFileOutlinedIcon 
+                          sx={{ fontSize: 18 }} 
+                          className={isSelected ? 'text-[#1A73E8]' : 'text-[#80868B]'} 
+                        />
+                        <span className="truncate font-medium">{file.filename}</span>
+                      </button>
+                      {/* Export button */}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openExportFileModal(file.id, file.filename);
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-[#F1F3F4] text-[#5F6368] hover:text-[#1A73E8] transition-colors opacity-0 group-hover:opacity-100"
+                        title="Export file"
+                      >
+                        <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
+                      </button>
+                    </div>
                   </li>
                 );
               })}

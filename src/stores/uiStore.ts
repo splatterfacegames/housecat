@@ -19,6 +19,11 @@ type ViewType =
 
 type PanelType = 'tm' | 'glossary' | 'qa' | 'notes';
 
+interface ExportFileContext {
+  fileId: string;
+  filename: string;
+}
+
 interface UIState {
   // Navigation
   currentView: ViewType;
@@ -38,6 +43,7 @@ interface UIState {
   newProjectModalOpen: boolean;
   importFileModalOpen: boolean;
   exportFileModalOpen: boolean;
+  exportFileContext: ExportFileContext | null;
   newTmModalOpen: boolean;
   newGlossaryModalOpen: boolean;
   checkpointModalOpen: boolean;
@@ -68,7 +74,7 @@ interface UIState {
   closeNewProjectModal: () => void;
   openImportFileModal: () => void;
   closeImportFileModal: () => void;
-  openExportFileModal: () => void;
+  openExportFileModal: (fileId: string, filename: string) => void;
   closeExportFileModal: () => void;
   openNewTmModal: () => void;
   closeNewTmModal: () => void;
@@ -114,6 +120,7 @@ export const useUIStore = create<UIState>()(
         newProjectModalOpen: false,
         importFileModalOpen: false,
         exportFileModalOpen: false,
+        exportFileContext: null,
         newTmModalOpen: false,
         newGlossaryModalOpen: false,
         checkpointModalOpen: false,
@@ -142,8 +149,11 @@ export const useUIStore = create<UIState>()(
         closeNewProjectModal: () => set({ newProjectModalOpen: false }),
         openImportFileModal: () => set({ importFileModalOpen: true }),
         closeImportFileModal: () => set({ importFileModalOpen: false }),
-        openExportFileModal: () => set({ exportFileModalOpen: true }),
-        closeExportFileModal: () => set({ exportFileModalOpen: false }),
+        openExportFileModal: (fileId: string, filename: string) => set({ 
+          exportFileModalOpen: true, 
+          exportFileContext: { fileId, filename } 
+        }),
+        closeExportFileModal: () => set({ exportFileModalOpen: false, exportFileContext: null }),
         openNewTmModal: () => set({ newTmModalOpen: true }),
         closeNewTmModal: () => set({ newTmModalOpen: false }),
         openNewGlossaryModal: () => set({ newGlossaryModalOpen: true }),

@@ -9,7 +9,7 @@ import { useEditorStore } from '../../stores/editorStore';
 
 // MUI Icons
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+// Note: WarningAmberOutlinedIcon reserved for future QA warnings display
 
 export function StatusBar() {
   const { currentProject } = useProjectStore();

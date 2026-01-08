@@ -47,7 +47,14 @@ export interface TmMatch {
   match_type: MatchType;
   match_percentage: number;
   diff?: DiffResult;
+  /** Whether match came from project TM (vs master TM) */
+  from_project_tm?: boolean;
+  /** TM source type for display purposes */
+  tm_source?: TmSourceType;
 }
+
+/** TM source type for match origin display */
+export type TmSourceType = 'master' | 'project' | 'client' | 'reference' | 'mt';
 
 export type MatchType =
   | 'exact'

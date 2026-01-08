@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App information -->
+    <string name="app_name">私のアプリ</string>
+    <string name="app_description">これは素晴らしいアプリケーションです</string>
+    
+    <!-- Main menu -->
+    <string name="menu_home">ホーム</string>
+    <string name="menu_settings">設定</string>
+    <string name="menu_profile">プロフィール</string>
+    <string name="menu_help">ヘルプ</string>
+    <string name="menu_logout">ログアウト</string>
+    
+    <!-- Common actions -->
+    <string name="action_save">保存</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_delete">削除</string>
+    <string name="action_edit">編集</string>
+    <string name="action_share">共有</string>
+    <string name="action_search">検索</string>
+    
+    <!-- Messages -->
+    <string name="msg_welcome">ようこそ！</string>
+    <string name="msg_goodbye">さようなら</string>
+    <string name="msg_loading">読み込み中...</string>
+    <string name="msg_error">エラーが発生しました</string>
+    <string name="msg_success">操作が完了しました</string>
+    <string name="msg_confirm_delete">本当に削除しますか？</string>
+    
+    <!-- Settings -->
+    <string name="settings_language">言語</string>
+    <string name="settings_notifications">通知</string>
+    <string name="settings_theme">テーマ</string>
+    <string name="settings_about">アプリについて</string>
+    
+    <!-- Login -->
+    <string name="login_username">ユーザー名</string>
+    <string name="login_password">パスワード</string>
+    <string name="login_button">ログイン</string>
+    <string name="login_forgot_password">パスワードを忘れた方はこちら</string>
+    <string name="login_register">新規登録</string>
+    
+    <!-- Plurals example -->
+    <plurals name="items_count">
+        <item quantity="one">%d 件のアイテム</item>
+        <item quantity="other">%d 件のアイテム</item>
+    </plurals>
+    
+    <!-- String array example -->
+    <string-array name="days_of_week">
+        <item>月曜日</item>
+        <item>火曜日</item>
+        <item>水曜日</item>
+        <item>木曜日</item>
+        <item>金曜日</item>
+        <item>土曜日</item>
+        <item>日曜日</item>
+    </string-array>
+    
+    <!-- Strings with special characters -->
+    <string name="special_quotes">彼は\"すごい\"と言いました</string>
+    <string name="special_apostrophe">It\'s a beautiful day</string>
+    <string name="special_newline">一行目\n二行目</string>
+    
+    <!-- Non-translatable (should be skipped) -->
+    <string name="app_version" translatable="false">1.0.0</string>
+</resources>

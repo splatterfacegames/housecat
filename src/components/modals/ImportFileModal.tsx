@@ -1,22 +1,75 @@
 /**
  * Import File Modal
  * 
- * Dialog for importing translation files.
+ * Atlassian/Jira-style dialog for importing translation files.
+ * Supports Android XML (strings.xml), XLIFF, DOCX, JSON, and more.
  */
 
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { XMarkIcon, DocumentPlusIcon } from '@heroicons/react/24/outline';
+import { 
+  XMarkIcon, 
+  DocumentPlusIcon, 
+  FolderOpenIcon,
+  DocumentTextIcon,
+  DevicePhoneMobileIcon,
+  CodeBracketIcon,
+  FilmIcon,
+  CheckCircleIcon,
+} from '@heroicons/react/24/outline';
 import { open } from '@tauri-apps/plugin-dialog';
 
-const SUPPORTED_FORMATS = [
-  { ext: 'xliff', name: 'XLIFF', pattern: '*.xliff,*.xlf' },
-  { ext: 'sdlxliff', name: 'SDL XLIFF', pattern: '*.sdlxliff' },
-  { ext: 'docx', name: 'Word Document', pattern: '*.docx' },
-  { ext: 'json', name: 'JSON (i18n)', pattern: '*.json' },
-  { ext: 'srt', name: 'Subtitles (SRT)', pattern: '*.srt' },
-  { ext: 'txt', name: 'Plain Text', pattern: '*.txt' },
+interface FileFormat {
+  id: string;
+  name: string;
+  description: string;
+  extensions: string[];
+  icon: React.ComponentType<{ className?: string }>;
+  color: string;
+}
+
+const SUPPORTED_FORMATS: FileFormat[] = [
+  { 
+    id: 'android', 
+    name: 'Android XML', 
+    description: 'strings.xml, arrays.xml, plurals.xml',
+    extensions: ['xml'],
+    icon: DevicePhoneMobileIcon,
+    color: 'bg-green-500',
+  },
+  { 
+    id: 'xliff', 
+    name: 'XLIFF', 
+    description: 'Industry standard bilingual format',
+    extensions: ['xliff', 'xlf', 'sdlxliff'],
+    icon: CodeBracketIcon,
+    color: 'bg-blue-500',
+  },
+  { 
+    id: 'docx', 
+    name: 'Word Document', 
+    description: 'Microsoft Word files',
+    extensions: ['docx'],
+    icon: DocumentTextIcon,
+    color: 'bg-indigo-500',
+  },
+  { 
+    id: 'json', 
+    name: 'JSON (i18n)', 
+    description: 'Localization JSON files',
+    extensions: ['json'],
+    icon: CodeBracketIcon,
+    color: 'bg-yellow-500',
+  },
+  { 
+    id: 'srt', 
+    name: 'Subtitles', 
+    description: 'SRT subtitle files',
+    extensions: ['srt'],
+    icon: FilmIcon,
+    color: 'bg-purple-500',
+  },
 ];
 
 export function ImportFileModal() {
@@ -24,6 +77,20 @@ export function ImportFileModal() {
   const { closeImportFileModal, addNotification } = useUIStore();
 
   const [selectedFile, setSelectedFile] = useState<string>('');
+  const [detectedFormat, setDetectedFormat] = useState<FileFormat | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const detectFormat = (filename: string): FileFormat | null => {
+    const ext = filename.split('.').pop()?.toLowerCase() || '';
+    const name = filename.toLowerCase();
+    
+    // Special detection for Android XML
+    if (ext === 'xml' && (name.includes('strings') || name.includes('arrays') || name.includes('plurals'))) {
+      return SUPPORTED_FORMATS.find(f => f.id === 'android') || null;
+    }
+    
+    return SUPPORTED_FORMATS.find(f => f.extensions.includes(ext)) || null;
+  };
 
   const handleSelectFile = async () => {
     try {
@@ -32,11 +99,11 @@ export function ImportFileModal() {
         title: 'Select file to import',
         filters: [
           {
-            name: 'Supported Files',
-            extensions: ['xliff', 'xlf', 'sdlxliff', 'docx', 'json', 'srt', 'txt'],
+            name: 'All Supported Files',
+            extensions: ['xml', 'xliff', 'xlf', 'sdlxliff', 'docx', 'json', 'srt'],
           },
-          { name: 'XLIFF', extensions: ['xliff', 'xlf'] },
-          { name: 'SDL XLIFF', extensions: ['sdlxliff'] },
+          { name: 'Android XML', extensions: ['xml'] },
+          { name: 'XLIFF', extensions: ['xliff', 'xlf', 'sdlxliff'] },
           { name: 'Word Document', extensions: ['docx'] },
           { name: 'JSON', extensions: ['json'] },
           { name: 'Subtitles', extensions: ['srt'] },
@@ -45,6 +112,8 @@ export function ImportFileModal() {
       });
       if (selected) {
         setSelectedFile(selected as string);
+        const filename = (selected as string).split(/[/\\]/).pop() || '';
+        setDetectedFormat(detectFormat(filename));
       }
     } catch (error) {
       console.error('Failed to open file dialog:', error);
@@ -58,7 +127,7 @@ export function ImportFileModal() {
       const result = await importFile(selectedFile);
       addNotification({
         type: 'success',
-        title: 'File imported',
+        title: 'File imported successfully',
         message: `Imported ${result.segment_count} segments from ${result.filename}`,
       });
       closeImportFileModal();
@@ -66,100 +135,196 @@ export function ImportFileModal() {
       addNotification({
         type: 'error',
         title: 'Import failed',
-        message: err instanceof Error ? err.message : 'Unknown error',
+        message: err instanceof Error ? err.message : 'Unknown error occurred',
       });
     }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    // Note: In Tauri, drag-drop file handling needs special setup
+    // This is a placeholder for the visual feedback
   };
 
   if (!currentProject) {
     return null;
   }
 
+  const filename = selectedFile.split(/[/\\]/).pop() || '';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-md bg-[var(--bg-secondary)] rounded-lg shadow-xl">
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--border-color)]">
-          <h2 className="text-lg font-medium text-[var(--text-primary)]">
-            Import File
-          </h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      {/* Backdrop */}
+      <div 
+        className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+        onClick={closeImportFileModal}
+      />
+      
+      {/* Modal */}
+      <div className="relative w-full max-w-lg bg-white rounded-lg shadow-2xl animate-fade-in">
+        {/* Header - Jira style */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-blue-50 rounded-lg">
+              <DocumentPlusIcon className="w-5 h-5 text-blue-600" />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                Import File
+              </h2>
+              <p className="text-sm text-slate-500">
+                Add a file to translate
+              </p>
+            </div>
+          </div>
           <button
             onClick={closeImportFileModal}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+            className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
           >
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-4">
-          {/* Error message */}
+        <div className="p-6 space-y-6">
+          {/* Error message - Jira style */}
           {error && (
-            <div className="p-3 bg-[var(--accent-error)] bg-opacity-10 border border-[var(--accent-error)] rounded text-sm text-[var(--accent-error)]">
-              {error}
+            <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 rounded-lg">
+              <div className="flex-shrink-0 w-5 h-5 mt-0.5 text-red-500">
+                <svg viewBox="0 0 20 20" fill="currentColor">
+                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                </svg>
+              </div>
+              <div>
+                <h4 className="text-sm font-medium text-red-800">Import Error</h4>
+                <p className="text-sm text-red-600 mt-1">{error}</p>
+              </div>
             </div>
           )}
 
-          {/* File selection */}
+          {/* File drop zone - Jira/Atlassian style */}
           <div
             onClick={handleSelectFile}
-            className="p-8 border-2 border-dashed border-[var(--border-color)] rounded-lg cursor-pointer hover:border-[var(--accent-primary)] transition-colors text-center"
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`
+              relative p-8 border-2 border-dashed rounded-lg cursor-pointer transition-all duration-200
+              ${isDragging 
+                ? 'border-blue-400 bg-blue-50' 
+                : selectedFile 
+                  ? 'border-green-300 bg-green-50' 
+                  : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
+              }
+            `}
           >
             {selectedFile ? (
-              <div>
-                <DocumentPlusIcon className="w-12 h-12 mx-auto text-[var(--accent-primary)] mb-2" />
-                <p className="text-sm text-[var(--text-primary)] truncate">
-                  {selectedFile.split(/[/\\]/).pop()}
-                </p>
-                <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Click to change
-                </p>
+              <div className="flex items-center gap-4">
+                <div className={`p-3 rounded-lg ${detectedFormat?.color || 'bg-slate-500'}`}>
+                  {detectedFormat?.icon ? (
+                    <detectedFormat.icon className="w-6 h-6 text-white" />
+                  ) : (
+                    <DocumentTextIcon className="w-6 h-6 text-white" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-slate-900 truncate">
+                    {filename}
+                  </p>
+                  <p className="text-sm text-slate-500">
+                    {detectedFormat?.name || 'Unknown format'} • Click to change
+                  </p>
+                </div>
+                <CheckCircleIcon className="w-6 h-6 text-green-500 flex-shrink-0" />
               </div>
             ) : (
-              <div>
-                <DocumentPlusIcon className="w-12 h-12 mx-auto text-[var(--text-muted)] mb-2" />
-                <p className="text-sm text-[var(--text-primary)]">
+              <div className="text-center">
+                <FolderOpenIcon className="w-12 h-12 mx-auto text-slate-400 mb-3" />
+                <p className="text-sm font-medium text-slate-700">
                   Click to select a file
                 </p>
-                <p className="text-xs text-[var(--text-muted)] mt-1">
-                  or drag and drop
+                <p className="text-xs text-slate-500 mt-1">
+                  or drag and drop here
                 </p>
               </div>
             )}
           </div>
 
-          {/* Supported formats */}
+          {/* Supported formats grid - Jira card style */}
           <div>
-            <p className="text-xs text-[var(--text-muted)] mb-2">
-              Supported formats:
-            </p>
-            <div className="flex flex-wrap gap-1">
+            <h3 className="text-sm font-medium text-slate-700 mb-3">
+              Supported formats
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
               {SUPPORTED_FORMATS.map((format) => (
-                <span
-                  key={format.ext}
-                  className="px-2 py-0.5 text-xs bg-[var(--bg-tertiary)] rounded"
+                <div
+                  key={format.id}
+                  className={`
+                    flex items-center gap-3 p-3 rounded-lg border transition-colors
+                    ${detectedFormat?.id === format.id 
+                      ? 'border-blue-300 bg-blue-50' 
+                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }
+                  `}
                 >
-                  {format.name}
-                </span>
+                  <div className={`p-1.5 rounded ${format.color}`}>
+                    <format.icon className="w-4 h-4 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-700 truncate">
+                      {format.name}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {format.description}
+                    </p>
+                  </div>
+                </div>
               ))}
             </div>
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="flex justify-end gap-2 p-4 border-t border-[var(--border-color)]">
+        {/* Footer - Jira style buttons */}
+        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-lg">
           <button
             onClick={closeImportFileModal}
-            className="px-4 py-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="px-4 py-2 text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200 rounded-lg transition-colors"
           >
             Cancel
           </button>
           <button
             onClick={handleImport}
             disabled={!selectedFile || isLoading}
-            className="px-4 py-2 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 disabled:opacity-50"
+            className={`
+              px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200
+              ${!selectedFile || isLoading
+                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                : 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm hover:shadow'
+              }
+            `}
           >
-            {isLoading ? 'Importing...' : 'Import'}
+            {isLoading ? (
+              <span className="flex items-center gap-2">
+                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+                Importing...
+              </span>
+            ) : (
+              'Import File'
+            )}
           </button>
         </div>
       </div>

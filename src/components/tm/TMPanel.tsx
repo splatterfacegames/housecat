@@ -14,6 +14,9 @@ import type { TmMatch, TranslationUnit } from '../../types';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import DiamondOutlinedIcon from '@mui/icons-material/DiamondOutlined';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
 export function TMPanel() {
   const [activeTab, setActiveTab] = useState<'matches' | 'concordance'>('matches');
@@ -108,6 +111,7 @@ function MatchList({ matches, onInsert }: MatchListProps) {
               <span className="text-[10px] font-mono text-[#79747E] w-4">
                 {index + 1}
               </span>
+              <TmSourceIcon fromProjectTm={match.from_project_tm} matchType={match.match_type} />
               <MatchBadge type={match.match_type} percentage={match.match_percentage} />
               {match.tu.metadata.project && (
                 <span className="text-[10px] text-[#79747E] truncate max-w-[100px]" title={match.tu.metadata.project}>
@@ -165,6 +169,34 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
   return (
     <span className={`px-2.5 py-0.5 text-[10px] font-bold text-white rounded-full ${getColor()}`}>
       {getLabel()}
+    </span>
+  );
+}
+
+/** TM Source Icon - indicates where the match came from */
+function TmSourceIcon({ fromProjectTm, matchType }: { fromProjectTm: boolean | undefined; matchType: string }) {
+  // MT matches get their own icon
+  if (matchType === 'mt') {
+    return (
+      <span title="Machine Translation" className="text-[#6750A4]">
+        <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
+      </span>
+    );
+  }
+  
+  // Project TM (client work)
+  if (fromProjectTm) {
+    return (
+      <span title="Project TM" className="text-[#E37400]">
+        <FolderOutlinedIcon sx={{ fontSize: 14 }} />
+      </span>
+    );
+  }
+  
+  // Master TM (your proprietary asset)
+  return (
+    <span title="Master TM" className="text-[#1E6F1E]">
+      <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
     </span>
   );
 }

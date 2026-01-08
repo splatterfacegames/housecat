@@ -225,6 +225,8 @@ pub enum FileFormat {
     Markdown,
     Idml,
     Mif,
+    /// Android resource XML (strings.xml)
+    AndroidXml,
     Unknown,
 }
 
@@ -256,6 +258,31 @@ impl FileFormat {
             _ => Self::Unknown,
         }
     }
+    
+    /// Detect format from file path, considering both extension and content hints
+    pub fn from_path(path: &std::path::Path) -> Self {
+        let ext = path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        
+        // For XML files, check if it's an Android strings.xml
+        if ext.to_lowercase() == "xml" {
+            if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
+                // Android resource files are typically named strings.xml, arrays.xml, plurals.xml
+                if filename == "strings.xml" || filename == "arrays.xml" || filename == "plurals.xml" {
+                    return Self::AndroidXml;
+                }
+                // Check if path contains /res/values which is Android convention
+                if let Some(path_str) = path.to_str() {
+                    if path_str.contains("res/values") || path_str.contains("res\\values") {
+                        return Self::AndroidXml;
+                    }
+                }
+            }
+        }
+        
+        Self::from_extension(ext)
+    }
 
     /// Get typical file extension
     pub fn extension(&self) -> &'static str {
@@ -281,6 +308,7 @@ impl FileFormat {
             Self::Markdown => "md",
             Self::Idml => "idml",
             Self::Mif => "mif",
+            Self::AndroidXml => "xml",
             Self::Unknown => "txt",
         }
     }

@@ -8,7 +8,7 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
 use crate::parser::{
     BilingualParser, TmParser, detect_format,
-    XliffParser, TmxParser, DocxParser, JsonI18nParser, SrtParser,
+    XliffParser, TmxParser, DocxParser, JsonI18nParser, SrtParser, AndroidXmlParser,
     ParsedFile,
 };
 
@@ -97,6 +97,17 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         FileFormat::Srt => {
             SrtParser::new().parse_file(path).map_err(|e| e.to_string())
         }
+        FileFormat::AndroidXml => {
+            AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Xml => {
+            // Check if it's an Android XML by path heuristics
+            if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
+                AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
+            } else {
+                Err(format!("Generic XML format not supported. Use XLIFF or Android strings.xml"))
+            }
+        }
         _ => Err(format!("Unsupported file format: {:?}", format)),
     }
 }
@@ -156,6 +167,7 @@ pub async fn export_file(
         "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "json" => JsonI18nParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "srt" => SrtParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }
 }

@@ -20,9 +20,19 @@ import { GitView } from './components/views/GitView';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { NewProjectModal } from './components/modals/NewProjectModal';
 import { ImportFileModal } from './components/modals/ImportFileModal';
+import { ExportFileModal } from './components/modals/ExportFileModal';
 
 function App() {
-  const { currentView, settingsModalOpen, newProjectModalOpen, importFileModalOpen, theme } = useUIStore();
+  const { 
+    currentView, 
+    settingsModalOpen, 
+    newProjectModalOpen, 
+    importFileModalOpen, 
+    exportFileModalOpen,
+    exportFileContext,
+    closeExportFileModal,
+    theme 
+  } = useUIStore();
   const { loadSettings } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
 
@@ -82,6 +92,13 @@ function App() {
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
       {importFileModalOpen && <ImportFileModal />}
+      {exportFileModalOpen && exportFileContext && (
+        <ExportFileModal 
+          fileId={exportFileContext.fileId}
+          filename={exportFileContext.filename}
+          onClose={closeExportFileModal}
+        />
+      )}
     </div>
   );
 }
