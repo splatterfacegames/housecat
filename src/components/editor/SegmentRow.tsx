@@ -2,21 +2,18 @@
  * Segment Row Component
  * 
  * Material Design 3 styled segment row with:
- * - Status indicator
+ * - Status indicator with click-to-change
  * - Source text with glossary highlighting
  * - Target text with tag rendering
  * - Match percentage badge
  */
 
 import { memo } from 'react';
-import type { Segment, GlossaryEntry } from '../../types';
+import type { Segment, GlossaryEntry, SegmentStatus } from '../../types';
 import { highlightTags } from './TagRenderer';
 import { SourceText } from './SourceText';
-
-// MUI Icons
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import CheckOutlinedIcon from '@mui/icons-material/CheckOutlined';
+import { StatusIndicator } from './StatusIndicator';
+import { useEditorStore } from '../../stores/editorStore';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -39,6 +36,13 @@ export const SegmentRow = memo(function SegmentRow({
   // _index and _displayIndex are available for future use
   void _index;
   void _displayIndex;
+  
+  const { setSegmentStatus } = useEditorStore();
+  
+  // Handle status change
+  const handleStatusChange = (newStatus: SegmentStatus) => {
+    setSegmentStatus(segment.id, newStatus);
+  };
   
   // Status background color logic (M3 colors)
   const getStatusBg = () => {
@@ -63,9 +67,13 @@ export const SegmentRow = memo(function SegmentRow({
         {segment.segment_number + 1}
       </div>
 
-      {/* 2. Status Column */}
+      {/* 2. Status Column - with click-to-change functionality */}
       <div className="w-12 shrink-0 flex items-center justify-center">
-        <StatusIndicator status={segment.status} locked={segment.locked} />
+        <StatusIndicator 
+          status={segment.status} 
+          locked={segment.locked}
+          onStatusChange={handleStatusChange}
+        />
       </div>
 
       {/* 3. Source Column - with glossary term highlighting */}
@@ -103,26 +111,6 @@ export const SegmentRow = memo(function SegmentRow({
     </div>
   );
 });
-
-function StatusIndicator({ status, locked }: { status: string, locked?: boolean }) {
-  if (locked) {
-    return <LockOutlinedIcon sx={{ fontSize: 18 }} className="text-[#80868B]" />;
-  }
-
-  switch (status) {
-    case 'approved':
-      return <CheckOutlinedIcon sx={{ fontSize: 20 }} className="text-[#188038]" />;
-    case 'reviewed':
-      return <CheckCircleIcon sx={{ fontSize: 20 }} className="text-[#1A73E8]" />;
-    case 'translated':
-      return <div className="w-3 h-3 rounded-full bg-[#188038]" />;
-    case 'draft':
-      return <div className="w-3 h-3 rounded-full bg-[#E37400]" />;
-    case 'initial':
-    default:
-      return <div className="w-3 h-3 rounded-full border-2 border-[#DADCE0]" />;
-  }
-}
 
 function MatchBadge({ type, percentage }: { type: string; percentage: number }) {
   const getColorClass = () => {

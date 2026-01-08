@@ -46,6 +46,7 @@ interface EditorState {
   copySourceToTarget: () => void;
   insertMatch: (target: string) => void;
   lockSegment: (locked: boolean) => Promise<void>;
+  setSegmentStatus: (segmentId: string, status: SegmentStatus) => Promise<void>;
   
   // Filter actions
   setFilterStatus: (status: SegmentStatus | 'all') => void;
@@ -322,6 +323,33 @@ export const useEditorStore = create<EditorState>()(
         } catch (error) {
           set({
             error: error instanceof Error ? error.message : 'Failed to lock segment',
+          });
+        }
+      },
+
+      // Set segment status
+      setSegmentStatus: async (segmentId, status) => {
+        const { segments, currentSegment } = get();
+        const segment = segments.find(s => s.id === segmentId);
+        if (!segment) return;
+
+        try {
+          await segmentApi.updateTarget(segmentId, segment.target, status);
+          
+          set((state) => ({
+            segments: state.segments.map((s) =>
+              s.id === segmentId ? { ...s, status } : s
+            ),
+            filteredSegments: state.filteredSegments.map((s) =>
+              s.id === segmentId ? { ...s, status } : s
+            ),
+            currentSegment: currentSegment?.id === segmentId
+              ? { ...currentSegment, status }
+              : currentSegment,
+          }));
+        } catch (error) {
+          set({
+            error: error instanceof Error ? error.message : 'Failed to update segment status',
           });
         }
       },
