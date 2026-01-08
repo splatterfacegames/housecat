@@ -9,6 +9,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   Project,
   ProjectStats,
+  DetailedProjectStats,
   ImportResult,
   Segment,
   SegmentWithContext,
@@ -64,6 +65,9 @@ export const projectApi = {
 
   getStats: (id: string): Promise<ProjectStats> =>
     invoke('get_project_stats', { id }),
+
+  calculateDetailedStats: (projectId: string): Promise<DetailedProjectStats> =>
+    invoke('calculate_project_stats', { projectId }),
 };
 
 // =============================================================================

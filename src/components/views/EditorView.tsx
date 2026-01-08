@@ -21,6 +21,7 @@ import { PropagationDialog } from '../editor/PropagationDialog';
 import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
 import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
 import { BatchQaDialog } from '../qa/BatchQaDialog';
+import { StatisticsDialog } from '../project/StatisticsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
@@ -46,6 +47,8 @@ export function EditorView() {
     closeSearchSegmentModal,
     batchQaModalOpen,
     closeBatchQaModal,
+    statisticsModalOpen,
+    closeStatisticsModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -170,6 +173,12 @@ export function EditorView() {
       <BatchQaDialog
         isOpen={batchQaModalOpen}
         onClose={closeBatchQaModal}
+      />
+
+      {/* Statistics Dialog */}
+      <StatisticsDialog
+        isOpen={statisticsModalOpen}
+        onClose={closeStatisticsModal}
       />
     </div>
   );

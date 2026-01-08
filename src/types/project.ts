@@ -22,6 +22,36 @@ export interface ProjectStats {
   translated_words: number;
 }
 
+export interface DetailedProjectStats {
+  // Segment counts
+  total_segments: number;
+  translated_segments: number;
+  reviewed_segments: number;
+  approved_segments: number;
+  locked_segments: number;
+  untranslated_segments: number;
+  
+  // Word counts
+  total_source_words: number;
+  translated_source_words: number;
+  untranslated_source_words: number;
+  total_target_words: number;
+  
+  // Character counts
+  total_source_chars: number;
+  total_target_chars: number;
+  
+  // Progress
+  segment_progress: number;
+  word_progress: number;
+  
+  // Match leverage
+  exact_match_words: number;
+  fuzzy_match_words: number;
+  no_match_words: number;
+  mt_words: number;
+}
+
 export interface ProjectSettings {
   tm_ids: string[];
   glossary_ids: string[];

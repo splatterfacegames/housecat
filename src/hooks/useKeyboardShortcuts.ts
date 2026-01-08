@@ -33,6 +33,7 @@ export function useKeyboardShortcuts() {
     openJumpToSegmentModal,
     openSearchSegmentModal,
     openBatchQaModal,
+    openStatisticsModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -162,6 +163,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Alt + S: Project statistics
+    if (isMod && e.altKey && e.key === 's') {
+      e.preventDefault();
+      openStatisticsModal();
+      return;
+    }
+
     // Ctrl/Cmd + J: Jump to segment
     if (isMod && e.key === 'j') {
       e.preventDefault();
@@ -263,6 +271,7 @@ export function useKeyboardShortcuts() {
     openJumpToSegmentModal,
     openSearchSegmentModal,
     openBatchQaModal,
+    openStatisticsModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -303,4 +312,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
   { keys: 'Ctrl/Cmd + L', action: 'Toggle segment lock' },
   { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
+  { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
 ];
