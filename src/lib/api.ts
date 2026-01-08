@@ -18,6 +18,8 @@ import type {
   SegmentStatus,
   SegmentNote,
   NoteType,
+  FindReplaceSettings,
+  FindReplaceResult,
   TranslationMemory,
   TranslationUnit,
   TmMatch,
@@ -118,6 +120,18 @@ export const segmentApi = {
 
   getNotes: (segmentId: string): Promise<SegmentNote[]> =>
     invoke('get_segment_notes', { segmentId }),
+
+  findInProject: (
+    projectId: string,
+    settings: FindReplaceSettings
+  ): Promise<FindReplaceResult> =>
+    invoke('find_in_project', { projectId, settings }),
+
+  replaceInProject: (
+    projectId: string,
+    settings: FindReplaceSettings
+  ): Promise<FindReplaceResult> =>
+    invoke('replace_in_project', { projectId, settings }),
 };
 
 // =============================================================================

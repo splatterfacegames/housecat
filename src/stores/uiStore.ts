@@ -53,6 +53,7 @@ interface UIState {
   batchQaModalOpen: boolean;
   statisticsModalOpen: boolean;
   pretranslateModalOpen: boolean;
+  findReplaceModalOpen: boolean;
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -100,6 +101,8 @@ interface UIState {
   closeStatisticsModal: () => void;
   openPretranslateModal: () => void;
   closePretranslateModal: () => void;
+  openFindReplaceModal: () => void;
+  closeFindReplaceModal: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -148,6 +151,7 @@ export const useUIStore = create<UIState>()(
         batchQaModalOpen: false,
         statisticsModalOpen: false,
         pretranslateModalOpen: false,
+        findReplaceModalOpen: false,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -196,6 +200,8 @@ export const useUIStore = create<UIState>()(
         closeStatisticsModal: () => set({ statisticsModalOpen: false }),
         openPretranslateModal: () => set({ pretranslateModalOpen: true }),
         closePretranslateModal: () => set({ pretranslateModalOpen: false }),
+        openFindReplaceModal: () => set({ findReplaceModalOpen: true }),
+        closeFindReplaceModal: () => set({ findReplaceModalOpen: false }),
 
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),

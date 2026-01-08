@@ -48,6 +48,8 @@ fn main() {
             housecat_lib::commands::get_segment_with_context,
             housecat_lib::commands::add_segment_note,
             housecat_lib::commands::get_segment_notes,
+            housecat_lib::commands::find_in_project,
+            housecat_lib::commands::replace_in_project,
             // TM commands
             housecat_lib::commands::create_tm,
             housecat_lib::commands::get_tm,

@@ -72,3 +72,39 @@ export interface SegmentUpdate {
   target: string;
   status: SegmentStatus;
 }
+
+// Find and Replace types
+export interface FindReplaceSettings {
+  /** Text to find */
+  find_text: string;
+  /** Text to replace with */
+  replace_text: string;
+  /** Use regex pattern */
+  use_regex: boolean;
+  /** Case sensitive search */
+  case_sensitive: boolean;
+  /** Search in source */
+  search_in_source: boolean;
+  /** Search in target */
+  search_in_target: boolean;
+  /** Only search untranslated segments */
+  only_untranslated: boolean;
+  /** Preview only (don't apply changes) */
+  preview_only: boolean;
+}
+
+export interface FindMatch {
+  segment_id: string;
+  segment_number: number;
+  field: 'source' | 'target';
+  match_text: string;
+  context_before: string;
+  context_after: string;
+}
+
+export interface FindReplaceResult {
+  matches: FindMatch[];
+  total_matches: number;
+  replaced_count: number;
+  segments_affected: number;
+}

@@ -35,6 +35,7 @@ export function useKeyboardShortcuts() {
     openBatchQaModal,
     openStatisticsModal,
     openPretranslateModal,
+    openFindReplaceModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -192,6 +193,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + H: Find and replace
+    if (isMod && e.key === 'h') {
+      e.preventDefault();
+      openFindReplaceModal();
+      return;
+    }
+
     // Ctrl/Cmd + B: Toggle sidebar
     if (isMod && e.key === 'b') {
       e.preventDefault();
@@ -281,6 +289,7 @@ export function useKeyboardShortcuts() {
     openBatchQaModal,
     openStatisticsModal,
     openPretranslateModal,
+    openFindReplaceModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -323,4 +332,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
   { keys: 'Ctrl/Cmd + Alt + S', action: 'Project statistics' },
   { keys: 'Ctrl/Cmd + Alt + T', action: 'Pre-translate project' },
+  { keys: 'Ctrl/Cmd + H', action: 'Find and replace' },
 ];

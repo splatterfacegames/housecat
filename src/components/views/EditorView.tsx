@@ -23,6 +23,7 @@ import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
 import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
 import { PreTranslationDialog } from '../project/PreTranslationDialog';
+import { FindReplaceDialog } from '../editor/FindReplaceDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
@@ -52,6 +53,8 @@ export function EditorView() {
     closeStatisticsModal,
     pretranslateModalOpen,
     closePretranslateModal,
+    findReplaceModalOpen,
+    closeFindReplaceModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -188,6 +191,12 @@ export function EditorView() {
       <PreTranslationDialog
         isOpen={pretranslateModalOpen}
         onClose={closePretranslateModal}
+      />
+
+      {/* Find and Replace Dialog */}
+      <FindReplaceDialog
+        isOpen={findReplaceModalOpen}
+        onClose={closeFindReplaceModal}
       />
     </div>
   );
