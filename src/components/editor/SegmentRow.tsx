@@ -1,12 +1,17 @@
 /**
  * Segment Row Component
  * 
- * Material Design 3 styled segment row.
+ * Material Design 3 styled segment row with:
+ * - Status indicator
+ * - Source text with glossary highlighting
+ * - Target text with tag rendering
+ * - Match percentage badge
  */
 
 import { memo } from 'react';
-import type { Segment } from '../../types';
+import type { Segment, GlossaryEntry } from '../../types';
 import { highlightTags } from './TagRenderer';
+import { SourceText } from './SourceText';
 
 // MUI Icons
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -19,6 +24,8 @@ interface SegmentRowProps {
   displayIndex: number;
   isSelected: boolean;
   onSelect: () => void;
+  /** Glossary terms to highlight in source (optional) */
+  glossaryTerms?: GlossaryEntry[] | undefined;
 }
 
 export const SegmentRow = memo(function SegmentRow({ 
@@ -26,7 +33,8 @@ export const SegmentRow = memo(function SegmentRow({
   index: _index, 
   displayIndex: _displayIndex,
   isSelected, 
-  onSelect 
+  onSelect,
+  glossaryTerms = [],
 }: SegmentRowProps) {
   // _index and _displayIndex are available for future use
   void _index;
@@ -60,10 +68,13 @@ export const SegmentRow = memo(function SegmentRow({
         <StatusIndicator status={segment.status} locked={segment.locked} />
       </div>
 
-      {/* 3. Source Column */}
+      {/* 3. Source Column - with glossary term highlighting */}
       <div className="flex-1 px-6 py-4 relative">
         <div className="text-[#202124] leading-relaxed">
-          {highlightTags(segment.source)}
+          <SourceText 
+            text={segment.source} 
+            glossaryTerms={glossaryTerms}
+          />
         </div>
       </div>
 
@@ -130,5 +141,3 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
     </span>
   );
 }
-
-

@@ -11,8 +11,10 @@ import { useRef, useCallback, useEffect } from 'react';
 import { VariableSizeList as List, type ListChildComponentProps } from 'react-window';
 import AutoSizer from './AutoSizer';
 import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
+import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
-import type { Segment } from '../../types';
+import type { Segment, GlossaryEntry } from '../../types';
 
 // MUI Icons
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
@@ -32,15 +34,17 @@ interface RowData {
   currentSegmentIndex: number;
   selectSegment: (index: number) => void;
   measureRow: (index: number, height: number) => void;
+  glossaryTerms: GlossaryEntry[];
 }
 
 /**
  * Virtual row renderer for react-window
  */
 function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
-  const { segments, currentSegmentIndex, selectSegment, measureRow } = data;
+  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms } = data;
   const segment = segments[index];
   const rowRef = useRef<HTMLDivElement>(null);
+  const isSelected = index === currentSegmentIndex;
 
   // Measure row after render
   useEffect(() => {
@@ -61,8 +65,9 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
           segment={segment}
           index={index}
           displayIndex={index + 1}
-          isSelected={index === currentSegmentIndex}
+          isSelected={isSelected}
           onSelect={() => selectSegment(index)}
+          glossaryTerms={isSelected ? glossaryTerms : undefined}
         />
       </div>
     </div>
@@ -79,6 +84,18 @@ export function SegmentGrid() {
     searchQuery,
     setSearchQuery,
   } = useEditorStore();
+
+  const { currentProject } = useProjectStore();
+  
+  // Get the current segment for glossary lookup
+  const currentSegment = currentSegmentIndex >= 0 ? filteredSegments[currentSegmentIndex] : null;
+  
+  // Fetch glossary terms for the selected segment
+  const { terms: glossaryTerms } = useGlossaryHighlight(
+    currentSegment?.source,
+    currentProject?.settings?.glossary_ids,
+    { enabled: !!currentSegment && !!currentProject?.settings?.glossary_ids?.length }
+  );
 
   const listRef = useRef<List<RowData>>(null);
 
@@ -141,6 +158,7 @@ export function SegmentGrid() {
     currentSegmentIndex,
     selectSegment,
     measureRow,
+    glossaryTerms,
   };
 
   return (
