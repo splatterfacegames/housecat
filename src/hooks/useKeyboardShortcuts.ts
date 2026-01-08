@@ -16,6 +16,8 @@ export function useKeyboardShortcuts() {
     nextSegment,
     previousSegment,
     nextUntranslated,
+    nextTranslated,
+    previousUntranslated,
     saveSegment,
     insertMatch,
     undo,
@@ -92,9 +94,23 @@ export function useKeyboardShortcuts() {
       }
 
       // Ctrl/Cmd + U: Next untranslated (alternative shortcut)
-      if (isMod && e.key === 'u') {
+      if (isMod && !e.shiftKey && e.key === 'u') {
         e.preventDefault();
         nextUntranslated();
+        return;
+      }
+
+      // Ctrl/Cmd + Shift + U: Next translated segment
+      if (isMod && e.shiftKey && e.key === 'U') {
+        e.preventDefault();
+        nextTranslated();
+        return;
+      }
+
+      // Ctrl/Cmd + Alt + Up: Previous untranslated
+      if (isMod && e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        previousUntranslated();
         return;
       }
 
@@ -146,9 +162,16 @@ export function useKeyboardShortcuts() {
     }
 
     // Ctrl/Cmd + U: Next untranslated
-    if (isMod && e.key === 'u') {
+    if (isMod && !e.shiftKey && e.key === 'u') {
       e.preventDefault();
       nextUntranslated();
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + U: Next translated
+    if (isMod && e.shiftKey && e.key === 'U') {
+      e.preventDefault();
+      nextTranslated();
       return;
     }
 
@@ -294,6 +317,8 @@ export function useKeyboardShortcuts() {
     nextSegment,
     previousSegment,
     nextUntranslated,
+    nextTranslated,
+    previousUntranslated,
     saveSegment,
     insertMatch,
     undo,
@@ -333,6 +358,8 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + ↑', action: 'Previous segment' },
   { keys: 'Ctrl/Cmd + Shift + ↓', action: 'Next untranslated segment' },
   { keys: 'Ctrl/Cmd + U', action: 'Next untranslated segment (alternative)' },
+  { keys: 'Ctrl/Cmd + Shift + U', action: 'Next translated segment' },
+  { keys: 'Ctrl/Cmd + Alt + ↑', action: 'Previous untranslated segment' },
   { keys: 'Ctrl/Cmd + 1-9', action: 'Insert TM match' },
   { keys: 'Ctrl/Cmd + N', action: 'New project' },
   { keys: 'Ctrl/Cmd + I', action: 'Import file' },

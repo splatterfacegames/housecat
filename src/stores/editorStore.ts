@@ -64,6 +64,8 @@ interface EditorState {
   nextSegment: () => Promise<void>;
   previousSegment: () => Promise<void>;
   nextUntranslated: () => Promise<void>;
+  nextTranslated: () => Promise<void>;
+  previousUntranslated: () => Promise<void>;
   
   // Editing actions
   setEditingTarget: (target: string) => void;
@@ -235,6 +237,29 @@ export const useEditorStore = create<EditorState>()(
         );
         if (nextIndex !== -1) {
           await get().selectSegment(nextIndex);
+        }
+      },
+
+      // Navigate to next translated segment (has content)
+      nextTranslated: async () => {
+        const { currentSegmentIndex, filteredSegments } = get();
+        const nextIndex = filteredSegments.findIndex(
+          (s, i) => i > currentSegmentIndex && s.target && s.target.trim() !== ''
+        );
+        if (nextIndex !== -1) {
+          await get().selectSegment(nextIndex);
+        }
+      },
+
+      // Navigate to previous untranslated segment
+      previousUntranslated: async () => {
+        const { currentSegmentIndex, filteredSegments } = get();
+        // Search backwards from current position
+        for (let i = currentSegmentIndex - 1; i >= 0; i--) {
+          if (filteredSegments[i]?.status === 'initial') {
+            await get().selectSegment(i);
+            return;
+          }
         }
       },
 
