@@ -171,6 +171,12 @@ export const tmApi = {
       tmIds,
       limit,
     }),
+
+  importTmx: (tmId: string, filePath: string): Promise<number> =>
+    invoke('import_tmx', { tmId, filePath }),
+
+  exportTmx: (tmId: string, outputPath: string): Promise<void> =>
+    invoke('export_tmx', { tmId, outputPath }),
 };
 
 // =============================================================================

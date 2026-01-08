@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 use uuid::Uuid;
-use tauri::State;
+use tauri::{State, Window, Emitter};
+use serde::Serialize;
 
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
@@ -13,6 +14,19 @@ use crate::parser::{
 };
 
 use super::AppState;
+
+/// Progress event payload for TM import
+#[derive(Clone, Serialize)]
+pub struct TmImportProgress {
+    /// Current number of units processed
+    pub processed: usize,
+    /// Total number of units to process
+    pub total: usize,
+    /// Percentage complete (0-100)
+    pub percentage: u8,
+    /// Status message
+    pub message: String,
+}
 
 #[tauri::command]
 pub async fn import_file(
@@ -175,26 +189,91 @@ pub async fn export_file(
 #[tauri::command]
 pub async fn import_tmx(
     state: State<'_, AppState>,
+    window: Window,
     tm_id: String,
     file_path: String,
 ) -> Result<usize, String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
     
-    let parsed = TmxParser::new().parse_file(&path).map_err(|e| e.to_string())?;
+    // Emit parsing started
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: 0,
+        total: 0,
+        percentage: 0,
+        message: "Parsing TMX file...".to_string(),
+    });
     
-    let tus: Vec<crate::models::TranslationUnit> = parsed.units.iter().map(|tu| {
-        crate::models::TranslationUnit::new(
+    let parsed = TmxParser::new().parse_file(&path).map_err(|e| e.to_string())?;
+    let total = parsed.units.len();
+    
+    // Emit parsing complete
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: 0,
+        total,
+        percentage: 5,
+        message: format!("Parsed {} translation units", total),
+    });
+    
+    // Convert to internal format in batches with progress
+    let batch_size = 500;
+    let mut all_tus: Vec<crate::models::TranslationUnit> = Vec::with_capacity(total);
+    
+    for (i, tu) in parsed.units.iter().enumerate() {
+        all_tus.push(crate::models::TranslationUnit::new(
             tm_uuid,
             crate::models::LanguageCode::new_unchecked(&tu.source_lang),
             crate::models::LanguageCode::new_unchecked(&tu.target_lang),
             tu.source.clone(),
             tu.target.clone(),
-        )
-    }).collect();
+        ));
+        
+        // Emit progress every batch_size units
+        if (i + 1) % batch_size == 0 || i + 1 == total {
+            let percentage = ((i + 1) as f64 / total as f64 * 45.0 + 5.0) as u8; // 5-50%
+            let _ = window.emit("tm-import-progress", TmImportProgress {
+                processed: i + 1,
+                total,
+                percentage,
+                message: format!("Converting {} of {} units...", i + 1, total),
+            });
+        }
+    }
+    
+    // Emit inserting started
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: total,
+        total,
+        percentage: 50,
+        message: "Inserting into database...".to_string(),
+    });
     
     let repo = crate::db::TmRepository::new(&state.db);
-    repo.bulk_insert_tus(&tus).map_err(|e| e.to_string())
+    
+    // Insert in batches with progress
+    let mut inserted = 0;
+    for chunk in all_tus.chunks(batch_size) {
+        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
+        inserted += chunk.len();
+        
+        let percentage = (50.0 + (inserted as f64 / total as f64 * 50.0)) as u8; // 50-100%
+        let _ = window.emit("tm-import-progress", TmImportProgress {
+            processed: inserted,
+            total,
+            percentage,
+            message: format!("Inserted {} of {} units...", inserted, total),
+        });
+    }
+    
+    // Emit complete
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: total,
+        total,
+        percentage: 100,
+        message: format!("Import complete: {} units added", total),
+    });
+    
+    Ok(total)
 }
 
 #[tauri::command]

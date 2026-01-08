@@ -15,12 +15,14 @@ import {
   ArrowUpTrayIcon,
   MagnifyingGlassIcon,
 } from '@heroicons/react/24/outline';
+import { TMImportModal } from '../tm/TMImportModal';
 
 export function TMView() {
   const { tms, loadTms, deleteTm, isLoading } = useTmStore();
   const { openNewTmModal } = useUIStore();
   const [selectedTm, setSelectedTm] = useState<TranslationMemory | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   useEffect(() => {
     loadTms();
@@ -143,6 +145,7 @@ export function TMView() {
 
               <div className="flex gap-2">
                 <button
+                  onClick={() => setImportModalOpen(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-[var(--border-color)] rounded hover:bg-[var(--bg-hover)]"
                   title="Import TMX"
                 >
@@ -218,6 +221,19 @@ export function TMView() {
           </div>
         )}
       </div>
+
+      {/* Import Modal */}
+      {selectedTm && (
+        <TMImportModal
+          isOpen={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          tmId={selectedTm.id}
+          tmName={selectedTm.name}
+          onImportComplete={() => {
+            loadTms(); // Refresh the TM list to show updated count
+          }}
+        />
+      )}
     </div>
   );
 }
