@@ -32,6 +32,7 @@ export function useKeyboardShortcuts() {
     openPropagationModal,
     openJumpToSegmentModal,
     openSearchSegmentModal,
+    openBatchQaModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -154,6 +155,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Shift + V: Batch QA check (Check Issues)
+    if (isMod && e.shiftKey && e.key === 'V') {
+      e.preventDefault();
+      openBatchQaModal();
+      return;
+    }
+
     // Ctrl/Cmd + J: Jump to segment
     if (isMod && e.key === 'j') {
       e.preventDefault();
@@ -254,6 +262,7 @@ export function useKeyboardShortcuts() {
     openPropagationModal,
     openJumpToSegmentModal,
     openSearchSegmentModal,
+    openBatchQaModal,
     toggleLeftPanel,
     toggleRightPanel,
     setActiveRightPanel,
@@ -292,4 +301,6 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Z', action: 'Undo (segment-level)' },
   { keys: 'Ctrl/Cmd + Y', action: 'Redo (segment-level)' },
   { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
+  { keys: 'Ctrl/Cmd + L', action: 'Toggle segment lock' },
+  { keys: 'Ctrl/Cmd + Shift + V', action: 'Check issues (batch QA)' },
 ];

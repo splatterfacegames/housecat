@@ -50,6 +50,7 @@ interface UIState {
   propagationModalOpen: boolean;
   jumpToSegmentModalOpen: boolean;
   searchSegmentModalOpen: boolean;
+  batchQaModalOpen: boolean;
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -91,6 +92,8 @@ interface UIState {
   closeJumpToSegmentModal: () => void;
   openSearchSegmentModal: () => void;
   closeSearchSegmentModal: () => void;
+  openBatchQaModal: () => void;
+  closeBatchQaModal: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -136,6 +139,7 @@ export const useUIStore = create<UIState>()(
         propagationModalOpen: false,
         jumpToSegmentModalOpen: false,
         searchSegmentModalOpen: false,
+        batchQaModalOpen: false,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -178,6 +182,8 @@ export const useUIStore = create<UIState>()(
         closeJumpToSegmentModal: () => set({ jumpToSegmentModalOpen: false }),
         openSearchSegmentModal: () => set({ searchSegmentModalOpen: true }),
         closeSearchSegmentModal: () => set({ searchSegmentModalOpen: false }),
+        openBatchQaModal: () => set({ batchQaModalOpen: true }),
+        closeBatchQaModal: () => set({ batchQaModalOpen: false }),
 
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),

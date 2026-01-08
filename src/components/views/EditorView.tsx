@@ -16,9 +16,11 @@ import { TargetEditor } from '../editor/TargetEditor';
 import { TMPanel } from '../tm/TMPanel';
 import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
+import { MTPanel } from '../mt/MTPanel';
 import { PropagationDialog } from '../editor/PropagationDialog';
 import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
 import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
+import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
@@ -42,6 +44,8 @@ export function EditorView() {
     closeJumpToSegmentModal,
     searchSegmentModalOpen,
     closeSearchSegmentModal,
+    batchQaModalOpen,
+    closeBatchQaModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -75,6 +79,7 @@ export function EditorView() {
       case 'tm': return <TMPanel />;
       case 'qa': return <QAPanel />;
       case 'glossary': return <GlossaryPanel />;
+      case 'mt': return <MTPanel />;
       case 'notes': return <NotesPanel />;
       default: return <TMPanel />;
     }
@@ -159,6 +164,12 @@ export function EditorView() {
       <SearchSegmentDialog
         isOpen={searchSegmentModalOpen}
         onClose={closeSearchSegmentModal}
+      />
+
+      {/* Batch QA Dialog */}
+      <BatchQaDialog
+        isOpen={batchQaModalOpen}
+        onClose={closeBatchQaModal}
       />
     </div>
   );

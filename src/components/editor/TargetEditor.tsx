@@ -15,6 +15,8 @@ import {
   DocumentDuplicateIcon,
   ArrowDownIcon,
   ArrowUpIcon,
+  LockClosedIcon,
+  LockOpenIcon,
 } from '@heroicons/react/24/outline';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
@@ -38,6 +40,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     previousSegment,
     nextUntranslated,
     pushHistory,
+    lockSegment,
   } = useEditorStore();
   
   const { currentMatches } = useTmStore();
@@ -179,7 +182,14 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       insertNextTag();
       return;
     }
-  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags]);
+
+    // Ctrl/Cmd + L: Toggle segment lock
+    if ((e.ctrlKey || e.metaKey) && e.key === 'l') {
+      e.preventDefault();
+      lockSegment(!segment.locked);
+      return;
+    }
+  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked]);
 
   // Word/character count
   const wordCount = editingTarget.trim().split(/\s+/).filter(Boolean).length;
@@ -198,6 +208,25 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               (unsaved)
             </span>
           )}
+          {/* Lock indicator with toggle */}
+          <button
+            onClick={() => lockSegment(!segment.locked)}
+            className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-xs transition-colors ${
+              segment.locked 
+                ? 'bg-amber-100 text-amber-700 hover:bg-amber-200' 
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
+            }`}
+            title={segment.locked ? 'Click to unlock (Ctrl+L)' : 'Click to lock (Ctrl+L)'}
+          >
+            {segment.locked ? (
+              <>
+                <LockClosedIcon className="w-3.5 h-3.5" />
+                <span>Locked</span>
+              </>
+            ) : (
+              <LockOpenIcon className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
         <div className="flex items-center gap-4">
           {/* Tag status indicator */}
