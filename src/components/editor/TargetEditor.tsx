@@ -191,8 +191,18 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     }
   }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked]);
 
-  // Word/character count
-  const wordCount = editingTarget.trim().split(/\s+/).filter(Boolean).length;
+  // Word/character count (handles CJK)
+  const wordCount = useMemo(() => {
+    if (!editingTarget.trim()) return 0;
+    // Count CJK characters as individual words
+    const cjkChars = editingTarget.match(/[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff]/g)?.length ?? 0;
+    // Count Western words
+    const westernWords = editingTarget
+      .replace(/[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff]/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length > 0).length;
+    return cjkChars + westernWords;
+  }, [editingTarget]);
   const charCount = editingTarget.length;
 
   return (
