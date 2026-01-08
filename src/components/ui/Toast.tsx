@@ -54,6 +54,11 @@ const toastTypes = {
 
 export type ToastType = keyof typeof toastTypes;
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface Toast {
   id: string;
   type: ToastType;
@@ -61,6 +66,7 @@ export interface Toast {
   message: string;
   duration?: number | undefined;
   dismissible?: boolean | undefined;
+  action?: ToastAction | undefined;
 }
 
 export interface ToastOptions {
@@ -68,6 +74,7 @@ export interface ToastOptions {
   title?: string;
   duration?: number;
   dismissible?: boolean;
+  action?: ToastAction;
 }
 
 // Toast Context for provider pattern
@@ -123,6 +130,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       message,
       duration: options.duration ?? 5000,
       dismissible: options.dismissible ?? true,
+      action: options.action,
     };
 
     setToasts((prev) => [...prev, newToast]);
@@ -225,6 +233,18 @@ function ToastItem({
         <p className={`text-sm ${toastData.title ? 'mt-1 opacity-90' : ''}`}>
           {toastData.message}
         </p>
+        {toastData.action && (
+          <button
+            type="button"
+            onClick={() => {
+              toastData.action?.onClick();
+              handleDismiss();
+            }}
+            className="mt-2 text-sm font-medium underline hover:no-underline transition-all"
+          >
+            {toastData.action.label}
+          </button>
+        )}
       </div>
 
       {/* Dismiss button */}

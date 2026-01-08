@@ -7,6 +7,7 @@
 
 import { useState, useMemo } from 'react';
 import { Modal } from '../ui/Modal';
+import { toast } from '../ui/Toast';
 import type { Segment } from '../../types';
 import { useEditorStore } from '../../stores/editorStore';
 
@@ -52,7 +53,7 @@ export function PropagationDialog({
   sourceSegment,
   identicalSegments,
 }: PropagationDialogProps) {
-  const { propagateTranslation } = useEditorStore();
+  const { propagateTranslation, undoLastPropagation } = useEditorStore();
   
   // Track which segments are selected for propagation
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -98,10 +99,26 @@ export function PropagationDialog({
     
     setLoading(true);
     try {
-      await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
+      const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
       onClose();
+      
+      // Show success toast with undo action
+      toast.success(`Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`, {
+        title: 'Translation Propagated',
+        duration: 8000,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            undoLastPropagation().catch(err => {
+              console.error('Undo failed:', err);
+              toast.error('Failed to undo propagation');
+            });
+          },
+        },
+      });
     } catch (err) {
       console.error('Propagation failed:', err);
+      toast.error('Failed to propagate translation');
     } finally {
       setLoading(false);
     }
