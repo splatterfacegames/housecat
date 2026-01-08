@@ -183,7 +183,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Segment status indicators
 - [x] Virtual scrolling for large files (1000+ segments) using react-window
 - [x] Segment filtering by status (untranslated, draft, translated, reviewed, locked)
-- [ ] Segment filtering by QA warnings
+- [x] Segment filtering by QA warnings
 - [x] Segment filtering by match type (100%, fuzzy, MT, no match)
 - [x] Segment search (source/target text, regex support)
 - [x] Segment locking UI
@@ -235,12 +235,12 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 #### Edit Operations (OmegaT Features)
 - [ ] Replace with match or selection (Ctrl+R)
 - [ ] Insert match or selection at cursor (Ctrl+I)
-- [ ] Replace entire target with source (Ctrl+Shift+R)
+- [x] Replace entire target with source (Ctrl+Shift+R)
 - [ ] Insert source at cursor (Ctrl+Shift+I)
 - [ ] Select source text (Ctrl+Shift+A)
 - [ ] Replace with machine translation (Ctrl+M)
 - [ ] Create glossary entry from selection (Ctrl+Shift+G)
-- [ ] Remove translation (Ctrl+Shift+X) - delete target
+- [x] Remove translation (Ctrl+Shift+X) - delete target
 - [ ] Use as default translation (for multiple translations)
 - [ ] Create alternative translation
 - [ ] Find and replace (project-wide, Ctrl+H)
@@ -268,7 +268,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Repeat last search (F3)
 - [ ] External search integration (web lookup)
 - [x] Copy source to target (Ctrl+Shift+C)
-- [ ] Clear target (Ctrl+Delete)
+- [x] Clear target (Ctrl+Delete)
 - [x] Target character/word count (CJK-aware)
 - [ ] Max length indicator (when defined)
 - [ ] Auto-complete from TM/glossary
@@ -329,7 +329,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Click to change status
 - [ ] Match percentage display
 - [ ] MT indicator icon
-- [ ] QA warning indicator
+- [x] QA warning indicator
 - [ ] Lock indicator
 
 #### Keyboard Shortcuts
@@ -354,7 +354,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Open concordance search (Ctrl+F3 or F3)
 - [ ] Add term to glossary (Ctrl+Shift+G) - OmegaT feature
 - [ ] Search dictionaries (Alt+Shift+D) - OmegaT feature
-- [ ] Toggle QA panel (F7)
+- [x] Toggle QA panel (F7)
 - [x] Toggle TM panel (F1)
 - [x] Toggle QA panel (F2)
 - [x] Toggle Glossary panel (F3)
@@ -508,15 +508,15 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Empty target detection
 
 #### Tag Validation (OmegaT Features)
-- [ ] Missing tags detection (source tag not in target)
-- [ ] Extra tags detection (target tag not in source)
+- [x] Missing tags detection (source tag not in target)
+- [x] Extra tags detection (target tag not in source)
 - [ ] Misplaced tags detection (wrong order)
 - [ ] Malformed tags detection (unpaired)
 - [ ] Paired tag validation (opening/closing match)
 - [ ] Standalone tag validation
 - [ ] Custom tag regex patterns
-- [ ] Printf variable checking (%s, %d, etc.)
-- [ ] Java MessageFormat placeholder checking ({0}, {1})
+- [x] Printf variable checking (%s, %d, etc.)
+- [x] Java MessageFormat placeholder checking ({0}, {1})
 - [ ] Allow different tag order option
 - [ ] Tag display in red for visibility
 
@@ -526,19 +526,19 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Terminology compliance check (glossary terms)
 - [x] Double space detection
 - [x] Leading/trailing space check
-- [ ] Capitalization check (sentence start)
+- [x] Capitalization check (sentence start)
 - [ ] Bracket/quote consistency (paired characters)
 - [ ] Length check (character/word limits)
 - [ ] Regex-based custom rules
 - [ ] Untranslated segment detection
 - [ ] Identical source/target warning (for non-identical content)
-- [ ] Inconsistency check (same source, different targets)
-- [ ] URL/email preservation check
-- [ ] Date format consistency
-- [ ] Measurement unit consistency
-- [ ] Currency consistency
+- [x] Inconsistency check (same source, different targets)
+- [x] URL/email preservation check
+- [x] Date format consistency
+- [x] Measurement unit consistency
+- [x] Currency consistency
 - [ ] Trademark/brand name check
-- [ ] Double word detection
+- [x] Double word detection
 
 #### Spell Checking (OmegaT Features)
 - [ ] Hunspell dictionary integration
