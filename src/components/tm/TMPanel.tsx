@@ -2,12 +2,14 @@
  * TM Panel Component
  * 
  * Material Design 3 styled TM and Concordance search panel.
+ * Features fuzzy diff highlighting for non-exact matches.
  */
 
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { generateFuzzyDiff } from '../../lib/diff';
 import type { TmMatch, TranslationUnit } from '../../types';
 
 // MUI Icons
@@ -88,7 +90,38 @@ interface MatchListProps {
 }
 
 function MatchList({ matches, onInsert }: MatchListProps) {
-  if (matches.length === 0) {
+  const { currentSegment } = useEditorStore();
+  const currentSource = currentSegment?.source || '';
+
+  // Compute diffs for all fuzzy matches that don't have server-provided diffs
+  const matchesWithDiffs = useMemo(() => {
+    return matches.map(match => {
+      // Skip if already has diff or is exact match
+      if (match.diff || match.match_percentage >= 100) {
+        return match;
+      }
+      
+      // Generate client-side diff for fuzzy matches
+      const diffChunks = generateFuzzyDiff(currentSource, {
+        source: match.tu.source,
+        match_percentage: match.match_percentage,
+      });
+      
+      if (diffChunks) {
+        return {
+          ...match,
+          diff: {
+            source_diff: diffChunks,
+            target_suggestion: match.tu.target,
+          },
+        };
+      }
+      
+      return match;
+    });
+  }, [matches, currentSource]);
+
+  if (matchesWithDiffs.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-64 text-[#79747E] text-sm">
         <AutoAwesomeOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} className="mb-3" />
@@ -99,51 +132,71 @@ function MatchList({ matches, onInsert }: MatchListProps) {
 
   return (
     <div className="h-full overflow-y-auto p-3 space-y-2">
-      {matches.map((match, index) => (
-        <div
+      {matchesWithDiffs.map((match, index) => (
+        <MatchCard 
           key={match.tu.id}
-          className="group rounded-2xl border border-[#CAC4D0] bg-[#FFFBFE] hover:border-[#6750A4] hover:shadow-md transition-all overflow-hidden cursor-pointer"
-          onClick={() => onInsert(match.tu.target)}
-        >
-          {/* Match header */}
-          <div className="flex items-center justify-between px-4 py-2.5 bg-[#F7F2FA] border-b border-[#E6E0E9]">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono text-[#79747E] w-4">
-                {index + 1}
-              </span>
-              <TmSourceIcon fromProjectTm={match.from_project_tm} matchType={match.match_type} />
-              <MatchBadge type={match.match_type} percentage={match.match_percentage} />
-              {match.tu.metadata.project && (
-                <span className="text-[10px] text-[#79747E] truncate max-w-[100px]" title={match.tu.metadata.project}>
-                  {match.tu.metadata.project}
-                </span>
-              )}
-            </div>
-            <button 
-              className="text-[#49454F] hover:text-[#6750A4] opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-[#E8DEF8]"
-              title="Insert (Ctrl+Num)"
-            >
-              <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
-            </button>
-          </div>
-
-          <div className="p-4 text-sm">
-            {/* Source with diff */}
-            <div className="text-[#49454F] mb-2 leading-relaxed">
-              {match.diff ? (
-                <DiffDisplay chunks={match.diff.source_diff} />
-              ) : (
-                match.tu.source
-              )}
-            </div>
-
-            {/* Target */}
-            <div className="text-[#1D1B20] leading-relaxed pl-3 border-l-2 border-[#6750A4]">
-              {match.tu.target}
-            </div>
-          </div>
-        </div>
+          match={match}
+          index={index}
+          onInsert={onInsert}
+        />
       ))}
+    </div>
+  );
+}
+
+interface MatchCardProps {
+  match: TmMatch;
+  index: number;
+  onInsert: (target: string) => void;
+}
+
+function MatchCard({ match, index, onInsert }: MatchCardProps) {
+  return (
+    <div
+      className="group rounded-2xl border border-[#CAC4D0] bg-[#FFFBFE] hover:border-[#6750A4] hover:shadow-md transition-all overflow-hidden cursor-pointer"
+      onClick={() => onInsert(match.tu.target)}
+    >
+      {/* Match header */}
+      <div className="flex items-center justify-between px-4 py-2.5 bg-[#F7F2FA] border-b border-[#E6E0E9]">
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-mono text-[#79747E] w-4">
+            {index + 1}
+          </span>
+          <TmSourceIcon fromProjectTm={match.from_project_tm} matchType={match.match_type} />
+          <MatchBadge type={match.match_type} percentage={match.match_percentage} />
+          {match.tu.metadata.project && (
+            <span className="text-[10px] text-[#79747E] truncate max-w-[100px]" title={match.tu.metadata.project}>
+              {match.tu.metadata.project}
+            </span>
+          )}
+        </div>
+        <button 
+          className="text-[#49454F] hover:text-[#6750A4] opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-[#E8DEF8]"
+          title="Insert (Ctrl+Num)"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInsert(match.tu.target);
+          }}
+        >
+          <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+        </button>
+      </div>
+
+      <div className="p-4 text-sm">
+        {/* Source with diff highlighting */}
+        <div className="text-[#49454F] mb-2 leading-relaxed">
+          {match.diff ? (
+            <DiffDisplay chunks={match.diff.source_diff} />
+          ) : (
+            match.tu.source
+          )}
+        </div>
+
+        {/* Target */}
+        <div className="text-[#1D1B20] leading-relaxed pl-3 border-l-2 border-[#6750A4]">
+          {match.tu.target}
+        </div>
+      </div>
     </div>
   );
 }
