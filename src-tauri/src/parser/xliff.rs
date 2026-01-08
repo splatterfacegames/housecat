@@ -431,7 +431,7 @@ impl BilingualParser for XliffParser {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["xlf", "xliff", "sdlxliff"]
+        &["xlf", "xliff"]
     }
 }
 

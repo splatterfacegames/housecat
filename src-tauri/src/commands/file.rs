@@ -9,7 +9,7 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
 use crate::parser::{
     BilingualParser, TmParser, detect_format,
-    XliffParser, TmxParser, DocxParser, JsonI18nParser, SrtParser, AndroidXmlParser,
+    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser, SrtParser, AndroidXmlParser,
     ParsedFile,
 };
 
@@ -99,8 +99,11 @@ pub async fn import_file(
 
 fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
     match format {
-        FileFormat::Xliff | FileFormat::Xliff2 | FileFormat::SdlXliff => {
+        FileFormat::Xliff | FileFormat::Xliff2 => {
             XliffParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::SdlXliff => {
+            SdlXliffParser::new().parse_file(path).map_err(|e| e.to_string())
         }
         FileFormat::Docx => {
             DocxParser::new().parse_file(path).map_err(|e| e.to_string())
@@ -179,6 +182,7 @@ pub async fn export_file(
     // Write file
     match format.as_str() {
         "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "json" => JsonI18nParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "srt" => SrtParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
