@@ -44,7 +44,39 @@ function App() {
 
   // Apply theme
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    const root = document.documentElement;
+    
+    // Handle system theme preference
+    const getEffectiveTheme = (): 'dark' | 'light' => {
+      if (theme === 'system') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      return theme;
+    };
+    
+    const applyTheme = () => {
+      const effectiveTheme = getEffectiveTheme();
+      
+      // Set data-theme attribute for CSS variables
+      root.setAttribute('data-theme', effectiveTheme);
+      
+      // Toggle Tailwind dark class
+      if (effectiveTheme === 'dark') {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
+    };
+    
+    applyTheme();
+    
+    // Listen for system theme changes when using 'system' preference
+    if (theme === 'system') {
+      const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      const handleChange = () => applyTheme();
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
   }, [theme]);
 
   // Render the appropriate view based on current state
@@ -70,7 +102,7 @@ function App() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-slate-50">
+    <div className="h-full flex flex-col bg-[var(--hc-surface-container-low)]">
       {/* Header */}
       <Header />
       

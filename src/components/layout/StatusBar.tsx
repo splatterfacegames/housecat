@@ -16,17 +16,17 @@ export function StatusBar() {
   const { currentSegment, filteredSegments } = useEditorStore();
 
   const getStatusColor = () => {
-    if (!currentProject) return 'text-[#80868B]';
-    return 'text-[#188038]';
+    if (!currentProject) return 'text-[var(--hc-outline)]';
+    return 'text-[var(--hc-success)]';
   };
 
   const getStatusIcon = () => {
     if (!currentProject) return null;
-    return <CheckCircleOutlineIcon sx={{ fontSize: 16 }} className="text-[#188038]" />;
+    return <CheckCircleOutlineIcon sx={{ fontSize: 16 }} className="text-[var(--hc-success)]" />;
   };
 
   return (
-    <footer className="h-9 px-8 flex items-center justify-between bg-[#F8F9FA] border-t border-[#DADCE0] text-sm select-none shrink-0">
+    <footer className="h-9 px-8 flex items-center justify-between bg-[var(--hc-surface-container-low)] border-t border-[var(--hc-outline-variant)] text-sm select-none shrink-0">
       {/* Left: Status */}
       <div className="flex items-center gap-2">
         {getStatusIcon()}
@@ -37,15 +37,15 @@ export function StatusBar() {
 
       {/* Center: Segment Info */}
       {currentSegment && (
-        <div className="flex items-center gap-4 text-[#5F6368]">
+        <div className="flex items-center gap-4 text-[var(--hc-on-surface-variant)]">
           <span>
             Segment {currentSegment.segment_number + 1} of {filteredSegments.length}
           </span>
           <span className={`px-2.5 py-1 rounded text-xs font-semibold uppercase ${
-            currentSegment.status === 'approved' ? 'bg-[#E6F4EA] text-[#188038]' :
-            currentSegment.status === 'translated' ? 'bg-[#E6F4EA] text-[#188038]' :
-            currentSegment.status === 'draft' ? 'bg-[#FEF3E0] text-[#E37400]' :
-            'bg-[#F1F3F4] text-[#5F6368]'
+            currentSegment.status === 'approved' ? 'bg-[var(--hc-success-container)] text-[var(--hc-success)]' :
+            currentSegment.status === 'translated' ? 'bg-[var(--hc-success-container)] text-[var(--hc-success)]' :
+            currentSegment.status === 'draft' ? 'bg-[var(--hc-secondary-container)] text-[var(--hc-secondary)]' :
+            'bg-[var(--hc-surface-container)] text-[var(--hc-on-surface-variant)]'
           }`}>
             {currentSegment.status}
           </span>
@@ -54,9 +54,9 @@ export function StatusBar() {
 
       {/* Right: Project Stats */}
       {currentProject && (
-        <div className="flex items-center gap-3 text-[#5F6368]">
+        <div className="flex items-center gap-3 text-[var(--hc-on-surface-variant)]">
           <span>{currentProject.source_lang} → {currentProject.target_lang}</span>
-          <span className="text-[#1A73E8] font-medium">
+          <span className="text-[var(--hc-primary)] font-medium">
             {currentProject.stats.translated_segments}/{currentProject.stats.total_segments}
           </span>
         </div>
