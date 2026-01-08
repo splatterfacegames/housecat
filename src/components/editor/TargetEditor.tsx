@@ -2,11 +2,13 @@
  * Target Editor Component
  * 
  * Editable text area for translation with keyboard shortcuts.
+ * Supports inline tag insertion via F8 key.
  */
 
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useTmStore } from '../../stores/tmStore';
+import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
 import type { Segment } from '../../types';
 import {
   CheckIcon,
@@ -14,6 +16,8 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
 } from '@heroicons/react/24/outline';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
 
 interface TargetEditorProps {
   segment: Segment;
@@ -21,6 +25,7 @@ interface TargetEditorProps {
 
 export function TargetEditor({ segment }: TargetEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const lastPushedValueRef = useRef<string | null>(null);
   
   const {
     editingTarget,
@@ -32,14 +37,83 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     nextSegment,
     previousSegment,
     nextUntranslated,
+    pushHistory,
   } = useEditorStore();
   
   const { currentMatches } = useTmStore();
+
+  // Reset last pushed value when segment changes
+  useEffect(() => {
+    lastPushedValueRef.current = null;
+  }, [segment.id]);
+
+  // Push history only when the value differs from last pushed value
+  const maybePushHistory = useCallback((currentValue: string, actionType: string) => {
+    if (lastPushedValueRef.current !== currentValue) {
+      pushHistory(currentValue, actionType);
+      lastPushedValueRef.current = currentValue;
+    }
+  }, [pushHistory]);
+
+  // Calculate tag statistics
+  const tagStats = useMemo(() => 
+    getTagStats(segment.source, editingTarget),
+    [segment.source, editingTarget]
+  );
+
+  // Get missing tags for F8 insertion
+  const missingTags = useMemo(() => 
+    getMissingTags(segment.source, editingTarget),
+    [segment.source, editingTarget]
+  );
 
   // Focus textarea when segment changes
   useEffect(() => {
     textareaRef.current?.focus();
   }, [segment.id]);
+
+  // Insert next missing tag at cursor position
+  const insertNextTag = useCallback(() => {
+    const nextTag = getNextTagToInsert(segment.source, editingTarget);
+    if (!nextTag || !textareaRef.current) return;
+    
+    // Push history before inserting tag
+    maybePushHistory(editingTarget, 'insert_tag');
+    
+    const textarea = textareaRef.current;
+    const cursorPos = textarea.selectionStart;
+    const newValue = editingTarget.slice(0, cursorPos) + nextTag.content + editingTarget.slice(cursorPos);
+    
+    setEditingTarget(newValue);
+    
+    // Move cursor after inserted tag
+    setTimeout(() => {
+      const newPos = cursorPos + nextTag.content.length;
+      textarea.setSelectionRange(newPos, newPos);
+      textarea.focus();
+    }, 0);
+  }, [segment.source, editingTarget, setEditingTarget, maybePushHistory]);
+
+  // Insert all missing tags at cursor
+  const insertAllMissingTags = useCallback(() => {
+    if (missingTags.length === 0 || !textareaRef.current) return;
+    
+    // Push history before inserting tags
+    maybePushHistory(editingTarget, 'insert_all_tags');
+    
+    const textarea = textareaRef.current;
+    const cursorPos = textarea.selectionStart;
+    const allTags = missingTags.map(t => t.content).join('');
+    const newValue = editingTarget.slice(0, cursorPos) + allTags + editingTarget.slice(cursorPos);
+    
+    setEditingTarget(newValue);
+    
+    setTimeout(() => {
+      const newPos = cursorPos + allTags.length;
+      textarea.setSelectionRange(newPos, newPos);
+      textarea.focus();
+    }, 0);
+  }, [missingTags, editingTarget, setEditingTarget, maybePushHistory]);
 
   // Keyboard shortcuts
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -87,7 +161,25 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches]);
+
+    // F8: Insert next missing tag
+    if (e.key === 'F8') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        insertAllMissingTags();
+      } else {
+        insertNextTag();
+      }
+      return;
+    }
+
+    // Ctrl/Cmd + T: Insert next missing tag (alternative)
+    if ((e.ctrlKey || e.metaKey) && e.key === 't') {
+      e.preventDefault();
+      insertNextTag();
+      return;
+    }
+  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags]);
 
   // Word/character count
   const wordCount = editingTarget.trim().split(/\s+/).filter(Boolean).length;
@@ -108,6 +200,28 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           )}
         </div>
         <div className="flex items-center gap-4">
+          {/* Tag status indicator */}
+          {tagStats.sourceCount > 0 && (
+            <div className={`flex items-center gap-1 text-xs ${
+              tagStats.missingCount > 0 
+                ? 'text-amber-600' 
+                : tagStats.isValid 
+                  ? 'text-green-600' 
+                  : 'text-red-600'
+            }`}>
+              {tagStats.missingCount > 0 ? (
+                <>
+                  <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />
+                  <span>{tagStats.missingCount} missing</span>
+                </>
+              ) : (
+                <>
+                  <LocalOfferOutlinedIcon sx={{ fontSize: 14 }} />
+                  <span>{tagStats.targetCount}/{tagStats.sourceCount} tags</span>
+                </>
+              )}
+            </div>
+          )}
           <span className="text-xs text-[var(--text-muted)]">
             {wordCount} words · {charCount} chars
           </span>
@@ -122,6 +236,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           value={editingTarget}
           onChange={(e) => setEditingTarget(e.target.value)}
           onKeyDown={handleKeyDown}
+          onFocus={() => {
+            // Capture state when user starts typing
+            maybePushHistory(editingTarget, 'typing');
+          }}
           disabled={segment.locked}
           placeholder="Enter translation..."
           className="w-full h-full resize-none bg-transparent text-base text-[var(--text-primary)] editor-font leading-relaxed focus:outline-none placeholder:text-[var(--text-muted)] disabled:opacity-50"
@@ -153,6 +271,19 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             >
               <ArrowDownIcon className="w-4 h-4" />
               Insert match ({currentMatches[0]!.match_percentage}%)
+            </button>
+          )}
+
+          {/* Insert next tag */}
+          {missingTags.length > 0 && (
+            <button
+              onClick={insertNextTag}
+              disabled={segment.locked}
+              className="flex items-center gap-1 px-2 py-1 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded disabled:opacity-50"
+              title="Insert next missing tag (F8)"
+            >
+              <LocalOfferOutlinedIcon sx={{ fontSize: 16 }} />
+              Insert tag ({missingTags.length})
             </button>
           )}
         </div>

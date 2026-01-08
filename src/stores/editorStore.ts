@@ -21,6 +21,17 @@ export interface PropagationResult {
   count: number;
 }
 
+/** Undo/redo history entry */
+export interface HistoryEntry {
+  segmentId: string;
+  previousValue: string;
+  newValue: string;
+  timestamp: number;
+}
+
+/** Maximum history entries to keep per segment */
+const MAX_HISTORY_PER_SEGMENT = 50;
+
 interface EditorState {
   // State
   segments: Segment[];
@@ -40,6 +51,10 @@ interface EditorState {
   
   // Propagation state
   lastPropagation: PropagationResult | null;
+  
+  // Undo/redo state
+  undoStack: HistoryEntry[];
+  redoStack: HistoryEntry[];
 
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
@@ -74,6 +89,13 @@ interface EditorState {
   setFilterMatchType: (matchType: MatchFilter) => void;
   setSearchQuery: (query: string) => void;
   
+  // Undo/redo actions
+  undo: () => void;
+  redo: () => void;
+  canUndo: () => boolean;
+  canRedo: () => boolean;
+  pushHistory: (previousValue: string, newValue: string) => void;
+  
   // Utility
   clearError: () => void;
 }
@@ -95,6 +117,8 @@ export const useEditorStore = create<EditorState>()(
       searchQuery: '',
       filteredSegments: [],
       lastPropagation: null,
+      undoStack: [],
+      redoStack: [],
 
       // Load segments by file
       loadSegments: async (fileId) => {
@@ -722,6 +746,87 @@ export const useEditorStore = create<EditorState>()(
         });
         
         return { cleared, skipped };
+      },
+
+      // Push to undo history (called when editing)
+      pushHistory: (previousValue, newValue) => {
+        const { currentSegment, undoStack } = get();
+        if (!currentSegment || previousValue === newValue) return;
+        
+        const entry: HistoryEntry = {
+          segmentId: currentSegment.id,
+          previousValue,
+          newValue,
+          timestamp: Date.now(),
+        };
+        
+        // Limit history size
+        const newStack = [...undoStack, entry].slice(-MAX_HISTORY_PER_SEGMENT);
+        
+        set({
+          undoStack: newStack,
+          redoStack: [], // Clear redo on new action
+        });
+      },
+
+      // Undo last change
+      undo: () => {
+        const { undoStack, redoStack, currentSegment } = get();
+        
+        if (undoStack.length === 0 || !currentSegment) return;
+        
+        const lastEntry = undoStack[undoStack.length - 1];
+        if (!lastEntry || lastEntry.segmentId !== currentSegment.id) return;
+        
+        // Move to redo stack
+        const newUndoStack = undoStack.slice(0, -1);
+        const newRedoStack = [...redoStack, lastEntry];
+        
+        // Update editing target
+        set({
+          undoStack: newUndoStack,
+          redoStack: newRedoStack,
+          editingTarget: lastEntry.previousValue,
+          isDirty: lastEntry.previousValue !== currentSegment.target,
+        });
+      },
+
+      // Redo last undone change
+      redo: () => {
+        const { undoStack, redoStack, currentSegment } = get();
+        
+        if (redoStack.length === 0 || !currentSegment) return;
+        
+        const lastEntry = redoStack[redoStack.length - 1];
+        if (!lastEntry || lastEntry.segmentId !== currentSegment.id) return;
+        
+        // Move back to undo stack
+        const newRedoStack = redoStack.slice(0, -1);
+        const newUndoStack = [...undoStack, lastEntry];
+        
+        // Update editing target
+        set({
+          undoStack: newUndoStack,
+          redoStack: newRedoStack,
+          editingTarget: lastEntry.newValue,
+          isDirty: lastEntry.newValue !== currentSegment.target,
+        });
+      },
+
+      // Check if undo is available
+      canUndo: () => {
+        const { undoStack, currentSegment } = get();
+        if (!currentSegment || undoStack.length === 0) return false;
+        const lastEntry = undoStack[undoStack.length - 1];
+        return !!lastEntry && lastEntry.segmentId === currentSegment.id;
+      },
+
+      // Check if redo is available
+      canRedo: () => {
+        const { redoStack, currentSegment } = get();
+        if (!currentSegment || redoStack.length === 0) return false;
+        const lastEntry = redoStack[redoStack.length - 1];
+        return !!lastEntry && lastEntry.segmentId === currentSegment.id;
       },
 
       // Clear error

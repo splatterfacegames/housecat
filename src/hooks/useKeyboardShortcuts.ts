@@ -18,6 +18,10 @@ export function useKeyboardShortcuts() {
     nextUntranslated,
     saveSegment,
     insertMatch,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
   } = useEditorStore();
   
   const {
@@ -88,6 +92,24 @@ export function useKeyboardShortcuts() {
         const matchIndex = parseInt(e.key) - 1;
         if (currentMatches[matchIndex]) {
           insertMatch(currentMatches[matchIndex].tu.target);
+        }
+        return;
+      }
+
+      // Ctrl/Cmd + Z: Undo (segment-level)
+      if (isMod && !e.shiftKey && e.key === 'z') {
+        if (canUndo()) {
+          e.preventDefault();
+          undo();
+        }
+        return;
+      }
+
+      // Ctrl/Cmd + Y or Ctrl/Cmd + Shift + Z: Redo (segment-level)
+      if ((isMod && e.key === 'y') || (isMod && e.shiftKey && e.key === 'Z')) {
+        if (canRedo()) {
+          e.preventDefault();
+          redo();
         }
         return;
       }
@@ -220,6 +242,10 @@ export function useKeyboardShortcuts() {
     nextUntranslated,
     saveSegment,
     insertMatch,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     currentMatches,
     openSettingsModal,
     openNewProjectModal,
@@ -260,4 +286,10 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
   { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
   { keys: 'Ctrl/Cmd + F', action: 'Search segments (with regex support)' },
+  { keys: 'F8', action: 'Insert next missing tag' },
+  { keys: 'Shift + F8', action: 'Insert all missing tags' },
+  { keys: 'Ctrl/Cmd + T', action: 'Insert next missing tag (alternative)' },
+  { keys: 'Ctrl/Cmd + Z', action: 'Undo (segment-level)' },
+  { keys: 'Ctrl/Cmd + Y', action: 'Redo (segment-level)' },
+  { keys: 'Ctrl/Cmd + Shift + Z', action: 'Redo (alternative)' },
 ];
