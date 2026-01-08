@@ -157,6 +157,13 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // F4: MT panel
+    if (e.key === 'F4') {
+      e.preventDefault();
+      setActiveRightPanel('mt');
+      return;
+    }
+
     // Arrow keys for navigation (when not in input)
     if (e.key === 'ArrowDown') {
       nextSegment();
@@ -214,4 +221,5 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F1', action: 'TM panel' },
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Glossary panel' },
+  { keys: 'F4', action: 'MT panel' },
 ];

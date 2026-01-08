@@ -17,7 +17,7 @@ type ViewType =
   | 'git'
   | 'qa';
 
-type PanelType = 'tm' | 'glossary' | 'qa' | 'notes';
+type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
 
 interface ExportFileContext {
   fileId: string;
