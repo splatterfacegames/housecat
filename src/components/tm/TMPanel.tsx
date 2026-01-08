@@ -22,6 +22,7 @@ import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
+import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 
 export function TMPanel() {
   const [activeTab, setActiveTab] = useState<'matches' | 'concordance'>('matches');
@@ -222,8 +223,14 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
     return `${percentage}%`;
   };
 
+  const isContextMatch = type === 'context_101' || type === 'context_102';
+
   return (
-    <span className={`px-2.5 py-0.5 text-[10px] font-bold text-white rounded-full ${getColor()}`}>
+    <span 
+      className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-bold text-white rounded-full ${getColor()}`}
+      title={isContextMatch ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}` : undefined}
+    >
+      {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
       {getLabel()}
     </span>
   );
