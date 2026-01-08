@@ -1,6 +1,7 @@
 //! QA (Quality Assurance) Engine
 
 use regex::Regex;
+use uuid::Uuid;
 
 use crate::models::{
     BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
@@ -12,6 +13,8 @@ pub struct QaEngine {
     number_pattern: Regex,
     placeholder_pattern: Regex,
     tag_pattern: Regex,
+    url_pattern: Regex,
+    email_pattern: Regex,
 }
 
 impl QaEngine {
@@ -21,6 +24,8 @@ impl QaEngine {
             number_pattern: Regex::new(r"\d+(?:[.,]\d+)?").unwrap(),
             placeholder_pattern: Regex::new(r"\{[^}]+\}|%[sd@]|%\d+\$[sd@]|\$\{[^}]+\}").unwrap(),
             tag_pattern: Regex::new(r"<[^>]+>").unwrap(),
+            url_pattern: Regex::new(r"https?://[^\s<>\[\]]+").unwrap(),
+            email_pattern: Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}").unwrap(),
         }
     }
 
@@ -45,12 +50,112 @@ impl QaEngine {
     pub fn check_batch(&self, segments: &[Segment]) -> BatchQaResult {
         let mut batch = BatchQaResult::new();
 
+        // Build inconsistency map for batch-level check
+        let inconsistencies = self.find_inconsistent_translations(segments);
+
         for segment in segments {
-            let result = self.check_segment(segment);
+            let mut result = self.check_segment(segment);
+            
+            // Add inconsistency issues from batch analysis
+            if let Some(issue) = inconsistencies.get(&segment.id) {
+                result.issues.push(issue.clone());
+                // Recalculate max severity
+                result.max_severity = result.issues.iter().map(|i| i.severity).max();
+                result.passed = !result.issues.iter().any(|i| i.severity == QaSeverity::Error);
+            }
+            
             batch.add(result);
         }
 
         batch
+    }
+    
+    /// Find segments with inconsistent translations (same source, different targets)
+    fn find_inconsistent_translations(&self, segments: &[Segment]) -> std::collections::HashMap<Uuid, QaIssue> {
+        use std::collections::HashMap;
+        
+        let mut issues: HashMap<Uuid, QaIssue> = HashMap::new();
+        
+        // Check if the rule is enabled
+        let rule = self.profile.rules.iter()
+            .find(|r| r.id == "inconsistent_translation" && r.enabled);
+        let rule = match rule {
+            Some(r) => r,
+            None => return issues,
+        };
+        
+        // Group segments by normalized source text
+        let mut source_groups: HashMap<String, Vec<&Segment>> = HashMap::new();
+        for segment in segments {
+            let normalized = segment.source.trim().to_lowercase();
+            source_groups.entry(normalized).or_default().push(segment);
+        }
+        
+        // Find inconsistencies
+        for (_source, group) in source_groups {
+            if group.len() < 2 {
+                continue;
+            }
+            
+            // Get unique non-empty translations
+            let translations: Vec<&str> = group.iter()
+                .filter(|s| !s.target.trim().is_empty())
+                .map(|s| s.target.trim())
+                .collect();
+            
+            if translations.len() < 2 {
+                continue;
+            }
+            
+            // Check if translations are inconsistent
+            let first = translations[0];
+            let has_inconsistency = translations.iter().skip(1).any(|t| *t != first);
+            
+            if has_inconsistency {
+                // Get unique translation variants for the message
+                let mut unique_translations: Vec<&str> = translations.clone();
+                unique_translations.sort();
+                unique_translations.dedup();
+                
+                let variants_preview: Vec<String> = unique_translations.iter()
+                    .take(3)
+                    .map(|t| {
+                        let preview = if t.len() > 30 {
+                            format!("\"{}...\"", &t[..30])
+                        } else {
+                            format!("\"{}\"", t)
+                        };
+                        preview
+                    })
+                    .collect();
+                
+                let message = format!(
+                    "Inconsistent translation ({} variants): {}{}",
+                    unique_translations.len(),
+                    variants_preview.join(", "),
+                    if unique_translations.len() > 3 { ", ..." } else { "" }
+                );
+                
+                // Mark all segments in this group with the issue
+                for segment in &group {
+                    if !segment.target.trim().is_empty() {
+                        issues.insert(segment.id, QaIssue {
+                            rule_id: rule.id.clone(),
+                            rule_name: rule.name.clone(),
+                            category: rule.category,
+                            severity: rule.severity,
+                            message: message.clone(),
+                            source_span: None,
+                            target_span: None,
+                            suggestion: Some("Review and align translations for consistency".to_string()),
+                            auto_fixable: false,
+                        });
+                    }
+                }
+            }
+        }
+        
+        issues
     }
 
     /// Check a single rule
@@ -64,9 +169,21 @@ impl QaEngine {
             "bracket_balance" => self.check_bracket_balance(rule, segment),
             "missing_tags" => self.check_missing_tags(rule, segment),
             "extra_tags" => self.check_extra_tags(rule, segment),
+            "tag_order" => self.check_tag_order(rule, segment),
             "placeholder_mismatch" => self.check_placeholder_mismatch(rule, segment),
+            "printf_placeholders" => self.check_printf_placeholders(rule, segment),
+            "messageformat_placeholders" => self.check_messageformat_placeholders(rule, segment),
             "number_mismatch" => self.check_number_mismatch(rule, segment),
+            "date_format" => self.check_date_format(rule, segment),
+            "currency" => self.check_currency(rule, segment),
+            "measurement" => self.check_measurement(rule, segment),
             "max_length" => self.check_max_length(rule, segment),
+            "capitalization" => self.check_capitalization(rule, segment),
+            "url_preservation" => self.check_url_preservation(rule, segment),
+            "email_preservation" => self.check_email_preservation(rule, segment),
+            "double_word" => self.check_double_word(rule, segment),
+            "repeated_punctuation" => self.check_repeated_punctuation(rule, segment),
+            "suspicious_characters" => self.check_suspicious_characters(rule, segment),
             "inconsistent_translation" => None, // Requires batch context
             "missing_terminology" => None, // Requires glossary context
             "forbidden_terminology" => None, // Requires glossary context
@@ -305,6 +422,164 @@ impl QaEngine {
         }
     }
 
+    fn check_tag_order(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        let source_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        let target_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        // Skip if tag counts don't match (handled by missing/extra tag checks)
+        if source_tags.len() != target_tags.len() {
+            return None;
+        }
+
+        // Skip if no tags
+        if source_tags.is_empty() {
+            return None;
+        }
+
+        // Check if order is different (tags are same but in different positions)
+        if source_tags != target_tags {
+            // Verify it's not a missing/extra tag issue (same tags, different order)
+            let mut source_sorted = source_tags.clone();
+            let mut target_sorted = target_tags.clone();
+            source_sorted.sort();
+            target_sorted.sort();
+            
+            if source_sorted == target_sorted {
+                return Some(QaIssue {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    category: rule.category,
+                    severity: rule.severity,
+                    message: "Tag order changed from source".to_string(),
+                    source_span: None,
+                    target_span: None,
+                    suggestion: Some("Check if tag reordering is intentional".to_string()),
+                    auto_fixable: false,
+                });
+            }
+        }
+
+        None
+    }
+
+    fn check_printf_placeholders(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Printf-style: %s, %d, %f, %x, %c, %i, %u, %o, %e, %g, %p, %n
+        // Also: %1$s, %2$d (positional)
+        let printf_pattern = Regex::new(r"%(?:\d+\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLzjt]*[diouxXeEfFgGaAcspn%]").unwrap();
+        
+        let source_ph: Vec<&str> = printf_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_ph.is_empty() {
+            return None;
+        }
+
+        let target_ph: Vec<&str> = printf_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        // Sort for comparison
+        let mut source_sorted = source_ph.clone();
+        let mut target_sorted = target_ph.clone();
+        source_sorted.sort();
+        target_sorted.sort();
+
+        if source_sorted != target_sorted {
+            let missing: Vec<&str> = source_ph.iter()
+                .filter(|p| !target_ph.contains(p))
+                .copied()
+                .collect();
+            let extra: Vec<&str> = target_ph.iter()
+                .filter(|p| !source_ph.contains(p))
+                .copied()
+                .collect();
+            
+            let mut parts = Vec::new();
+            if !missing.is_empty() {
+                parts.push(format!("missing: {}", missing.join(", ")));
+            }
+            if !extra.is_empty() {
+                parts.push(format!("extra: {}", extra.join(", ")));
+            }
+
+            Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("Printf placeholder mismatch ({})", parts.join("; ")),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Ensure all printf placeholders are preserved".to_string()),
+                auto_fixable: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn check_messageformat_placeholders(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Java MessageFormat: {0}, {1}, {0,number}, {1,date}, etc.
+        let mf_pattern = Regex::new(r"\{\d+(?:,[^}]+)?\}").unwrap();
+        
+        let source_ph: Vec<&str> = mf_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_ph.is_empty() {
+            return None;
+        }
+
+        let target_ph: Vec<&str> = mf_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        // Sort for comparison
+        let mut source_sorted = source_ph.clone();
+        let mut target_sorted = target_ph.clone();
+        source_sorted.sort();
+        target_sorted.sort();
+
+        if source_sorted != target_sorted {
+            let missing: Vec<&str> = source_ph.iter()
+                .filter(|p| !target_ph.contains(p))
+                .copied()
+                .collect();
+            let extra: Vec<&str> = target_ph.iter()
+                .filter(|p| !source_ph.contains(p))
+                .copied()
+                .collect();
+            
+            let mut parts = Vec::new();
+            if !missing.is_empty() {
+                parts.push(format!("missing: {}", missing.join(", ")));
+            }
+            if !extra.is_empty() {
+                parts.push(format!("extra: {}", extra.join(", ")));
+            }
+
+            Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("MessageFormat placeholder mismatch ({})", parts.join("; ")),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Ensure all {n} placeholders are preserved".to_string()),
+                auto_fixable: false,
+            })
+        } else {
+            None
+        }
+    }
+
     fn check_placeholder_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         let source_ph: Vec<&str> = self.placeholder_pattern.find_iter(&segment.source)
             .map(|m| m.as_str())
@@ -419,6 +694,382 @@ impl QaEngine {
                     auto_fixable: false,
                 });
             }
+        }
+
+        None
+    }
+
+    fn check_capitalization(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Get first non-whitespace, non-tag character
+        let get_first_char = |s: &str| -> Option<char> {
+            let clean = self.tag_pattern.replace_all(s, "");
+            clean.trim().chars().next()
+        };
+
+        let source_first = get_first_char(&segment.source);
+        let target_first = get_first_char(&segment.target);
+
+        match (source_first, target_first) {
+            (Some(s), Some(t)) => {
+                let source_upper = s.is_uppercase();
+                let target_upper = t.is_uppercase();
+                
+                // Only flag if source starts with uppercase but target doesn't
+                if source_upper && !target_upper && t.is_alphabetic() {
+                    Some(QaIssue {
+                        rule_id: rule.id.clone(),
+                        rule_name: rule.name.clone(),
+                        category: rule.category,
+                        severity: rule.severity,
+                        message: format!(
+                            "Capitalization mismatch: source starts with '{}', target with '{}'",
+                            s, t
+                        ),
+                        source_span: None,
+                        target_span: Some(TextSpan { start: 0, end: 1 }),
+                        suggestion: Some(format!("Consider capitalizing '{}'", t.to_uppercase())),
+                        auto_fixable: true,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn check_url_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        let source_urls: Vec<&str> = self.url_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_urls.is_empty() {
+            return None;
+        }
+
+        let target_urls: Vec<&str> = self.url_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        let missing: Vec<&str> = source_urls.iter()
+            .filter(|u| !target_urls.contains(u))
+            .copied()
+            .collect();
+
+        if !missing.is_empty() {
+            Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("Missing URL(s): {}", missing.join(", ")),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Ensure all URLs from source are preserved".to_string()),
+                auto_fixable: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn check_email_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        let source_emails: Vec<&str> = self.email_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_emails.is_empty() {
+            return None;
+        }
+
+        let target_emails: Vec<&str> = self.email_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        let missing: Vec<&str> = source_emails.iter()
+            .filter(|e| !target_emails.contains(e))
+            .copied()
+            .collect();
+
+        if !missing.is_empty() {
+            Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("Missing email(s): {}", missing.join(", ")),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Ensure all email addresses from source are preserved".to_string()),
+                auto_fixable: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn check_double_word(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Check for repeated consecutive words in target
+        let words: Vec<&str> = segment.target.split_whitespace().collect();
+        
+        if words.len() < 2 {
+            return None;
+        }
+
+        for i in 0..words.len() - 1 {
+            let word = words[i].to_lowercase();
+            let next_word = words[i + 1].to_lowercase();
+            
+            // Skip very short words (a, I, etc.) and numbers
+            if word.len() < 2 {
+                continue;
+            }
+            
+            // Skip if word is a number
+            if word.chars().all(|c| c.is_numeric()) {
+                continue;
+            }
+            
+            if word == next_word {
+                return Some(QaIssue {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    category: rule.category,
+                    severity: rule.severity,
+                    message: format!("Repeated word: \"{}\"", words[i]),
+                    source_span: None,
+                    target_span: None,
+                    suggestion: Some(format!("Remove duplicate \"{}\"", words[i])),
+                    auto_fixable: true,
+                });
+            }
+        }
+        
+        None
+    }
+
+    fn check_date_format(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Common date patterns to check for preservation
+        // ISO: 2024-01-15, YYYY-MM-DD
+        // US: 01/15/2024, MM/DD/YYYY
+        // EU: 15/01/2024, DD/MM/YYYY, 15.01.2024
+        // Written: January 15, 2024
+        let date_pattern = Regex::new(
+            r"(?x)
+            \d{4}[-/]\d{1,2}[-/]\d{1,2} |           # ISO/standard: 2024-01-15
+            \d{1,2}[-/\.]\d{1,2}[-/\.]\d{2,4} |     # Various: 01/15/2024, 15.01.24
+            (?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|
+             Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)
+            \s+\d{1,2},?\s+\d{4}                    # Written: January 15, 2024
+            "
+        ).unwrap();
+        
+        let source_dates: Vec<&str> = date_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_dates.is_empty() {
+            return None;
+        }
+
+        let target_dates: Vec<&str> = date_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        // Check if same number of dates exist
+        if source_dates.len() != target_dates.len() {
+            return Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!(
+                    "Date count mismatch: source has {}, target has {}",
+                    source_dates.len(), target_dates.len()
+                ),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Check that all dates are preserved".to_string()),
+                auto_fixable: false,
+            });
+        }
+
+        None
+    }
+
+    fn check_currency(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Common currency patterns: $100, €50, £30, ¥1000, 100 USD, 50 EUR, etc.
+        let currency_pattern = Regex::new(
+            r"(?x)
+            [\$€£¥₹₽₩฿₪]\s*[\d,]+(?:\.\d{1,2})? |   # Symbol before: $100.00
+            [\d,]+(?:\.\d{1,2})?\s*[\$€£¥₹₽₩฿₪] |   # Symbol after: 100$
+            [\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|JPY|CNY|KRW|INR|RUB|BRL|CAD|AUD|CHF)  # Code after: 100 USD
+            "
+        ).unwrap();
+        
+        let source_currencies: Vec<&str> = currency_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_currencies.is_empty() {
+            return None;
+        }
+
+        let target_currencies: Vec<&str> = currency_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        if source_currencies.len() != target_currencies.len() {
+            return Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!(
+                    "Currency count mismatch: source has {}, target has {}",
+                    source_currencies.len(), target_currencies.len()
+                ),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Check that all currency values are preserved".to_string()),
+                auto_fixable: false,
+            });
+        }
+
+        None
+    }
+
+    fn check_measurement(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Common measurement patterns: 10 km, 5.5 kg, 100 m², 20°C, etc.
+        let measurement_pattern = Regex::new(
+            r"(?x)
+            \d+(?:[.,]\d+)?\s*(?:km|m|cm|mm|mi|ft|in|yd|nm) |     # Length
+            \d+(?:[.,]\d+)?\s*(?:kg|g|mg|lb|oz|t) |                # Weight
+            \d+(?:[.,]\d+)?\s*(?:l|L|ml|mL|gal|qt|pt|fl\s?oz) |   # Volume
+            \d+(?:[.,]\d+)?\s*(?:m²|m³|km²|ft²|sq\s?ft|sq\s?m) |  # Area/Volume
+            \d+(?:[.,]\d+)?\s*°[CF] |                              # Temperature
+            \d+(?:[.,]\d+)?\s*(?:mph|km/h|m/s|kph) |               # Speed
+            \d+(?:[.,]\d+)?\s*(?:MB|GB|TB|KB|kB)                   # Digital storage
+            "
+        ).unwrap();
+        
+        let source_measurements: Vec<&str> = measurement_pattern.find_iter(&segment.source)
+            .map(|m| m.as_str())
+            .collect();
+        
+        if source_measurements.is_empty() {
+            return None;
+        }
+
+        let target_measurements: Vec<&str> = measurement_pattern.find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        if source_measurements.len() != target_measurements.len() {
+            return Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!(
+                    "Measurement count mismatch: source has {}, target has {}",
+                    source_measurements.len(), target_measurements.len()
+                ),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Check that all measurements are preserved".to_string()),
+                auto_fixable: false,
+            });
+        }
+
+        None
+    }
+
+    fn check_repeated_punctuation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Check for repeated punctuation like "..", "!!", "??", ",," etc.
+        // These are common typos
+        let repeated_punct_pattern = Regex::new(r"([.!?,;:]{2,})").unwrap();
+        
+        // Check if source has repeated punctuation (intentional, like "...")
+        let source_has_repeated = repeated_punct_pattern.is_match(&segment.source);
+        
+        if let Some(m) = repeated_punct_pattern.find(&segment.target) {
+            let repeated = m.as_str();
+            
+            // Allow "..." (ellipsis) and "!?" or "?!" (interrobang) if source has similar
+            let is_ellipsis = repeated == "..." || repeated == "。。。";
+            let is_interrobang = repeated == "!?" || repeated == "?!" || repeated == "！？" || repeated == "？！";
+            
+            if is_ellipsis || is_interrobang {
+                // These are often intentional
+                if source_has_repeated {
+                    return None;
+                }
+            }
+            
+            // Skip if source also has the same repeated punctuation
+            if segment.source.contains(repeated) {
+                return None;
+            }
+            
+            return Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("Repeated punctuation: \"{}\"", repeated),
+                source_span: None,
+                target_span: Some(TextSpan { 
+                    start: m.start(), 
+                    end: m.end() 
+                }),
+                suggestion: Some("Check for typo or intentional repetition".to_string()),
+                auto_fixable: false,
+            });
+        }
+
+        None
+    }
+
+    fn check_suspicious_characters(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+        // Check for suspicious characters that might indicate encoding issues or typos
+        let suspicious_chars: Vec<(char, &str)> = vec![
+            ('\u{FFFD}', "replacement character (encoding error)"),
+            ('\u{0000}', "null character"),
+            ('\u{00A0}', "non-breaking space (might be intentional)"),
+            ('\u{2028}', "line separator"),
+            ('\u{2029}', "paragraph separator"),
+            ('\u{FEFF}', "byte order mark"),
+            ('\u{200B}', "zero-width space"),
+            ('\u{200C}', "zero-width non-joiner"),
+            ('\u{200D}', "zero-width joiner"),
+            ('\u{202A}', "left-to-right embedding"),
+            ('\u{202B}', "right-to-left embedding"),
+            ('\u{202C}', "pop directional formatting"),
+            ('\u{202D}', "left-to-right override"),
+            ('\u{202E}', "right-to-left override"),
+        ];
+        
+        let mut found: Vec<&str> = Vec::new();
+        
+        for (char, desc) in &suspicious_chars {
+            if segment.target.contains(*char) && !segment.source.contains(*char) {
+                found.push(*desc);
+            }
+        }
+        
+        if !found.is_empty() {
+            return Some(QaIssue {
+                rule_id: rule.id.clone(),
+                rule_name: rule.name.clone(),
+                category: rule.category,
+                severity: rule.severity,
+                message: format!("Suspicious character(s): {}", found.join(", ")),
+                source_span: None,
+                target_span: None,
+                suggestion: Some("Check for encoding issues or unintended characters".to_string()),
+                auto_fixable: false,
+            });
         }
 
         None
