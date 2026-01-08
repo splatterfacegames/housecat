@@ -20,6 +20,7 @@ export function useKeyboardShortcuts() {
     previousUntranslated,
     nextWithNote,
     previousWithNote,
+    nextUniqueSegment,
     saveSegment,
     insertMatch,
     undo,
@@ -50,6 +51,7 @@ export function useKeyboardShortcuts() {
     toggleRightPanel,
     setActiveRightPanel,
     openConcordanceSearch,
+    openAddGlossaryTermModal,
   } = useUIStore();
   
   const { currentMatches } = useTmStore();
@@ -187,6 +189,16 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Cmd + R: Replace with first TM match (insert + save)
+      if (isMod && !e.shiftKey && e.key === 'r') {
+        e.preventDefault();
+        if (currentMatches[0]) {
+          insertMatch(currentMatches[0].tu.target);
+          saveSegment();
+        }
+        return;
+      }
+
       return;
     }
 
@@ -321,6 +333,20 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + Shift + K: Next unique segment
+    if (isMod && e.shiftKey && e.key === 'K') {
+      e.preventDefault();
+      nextUniqueSegment();
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + G: Add glossary term
+    if (isMod && e.shiftKey && e.key === 'G') {
+      e.preventDefault();
+      openAddGlossaryTermModal();
+      return;
+    }
+
     // Ctrl/Cmd + Shift + B: Toggle right panel
     if (isMod && e.shiftKey && e.key === 'B') {
       e.preventDefault();
@@ -419,6 +445,7 @@ export function useKeyboardShortcuts() {
     previousUntranslated,
     nextWithNote,
     previousWithNote,
+    nextUniqueSegment,
     saveSegment,
     insertMatch,
     undo,
@@ -447,6 +474,7 @@ export function useKeyboardShortcuts() {
     toggleRightPanel,
     setActiveRightPanel,
     openConcordanceSearch,
+    openAddGlossaryTermModal,
   ]);
 
   useEffect(() => {
@@ -468,6 +496,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + U', action: 'Next translated segment' },
   { keys: 'Ctrl/Cmd + Alt + ↑', action: 'Previous untranslated segment' },
   { keys: 'Ctrl/Cmd + 1-9', action: 'Insert TM match' },
+  { keys: 'Ctrl/Cmd + R', action: 'Replace with first TM match' },
   { keys: 'Ctrl/Cmd + N', action: 'New project' },
   { keys: 'Ctrl/Cmd + I', action: 'Import file' },
   { keys: 'Ctrl/Cmd + ,', action: 'Open settings' },
@@ -501,5 +530,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Alt + E', action: 'Focus editor' },
   { keys: 'Ctrl/Cmd + Alt + N', action: 'Next segment with note' },
   { keys: 'Ctrl/Cmd + Alt + P', action: 'Previous segment with note' },
+  { keys: 'Ctrl/Cmd + Shift + K', action: 'Next unique segment' },
+  { keys: 'Ctrl/Cmd + Shift + G', action: 'Add glossary term' },
   { keys: '?', action: 'Show keyboard shortcuts' },
 ];

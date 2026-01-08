@@ -27,6 +27,7 @@ import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
 import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
+import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -59,6 +60,8 @@ export function EditorView() {
     closeFindReplaceModal,
     keyboardShortcutsModalOpen,
     closeKeyboardShortcutsModal,
+    addGlossaryTermModalOpen,
+    closeAddGlossaryTermModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
@@ -207,6 +210,12 @@ export function EditorView() {
       <KeyboardShortcutsDialog
         isOpen={keyboardShortcutsModalOpen}
         onClose={closeKeyboardShortcutsModal}
+      />
+
+      {/* Add Glossary Term Dialog */}
+      <AddGlossaryTermDialog
+        isOpen={addGlossaryTermModalOpen}
+        onClose={closeAddGlossaryTermModal}
       />
     </div>
   );

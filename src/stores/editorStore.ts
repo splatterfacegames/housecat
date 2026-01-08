@@ -74,6 +74,7 @@ interface EditorState {
   previousUntranslated: () => Promise<void>;
   nextWithNote: () => Promise<void>;
   previousWithNote: () => Promise<void>;
+  nextUniqueSegment: () => Promise<void>;
   
   // Editing actions
   setEditingTarget: (target: string) => void;
@@ -298,6 +299,33 @@ export const useEditorStore = create<EditorState>()(
           if (segment?.notes && segment.notes.length > 0) {
             await get().selectSegment(i);
             return;
+          }
+        }
+      },
+
+      // Navigate to next unique segment (first occurrence of repeated source)
+      nextUniqueSegment: async () => {
+        const { currentSegmentIndex, filteredSegments } = get();
+        
+        // Build a set of source texts we've seen before current position
+        const seenSources = new Set<string>();
+        for (let i = 0; i <= currentSegmentIndex; i++) {
+          const seg = filteredSegments[i];
+          if (seg) {
+            seenSources.add(seg.source.toLowerCase().trim());
+          }
+        }
+        
+        // Find next segment whose source hasn't been seen yet
+        for (let i = currentSegmentIndex + 1; i < filteredSegments.length; i++) {
+          const seg = filteredSegments[i];
+          if (seg) {
+            const normalizedSource = seg.source.toLowerCase().trim();
+            if (!seenSources.has(normalizedSource)) {
+              await get().selectSegment(i);
+              return;
+            }
+            seenSources.add(normalizedSource);
           }
         }
       },

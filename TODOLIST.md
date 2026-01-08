@@ -340,11 +340,11 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Navigate next translated (Ctrl+Shift+U) - OmegaT feature
 - [x] Navigate to segment by number (Ctrl+J) - OmegaT feature
 - [x] Navigate to next/previous note (Ctrl+Alt+N/P) - OmegaT feature
-- [ ] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
+- [x] Navigate to next unique segment (Ctrl+Shift+K) - OmegaT feature
 - [ ] History back/forward (Ctrl+Shift+P/N) - OmegaT feature
 - [ ] Go to source of selected match (Ctrl+Shift+M) - OmegaT feature
 - [x] Insert TM match (Ctrl+1/2/3/4/5)
-- [ ] Replace with TM match (Ctrl+R) - OmegaT feature
+- [x] Replace with TM match (Ctrl+R) - OmegaT feature
 - [ ] Insert MT suggestion (Ctrl+Shift+M or Ctrl+M)
 - [x] Copy source (Ctrl+Shift+C)
 - [ ] Replace with source (Ctrl+Shift+R) - OmegaT feature
@@ -352,7 +352,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [x] Insert missing tags (Ctrl+Shift+T) - OmegaT feature
 - [x] Insert next missing tag (Ctrl+T or F8)
 - [x] Open concordance search (Ctrl+F3 or F3)
-- [ ] Add term to glossary (Ctrl+Shift+G) - OmegaT feature
+- [x] Add term to glossary (Ctrl+Shift+G) - OmegaT feature
 - [ ] Search dictionaries (Alt+Shift+D) - OmegaT feature
 - [x] Toggle QA panel (F7)
 - [x] Toggle TM panel (F1)
@@ -391,7 +391,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] MT panel - retry button
 - [x] QA warnings panel (basic)
 - [x] QA panel - severity icons (error/warning/info)
-- [ ] QA panel - click to jump to issue
+- [x] QA panel - click to jump to issue
 - [ ] QA panel - ignore warning option
 - [ ] QA panel - auto-fix button (where applicable)
 - [x] Notes/comments panel

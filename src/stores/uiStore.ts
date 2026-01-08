@@ -48,6 +48,7 @@ interface UIState {
   exportFileContext: ExportFileContext | null;
   newTmModalOpen: boolean;
   newGlossaryModalOpen: boolean;
+  addGlossaryTermModalOpen: boolean;
   checkpointModalOpen: boolean;
   propagationModalOpen: boolean;
   jumpToSegmentModalOpen: boolean;
@@ -92,6 +93,8 @@ interface UIState {
   closeNewTmModal: () => void;
   openNewGlossaryModal: () => void;
   closeNewGlossaryModal: () => void;
+  openAddGlossaryTermModal: () => void;
+  closeAddGlossaryTermModal: () => void;
   openCheckpointModal: () => void;
   closeCheckpointModal: () => void;
   openPropagationModal: () => void;
@@ -152,6 +155,7 @@ export const useUIStore = create<UIState>()(
         exportFileContext: null,
         newTmModalOpen: false,
         newGlossaryModalOpen: false,
+        addGlossaryTermModalOpen: false,
         checkpointModalOpen: false,
         propagationModalOpen: false,
         jumpToSegmentModalOpen: false,
@@ -201,6 +205,8 @@ export const useUIStore = create<UIState>()(
         closeNewTmModal: () => set({ newTmModalOpen: false }),
         openNewGlossaryModal: () => set({ newGlossaryModalOpen: true }),
         closeNewGlossaryModal: () => set({ newGlossaryModalOpen: false }),
+        openAddGlossaryTermModal: () => set({ addGlossaryTermModalOpen: true }),
+        closeAddGlossaryTermModal: () => set({ addGlossaryTermModalOpen: false }),
         openCheckpointModal: () => set({ checkpointModalOpen: true }),
         closeCheckpointModal: () => set({ checkpointModalOpen: false }),
         openPropagationModal: () => set({ propagationModalOpen: true }),
