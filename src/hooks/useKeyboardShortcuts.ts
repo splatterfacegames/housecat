@@ -24,6 +24,8 @@ export function useKeyboardShortcuts() {
     redo,
     canUndo,
     canRedo,
+    currentSegment,
+    lockSegment,
   } = useEditorStore();
   
   const {
@@ -238,6 +240,15 @@ export function useKeyboardShortcuts() {
       return;
     }
 
+    // Ctrl/Cmd + L: Toggle segment lock
+    if (isMod && e.key === 'l') {
+      e.preventDefault();
+      if (currentSegment) {
+        lockSegment(!currentSegment.locked);
+      }
+      return;
+    }
+
     // Ctrl/Cmd + B: Toggle sidebar
     if (isMod && e.key === 'b') {
       e.preventDefault();
@@ -325,6 +336,8 @@ export function useKeyboardShortcuts() {
     redo,
     canUndo,
     canRedo,
+    currentSegment,
+    lockSegment,
     currentMatches,
     openSettingsModal,
     openNewProjectModal,

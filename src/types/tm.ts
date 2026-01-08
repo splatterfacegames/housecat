@@ -51,6 +51,10 @@ export interface TmMatch {
   from_project_tm?: boolean;
   /** TM source type for display purposes */
   tm_source?: TmSourceType;
+  /** Original match percentage before penalties (if penalty applied) */
+  original_percentage?: number;
+  /** Total penalty applied (sum of all penalties) */
+  penalty_applied?: number;
 }
 
 /** TM source type for match origin display */

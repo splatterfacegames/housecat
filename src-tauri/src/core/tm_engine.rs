@@ -148,6 +148,9 @@ impl TmEngine {
                 match_type: TmMatchType::Exact,
                 differences: None,
                 from_project_tm: false,
+                original_score: None,
+                penalty_applied: None,
+                tm_source: None,
             });
         }
 
@@ -279,6 +282,9 @@ impl TmEngine {
                     match_type: TmMatchType::Fuzzy,
                     differences,
                     from_project_tm: false,
+                    original_score: None,
+                    penalty_applied: None,
+                    tm_source: None,
                 }
             })
             .collect();

@@ -109,6 +109,9 @@ impl ContextMatcher {
                     match_type: TmMatchType::ContextDouble,
                     differences: None,
                     from_project_tm,
+                    original_score: None,
+                    penalty_applied: None,
+                    tm_source: None,
                 });
                 continue;
             }
@@ -121,6 +124,9 @@ impl ContextMatcher {
                     match_type: TmMatchType::ContextSingle,
                     differences: None,
                     from_project_tm,
+                    original_score: None,
+                    penalty_applied: None,
+                    tm_source: None,
                 });
             }
         }

@@ -242,7 +242,7 @@ impl TmType {
 pub struct TmMatch {
     /// The matched TU
     pub tu: TranslationUnit,
-    /// Match score (0-102)
+    /// Match score (0-102) - after penalties applied
     pub score: u8,
     /// Match type
     pub match_type: TmMatchType,
@@ -250,6 +250,26 @@ pub struct TmMatch {
     pub differences: Option<DiffResult>,
     /// Whether from project TM (vs master)
     pub from_project_tm: bool,
+    /// Original score before penalties (if penalty applied)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_score: Option<u8>,
+    /// Total penalty applied
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub penalty_applied: Option<u8>,
+    /// TM source type for display
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tm_source: Option<TmSourceType>,
+}
+
+/// Source type for TM match origin display
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TmSourceType {
+    Master,
+    Project,
+    Client,
+    Reference,
+    Mt,
 }
 
 /// Type of TM match

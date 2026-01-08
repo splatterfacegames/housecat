@@ -18,6 +18,10 @@ import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMe
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 
+// MUI Icons
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
+
 interface SegmentRowProps {
   segment: Segment;
   index: number;
@@ -112,9 +116,28 @@ export const SegmentRow = memo(function SegmentRow({
           : 'border-l-4 border-l-transparent hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest'
       } ${getStatusBg()}`}
     >
-      {/* 1. ID Column */}
-      <div className="w-16 shrink-0 flex items-center justify-center text-sm text-surface-onSurfaceVariant font-mono">
+      {/* 1. ID Column with Lock Button */}
+      <div className="w-16 shrink-0 flex items-center justify-center text-sm text-surface-onSurfaceVariant font-mono relative">
         {segment.segment_number + 1}
+        {/* Lock button - visible on hover or when locked */}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            handleToggleLock();
+          }}
+          className={`absolute right-0 top-1/2 -translate-y-1/2 p-1 rounded-full transition-all ${
+            segment.locked
+              ? 'opacity-100 text-warning-dark dark:text-warning-light hover:bg-warning-dark/10 dark:hover:bg-warning-light/10'
+              : 'opacity-0 group-hover:opacity-60 hover:!opacity-100 text-surface-onSurfaceVariant hover:bg-surface-containerHighest dark:hover:bg-surface-containerLowest'
+          }`}
+          title={segment.locked ? 'Unlock segment (Ctrl+L)' : 'Lock segment (Ctrl+L)'}
+        >
+          {segment.locked ? (
+            <LockOutlinedIcon sx={{ fontSize: 14 }} />
+          ) : (
+            <LockOpenOutlinedIcon sx={{ fontSize: 14 }} />
+          )}
+        </button>
       </div>
 
       {/* 2. Status Column - with click-to-change functionality */}

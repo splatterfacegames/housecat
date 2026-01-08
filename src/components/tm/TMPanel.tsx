@@ -167,7 +167,12 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
             {index + 1}
           </span>
           <TmSourceIcon tmSource={match.tm_source} fromProjectTm={match.from_project_tm} matchType={match.match_type} />
-          <MatchBadge type={match.match_type} percentage={match.match_percentage} />
+          <MatchBadge 
+            type={match.match_type} 
+            percentage={match.match_percentage} 
+            originalPercentage={match.original_percentage}
+            penalty={match.penalty_applied}
+          />
           {match.tu.metadata.project && (
             <span className="text-[10px] text-surface-700 dark:text-surface-500 truncate max-w-[100px]" title={match.tu.metadata.project}>
               {match.tu.metadata.project}
@@ -205,7 +210,12 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
   );
 }
 
-function MatchBadge({ type, percentage }: { type: string; percentage: number }) {
+function MatchBadge({ type, percentage, originalPercentage, penalty }: { 
+  type: string; 
+  percentage: number;
+  originalPercentage?: number | undefined;
+  penalty?: number | undefined;
+}) {
   const getColor = () => {
     if (percentage >= 100 && type === 'context_102') return 'bg-match-102';
     if (percentage >= 100 && type === 'context_101') return 'bg-match-101';
@@ -224,14 +234,24 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
   };
 
   const isContextMatch = type === 'context_101' || type === 'context_102';
+  const hasPenalty = penalty && penalty > 0 && originalPercentage;
+
+  const tooltip = hasPenalty 
+    ? `Original: ${originalPercentage}%, Penalty: -${penalty}%`
+    : isContextMatch 
+    ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}` 
+    : undefined;
 
   return (
     <span 
       className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-bold text-white rounded-full ${getColor()}`}
-      title={isContextMatch ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}` : undefined}
+      title={tooltip}
     >
       {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
       {getLabel()}
+      {hasPenalty && (
+        <span className="opacity-70 text-[8px]">(-{penalty})</span>
+      )}
     </span>
   );
 }

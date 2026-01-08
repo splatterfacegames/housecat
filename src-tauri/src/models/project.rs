@@ -90,6 +90,33 @@ pub struct ProjectSettings {
     pub spellcheck_enabled: bool,
     /// Custom metadata fields
     pub custom_fields: Vec<CustomField>,
+    /// TM penalty settings
+    #[serde(default)]
+    pub tm_penalties: TmPenaltySettings,
+}
+
+/// TM penalty settings - penalties are subtracted from match percentage
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TmPenaltySettings {
+    /// Penalty for matches from client TM (0-100, default 5)
+    pub client_tm_penalty: u8,
+    /// Penalty for older entries (per year, 0-100, default 0)
+    pub age_penalty_per_year: u8,
+    /// Penalty for matches from MT TMs (0-100, default 10)
+    pub mt_tm_penalty: u8,
+    /// Penalty for matches from reference TMs (0-100, default 2)
+    pub reference_tm_penalty: u8,
+}
+
+impl Default for TmPenaltySettings {
+    fn default() -> Self {
+        Self {
+            client_tm_penalty: 5,
+            age_penalty_per_year: 0,
+            mt_tm_penalty: 10,
+            reference_tm_penalty: 2,
+        }
+    }
 }
 
 impl Default for ProjectSettings {
@@ -109,6 +136,7 @@ impl Default for ProjectSettings {
             show_word_count: true,
             spellcheck_enabled: true,
             custom_fields: Vec::new(),
+            tm_penalties: TmPenaltySettings::default(),
         }
     }
 }

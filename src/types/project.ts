@@ -60,6 +60,20 @@ export interface ProjectSettings {
   qa_profile?: string;
   auto_propagate: boolean;
   match_threshold: number;
+  /** TM penalty settings for match score adjustments */
+  tm_penalties?: TmPenaltySettings;
+}
+
+/** TM penalty settings - penalties are subtracted from match percentage */
+export interface TmPenaltySettings {
+  /** Penalty for matches from client TM (0-100, default 5) */
+  client_tm_penalty: number;
+  /** Penalty for older entries (per year, 0-100, default 0) */
+  age_penalty_per_year: number;
+  /** Penalty for matches from MT TMs (0-100, default 10) */
+  mt_tm_penalty: number;
+  /** Penalty for matches from reference TMs (0-100, default 2) */
+  reference_tm_penalty: number;
 }
 
 export interface ProjectFile {
