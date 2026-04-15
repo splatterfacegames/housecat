@@ -1,10 +1,11 @@
 /**
  * Keyboard Shortcuts Dialog
- * 
+ *
  * Displays all available keyboard shortcuts organized by category.
  * Triggered by pressing F1 key or from Help menu.
  */
 
+import { type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 
 interface KeyboardShortcutsDialogProps {
@@ -17,9 +18,9 @@ const shortcutCategories = [
   {
     name: 'Segment Navigation',
     shortcuts: [
-      { keys: 'Ctrl/Cmd + ↓', action: 'Next segment' },
-      { keys: 'Ctrl/Cmd + ↑', action: 'Previous segment' },
-      { keys: 'Ctrl/Cmd + Shift + ↓', action: 'Next untranslated segment' },
+      { keys: 'Ctrl/Cmd + Down', action: 'Next segment' },
+      { keys: 'Ctrl/Cmd + Up', action: 'Previous segment' },
+      { keys: 'Ctrl/Cmd + Shift + Down', action: 'Next untranslated segment' },
       { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
       { keys: 'Ctrl/Cmd + F', action: 'Search segments (with regex support)' },
       { keys: 'Ctrl/Cmd + H', action: 'Find and replace' },
@@ -79,6 +80,75 @@ const shortcutCategories = [
   },
 ];
 
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '24px',
+  maxHeight: '70vh',
+  overflowY: 'auto',
+  paddingRight: '8px',
+};
+
+const categoryStyle: CSSProperties = {};
+
+const categoryTitleStyle: CSSProperties = {
+  fontSize: '14px',
+  fontWeight: 600,
+  color: 'var(--hc-primary)',
+  textTransform: 'uppercase',
+  letterSpacing: '0.05em',
+  marginBottom: '12px',
+};
+
+const shortcutListStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '4px',
+};
+
+const shortcutRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  padding: '8px 12px',
+  borderRadius: '8px',
+  transition: 'background-color 0.15s',
+};
+
+const actionTextStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text)',
+};
+
+const kbdStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '4px 8px',
+  fontSize: '12px',
+  fontFamily: 'monospace',
+  fontWeight: 500,
+  backgroundColor: 'var(--hc-bg-hover)',
+  color: 'var(--hc-text-muted)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '6px',
+  whiteSpace: 'nowrap',
+};
+
+const tipContainerStyle: CSSProperties = {
+  paddingTop: '16px',
+  borderTop: '1px solid var(--hc-border)',
+};
+
+const tipTextStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+};
+
+const tipLabelStyle: CSSProperties = {
+  fontWeight: 500,
+};
+
 export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDialogProps) {
   return (
     <Modal
@@ -87,28 +157,28 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
       title="Keyboard Shortcuts"
       size="lg"
     >
-      <div className="space-y-6 max-h-[70vh] overflow-y-auto pr-2">
+      <div style={containerStyle}>
         {shortcutCategories.map((category) => (
-          <div key={category.name}>
-            <h3 className="text-sm font-semibold text-primary uppercase tracking-wide mb-3">
+          <div key={category.name} style={categoryStyle}>
+            <h3 style={categoryTitleStyle}>
               {category.name}
             </h3>
-            <div className="space-y-1">
+            <div style={shortcutListStyle}>
               {category.shortcuts.map((shortcut) => (
                 <div
                   key={shortcut.keys}
-                  className="flex items-center justify-between py-2 px-3 rounded-lg hover:bg-surface-container transition-colors"
+                  style={shortcutRowStyle}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
                 >
-                  <span className="text-sm text-surface-onSurface">
+                  <span style={actionTextStyle}>
                     {shortcut.action}
                   </span>
-                  <kbd className="
-                    inline-flex items-center px-2 py-1 
-                    text-xs font-mono font-medium
-                    bg-surface-containerHigh text-surface-onSurfaceVariant
-                    border border-outline-variant rounded-md
-                    whitespace-nowrap
-                  ">
+                  <kbd style={kbdStyle}>
                     {shortcut.keys}
                   </kbd>
                 </div>
@@ -116,11 +186,11 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
             </div>
           </div>
         ))}
-        
-        <div className="pt-4 border-t border-outline-variant">
-          <p className="text-xs text-surface-onSurfaceVariant">
-            <span className="font-medium">Tip:</span> Most shortcuts work globally. 
-            Navigation shortcuts (Ctrl+↑/↓) also work while editing in the target field.
+
+        <div style={tipContainerStyle}>
+          <p style={tipTextStyle}>
+            <span style={tipLabelStyle}>Tip:</span> Most shortcuts work globally.
+            Navigation shortcuts (Ctrl+Up/Down) also work while editing in the target field.
           </p>
         </div>
       </div>

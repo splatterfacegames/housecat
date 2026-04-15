@@ -1,11 +1,11 @@
 /**
  * Add Glossary Term Dialog
- * 
+ *
  * Quick dialog to add a term to the project glossary.
  * Triggered by Ctrl+Shift+G keyboard shortcut.
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
@@ -16,9 +16,96 @@ interface AddGlossaryTermDialogProps {
   onClose: () => void;
 }
 
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '16px',
+};
+
+const labelStyle: CSSProperties = {
+  display: 'block',
+  fontSize: '14px',
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+  marginBottom: '8px',
+};
+
+const selectStyle: CSSProperties = {
+  width: '100%',
+  padding: '10px 16px',
+  fontSize: '14px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  cursor: 'pointer',
+  outline: 'none',
+  boxSizing: 'border-box',
+};
+
+const inputStyle: CSSProperties = {
+  width: '100%',
+  padding: '10px 16px',
+  fontSize: '14px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  outline: 'none',
+  boxSizing: 'border-box',
+};
+
+const errorStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-error)',
+  margin: 0,
+};
+
+const successStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-success)',
+  margin: 0,
+};
+
+const helpTextStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  margin: 0,
+};
+
+const closeButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  color: 'var(--hc-text)',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const addButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-primary)',
+  color: 'white',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const disabledStyle: CSSProperties = {
+  opacity: 0.5,
+  cursor: 'not-allowed',
+};
+
 export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialogProps) {
   const { currentProject } = useProjectStore();
-  
+
   const [sourceTerm, setSourceTerm] = useState('');
   const [targetTerm, setTargetTerm] = useState('');
   const [selectedGlossaryId, setSelectedGlossaryId] = useState<string>('');
@@ -26,7 +113,7 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  
+
   const sourceInputRef = useRef<HTMLInputElement>(null);
 
   // Load glossaries when dialog opens
@@ -102,6 +189,8 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
     }
   };
 
+  const isDisabled = isLoading || !sourceTerm.trim() || !targetTerm.trim();
+
   return (
     <Modal
       isOpen={isOpen}
@@ -113,48 +202,46 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
           <button
             type="button"
             onClick={onClose}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              text-surface-onSurface bg-surface-container
-              hover:bg-surface-containerHigh
-              transition-colors duration-150
-            "
+            style={closeButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+            }}
           >
             Close
           </button>
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isLoading || !sourceTerm.trim() || !targetTerm.trim()}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              bg-primary text-white hover:bg-primary-dark
-              transition-colors duration-150
-              disabled:opacity-50 disabled:cursor-not-allowed
-            "
+            disabled={isDisabled}
+            style={isDisabled ? { ...addButtonStyle, ...disabledStyle } : addButtonStyle}
+            onMouseEnter={(e) => {
+              if (!isDisabled) {
+                e.currentTarget.style.opacity = '0.9';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = isDisabled ? '0.5' : '1';
+            }}
           >
             {isLoading ? 'Adding...' : 'Add Term'}
           </button>
         </>
       }
     >
-      <div className="space-y-4" onKeyDown={handleKeyDown}>
+      <div style={containerStyle} onKeyDown={handleKeyDown}>
         {/* Glossary selector */}
         <div>
-          <label htmlFor="glossary-select" className="block text-sm font-medium text-surface-onSurface mb-2">
+          <label htmlFor="glossary-select" style={labelStyle}>
             Glossary
           </label>
           <select
             id="glossary-select"
             value={selectedGlossaryId}
             onChange={(e) => setSelectedGlossaryId(e.target.value)}
-            className="
-              w-full px-4 py-2.5 text-sm
-              bg-surface-container border border-outline-variant rounded-lg
-              text-surface-onSurface
-              focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20
-              transition-all cursor-pointer
-            "
+            style={selectStyle}
           >
             {glossaries.length === 0 ? (
               <option value="">No glossaries available</option>
@@ -170,7 +257,7 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
 
         {/* Source term */}
         <div>
-          <label htmlFor="source-term" className="block text-sm font-medium text-surface-onSurface mb-2">
+          <label htmlFor="source-term" style={labelStyle}>
             Source Term ({currentProject?.source_lang || 'source'})
           </label>
           <input
@@ -184,19 +271,13 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
               setSuccess(false);
             }}
             placeholder="Enter source term..."
-            className="
-              w-full px-4 py-2.5 text-sm
-              bg-surface-container border border-outline-variant rounded-lg
-              text-surface-onSurface placeholder-surface-onSurfaceVariant
-              focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20
-              transition-all
-            "
+            style={inputStyle}
           />
         </div>
 
         {/* Target term */}
         <div>
-          <label htmlFor="target-term" className="block text-sm font-medium text-surface-onSurface mb-2">
+          <label htmlFor="target-term" style={labelStyle}>
             Target Term ({currentProject?.target_lang || 'target'})
           </label>
           <input
@@ -209,30 +290,24 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
               setSuccess(false);
             }}
             placeholder="Enter target term..."
-            className="
-              w-full px-4 py-2.5 text-sm
-              bg-surface-container border border-outline-variant rounded-lg
-              text-surface-onSurface placeholder-surface-onSurfaceVariant
-              focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20
-              transition-all
-            "
+            style={inputStyle}
           />
         </div>
 
         {/* Error message */}
         {error && (
-          <p className="text-sm text-error">{error}</p>
+          <p style={errorStyle}>{error}</p>
         )}
 
         {/* Success message */}
         {success && (
-          <p className="text-sm text-success dark:text-success-light">
+          <p style={successStyle}>
             Term added successfully! You can add another term or close this dialog.
           </p>
         )}
 
         {/* Help text */}
-        <p className="text-xs text-surface-onSurfaceVariant">
+        <p style={helpTextStyle}>
           Press Ctrl+Enter to quickly add the term.
         </p>
       </div>

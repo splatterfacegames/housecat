@@ -1,11 +1,11 @@
 /**
  * TM Import Modal Component
- * 
+ *
  * Modal for importing TMX files with progress indicator.
  * Listens to Tauri events for real-time progress updates.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Modal } from '../ui/Modal';
@@ -33,6 +33,172 @@ interface TmImportProgress {
 }
 
 type ImportState = 'idle' | 'selecting' | 'importing' | 'complete' | 'error';
+
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '24px',
+};
+
+const dropzoneStyle: CSSProperties = {
+  border: '2px dashed var(--hc-border)',
+  borderRadius: '12px',
+  padding: '32px',
+  textAlign: 'center',
+  cursor: 'pointer',
+  transition: 'all 0.2s ease',
+};
+
+const dropzoneWithFileStyle: CSSProperties = {
+  ...dropzoneStyle,
+  borderColor: 'var(--hc-primary)',
+  backgroundColor: 'var(--hc-primary-subtle)',
+};
+
+const dropzoneDisabledStyle: CSSProperties = {
+  ...dropzoneStyle,
+  cursor: 'not-allowed',
+  opacity: 0.5,
+};
+
+const dropzoneContentStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: '12px',
+};
+
+const iconStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+};
+
+const iconSelectedStyle: CSSProperties = {
+  color: 'var(--hc-primary)',
+};
+
+const fileNameStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const helpTextStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-muted)',
+  marginTop: '4px',
+};
+
+const progressContainerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '12px',
+};
+
+const progressHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  fontSize: '14px',
+};
+
+const progressMessageStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+};
+
+const progressPercentStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const progressBarContainerStyle: CSSProperties = {
+  width: '100%',
+  height: '8px',
+  backgroundColor: 'var(--hc-bg-hover)',
+  borderRadius: '4px',
+  overflow: 'hidden',
+};
+
+const progressBarStyle: CSSProperties = {
+  height: '100%',
+  backgroundColor: 'var(--hc-primary)',
+  borderRadius: '4px',
+  transition: 'width 0.3s ease',
+};
+
+const progressCountStyle: CSSProperties = {
+  fontSize: '14px',
+  textAlign: 'center',
+  color: 'var(--hc-text-muted)',
+};
+
+const completeContainerStyle: CSSProperties = {
+  textAlign: 'center',
+  padding: '24px 0',
+};
+
+const completeIconStyle: CSSProperties = {
+  color: 'var(--hc-success)',
+  marginBottom: '16px',
+};
+
+const completeTitleStyle: CSSProperties = {
+  fontSize: '18px',
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const completeSubtitleStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+  marginTop: '8px',
+};
+
+const errorContainerStyle: CSSProperties = {
+  padding: '16px',
+  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+  border: '1px solid var(--hc-error)',
+  borderRadius: '8px',
+};
+
+const errorTitleStyle: CSSProperties = {
+  color: 'var(--hc-error)',
+  fontWeight: 500,
+};
+
+const errorMessageStyle: CSSProperties = {
+  color: 'var(--hc-error)',
+  fontSize: '14px',
+  marginTop: '4px',
+  opacity: 0.8,
+};
+
+const cancelButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  color: 'var(--hc-text)',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const primaryButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-primary)',
+  color: 'white',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const disabledStyle: CSSProperties = {
+  opacity: 0.5,
+  cursor: 'not-allowed',
+};
 
 export function TMImportModal({
   isOpen,
@@ -63,7 +229,7 @@ export function TMImportModal({
     if (isOpen && state === 'importing') {
       listen<TmImportProgress>('tm-import-progress', (event) => {
         setProgress(event.payload);
-        
+
         if (event.payload.percentage >= 100) {
           setState('complete');
         }
@@ -82,7 +248,7 @@ export function TMImportModal({
   // Select file handler
   const handleSelectFile = useCallback(async () => {
     setState('selecting');
-    
+
     try {
       const selected = await open({
         multiple: false,
@@ -148,11 +314,13 @@ export function TMImportModal({
           <button
             type="button"
             onClick={handleClose}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              bg-primary text-white hover:bg-primary-dark
-              transition-colors duration-150
-            "
+            style={primaryButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.opacity = '0.9';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = '1';
+            }}
           >
             Done
           </button>
@@ -161,12 +329,13 @@ export function TMImportModal({
             <button
               type="button"
               onClick={handleClose}
-              className="
-                px-4 py-2 text-sm font-medium rounded-lg
-                text-surface-onSurface bg-surface-container
-                hover:bg-surface-containerHigh
-                transition-colors duration-150
-              "
+              style={cancelButtonStyle}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+              }}
             >
               Cancel
             </button>
@@ -174,12 +343,15 @@ export function TMImportModal({
               type="button"
               onClick={handleImport}
               disabled={!filePath}
-              className="
-                px-4 py-2 text-sm font-medium rounded-lg
-                bg-primary text-white hover:bg-primary-dark
-                disabled:opacity-50 disabled:cursor-not-allowed
-                transition-colors duration-150
-              "
+              style={!filePath ? { ...primaryButtonStyle, ...disabledStyle } : primaryButtonStyle}
+              onMouseEnter={(e) => {
+                if (filePath) {
+                  e.currentTarget.style.opacity = '0.9';
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.opacity = !filePath ? '0.5' : '1';
+              }}
             >
               Import
             </button>
@@ -187,33 +359,47 @@ export function TMImportModal({
         ) : null
       }
     >
-      <div className="space-y-6">
+      <div style={containerStyle}>
         {/* File Selection */}
         {state !== 'complete' && (
           <div
             onClick={state === 'importing' ? undefined : handleSelectFile}
-            className={`
-              border-2 border-dashed rounded-xl p-8 text-center transition-all
-              ${state === 'importing' ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:border-primary hover:bg-primary/5'}
-              ${filePath ? 'border-primary bg-primary/5' : 'border-outline-variant'}
-            `}
+            style={
+              state === 'importing'
+                ? dropzoneDisabledStyle
+                : filePath
+                  ? dropzoneWithFileStyle
+                  : dropzoneStyle
+            }
+            onMouseEnter={(e) => {
+              if (state !== 'importing' && !filePath) {
+                e.currentTarget.style.borderColor = 'var(--hc-primary)';
+                e.currentTarget.style.backgroundColor = 'var(--hc-primary-subtle)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!filePath) {
+                e.currentTarget.style.borderColor = 'var(--hc-border)';
+                e.currentTarget.style.backgroundColor = 'transparent';
+              }
+            }}
           >
             {filePath ? (
-              <div className="flex flex-col items-center gap-3">
-                <InsertDriveFileOutlinedIcon sx={{ fontSize: 48 }} className="text-primary" />
+              <div style={dropzoneContentStyle}>
+                <InsertDriveFileOutlinedIcon sx={{ fontSize: 48 }} style={iconSelectedStyle} />
                 <div>
-                  <p className="font-medium text-surface-onSurface">{filename}</p>
-                  <p className="text-sm text-surface-onSurfaceVariant mt-1">
+                  <p style={fileNameStyle}>{filename}</p>
+                  <p style={helpTextStyle}>
                     Click to select a different file
                   </p>
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-3">
-                <UploadFileOutlinedIcon sx={{ fontSize: 48 }} className="text-surface-onSurfaceVariant" />
+              <div style={dropzoneContentStyle}>
+                <UploadFileOutlinedIcon sx={{ fontSize: 48 }} style={iconStyle} />
                 <div>
-                  <p className="font-medium text-surface-onSurface">Select TMX File</p>
-                  <p className="text-sm text-surface-onSurfaceVariant mt-1">
+                  <p style={fileNameStyle}>Select TMX File</p>
+                  <p style={helpTextStyle}>
                     Click to browse for a .tmx file
                   </p>
                 </div>
@@ -224,19 +410,18 @@ export function TMImportModal({
 
         {/* Progress */}
         {state === 'importing' && progress && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-surface-onSurfaceVariant">{progress.message}</span>
-              <span className="font-medium text-surface-onSurface">{progress.percentage}%</span>
+          <div style={progressContainerStyle}>
+            <div style={progressHeaderStyle}>
+              <span style={progressMessageStyle}>{progress.message}</span>
+              <span style={progressPercentStyle}>{progress.percentage}%</span>
             </div>
-            <div className="w-full h-2 bg-surface-containerHigh rounded-full overflow-hidden">
+            <div style={progressBarContainerStyle}>
               <div
-                className="h-full bg-primary rounded-full transition-all duration-300 ease-out"
-                style={{ width: `${progress.percentage}%` }}
+                style={{ ...progressBarStyle, width: `${progress.percentage}%` }}
               />
             </div>
             {progress.total > 0 && (
-              <p className="text-sm text-center text-surface-onSurfaceVariant">
+              <p style={progressCountStyle}>
                 {progress.processed.toLocaleString()} / {progress.total.toLocaleString()} units
               </p>
             )}
@@ -245,12 +430,12 @@ export function TMImportModal({
 
         {/* Complete State */}
         {state === 'complete' && progress && (
-          <div className="text-center py-6">
-            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} className="text-success mx-auto mb-4" />
-            <p className="text-lg font-medium text-surface-onSurface">
+          <div style={completeContainerStyle}>
+            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={completeIconStyle} />
+            <p style={completeTitleStyle}>
               Import Complete!
             </p>
-            <p className="text-surface-onSurfaceVariant mt-2">
+            <p style={completeSubtitleStyle}>
               Successfully imported {progress.total.toLocaleString()} translation units
             </p>
           </div>
@@ -258,9 +443,9 @@ export function TMImportModal({
 
         {/* Error State */}
         {state === 'error' && error && (
-          <div className="p-4 bg-error/10 border border-error rounded-lg">
-            <p className="text-error font-medium">Import Failed</p>
-            <p className="text-error/80 text-sm mt-1">{error}</p>
+          <div style={errorContainerStyle}>
+            <p style={errorTitleStyle}>Import Failed</p>
+            <p style={errorMessageStyle}>{error}</p>
           </div>
         )}
       </div>

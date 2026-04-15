@@ -1,16 +1,16 @@
 /**
  * Statistics Dialog
- * 
+ *
  * Displays detailed project statistics including:
  * - Segment counts by status
  * - Word counts (source and target)
  * - Progress percentages
  * - Match leverage breakdown
- * 
+ *
  * Features real-time calculation from segments.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { projectApi } from '../../lib/api';
@@ -38,6 +38,250 @@ function formatPercent(num: number): string {
   return `${num.toFixed(1)}%`;
 }
 
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '24px',
+};
+
+const headerRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+};
+
+const headerLeftStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  color: 'var(--hc-text-muted)',
+  fontSize: '14px',
+};
+
+const refreshButtonStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 12px',
+  fontSize: '14px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: 'none',
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const errorContainerStyle: CSSProperties = {
+  padding: '16px',
+  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+  color: 'var(--hc-error)',
+  borderRadius: '12px',
+  fontSize: '14px',
+};
+
+const loadingContainerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '192px',
+  color: 'var(--hc-text-muted)',
+};
+
+const spinnerStyle: CSSProperties = {
+  animation: 'spin 1s linear infinite',
+  marginRight: '12px',
+};
+
+const progressOverviewStyle: CSSProperties = {
+  backgroundColor: 'var(--hc-primary-subtle)',
+  borderRadius: '12px',
+  padding: '20px',
+};
+
+const progressHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  marginBottom: '12px',
+};
+
+const progressLabelStyle: CSSProperties = {
+  fontSize: '14px',
+  fontWeight: 500,
+  color: 'var(--hc-primary)',
+};
+
+const progressValueStyle: CSSProperties = {
+  fontSize: '24px',
+  fontWeight: 700,
+  color: 'var(--hc-primary)',
+};
+
+const progressBarContainerStyle: CSSProperties = {
+  height: '12px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '6px',
+  overflow: 'hidden',
+};
+
+const progressBarStyle: CSSProperties = {
+  height: '100%',
+  backgroundColor: 'var(--hc-primary)',
+  borderRadius: '6px',
+  transition: 'width 0.5s ease',
+};
+
+const progressFooterStyle: CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  marginTop: '8px',
+};
+
+const sectionTitleStyle: CSSProperties = {
+  fontSize: '14px',
+  fontWeight: 600,
+  color: 'var(--hc-text)',
+  marginBottom: '12px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const statsGridStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(4, 1fr)',
+  gap: '12px',
+};
+
+const statCardStyle: CSSProperties = {
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '12px',
+  padding: '16px',
+};
+
+const statCardHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  color: 'var(--hc-text-muted)',
+  marginBottom: '8px',
+};
+
+const statCardLabelStyle: CSSProperties = {
+  fontSize: '12px',
+  fontWeight: 500,
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+};
+
+const statCardValueStyle: CSSProperties = {
+  fontSize: '24px',
+  fontWeight: 700,
+};
+
+const statCardSubValueStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  marginTop: '4px',
+};
+
+const wordCountsContainerStyle: CSSProperties = {
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '12px',
+  padding: '16px',
+};
+
+const wordCountsGridStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: '1fr 1fr',
+  gap: '24px',
+};
+
+const wordCountLabelStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+  marginBottom: '4px',
+};
+
+const wordCountValueStyle: CSSProperties = {
+  fontSize: '20px',
+  fontWeight: 700,
+  color: 'var(--hc-text)',
+};
+
+const wordCountUnitStyle: CSSProperties = {
+  fontSize: '14px',
+  fontWeight: 400,
+  color: 'var(--hc-text-muted)',
+};
+
+const wordCountSubStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-muted)',
+};
+
+const dividerStyle: CSSProperties = {
+  paddingTop: '12px',
+  marginTop: '12px',
+  borderTop: '1px solid var(--hc-border)',
+};
+
+const progressBarRowStyle: CSSProperties = {
+  marginBottom: '12px',
+};
+
+const progressBarLabelRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  fontSize: '14px',
+  marginBottom: '4px',
+};
+
+const progressBarLabelStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+};
+
+const progressBarValueTextStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const progressBarPercentStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+  marginLeft: '4px',
+};
+
+const smallProgressContainerStyle: CSSProperties = {
+  height: '8px',
+  backgroundColor: 'var(--hc-bg-hover)',
+  borderRadius: '4px',
+  overflow: 'hidden',
+};
+
+const matchLeverageContainerStyle: CSSProperties = {
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '12px',
+  padding: '16px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '12px',
+};
+
+const footerStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  textAlign: 'center',
+  paddingTop: '8px',
+  borderTop: '1px solid var(--hc-border)',
+};
+
 interface StatCardProps {
   icon: React.ReactNode;
   label: string;
@@ -46,18 +290,18 @@ interface StatCardProps {
   color?: string;
 }
 
-function StatCard({ icon, label, value, subValue, color = 'text-primary' }: StatCardProps) {
+function StatCard({ icon, label, value, subValue, color = 'var(--hc-primary)' }: StatCardProps) {
   return (
-    <div className="bg-surface-container rounded-xl p-4">
-      <div className="flex items-center gap-2 text-surface-onSurfaceVariant mb-2">
+    <div style={statCardStyle}>
+      <div style={statCardHeaderStyle}>
         {icon}
-        <span className="text-xs font-medium uppercase tracking-wide">{label}</span>
+        <span style={statCardLabelStyle}>{label}</span>
       </div>
-      <div className={`text-2xl font-bold ${color}`}>
+      <div style={{ ...statCardValueStyle, color }}>
         {typeof value === 'number' ? formatNumber(value) : value}
       </div>
       {subValue && (
-        <div className="text-xs text-surface-onSurfaceVariant mt-1">{subValue}</div>
+        <div style={statCardSubValueStyle}>{subValue}</div>
       )}
     </div>
   );
@@ -73,19 +317,25 @@ interface ProgressBarProps {
 
 function ProgressBar({ label, value, total, color, showPercent = true }: ProgressBarProps) {
   const percent = total > 0 ? (value / total) * 100 : 0;
-  
+
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-sm">
-        <span className="text-surface-onSurfaceVariant">{label}</span>
-        <span className="font-medium text-surface-onSurface">
-          {formatNumber(value)} {showPercent && <span className="text-surface-onSurfaceVariant">({formatPercent(percent)})</span>}
+    <div style={progressBarRowStyle}>
+      <div style={progressBarLabelRowStyle}>
+        <span style={progressBarLabelStyle}>{label}</span>
+        <span style={progressBarValueTextStyle}>
+          {formatNumber(value)}
+          {showPercent && <span style={progressBarPercentStyle}>({formatPercent(percent)})</span>}
         </span>
       </div>
-      <div className="h-2 bg-surface-containerHigh rounded-full overflow-hidden">
-        <div 
-          className={`h-full rounded-full transition-all duration-300 ${color}`}
-          style={{ width: `${Math.min(percent, 100)}%` }}
+      <div style={smallProgressContainerStyle}>
+        <div
+          style={{
+            height: '100%',
+            borderRadius: '4px',
+            transition: 'width 0.3s ease',
+            backgroundColor: color,
+            width: `${Math.min(percent, 100)}%`,
+          }}
         />
       </div>
     </div>
@@ -100,10 +350,10 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
 
   const loadStats = useCallback(async () => {
     if (!currentProject) return;
-    
+
     setIsLoading(true);
     setError(null);
-    
+
     try {
       const result = await projectApi.calculateDetailedStats(currentProject.id);
       setStats(result);
@@ -127,23 +377,29 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
       title="Project Statistics"
       size="lg"
     >
-      <div className="space-y-6">
+      <div style={containerStyle}>
         {/* Header with refresh */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-surface-onSurfaceVariant">
+        <div style={headerRowStyle}>
+          <div style={headerLeftStyle}>
             <BarChartOutlinedIcon sx={{ fontSize: 20 }} />
-            <span className="text-sm">
-              {currentProject?.name || 'Project'}
-            </span>
+            <span>{currentProject?.name || 'Project'}</span>
           </div>
           <button
             onClick={loadStats}
             disabled={isLoading}
-            className="flex items-center gap-2 px-3 py-1.5 text-sm bg-surface-container hover:bg-surface-containerHigh rounded-lg transition-colors disabled:opacity-50"
+            style={{ ...refreshButtonStyle, opacity: isLoading ? 0.5 : 1 }}
+            onMouseEnter={(e) => {
+              if (!isLoading) {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+            }}
           >
-            <RefreshOutlinedIcon 
-              sx={{ fontSize: 16 }} 
-              className={isLoading ? 'animate-spin' : ''} 
+            <RefreshOutlinedIcon
+              sx={{ fontSize: 16 }}
+              style={isLoading ? spinnerStyle : undefined}
             />
             Refresh
           </button>
@@ -151,16 +407,14 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
 
         {/* Error state */}
         {error && (
-          <div className="p-4 bg-error-container text-error-onContainer rounded-xl text-sm">
-            {error}
-          </div>
+          <div style={errorContainerStyle}>{error}</div>
         )}
 
         {/* Loading state */}
         {isLoading && !stats && (
-          <div className="flex items-center justify-center h-48 text-surface-onSurfaceVariant">
-            <RefreshOutlinedIcon sx={{ fontSize: 32 }} className="animate-spin mr-3" />
-            <span className="text-lg">Calculating statistics...</span>
+          <div style={loadingContainerStyle}>
+            <RefreshOutlinedIcon sx={{ fontSize: 32 }} style={spinnerStyle} />
+            <span style={{ fontSize: '18px' }}>Calculating statistics...</span>
           </div>
         )}
 
@@ -168,34 +422,31 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
         {stats && (
           <>
             {/* Progress Overview */}
-            <div className="grid grid-cols-2 gap-4">
-              <div className="bg-primary/10 rounded-xl p-5 col-span-2">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-sm font-medium text-primary">Overall Progress</span>
-                  <span className="text-2xl font-bold text-primary">
-                    {formatPercent(stats.word_progress)}
-                  </span>
-                </div>
-                <div className="h-3 bg-surface-container rounded-full overflow-hidden">
-                  <div 
-                    className="h-full bg-primary rounded-full transition-all duration-500"
-                    style={{ width: `${stats.word_progress}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-xs text-surface-onSurfaceVariant mt-2">
-                  <span>{formatNumber(stats.translated_source_words)} words translated</span>
-                  <span>{formatNumber(stats.total_source_words)} total words</span>
-                </div>
+            <div style={progressOverviewStyle}>
+              <div style={progressHeaderStyle}>
+                <span style={progressLabelStyle}>Overall Progress</span>
+                <span style={progressValueStyle}>
+                  {formatPercent(stats.word_progress)}
+                </span>
+              </div>
+              <div style={progressBarContainerStyle}>
+                <div
+                  style={{ ...progressBarStyle, width: `${stats.word_progress}%` }}
+                />
+              </div>
+              <div style={progressFooterStyle}>
+                <span>{formatNumber(stats.translated_source_words)} words translated</span>
+                <span>{formatNumber(stats.total_source_words)} total words</span>
               </div>
             </div>
 
             {/* Segment Stats */}
             <div>
-              <h3 className="text-sm font-semibold text-surface-onSurface mb-3 flex items-center gap-2">
+              <h3 style={sectionTitleStyle}>
                 <TranslateOutlinedIcon sx={{ fontSize: 18 }} />
                 Segment Statistics
               </h3>
-              <div className="grid grid-cols-4 gap-3">
+              <div style={statsGridStyle}>
                 <StatCard
                   icon={<TextFieldsOutlinedIcon sx={{ fontSize: 16 }} />}
                   label="Total"
@@ -206,104 +457,104 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
                   label="Translated"
                   value={stats.translated_segments}
                   subValue={formatPercent(stats.segment_progress)}
-                  color="text-green-600"
+                  color="#16a34a"
                 />
                 <StatCard
                   icon={<CheckCircleOutlineIcon sx={{ fontSize: 16 }} />}
                   label="Reviewed"
                   value={stats.reviewed_segments}
-                  color="text-blue-600"
+                  color="#2563eb"
                 />
                 <StatCard
                   icon={<LockOutlinedIcon sx={{ fontSize: 16 }} />}
                   label="Locked"
                   value={stats.locked_segments}
-                  color="text-amber-600"
+                  color="#d97706"
                 />
               </div>
             </div>
 
             {/* Word Stats */}
             <div>
-              <h3 className="text-sm font-semibold text-surface-onSurface mb-3 flex items-center gap-2">
+              <h3 style={sectionTitleStyle}>
                 <TextFieldsOutlinedIcon sx={{ fontSize: 18 }} />
                 Word Counts
               </h3>
-              <div className="bg-surface-container rounded-xl p-4 space-y-4">
-                <div className="grid grid-cols-2 gap-6">
+              <div style={wordCountsContainerStyle}>
+                <div style={wordCountsGridStyle}>
                   <div>
-                    <div className="text-xs text-surface-onSurfaceVariant uppercase tracking-wide mb-1">Source</div>
-                    <div className="text-xl font-bold text-surface-onSurface">
-                      {formatNumber(stats.total_source_words)} <span className="text-sm font-normal text-surface-onSurfaceVariant">words</span>
+                    <div style={wordCountLabelStyle}>Source</div>
+                    <div style={wordCountValueStyle}>
+                      {formatNumber(stats.total_source_words)} <span style={wordCountUnitStyle}>words</span>
                     </div>
-                    <div className="text-sm text-surface-onSurfaceVariant">
+                    <div style={wordCountSubStyle}>
                       {formatNumber(stats.total_source_chars)} characters
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs text-surface-onSurfaceVariant uppercase tracking-wide mb-1">Target</div>
-                    <div className="text-xl font-bold text-surface-onSurface">
-                      {formatNumber(stats.total_target_words)} <span className="text-sm font-normal text-surface-onSurfaceVariant">words</span>
+                    <div style={wordCountLabelStyle}>Target</div>
+                    <div style={wordCountValueStyle}>
+                      {formatNumber(stats.total_target_words)} <span style={wordCountUnitStyle}>words</span>
                     </div>
-                    <div className="text-sm text-surface-onSurfaceVariant">
+                    <div style={wordCountSubStyle}>
                       {formatNumber(stats.total_target_chars)} characters
                     </div>
                   </div>
                 </div>
-                
-                <div className="pt-3 border-t border-outline-variant">
+
+                <div style={dividerStyle}>
                   <ProgressBar
                     label="Translated"
                     value={stats.translated_source_words}
                     total={stats.total_source_words}
-                    color="bg-green-500"
+                    color="#22c55e"
                   />
                 </div>
                 <ProgressBar
                   label="Untranslated"
                   value={stats.untranslated_source_words}
                   total={stats.total_source_words}
-                  color="bg-amber-500"
+                  color="#f59e0b"
                 />
               </div>
             </div>
 
             {/* Match Leverage */}
             <div>
-              <h3 className="text-sm font-semibold text-surface-onSurface mb-3 flex items-center gap-2">
+              <h3 style={sectionTitleStyle}>
                 <AutoAwesomeOutlinedIcon sx={{ fontSize: 18 }} />
                 Match Leverage (by source words)
               </h3>
-              <div className="bg-surface-container rounded-xl p-4 space-y-3">
+              <div style={matchLeverageContainerStyle}>
                 <ProgressBar
                   label="100% Matches (Exact/Context)"
                   value={stats.exact_match_words}
                   total={stats.total_source_words}
-                  color="bg-green-500"
+                  color="#22c55e"
                 />
                 <ProgressBar
                   label="Fuzzy Matches (75-99%)"
                   value={stats.fuzzy_match_words}
                   total={stats.total_source_words}
-                  color="bg-blue-500"
+                  color="#3b82f6"
                 />
                 <ProgressBar
                   label="Machine Translation"
                   value={stats.mt_words}
                   total={stats.total_source_words}
-                  color="bg-purple-500"
+                  color="#a855f7"
                 />
                 <ProgressBar
                   label="No Match"
                   value={stats.no_match_words}
                   total={stats.total_source_words}
-                  color="bg-gray-400"
+                  color="#9ca3af"
                 />
               </div>
             </div>
 
             {/* Summary Table */}
-            <div className="text-xs text-surface-onSurfaceVariant text-center pt-2 border-t border-outline-variant">
+            <div style={footerStyle}>
               Last calculated: {new Date().toLocaleString()}
             </div>
           </>

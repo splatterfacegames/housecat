@@ -1,11 +1,11 @@
 /**
  * Propagation Dialog Component
- * 
+ *
  * Confirmation dialog for propagating translations to identical segments.
  * Shows a preview of which segments will receive the translation.
  */
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import type { Segment } from '../../types';
@@ -22,13 +22,193 @@ interface PropagationDialogProps {
   identicalSegments: Segment[];
 }
 
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '16px',
+};
+
+const sourcePreviewStyle: CSSProperties = {
+  padding: '16px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '8px',
+  border: '1px solid var(--hc-border)',
+};
+
+const sourceHeaderStyle: CSSProperties = {
+  fontSize: '12px',
+  fontWeight: 500,
+  color: 'var(--hc-text-muted)',
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+  marginBottom: '8px',
+};
+
+const sourceTextStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text)',
+  marginBottom: '8px',
+};
+
+const translationTextStyle: CSSProperties = {
+  color: 'var(--hc-primary)',
+};
+
+const infoRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  fontSize: '14px',
+};
+
+const infoTextStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+};
+
+const selectAllButtonStyle: CSSProperties = {
+  background: 'none',
+  border: 'none',
+  color: 'var(--hc-primary)',
+  fontWeight: 500,
+  cursor: 'pointer',
+  padding: 0,
+  fontSize: '14px',
+};
+
+const segmentListStyle: CSSProperties = {
+  maxHeight: '256px',
+  overflowY: 'auto',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+};
+
+const segmentItemStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '12px',
+  padding: '12px',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+  borderBottom: '1px solid var(--hc-border)',
+};
+
+const segmentItemSelectedStyle: CSSProperties = {
+  ...segmentItemStyle,
+  backgroundColor: 'var(--hc-primary-subtle)',
+};
+
+const checkboxContainerStyle: CSSProperties = {
+  paddingTop: '2px',
+};
+
+const segmentInfoStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+};
+
+const segmentHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  marginBottom: '4px',
+};
+
+const segmentNumberStyle: CSSProperties = {
+  fontSize: '12px',
+  fontFamily: 'monospace',
+  color: 'var(--hc-text-muted)',
+};
+
+const badgeStyle: CSSProperties = {
+  fontSize: '12px',
+  padding: '2px 6px',
+  borderRadius: '4px',
+};
+
+const warningBadgeStyle: CSSProperties = {
+  ...badgeStyle,
+  backgroundColor: 'rgba(245, 158, 11, 0.1)',
+  color: '#d97706',
+};
+
+const errorBadgeStyle: CSSProperties = {
+  ...badgeStyle,
+  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+  color: '#dc2626',
+};
+
+const currentTranslationStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+const warningBoxStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '8px',
+  padding: '12px',
+  backgroundColor: 'rgba(245, 158, 11, 0.1)',
+  borderRadius: '8px',
+  fontSize: '14px',
+  color: '#92400e',
+};
+
+const warningIconStyle: CSSProperties = {
+  width: '20px',
+  height: '20px',
+  flexShrink: 0,
+  marginTop: '2px',
+};
+
+const cancelButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  color: 'var(--hc-text)',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const propagateButtonStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-primary)',
+  color: 'white',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const disabledStyle: CSSProperties = {
+  opacity: 0.5,
+  cursor: 'not-allowed',
+};
+
+const spinnerStyle: CSSProperties = {
+  width: '16px',
+  height: '16px',
+  animation: 'spin 1s linear infinite',
+};
+
 /**
  * Checkbox icon for selection state
  */
 function CheckboxIcon({ checked }: { checked: boolean }) {
   if (checked) {
     return (
-      <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
+      <svg style={{ width: '20px', height: '20px', color: 'var(--hc-primary)' }} fill="currentColor" viewBox="0 0 20 20">
         <path
           fillRule="evenodd"
           d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
@@ -38,7 +218,7 @@ function CheckboxIcon({ checked }: { checked: boolean }) {
     );
   }
   return (
-    <svg className="w-5 h-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <svg style={{ width: '20px', height: '20px', color: '#9ca3af' }} fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <rect x="3" y="3" width="18" height="18" rx="2" strokeWidth="2" />
     </svg>
   );
@@ -54,12 +234,12 @@ export function PropagationDialog({
   identicalSegments,
 }: PropagationDialogProps) {
   const { propagateTranslation, undoLastPropagation } = useEditorStore();
-  
+
   // Track which segments are selected for propagation
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [selectAll, setSelectAll] = useState(true);
-  
+
   // Reset selection when dialog opens
   useMemo(() => {
     if (isOpen) {
@@ -67,7 +247,7 @@ export function PropagationDialog({
       setSelectAll(true);
     }
   }, [isOpen, identicalSegments]);
-  
+
   // Toggle a single segment
   const toggleSegment = (id: string) => {
     setSelectedIds(prev => {
@@ -82,7 +262,7 @@ export function PropagationDialog({
       return next;
     });
   };
-  
+
   // Toggle all segments
   const toggleAll = () => {
     if (selectAll) {
@@ -92,16 +272,16 @@ export function PropagationDialog({
     }
     setSelectAll(!selectAll);
   };
-  
+
   // Handle propagation
   const handlePropagate = async () => {
     if (!sourceSegment || selectedIds.size === 0) return;
-    
+
     setLoading(true);
     try {
       const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
       onClose();
-      
+
       // Show success toast with undo action
       toast.success(`Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`, {
         title: 'Translation Propagated',
@@ -123,13 +303,14 @@ export function PropagationDialog({
       setLoading(false);
     }
   };
-  
+
   // Guard clause
   if (!sourceSegment) return null;
-  
+
   const selectedCount = selectedIds.size;
   const totalCount = identicalSegments.length;
-  
+  const hasExistingTranslations = identicalSegments.some(s => s.target);
+
   return (
     <Modal
       isOpen={isOpen}
@@ -142,13 +323,15 @@ export function PropagationDialog({
             type="button"
             onClick={onClose}
             disabled={loading}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              text-surface-onSurface bg-surface-container
-              hover:bg-surface-containerHigh
-              disabled:opacity-50 disabled:cursor-not-allowed
-              transition-colors duration-150
-            "
+            style={loading ? { ...cancelButtonStyle, ...disabledStyle } : cancelButtonStyle}
+            onMouseEnter={(e) => {
+              if (!loading) {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+            }}
           >
             Cancel
           </button>
@@ -156,23 +339,25 @@ export function PropagationDialog({
             type="button"
             onClick={handlePropagate}
             disabled={loading || selectedCount === 0}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              bg-primary text-white hover:bg-primary-dark
-              disabled:opacity-50 disabled:cursor-not-allowed
-              transition-colors duration-150
-              flex items-center gap-2
-            "
+            style={(loading || selectedCount === 0) ? { ...propagateButtonStyle, ...disabledStyle } : propagateButtonStyle}
+            onMouseEnter={(e) => {
+              if (!loading && selectedCount > 0) {
+                e.currentTarget.style.opacity = '0.9';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = (loading || selectedCount === 0) ? '0.5' : '1';
+            }}
           >
             {loading && (
               <svg
-                className="animate-spin w-4 h-4"
+                style={spinnerStyle}
                 xmlns="http://www.w3.org/2000/svg"
                 fill="none"
                 viewBox="0 0 24 24"
               >
                 <circle
-                  className="opacity-25"
+                  style={{ opacity: 0.25 }}
                   cx="12"
                   cy="12"
                   r="10"
@@ -180,7 +365,7 @@ export function PropagationDialog({
                   strokeWidth="4"
                 />
                 <path
-                  className="opacity-75"
+                  style={{ opacity: 0.75 }}
                   fill="currentColor"
                   d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
                 />
@@ -191,77 +376,90 @@ export function PropagationDialog({
         </>
       }
     >
-      <div className="space-y-4">
+      <div style={containerStyle}>
         {/* Source segment preview */}
-        <div className="p-4 bg-surface-containerLow rounded-lg border border-outline-variant">
-          <div className="text-xs font-medium text-surface-onSurfaceVariant uppercase tracking-wide mb-2">
+        <div style={sourcePreviewStyle}>
+          <div style={sourceHeaderStyle}>
             Source Segment #{sourceSegment.segment_number + 1}
           </div>
-          <div className="text-sm text-surface-onSurface mb-2">
-            <span className="font-medium">Source:</span> {sourceSegment.source}
+          <div style={sourceTextStyle}>
+            <span style={{ fontWeight: 500 }}>Source:</span> {sourceSegment.source}
           </div>
-          <div className="text-sm text-surface-onSurface">
-            <span className="font-medium">Translation:</span>{' '}
-            <span className="text-primary">{sourceSegment.target}</span>
+          <div style={sourceTextStyle}>
+            <span style={{ fontWeight: 500 }}>Translation:</span>{' '}
+            <span style={translationTextStyle}>{sourceSegment.target}</span>
           </div>
         </div>
-        
+
         {/* Segment count info */}
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-surface-onSurfaceVariant">
+        <div style={infoRowStyle}>
+          <span style={infoTextStyle}>
             Found {totalCount} identical segment{totalCount !== 1 ? 's' : ''} to propagate to:
           </span>
           <button
             type="button"
             onClick={toggleAll}
-            className="text-primary hover:text-primary-dark font-medium"
+            style={selectAllButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.textDecoration = 'underline';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.textDecoration = 'none';
+            }}
           >
             {selectAll ? 'Deselect All' : 'Select All'}
           </button>
         </div>
-        
+
         {/* Segment list */}
-        <div className="max-h-64 overflow-y-auto border border-outline-variant rounded-lg divide-y divide-outline-variant">
+        <div style={segmentListStyle}>
           {identicalSegments.map(segment => {
             const isSelected = selectedIds.has(segment.id);
             const hasExistingTranslation = !!segment.target;
-            
+
             return (
               <div
                 key={segment.id}
                 onClick={() => toggleSegment(segment.id)}
-                className={`
-                  flex items-start gap-3 p-3 cursor-pointer transition-colors
-                  ${isSelected ? 'bg-primary/5' : 'hover:bg-surface-containerLow'}
-                `}
+                style={isSelected ? segmentItemSelectedStyle : segmentItemStyle}
+                onMouseEnter={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }
+                }}
               >
                 {/* Checkbox */}
-                <div className="pt-0.5">
+                <div style={checkboxContainerStyle}>
                   <CheckboxIcon checked={isSelected} />
                 </div>
-                
+
                 {/* Segment info */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-xs font-mono text-surface-onSurfaceVariant">
+                <div style={segmentInfoStyle}>
+                  <div style={segmentHeaderStyle}>
+                    <span style={segmentNumberStyle}>
                       #{segment.segment_number + 1}
                     </span>
                     {hasExistingTranslation && (
-                      <span className="text-xs px-1.5 py-0.5 bg-warning/10 text-warning rounded">
+                      <span style={warningBadgeStyle}>
                         Has translation
                       </span>
                     )}
                     {segment.locked && (
-                      <span className="text-xs px-1.5 py-0.5 bg-error/10 text-error rounded">
+                      <span style={errorBadgeStyle}>
                         Locked
                       </span>
                     )}
                   </div>
-                  
+
                   {/* Current translation if exists */}
                   {hasExistingTranslation && (
-                    <div className="text-xs text-surface-onSurfaceVariant truncate">
-                      Current: <span className="italic">{segment.target}</span>
+                    <div style={currentTranslationStyle}>
+                      Current: <span style={{ fontStyle: 'italic' }}>{segment.target}</span>
                     </div>
                   )}
                 </div>
@@ -269,11 +467,11 @@ export function PropagationDialog({
             );
           })}
         </div>
-        
+
         {/* Warning for segments with existing translations */}
-        {identicalSegments.some(s => s.target) && (
-          <div className="flex items-start gap-2 p-3 bg-warning/10 rounded-lg text-sm text-warning-dark">
-            <svg className="w-5 h-5 shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
+        {hasExistingTranslations && (
+          <div style={warningBoxStyle}>
+            <svg style={warningIconStyle} fill="currentColor" viewBox="0 0 20 20">
               <path
                 fillRule="evenodd"
                 d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"

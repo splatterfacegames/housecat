@@ -1,11 +1,11 @@
 /**
  * Jump To Segment Dialog
- * 
+ *
  * Quick navigation dialog to jump to a specific segment by number.
  * Triggered by Ctrl+J keyboard shortcut.
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
 
@@ -13,6 +13,69 @@ interface JumpToSegmentDialogProps {
   isOpen: boolean;
   onClose: () => void;
 }
+
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '16px',
+};
+
+const labelStyle: CSSProperties = {
+  display: 'block',
+  fontSize: '14px',
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+  marginBottom: '8px',
+};
+
+const inputStyle: CSSProperties = {
+  width: '100%',
+  padding: '12px 16px',
+  fontSize: '18px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  outline: 'none',
+  boxSizing: 'border-box',
+};
+
+const errorStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-error)',
+  margin: 0,
+};
+
+const helpTextStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  margin: 0,
+};
+
+const cancelButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  color: 'var(--hc-text)',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const jumpButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-primary)',
+  color: 'white',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
 
 export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProps) {
   const { filteredSegments, selectSegment } = useEditorStore();
@@ -32,7 +95,7 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
   // Handle jump
   const handleJump = () => {
     const num = parseInt(segmentNumber, 10);
-    
+
     if (isNaN(num) || num < 1) {
       setError('Please enter a valid segment number');
       return;
@@ -40,7 +103,7 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
 
     // Find segment index by segment_number
     const index = filteredSegments.findIndex(s => s.segment_number + 1 === num);
-    
+
     if (index === -1) {
       // Check if it's in the unfiltered list
       const maxNum = Math.max(...filteredSegments.map(s => s.segment_number + 1));
@@ -75,32 +138,35 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
           <button
             type="button"
             onClick={onClose}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              text-surface-onSurface bg-surface-container
-              hover:bg-surface-containerHigh
-              transition-colors duration-150
-            "
+            style={cancelButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+            }}
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handleJump}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              bg-primary text-white hover:bg-primary-dark
-              transition-colors duration-150
-            "
+            style={jumpButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.opacity = '0.9';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = '1';
+            }}
           >
             Jump
           </button>
         </>
       }
     >
-      <div className="space-y-4">
+      <div style={containerStyle}>
         <div>
-          <label htmlFor="segment-number" className="block text-sm font-medium text-surface-onSurface mb-2">
+          <label htmlFor="segment-number" style={labelStyle}>
             Segment Number
           </label>
           <input
@@ -115,21 +181,15 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
             }}
             onKeyDown={handleKeyDown}
             placeholder="Enter segment number..."
-            className="
-              w-full px-4 py-3 text-lg
-              bg-surface-container border border-outline-variant rounded-lg
-              text-surface-onSurface placeholder-surface-onSurfaceVariant
-              focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20
-              transition-all
-            "
+            style={inputStyle}
           />
         </div>
-        
+
         {error && (
-          <p className="text-sm text-error">{error}</p>
+          <p style={errorStyle}>{error}</p>
         )}
-        
-        <p className="text-xs text-surface-onSurfaceVariant">
+
+        <p style={helpTextStyle}>
           Currently showing {filteredSegments.length} segments
           {filteredSegments.length > 0 && (
             <> (#{(filteredSegments[0]?.segment_number ?? 0) + 1} to #{(filteredSegments[filteredSegments.length - 1]?.segment_number ?? 0) + 1})</>

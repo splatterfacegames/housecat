@@ -1,18 +1,18 @@
 /**
  * Batch QA Dialog
- * 
+ *
  * Check Issues dialog that runs QA checks on all segments in the project.
  * Features:
  * - Summary of errors, warnings, and info issues
  * - Sortable results table
  * - Click to navigate to segment
  * - Filter by issue severity
- * 
+ *
  * Google Blue styled with dark mode support.
  * Triggered by Ctrl+Shift+V keyboard shortcut.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -50,10 +50,224 @@ const SEVERITY_ORDER: Record<QaSeverity, number> = {
   info: 2,
 };
 
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '16px',
+};
+
+const headerRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+};
+
+const summaryStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '24px',
+};
+
+const summaryItemStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const summaryCountStyle: CSSProperties = {
+  fontWeight: 600,
+};
+
+const summaryLabelStyle: CSSProperties = {
+  marginLeft: '4px',
+  color: 'var(--hc-text-muted)',
+  fontSize: '14px',
+};
+
+const controlsStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '12px',
+};
+
+const filterContainerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const selectStyle: CSSProperties = {
+  padding: '6px 12px',
+  fontSize: '14px',
+  borderRadius: '8px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: '1px solid var(--hc-border)',
+  color: 'var(--hc-text)',
+  cursor: 'pointer',
+  outline: 'none',
+};
+
+const refreshButtonStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 12px',
+  fontSize: '14px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const statsTextStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-muted)',
+};
+
+const statsCountStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const loadingStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '256px',
+  color: 'var(--hc-text-muted)',
+};
+
+const spinnerStyle: CSSProperties = {
+  animation: 'spin 1s linear infinite',
+  marginRight: '12px',
+};
+
+const successContainerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '256px',
+  color: 'var(--hc-success)',
+};
+
+const successIconStyle: CSSProperties = {
+  opacity: 0.4,
+  marginBottom: '16px',
+};
+
+const emptyStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '256px',
+  color: 'var(--hc-text-muted)',
+  fontSize: '18px',
+};
+
+const tableContainerStyle: CSSProperties = {
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  overflow: 'hidden',
+};
+
+const tableHeaderStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  backgroundColor: 'var(--hc-bg-hover)',
+  fontSize: '14px',
+  fontWeight: 500,
+  color: 'var(--hc-text-muted)',
+  borderBottom: '1px solid var(--hc-border)',
+};
+
+const tableHeaderCellStyle: CSSProperties = {
+  padding: '10px 12px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  background: 'none',
+  border: 'none',
+  color: 'inherit',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const tableBodyStyle: CSSProperties = {
+  maxHeight: '320px',
+  overflowY: 'auto',
+};
+
+const tableRowStyle: CSSProperties = {
+  width: '100%',
+  display: 'flex',
+  alignItems: 'center',
+  textAlign: 'left',
+  background: 'none',
+  border: 'none',
+  borderBottom: '1px solid var(--hc-border)',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const tableCellStyle: CSSProperties = {
+  padding: '12px',
+};
+
+const segmentCellStyle: CSSProperties = {
+  ...tableCellStyle,
+  width: '80px',
+  fontSize: '14px',
+  fontFamily: 'monospace',
+  color: 'var(--hc-primary)',
+};
+
+const severityCellStyle: CSSProperties = {
+  ...tableCellStyle,
+  width: '96px',
+};
+
+const ruleCellStyle: CSSProperties = {
+  ...tableCellStyle,
+  width: '160px',
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  textTransform: 'uppercase',
+  fontWeight: 500,
+};
+
+const messageCellStyle: CSSProperties = {
+  ...tableCellStyle,
+  flex: 1,
+  fontSize: '14px',
+  color: 'var(--hc-text)',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+const suggestionBadgeStyle: CSSProperties = {
+  marginLeft: '8px',
+  fontSize: '12px',
+  color: 'var(--hc-primary)',
+  backgroundColor: 'var(--hc-primary-subtle)',
+  padding: '2px 8px',
+  borderRadius: '4px',
+};
+
+const footerStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-muted)',
+  textAlign: 'center',
+};
+
 export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const { currentProject } = useProjectStore();
   const { segments, filteredSegments, selectSegment } = useEditorStore();
-  
+
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<BatchQaResult | null>(null);
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
@@ -63,7 +277,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   // Run batch QA check
   const runBatchQa = useCallback(async () => {
     if (!currentProject) return;
-    
+
     setIsLoading(true);
     try {
       const qaResult = await qaApi.runBatch(currentProject.id);
@@ -85,16 +299,16 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   // Flatten issues for display
   const flattenedIssues = useMemo((): FlattenedIssue[] => {
     if (!result) return [];
-    
+
     const issues: FlattenedIssue[] = [];
-    
+
     result.results.forEach((qaResult: QaResult) => {
       if (!qaResult.issues || qaResult.issues.length === 0) return;
-      
+
       // Find segment number from segments list
       const segment = segments.find(s => s.id === qaResult.segment_id);
       const segmentNumber = segment?.segment_number ?? 0;
-      
+
       qaResult.issues.forEach((issue: QaIssue) => {
         issues.push({
           segmentId: qaResult.segment_id,
@@ -103,23 +317,23 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
         });
       });
     });
-    
+
     return issues;
   }, [result, segments]);
 
   // Filter and sort issues
   const displayedIssues = useMemo(() => {
     let filtered = flattenedIssues;
-    
+
     // Apply severity filter
     if (severityFilter !== 'all') {
       filtered = filtered.filter(i => i.issue.severity === severityFilter);
     }
-    
+
     // Apply sorting
     return [...filtered].sort((a, b) => {
       let comparison = 0;
-      
+
       switch (sortField) {
         case 'segment':
           comparison = a.segmentNumber - b.segmentNumber;
@@ -131,7 +345,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
           comparison = a.issue.rule_type.localeCompare(b.issue.rule_type);
           break;
       }
-      
+
       return sortDirection === 'asc' ? comparison : -comparison;
     });
   }, [flattenedIssues, severityFilter, sortField, sortDirection]);
@@ -159,18 +373,18 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const SeverityIcon = ({ severity }: { severity: QaSeverity }) => {
     switch (severity) {
       case 'error':
-        return <ErrorOutlineIcon sx={{ fontSize: 18 }} className="text-error dark:text-error-light" />;
+        return <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-error)' }} />;
       case 'warning':
-        return <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} className="text-warning-dark dark:text-warning-light" />;
+        return <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} style={{ color: '#d97706' }} />;
       default:
-        return <InfoOutlinedIcon sx={{ fontSize: 18 }} className="text-primary dark:text-primary-300" />;
+        return <InfoOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-primary)' }} />;
     }
   };
 
   // Sort indicator
   const SortIndicator = ({ field }: { field: SortField }) => {
     if (sortField !== field) return null;
-    return sortDirection === 'asc' 
+    return sortDirection === 'asc'
       ? <ArrowUpwardOutlinedIcon sx={{ fontSize: 14 }} />
       : <ArrowDownwardOutlinedIcon sx={{ fontSize: 14 }} />;
   };
@@ -182,51 +396,45 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
       title="Check Issues"
       size="xl"
     >
-      <div className="space-y-4">
+      <div style={containerStyle}>
         {/* Summary Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-6">
+        <div style={headerRowStyle}>
+          <div style={summaryStyle}>
             {result && (
               <>
-                <div className="flex items-center gap-2">
-                  <ErrorOutlineIcon sx={{ fontSize: 20 }} className="text-error dark:text-error-light" />
-                  <span className="text-sm">
-                    <span className="font-semibold text-error dark:text-error-light">{result.total_errors}</span>
-                    <span className="text-surface-onSurfaceVariant ml-1">errors</span>
+                <div style={summaryItemStyle}>
+                  <ErrorOutlineIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-error)' }} />
+                  <span style={{ fontSize: '14px' }}>
+                    <span style={{ ...summaryCountStyle, color: 'var(--hc-error)' }}>{result.total_errors}</span>
+                    <span style={summaryLabelStyle}>errors</span>
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} className="text-warning-dark dark:text-warning-light" />
-                  <span className="text-sm">
-                    <span className="font-semibold text-warning-dark dark:text-warning-light">{result.total_warnings}</span>
-                    <span className="text-surface-onSurfaceVariant ml-1">warnings</span>
+                <div style={summaryItemStyle}>
+                  <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} style={{ color: '#d97706' }} />
+                  <span style={{ fontSize: '14px' }}>
+                    <span style={{ ...summaryCountStyle, color: '#d97706' }}>{result.total_warnings}</span>
+                    <span style={summaryLabelStyle}>warnings</span>
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <InfoOutlinedIcon sx={{ fontSize: 20 }} className="text-primary dark:text-primary-300" />
-                  <span className="text-sm">
-                    <span className="font-semibold text-primary dark:text-primary-300">{result.total_info}</span>
-                    <span className="text-surface-onSurfaceVariant ml-1">info</span>
+                <div style={summaryItemStyle}>
+                  <InfoOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+                  <span style={{ fontSize: '14px' }}>
+                    <span style={{ ...summaryCountStyle, color: 'var(--hc-primary)' }}>{result.total_info}</span>
+                    <span style={summaryLabelStyle}>info</span>
                   </span>
                 </div>
               </>
             )}
           </div>
-          
-          <div className="flex items-center gap-3">
+
+          <div style={controlsStyle}>
             {/* Severity filter */}
-            <div className="flex items-center gap-2">
-              <FilterListOutlinedIcon sx={{ fontSize: 18 }} className="text-surface-onSurfaceVariant" />
+            <div style={filterContainerStyle}>
+              <FilterListOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-text-muted)' }} />
               <select
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
-                className="
-                  px-3 py-1.5 text-sm rounded-lg
-                  bg-surface-container border border-outline-variant
-                  text-surface-onSurface
-                  focus:outline-none focus:border-primary
-                  cursor-pointer
-                "
+                style={selectStyle}
               >
                 <option value="all">All issues</option>
                 <option value="error">Errors only</option>
@@ -234,22 +442,24 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                 <option value="info">Info only</option>
               </select>
             </div>
-            
+
             {/* Refresh button */}
             <button
               onClick={runBatchQa}
               disabled={isLoading}
-              className="
-                flex items-center gap-2 px-3 py-1.5 text-sm
-                bg-surface-container hover:bg-surface-containerHigh
-                border border-outline-variant rounded-lg
-                text-surface-onSurface
-                transition-colors disabled:opacity-50
-              "
+              style={{ ...refreshButtonStyle, opacity: isLoading ? 0.5 : 1 }}
+              onMouseEnter={(e) => {
+                if (!isLoading) {
+                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+              }}
             >
-              <RefreshOutlinedIcon 
-                sx={{ fontSize: 18 }} 
-                className={isLoading ? 'animate-spin' : ''} 
+              <RefreshOutlinedIcon
+                sx={{ fontSize: 18 }}
+                style={isLoading ? spinnerStyle : undefined}
               />
               Re-check
             </button>
@@ -258,78 +468,102 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
 
         {/* Stats bar */}
         {result && (
-          <div className="text-sm text-surface-onSurfaceVariant">
-            Checked <span className="font-medium text-surface-onSurface">{result.total_segments}</span> segments, 
-            <span className="font-medium text-surface-onSurface"> {result.segments_with_issues}</span> with issues
+          <div style={statsTextStyle}>
+            Checked <span style={statsCountStyle}>{result.total_segments}</span> segments,
+            <span style={statsCountStyle}> {result.segments_with_issues}</span> with issues
           </div>
         )}
 
         {/* Content */}
         {isLoading ? (
-          <div className="flex items-center justify-center h-64 text-surface-onSurfaceVariant">
-            <RefreshOutlinedIcon sx={{ fontSize: 32 }} className="animate-spin mr-3" />
-            <span className="text-lg">Checking all segments...</span>
+          <div style={loadingStyle}>
+            <RefreshOutlinedIcon sx={{ fontSize: 32 }} style={spinnerStyle} />
+            <span style={{ fontSize: '18px' }}>Checking all segments...</span>
           </div>
         ) : result && result.segments_with_issues === 0 ? (
-          <div className="flex flex-col items-center justify-center h-64 text-success dark:text-success-light">
-            <CheckCircleOutlineIcon sx={{ fontSize: 64, opacity: 0.4 }} className="mb-4" />
-            <span className="text-xl font-medium">All checks passed!</span>
-            <span className="text-sm text-surface-onSurfaceVariant mt-2">
+          <div style={successContainerStyle}>
+            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={successIconStyle} />
+            <span style={{ fontSize: '20px', fontWeight: 500 }}>All checks passed!</span>
+            <span style={{ fontSize: '14px', color: 'var(--hc-text-muted)', marginTop: '8px' }}>
               No issues found in {result.total_segments} segments
             </span>
           </div>
         ) : displayedIssues.length === 0 ? (
-          <div className="flex items-center justify-center h-64 text-surface-onSurfaceVariant">
-            <span className="text-lg">No issues match the current filter</span>
+          <div style={emptyStyle}>
+            <span>No issues match the current filter</span>
           </div>
         ) : (
           <>
             {/* Issues table */}
-            <div className="border border-outline-variant rounded-lg overflow-hidden">
+            <div style={tableContainerStyle}>
               {/* Table header */}
-              <div className="flex items-center bg-surface-containerHigh text-sm font-medium text-surface-onSurfaceVariant border-b border-outline-variant">
+              <div style={tableHeaderStyle}>
                 <button
                   onClick={() => handleSort('segment')}
-                  className="w-20 px-3 py-2.5 flex items-center gap-1 hover:bg-surface-containerHighest transition-colors"
+                  style={{ ...tableHeaderCellStyle, width: '80px' }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
                 >
                   Segment <SortIndicator field="segment" />
                 </button>
                 <button
                   onClick={() => handleSort('severity')}
-                  className="w-24 px-3 py-2.5 flex items-center gap-1 hover:bg-surface-containerHighest transition-colors"
+                  style={{ ...tableHeaderCellStyle, width: '96px' }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
                 >
                   Severity <SortIndicator field="severity" />
                 </button>
                 <button
                   onClick={() => handleSort('rule')}
-                  className="w-40 px-3 py-2.5 flex items-center gap-1 hover:bg-surface-containerHighest transition-colors"
+                  style={{ ...tableHeaderCellStyle, width: '160px' }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
                 >
                   Rule <SortIndicator field="rule" />
                 </button>
-                <div className="flex-1 px-3 py-2.5">Message</div>
+                <div style={{ ...tableCellStyle, flex: 1 }}>Message</div>
               </div>
-              
+
               {/* Table body */}
-              <div className="max-h-80 overflow-y-auto divide-y divide-outline-variant">
+              <div style={tableBodyStyle}>
                 {displayedIssues.map((item, index) => (
                   <button
                     key={`${item.segmentId}-${index}`}
                     onClick={() => jumpToSegment(item.segmentId)}
-                    className="w-full flex items-center text-left hover:bg-surface-containerHigh transition-colors group"
+                    style={tableRowStyle}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = 'transparent';
+                    }}
                   >
-                    <div className="w-20 px-3 py-3 text-sm font-mono text-primary dark:text-primary-300 group-hover:underline">
+                    <div style={segmentCellStyle}>
                       #{item.segmentNumber}
                     </div>
-                    <div className="w-24 px-3 py-3">
+                    <div style={severityCellStyle}>
                       <SeverityIcon severity={item.issue.severity} />
                     </div>
-                    <div className="w-40 px-3 py-3 text-xs text-surface-onSurfaceVariant uppercase font-medium">
+                    <div style={ruleCellStyle}>
                       {item.issue.rule_type.replace(/_/g, ' ')}
                     </div>
-                    <div className="flex-1 px-3 py-3 text-sm text-surface-onSurface truncate">
+                    <div style={messageCellStyle}>
                       {item.issue.message}
                       {item.issue.suggestion && (
-                        <span className="ml-2 text-xs text-primary dark:text-primary-300 bg-primary-100 dark:bg-primary-800 px-2 py-0.5 rounded">
+                        <span style={suggestionBadgeStyle}>
                           Fix: {item.issue.suggestion}
                         </span>
                       )}
@@ -338,10 +572,10 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                 ))}
               </div>
             </div>
-            
+
             {/* Footer */}
-            <div className="text-sm text-surface-onSurfaceVariant text-center">
-              Showing {displayedIssues.length} of {flattenedIssues.length} issues • 
+            <div style={footerStyle}>
+              Showing {displayedIssues.length} of {flattenedIssues.length} issues -
               Click a row to jump to the segment
             </div>
           </>
