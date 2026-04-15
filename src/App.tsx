@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
+import { useAuthStore } from './stores/authStore';
 import { useKeyboardShortcuts } from './hooks';
 
 // Layout components
@@ -17,6 +18,9 @@ import { TMView } from './components/views/TMView';
 import { GlossaryView } from './components/views/GlossaryView';
 import { GitView } from './components/views/GitView';
 
+// Auth
+import { AuthModal } from './components/auth/AuthModal';
+
 // Modals
 import { SettingsModal } from './components/modals/SettingsModal';
 import { NewProjectModal } from './components/modals/NewProjectModal';
@@ -24,27 +28,35 @@ import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
 
 function App() {
-  const { 
-    currentView, 
-    settingsModalOpen, 
-    newProjectModalOpen, 
-    importFileModalOpen, 
+  const {
+    currentView,
+    settingsModalOpen,
+    newProjectModalOpen,
+    importFileModalOpen,
     exportFileModalOpen,
     exportFileContext,
     closeExportFileModal,
-    theme 
+    theme
   } = useUIStore();
   const { loadSettings } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
+  const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 
-  // Enable global keyboard shortcuts
+  // Enable global keyboard shortcuts (only when authenticated)
   useKeyboardShortcuts();
 
-  // Load settings and projects on mount
+  // Check auth on mount
   useEffect(() => {
-    loadSettings();
-    loadProjects();
-  }, [loadSettings, loadProjects]);
+    checkAuth();
+  }, [checkAuth]);
+
+  // Load settings and projects when authenticated
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadSettings();
+      loadProjects();
+    }
+  }, [isAuthenticated, loadSettings, loadProjects]);
 
   // Apply theme
   useEffect(() => {
@@ -105,22 +117,49 @@ function App() {
     }
   };
 
+  // Show loading state while checking auth
+  if (authLoading) {
+    return (
+      <div
+        className="h-screen flex items-center justify-center"
+        style={{ backgroundColor: 'var(--hc-bg-page)' }}
+      >
+        <div className="text-center">
+          <div
+            className="w-12 h-12 mx-auto mb-4 rounded flex items-center justify-center animate-pulse"
+            style={{ backgroundColor: 'var(--hc-primary)' }}
+          >
+            <svg className="w-6 h-6 text-white" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <p style={{ color: 'var(--hc-text-subtle)' }}>Loading...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Show auth modal if not authenticated
+  if (!isAuthenticated) {
+    return <AuthModal />;
+  }
+
   return (
-    <div className="h-full flex flex-col bg-[var(--hc-surface-container-low)]">
+    <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
       {/* Header */}
       <Header />
-      
+
       {/* Main content area */}
       <div className="flex-1 flex overflow-hidden">
         {/* Sidebar - only show when project is open */}
         {currentProject && <Sidebar />}
-        
+
         {/* Main content */}
-        <main className="flex-1 overflow-hidden">
+        <main className="flex-1 overflow-hidden flex flex-col">
           {renderMainContent()}
         </main>
       </div>
-      
+
       {/* Status bar */}
       <StatusBar />
       

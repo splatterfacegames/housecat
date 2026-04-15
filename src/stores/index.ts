@@ -4,3 +4,4 @@ export { useEditorStore } from './editorStore';
 export { useTmStore } from './tmStore';
 export { useUIStore } from './uiStore';
 export { useSettingsStore } from './settingsStore';
+export { useAuthStore } from './authStore';
