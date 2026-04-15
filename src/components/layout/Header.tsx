@@ -1,49 +1,308 @@
 /**
  * Header Component
- * 
- * Google Blue themed top app bar.
+ *
+ * Clean Atlassian-style top navigation bar.
  */
 
+import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useAuthStore } from '../../stores/authStore';
 
 // MUI Icons
-import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
+import AppsIcon from '@mui/icons-material/Apps';
+import SearchIcon from '@mui/icons-material/Search';
+import AddIcon from '@mui/icons-material/Add';
+import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
+import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
   const { currentProject } = useProjectStore();
   const { openNewProjectModal, openSettingsModal } = useUIStore();
+  const { user, logout } = useAuthStore();
+  const [showUserMenu, setShowUserMenu] = useState(false);
 
   return (
-    <header className="h-16 px-8 flex items-center justify-between bg-[var(--hc-surface)] border-b border-[var(--hc-outline-variant)] select-none shrink-0 shadow-sm">
-      {/* Left: Logo/Brand */}
-      <div className="flex items-center gap-4">
-        <div className="w-9 h-9 rounded-lg bg-[var(--hc-primary)] flex items-center justify-center text-[var(--hc-on-primary)] font-bold text-sm">
-          HC
+    <header
+      style={{
+        height: '56px',
+        padding: '0 16px',
+        display: 'flex',
+        alignItems: 'center',
+        backgroundColor: 'var(--hc-bg-header)',
+        borderBottom: '1px solid var(--hc-border)',
+        boxShadow: '0 1px 3px rgba(9, 30, 66, 0.08)',
+        userSelect: 'none',
+        flexShrink: 0,
+        position: 'relative',
+        zIndex: 10,
+      }}
+    >
+      {/* Left section - fixed width */}
+      <div className="flex items-center gap-2 shrink-0">
+        {/* App switcher */}
+        <button
+          className="icon-btn"
+          title="Apps"
+        >
+          <AppsIcon sx={{ fontSize: 22 }} />
+        </button>
+
+        {/* Logo */}
+        <div className="flex items-center gap-2 px-2">
+          <div
+            className="w-6 h-6 rounded flex items-center justify-center"
+            style={{ backgroundColor: 'var(--hc-primary)' }}
+          >
+            <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <span
+            className="font-semibold text-base"
+            style={{ color: 'var(--hc-text)' }}
+          >
+            HouseCat
+          </span>
         </div>
-        <span className="text-[var(--hc-on-surface)] font-semibold text-base">
-          {currentProject ? currentProject.name : 'HouseCat'}
-        </span>
+
+        {/* Current project breadcrumb (when in a project) */}
+        {currentProject && (
+          <div className="flex items-center gap-1 ml-2">
+            <span style={{ color: 'var(--hc-text-subtle)' }}>/</span>
+            <span
+              className="text-sm font-medium"
+              style={{ color: 'var(--hc-text)' }}
+            >
+              {currentProject.name}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Right: Actions */}
-      <div className="flex items-center gap-2">
+      {/* Center section - Search */}
+      <div style={{ flex: 1, display: 'flex', justifyContent: 'center', padding: '0 32px' }}>
+        <div style={{ position: 'relative', width: '100%', maxWidth: '400px' }}>
+          <SearchIcon
+            sx={{ fontSize: 18 }}
+            style={{
+              position: 'absolute',
+              left: '12px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--hc-n200)',
+              pointerEvents: 'none',
+            }}
+          />
+          <input
+            type="text"
+            placeholder="Search"
+            style={{
+              width: '100%',
+              padding: '8px 12px 8px 38px',
+              fontSize: '14px',
+              backgroundColor: 'var(--hc-n0)',
+              border: '1px solid var(--hc-n40)',
+              borderRadius: '4px',
+              color: 'var(--hc-text)',
+              outline: 'none',
+            }}
+            onFocus={(e) => {
+              e.target.style.borderColor = 'var(--hc-primary)';
+              e.target.style.boxShadow = '0 0 0 1px var(--hc-primary)';
+            }}
+            onBlur={(e) => {
+              e.target.style.borderColor = 'var(--hc-n40)';
+              e.target.style.boxShadow = 'none';
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Right section - fixed width */}
+      <div className="flex items-center gap-1 shrink-0">
+        {/* Create button */}
         <button
           onClick={openNewProjectModal}
-          className="flex items-center gap-2 px-4 py-2 bg-[var(--hc-primary)] text-[var(--hc-on-primary)] rounded-full text-sm font-medium hover:opacity-90 transition-colors shadow-sm"
+          className="btn btn-primary"
         >
-          <AddOutlinedIcon sx={{ fontSize: 18 }} />
-          <span>New Project</span>
+          <AddIcon sx={{ fontSize: 18 }} />
+          <span>Create</span>
         </button>
-        
+
+        {/* Notifications */}
+        <button className="icon-btn" title="Notifications">
+          <NotificationsNoneOutlinedIcon sx={{ fontSize: 22 }} />
+        </button>
+
+        {/* Help */}
+        <button className="icon-btn" title="Help">
+          <HelpOutlineOutlinedIcon sx={{ fontSize: 22 }} />
+        </button>
+
+        {/* Settings */}
         <button
           onClick={openSettingsModal}
-          className="p-2 rounded-full text-[var(--hc-on-surface-variant)] hover:bg-[var(--hc-surface-container)] transition-colors"
+          className="icon-btn"
           title="Settings"
         >
           <SettingsOutlinedIcon sx={{ fontSize: 22 }} />
         </button>
+
+        {/* User avatar */}
+        <div style={{ position: 'relative', marginLeft: '8px' }}>
+          <button
+            onClick={() => setShowUserMenu(!showUserMenu)}
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '50%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '14px',
+              fontWeight: 500,
+              backgroundColor: 'var(--hc-purple-500)',
+              color: 'var(--hc-text-inverse)',
+              border: 'none',
+              cursor: 'pointer',
+            }}
+            title={user?.email || 'Account'}
+          >
+            {user?.name?.charAt(0).toUpperCase() || user?.email?.charAt(0).toUpperCase() || 'U'}
+          </button>
+
+          {/* User dropdown menu */}
+          {showUserMenu && (
+            <>
+              {/* Backdrop */}
+              <div
+                onClick={() => setShowUserMenu(false)}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 40,
+                }}
+              />
+              {/* Dropdown */}
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: '100%',
+                  marginTop: '8px',
+                  width: '240px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  boxShadow: '0 4px 12px rgba(9, 30, 66, 0.15)',
+                  zIndex: 50,
+                  overflow: 'hidden',
+                }}
+              >
+                {/* User info */}
+                <div
+                  style={{
+                    padding: '16px',
+                    borderBottom: '1px solid var(--hc-border)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div
+                      style={{
+                        width: '40px',
+                        height: '40px',
+                        borderRadius: '50%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '16px',
+                        fontWeight: 500,
+                        backgroundColor: 'var(--hc-purple-500)',
+                        color: 'var(--hc-text-inverse)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {user?.name?.charAt(0).toUpperCase() || user?.email?.charAt(0).toUpperCase() || 'U'}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '14px',
+                          fontWeight: 500,
+                          color: 'var(--hc-text)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {user?.name || 'User'}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: '12px',
+                          color: 'var(--hc-text-subtle)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {user?.email}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Menu items */}
+                <div style={{ padding: '4px 0' }}>
+                  <button
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      openSettingsModal();
+                    }}
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      padding: '8px 16px',
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      color: 'var(--hc-text)',
+                      backgroundColor: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                  >
+                    Account settings
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      logout();
+                    }}
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      padding: '8px 16px',
+                      textAlign: 'left',
+                      fontSize: '14px',
+                      color: 'var(--hc-text)',
+                      backgroundColor: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                  >
+                    Log out
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </header>
   );
