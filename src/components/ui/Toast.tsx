@@ -1,58 +1,90 @@
 /**
  * Toast Component & Toast Manager
- * 
+ *
  * A notification system with multiple toast types and auto-dismiss.
  * Uses a singleton store pattern for easy access from anywhere.
  */
 
-import { useEffect, useState, useCallback, createContext, useContext, type ReactNode } from 'react';
+import { useEffect, useState, useCallback, createContext, useContext, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
-// Toast types and their styles
-const toastTypes = {
+// Toast type colors using CSS custom properties
+const toastTypeStyles: Record<string, { bg: string; border: string; text: string; iconColor: string }> = {
   success: {
-    bg: 'bg-success-container',
-    border: 'border-success',
-    text: 'text-success-onContainer',
-    icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-success">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-      </svg>
-    ),
+    bg: 'var(--hc-success-bg, rgba(34, 197, 94, 0.1))',
+    border: 'var(--hc-success, #22c55e)',
+    text: 'var(--hc-success-text, #166534)',
+    iconColor: 'var(--hc-success, #22c55e)',
   },
   error: {
-    bg: 'bg-error-container',
-    border: 'border-error',
-    text: 'text-error-onContainer',
-    icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-error">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-      </svg>
-    ),
+    bg: 'var(--hc-error-bg, rgba(239, 68, 68, 0.1))',
+    border: 'var(--hc-error, #ef4444)',
+    text: 'var(--hc-error-text, #991b1b)',
+    iconColor: 'var(--hc-error, #ef4444)',
   },
   warning: {
-    bg: 'bg-warning-container',
-    border: 'border-warning',
-    text: 'text-warning-onContainer',
-    icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-warning">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-      </svg>
-    ),
+    bg: 'var(--hc-warning-bg, rgba(245, 158, 11, 0.1))',
+    border: 'var(--hc-warning, #f59e0b)',
+    text: 'var(--hc-warning-text, #92400e)',
+    iconColor: 'var(--hc-warning, #f59e0b)',
   },
   info: {
-    bg: 'bg-info-container',
-    border: 'border-info',
-    text: 'text-info-onContainer',
-    icon: (
-      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-info">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
-      </svg>
-    ),
+    bg: 'var(--hc-info-bg, rgba(59, 130, 246, 0.1))',
+    border: 'var(--hc-info, #3b82f6)',
+    text: 'var(--hc-info-text, #1e40af)',
+    iconColor: 'var(--hc-info, #3b82f6)',
   },
-} as const;
+};
 
-export type ToastType = keyof typeof toastTypes;
+// Icons for each toast type
+function SuccessIcon({ color }: { color: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" style={{ width: '20px', height: '20px', color }}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function ErrorIcon({ color }: { color: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" style={{ width: '20px', height: '20px', color }}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+    </svg>
+  );
+}
+
+function WarningIcon({ color }: { color: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" style={{ width: '20px', height: '20px', color }}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+    </svg>
+  );
+}
+
+function InfoIcon({ color }: { color: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" style={{ width: '20px', height: '20px', color }}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+    </svg>
+  );
+}
+
+function getToastIcon(type: ToastType) {
+  const color = toastTypeStyles[type]?.iconColor || toastTypeStyles.info.iconColor;
+  switch (type) {
+    case 'success':
+      return <SuccessIcon color={color} />;
+    case 'error':
+      return <ErrorIcon color={color} />;
+    case 'warning':
+      return <WarningIcon color={color} />;
+    case 'info':
+    default:
+      return <InfoIcon color={color} />;
+  }
+}
+
+export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
 export interface ToastAction {
   label: string;
@@ -172,6 +204,61 @@ export function useToast() {
   return context;
 }
 
+// Styles for ToastItem
+const toastItemBaseStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '12px',
+  padding: '16px',
+  borderRadius: '8px',
+  borderWidth: '1px',
+  borderStyle: 'solid',
+  boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
+};
+
+const iconContainerStyle: CSSProperties = {
+  flexShrink: 0,
+  marginTop: '2px',
+};
+
+const contentContainerStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+};
+
+const titleStyle: CSSProperties = {
+  fontWeight: 500,
+  fontSize: '14px',
+  margin: 0,
+};
+
+const messageStyle: CSSProperties = {
+  fontSize: '14px',
+  margin: 0,
+};
+
+const actionButtonStyle: CSSProperties = {
+  marginTop: '8px',
+  fontSize: '14px',
+  fontWeight: 500,
+  textDecoration: 'underline',
+  background: 'none',
+  border: 'none',
+  padding: 0,
+  cursor: 'pointer',
+  transition: 'text-decoration 150ms',
+};
+
+const dismissButtonStyle: CSSProperties = {
+  flexShrink: 0,
+  padding: '4px',
+  borderRadius: '4px',
+  background: 'none',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 150ms',
+};
+
 /**
  * Individual Toast component
  */
@@ -183,7 +270,7 @@ function ToastItem({
   onDismiss: (id: string) => void;
 }) {
   const [isExiting, setIsExiting] = useState(false);
-  const { bg, border, text, icon } = toastTypes[toastData.type];
+  const typeStyle = toastTypeStyles[toastData.type] || toastTypeStyles.info;
 
   // Auto-dismiss timer
   useEffect(() => {
@@ -210,27 +297,31 @@ function ToastItem({
     setIsExiting(true);
   };
 
+  const toastStyle: CSSProperties = {
+    ...toastItemBaseStyle,
+    backgroundColor: typeStyle.bg,
+    borderColor: typeStyle.border,
+    color: typeStyle.text,
+    opacity: isExiting ? 0 : 1,
+    transform: isExiting ? 'translateX(100%)' : 'translateX(0)',
+    transition: 'opacity 200ms, transform 200ms',
+  };
+
   return (
-    <div
-      className={`
-        flex items-start gap-3 p-4 rounded-lg border shadow-lg
-        ${bg} ${border} ${text}
-        ${isExiting 
-          ? 'animate-out fade-out slide-out-to-right duration-200' 
-          : 'animate-in fade-in slide-in-from-right duration-300'
-        }
-      `}
-      role="alert"
-    >
+    <div style={toastStyle} role="alert">
       {/* Icon */}
-      <div className="shrink-0 mt-0.5">{icon}</div>
+      <div style={iconContainerStyle}>{getToastIcon(toastData.type)}</div>
 
       {/* Content */}
-      <div className="flex-1 min-w-0">
+      <div style={contentContainerStyle}>
         {toastData.title && (
-          <p className="font-medium text-sm">{toastData.title}</p>
+          <p style={titleStyle}>{toastData.title}</p>
         )}
-        <p className={`text-sm ${toastData.title ? 'mt-1 opacity-90' : ''}`}>
+        <p style={{
+          ...messageStyle,
+          marginTop: toastData.title ? '4px' : 0,
+          opacity: toastData.title ? 0.9 : 1,
+        }}>
           {toastData.message}
         </p>
         {toastData.action && (
@@ -240,7 +331,13 @@ function ToastItem({
               toastData.action?.onClick();
               handleDismiss();
             }}
-            className="mt-2 text-sm font-medium underline hover:no-underline transition-all"
+            style={actionButtonStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.textDecoration = 'none';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.textDecoration = 'underline';
+            }}
           >
             {toastData.action.label}
           </button>
@@ -252,7 +349,13 @@ function ToastItem({
         <button
           type="button"
           onClick={handleDismiss}
-          className="shrink-0 p-1 rounded hover:bg-black/10 transition-colors"
+          style={dismissButtonStyle}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.backgroundColor = 'rgba(0, 0, 0, 0.1)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.backgroundColor = 'transparent';
+          }}
           aria-label="Dismiss"
         >
           <svg
@@ -261,7 +364,7 @@ function ToastItem({
             viewBox="0 0 24 24"
             strokeWidth={2}
             stroke="currentColor"
-            className="w-4 h-4"
+            style={{ width: '16px', height: '16px' }}
           >
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
           </svg>
@@ -270,6 +373,24 @@ function ToastItem({
     </div>
   );
 }
+
+// Styles for ToastContainer
+const containerStyle: CSSProperties = {
+  position: 'fixed',
+  top: '16px',
+  right: '16px',
+  zIndex: 9999,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '8px',
+  maxWidth: '384px',
+  width: '100%',
+  pointerEvents: 'none',
+};
+
+const toastWrapperStyle: CSSProperties = {
+  pointerEvents: 'auto',
+};
 
 /**
  * Toast Container - renders all toasts in a portal
@@ -285,12 +406,12 @@ function ToastContainer({
 
   return createPortal(
     <div
-      className="fixed top-4 right-4 z-toast flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      style={containerStyle}
       aria-live="polite"
       aria-atomic="true"
     >
       {toasts.map((t) => (
-        <div key={t.id} className="pointer-events-auto">
+        <div key={t.id} style={toastWrapperStyle}>
           <ToastItem toast={t} onDismiss={onDismiss} />
         </div>
       ))}

@@ -1,63 +1,27 @@
 /**
  * Input Component
- * 
+ *
  * A versatile text input component with validation states, icons, and variants.
  * Follows Google Material Design 3 patterns with HouseCat branding.
  */
 
-import { forwardRef, useId } from 'react';
+import { forwardRef, useId, type CSSProperties } from 'react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
 
-// Variant styles
-const variants = {
-  default: `
-    bg-surface-containerLow border-outline-variant
-    hover:border-outline
-    focus:border-primary focus:ring-2 focus:ring-primary-300/50
-  `,
-  filled: `
-    bg-surface-container border-transparent
-    hover:bg-surface-containerHigh
-    focus:border-primary focus:ring-2 focus:ring-primary-300/50
-  `,
-  outline: `
-    bg-transparent border-outline
-    hover:border-outline
-    focus:border-primary focus:ring-2 focus:ring-primary-300/50
-  `,
-} as const;
-
-// Size styles
-const sizes = {
-  sm: 'px-2.5 py-1.5 text-sm',
-  md: 'px-3 py-2 text-sm',
-  lg: 'px-4 py-2.5 text-base',
-} as const;
-
-// State styles
-const stateStyles = {
-  error: `
-    border-error text-error
-    focus:border-error focus:ring-error/30
-    placeholder:text-error/50
-  `,
-  success: `
-    border-success text-success
-    focus:border-success focus:ring-success/30
-  `,
-  warning: `
-    border-warning text-warning
-    focus:border-warning focus:ring-warning/30
-  `,
-} as const;
+// Size configurations
+const sizes: Record<string, { paddingX: string; paddingY: string; fontSize: string }> = {
+  sm: { paddingX: '10px', paddingY: '6px', fontSize: '14px' },
+  md: { paddingX: '12px', paddingY: '8px', fontSize: '14px' },
+  lg: { paddingX: '16px', paddingY: '10px', fontSize: '16px' },
+};
 
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'size'> {
   /** Input variant style */
-  variant?: keyof typeof variants;
+  variant?: 'default' | 'filled' | 'outline';
   /** Input size */
   size?: keyof typeof sizes;
   /** Validation state */
-  state?: keyof typeof stateStyles | 'default';
+  state?: 'error' | 'success' | 'warning' | 'default';
   /** Label text */
   label?: string;
   /** Helper text below input */
@@ -76,6 +40,32 @@ export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 
   containerClassName?: string;
 }
 
+// Styles
+const labelStyle: CSSProperties = {
+  display: 'block',
+  fontSize: '14px',
+  fontWeight: 500,
+  marginBottom: '6px',
+};
+
+const inputWrapperStyle: CSSProperties = {
+  position: 'relative',
+};
+
+const iconStyle: CSSProperties = {
+  position: 'absolute',
+  top: 0,
+  bottom: 0,
+  display: 'flex',
+  alignItems: 'center',
+  pointerEvents: 'none',
+};
+
+const helperTextStyle: CSSProperties = {
+  marginTop: '6px',
+  fontSize: '12px',
+};
+
 /**
  * Input component with label, helper text, and validation states
  */
@@ -92,8 +82,6 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
       rightIcon,
       fullWidth = false,
       disabled,
-      className = '',
-      containerClassName = '',
       id,
       ...props
     },
@@ -104,43 +92,85 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const hasError = state === 'error' || !!errorMessage;
     const displayState = hasError ? 'error' : state;
     const displayMessage = errorMessage ?? helperText;
+    const sizeConfig = sizes[size] || sizes.md;
 
-    const baseClasses = `
-      block w-full rounded-lg border
-      transition-all duration-150
-      placeholder:text-surface-onSurfaceVariant/50
-      disabled:bg-surface-container disabled:text-surface-onSurfaceVariant/50 disabled:cursor-not-allowed
-      focus:outline-none
-    `;
+    const getInputStyle = (): CSSProperties => {
+      let backgroundColor = 'var(--hc-bg-secondary)';
+      let borderColor = 'var(--hc-border)';
 
-    const variantClass = variants[variant];
-    const sizeClass = sizes[size];
-    const stateClass = displayState !== 'default' ? stateStyles[displayState] : '';
-    const iconPaddingLeft = leftIcon ? 'pl-9' : '';
-    const iconPaddingRight = rightIcon ? 'pr-9' : '';
+      if (variant === 'filled') {
+        backgroundColor = 'var(--hc-bg-tertiary)';
+        borderColor = 'transparent';
+      } else if (variant === 'outline') {
+        backgroundColor = 'transparent';
+      }
+
+      if (displayState === 'error') {
+        borderColor = 'var(--hc-error)';
+      } else if (displayState === 'success') {
+        borderColor = 'var(--hc-success)';
+      } else if (displayState === 'warning') {
+        borderColor = 'var(--hc-warning)';
+      }
+
+      return {
+        display: 'block',
+        width: '100%',
+        borderRadius: '8px',
+        border: `1px solid ${borderColor}`,
+        backgroundColor: disabled ? 'var(--hc-bg-tertiary)' : backgroundColor,
+        color: disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)',
+        transition: 'border-color 150ms, box-shadow 150ms',
+        outline: 'none',
+        paddingTop: sizeConfig.paddingY,
+        paddingBottom: sizeConfig.paddingY,
+        paddingLeft: leftIcon ? '36px' : sizeConfig.paddingX,
+        paddingRight: rightIcon ? '36px' : sizeConfig.paddingX,
+        fontSize: sizeConfig.fontSize,
+        cursor: disabled ? 'not-allowed' : 'text',
+      };
+    };
+
+    const getLabelStyle = (): CSSProperties => ({
+      ...labelStyle,
+      color: hasError ? 'var(--hc-error)' : (disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)'),
+    });
+
+    const getIconColor = (): string => {
+      if (hasError) return 'var(--hc-error)';
+      return 'var(--hc-text-muted)';
+    };
+
+    const getHelperStyle = (): CSSProperties => {
+      let color = 'var(--hc-text-muted)';
+      if (hasError) color = 'var(--hc-error)';
+      else if (state === 'success') color = 'var(--hc-success)';
+      else if (state === 'warning') color = 'var(--hc-warning)';
+
+      return {
+        ...helperTextStyle,
+        color,
+      };
+    };
 
     return (
-      <div className={`${fullWidth ? 'w-full' : ''} ${containerClassName}`}>
+      <div style={{ width: fullWidth ? '100%' : 'auto' }}>
         {/* Label */}
         {label && (
           <label
             htmlFor={inputId}
-            className={`
-              block text-sm font-medium mb-1.5
-              ${hasError ? 'text-error' : 'text-surface-onSurface'}
-              ${disabled ? 'text-surface-onSurfaceVariant/50' : ''}
-            `}
+            style={getLabelStyle()}
           >
             {label}
           </label>
         )}
 
         {/* Input wrapper */}
-        <div className="relative">
+        <div style={inputWrapperStyle}>
           {/* Left icon */}
           {leftIcon && (
-            <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none">
-              <span className={`w-4 h-4 ${hasError ? 'text-error' : 'text-surface-onSurfaceVariant'}`}>
+            <div style={{ ...iconStyle, left: 0, paddingLeft: '12px' }}>
+              <span style={{ width: '16px', height: '16px', color: getIconColor() }}>
                 {leftIcon}
               </span>
             </div>
@@ -151,15 +181,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             ref={ref}
             id={inputId}
             disabled={disabled}
-            className={`
-              ${baseClasses}
-              ${variantClass}
-              ${sizeClass}
-              ${stateClass}
-              ${iconPaddingLeft}
-              ${iconPaddingRight}
-              ${className}
-            `.trim().replace(/\s+/g, ' ')}
+            style={getInputStyle()}
             aria-invalid={hasError}
             aria-describedby={displayMessage ? `${inputId}-helper` : undefined}
             {...props}
@@ -167,8 +189,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
 
           {/* Right icon */}
           {rightIcon && (
-            <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
-              <span className={`w-4 h-4 ${hasError ? 'text-error' : 'text-surface-onSurfaceVariant'}`}>
+            <div style={{ ...iconStyle, right: 0, paddingRight: '12px' }}>
+              <span style={{ width: '16px', height: '16px', color: getIconColor() }}>
                 {rightIcon}
               </span>
             </div>
@@ -179,13 +201,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         {displayMessage && (
           <p
             id={`${inputId}-helper`}
-            className={`
-              mt-1.5 text-xs
-              ${hasError ? 'text-error' : ''}
-              ${state === 'success' ? 'text-success' : ''}
-              ${state === 'warning' ? 'text-warning' : ''}
-              ${state === 'default' && !hasError ? 'text-surface-onSurfaceVariant' : ''}
-            `}
+            style={getHelperStyle()}
           >
             {displayMessage}
           </p>
@@ -202,11 +218,11 @@ Input.displayName = 'Input';
  */
 export interface TextareaProps extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'size'> {
   /** Input variant style */
-  variant?: keyof typeof variants;
+  variant?: 'default' | 'filled' | 'outline';
   /** Input size */
   size?: keyof typeof sizes;
   /** Validation state */
-  state?: keyof typeof stateStyles | 'default';
+  state?: 'error' | 'success' | 'warning' | 'default';
   /** Label text */
   label?: string;
   /** Helper text below input */
@@ -230,8 +246,6 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
       errorMessage,
       fullWidth = false,
       disabled,
-      className = '',
-      containerClassName = '',
       id,
       rows = 3,
       ...props
@@ -243,29 +257,66 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
     const hasError = state === 'error' || !!errorMessage;
     const displayState = hasError ? 'error' : state;
     const displayMessage = errorMessage ?? helperText;
+    const sizeConfig = sizes[size] || sizes.md;
 
-    const baseClasses = `
-      block w-full rounded-lg border resize-y
-      transition-all duration-150
-      placeholder:text-surface-onSurfaceVariant/50
-      disabled:bg-surface-container disabled:text-surface-onSurfaceVariant/50 disabled:cursor-not-allowed
-      focus:outline-none
-    `;
+    const getTextareaStyle = (): CSSProperties => {
+      let backgroundColor = 'var(--hc-bg-secondary)';
+      let borderColor = 'var(--hc-border)';
 
-    const variantClass = variants[variant];
-    const sizeClass = sizes[size];
-    const stateClass = displayState !== 'default' ? stateStyles[displayState] : '';
+      if (variant === 'filled') {
+        backgroundColor = 'var(--hc-bg-tertiary)';
+        borderColor = 'transparent';
+      } else if (variant === 'outline') {
+        backgroundColor = 'transparent';
+      }
+
+      if (displayState === 'error') {
+        borderColor = 'var(--hc-error)';
+      } else if (displayState === 'success') {
+        borderColor = 'var(--hc-success)';
+      } else if (displayState === 'warning') {
+        borderColor = 'var(--hc-warning)';
+      }
+
+      return {
+        display: 'block',
+        width: '100%',
+        borderRadius: '8px',
+        border: `1px solid ${borderColor}`,
+        backgroundColor: disabled ? 'var(--hc-bg-tertiary)' : backgroundColor,
+        color: disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)',
+        transition: 'border-color 150ms, box-shadow 150ms',
+        outline: 'none',
+        resize: 'vertical',
+        padding: `${sizeConfig.paddingY} ${sizeConfig.paddingX}`,
+        fontSize: sizeConfig.fontSize,
+        cursor: disabled ? 'not-allowed' : 'text',
+      };
+    };
+
+    const getLabelStyle = (): CSSProperties => ({
+      ...labelStyle,
+      color: hasError ? 'var(--hc-error)' : (disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)'),
+    });
+
+    const getHelperStyle = (): CSSProperties => {
+      let color = 'var(--hc-text-muted)';
+      if (hasError) color = 'var(--hc-error)';
+      else if (state === 'success') color = 'var(--hc-success)';
+      else if (state === 'warning') color = 'var(--hc-warning)';
+
+      return {
+        ...helperTextStyle,
+        color,
+      };
+    };
 
     return (
-      <div className={`${fullWidth ? 'w-full' : ''} ${containerClassName}`}>
+      <div style={{ width: fullWidth ? '100%' : 'auto' }}>
         {label && (
           <label
             htmlFor={inputId}
-            className={`
-              block text-sm font-medium mb-1.5
-              ${hasError ? 'text-error' : 'text-surface-onSurface'}
-              ${disabled ? 'text-surface-onSurfaceVariant/50' : ''}
-            `}
+            style={getLabelStyle()}
           >
             {label}
           </label>
@@ -276,13 +327,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
           id={inputId}
           disabled={disabled}
           rows={rows}
-          className={`
-            ${baseClasses}
-            ${variantClass}
-            ${sizeClass}
-            ${stateClass}
-            ${className}
-          `.trim().replace(/\s+/g, ' ')}
+          style={getTextareaStyle()}
           aria-invalid={hasError}
           aria-describedby={displayMessage ? `${inputId}-helper` : undefined}
           {...props}
@@ -291,13 +336,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
         {displayMessage && (
           <p
             id={`${inputId}-helper`}
-            className={`
-              mt-1.5 text-xs
-              ${hasError ? 'text-error' : ''}
-              ${state === 'success' ? 'text-success' : ''}
-              ${state === 'warning' ? 'text-warning' : ''}
-              ${state === 'default' && !hasError ? 'text-surface-onSurfaceVariant' : ''}
-            `}
+            style={getHelperStyle()}
           >
             {displayMessage}
           </p>

@@ -1,24 +1,24 @@
 /**
  * Modal Component
- * 
+ *
  * A flexible modal/dialog component with overlay, sizes, and keyboard handling.
  * Follows accessibility best practices with focus trap and escape key handling.
  */
 
-import { useEffect, useRef, useCallback, type ReactNode, type MouseEvent } from 'react';
+import { useEffect, useRef, useCallback, type ReactNode, type MouseEvent, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
-// Size configurations
-const sizes = {
-  sm: 'max-w-sm',
-  md: 'max-w-md',
-  lg: 'max-w-lg',
-  xl: 'max-w-xl',
-  '2xl': 'max-w-2xl',
-  '3xl': 'max-w-3xl',
-  '4xl': 'max-w-4xl',
-  full: 'max-w-[90vw]',
-} as const;
+// Size configurations (max-width values in pixels)
+const sizes: Record<string, string> = {
+  sm: '384px',
+  md: '448px',
+  lg: '512px',
+  xl: '576px',
+  '2xl': '672px',
+  '3xl': '768px',
+  '4xl': '896px',
+  full: '90vw',
+};
 
 export interface ModalProps {
   /** Whether the modal is open */
@@ -56,7 +56,7 @@ function CloseIcon() {
       viewBox="0 0 24 24"
       strokeWidth={1.5}
       stroke="currentColor"
-      className="w-5 h-5"
+      style={{ width: '20px', height: '20px' }}
     >
       <path
         strokeLinecap="round"
@@ -66,6 +66,73 @@ function CloseIcon() {
     </svg>
   );
 }
+
+// Styles
+const overlayStyle: CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  zIndex: 1000,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: '16px',
+  backgroundColor: 'rgba(0, 0, 0, 0.5)',
+  backdropFilter: 'blur(4px)',
+};
+
+const modalContainerStyle: CSSProperties = {
+  width: '100%',
+  backgroundColor: 'var(--hc-bg-card)',
+  borderRadius: '12px',
+  boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+  outline: 'none',
+};
+
+const headerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  padding: '16px 24px',
+  borderBottom: '1px solid var(--hc-border)',
+};
+
+const titleStyle: CSSProperties = {
+  fontSize: '18px',
+  fontWeight: 600,
+  color: 'var(--hc-text)',
+  margin: 0,
+};
+
+const closeButtonStyle: CSSProperties = {
+  padding: '6px',
+  borderRadius: '8px',
+  color: 'var(--hc-text-muted)',
+  backgroundColor: 'transparent',
+  border: 'none',
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  transition: 'background-color 150ms, color 150ms',
+};
+
+const contentStyle: CSSProperties = {
+  padding: '16px 24px',
+  maxHeight: '60vh',
+  overflowY: 'auto',
+};
+
+const footerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: '12px',
+  padding: '16px 24px',
+  borderTop: '1px solid var(--hc-border)',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderBottomLeftRadius: '12px',
+  borderBottomRightRadius: '12px',
+};
 
 /**
  * Modal component
@@ -80,8 +147,6 @@ export function Modal({
   closeOnEscape = true,
   showCloseButton = true,
   footer,
-  className = '',
-  overlayClassName = '',
 }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   const previousActiveElement = useRef<HTMLElement | null>(null);
@@ -111,13 +176,13 @@ export function Modal({
     if (isOpen) {
       // Store currently focused element
       previousActiveElement.current = document.activeElement as HTMLElement;
-      
+
       // Add event listener
       document.addEventListener('keydown', handleEscape);
-      
+
       // Prevent body scroll
       document.body.style.overflow = 'hidden';
-      
+
       // Focus the modal
       setTimeout(() => {
         modalRef.current?.focus();
@@ -127,7 +192,7 @@ export function Modal({
     return () => {
       document.removeEventListener('keydown', handleEscape);
       document.body.style.overflow = '';
-      
+
       // Restore focus
       if (previousActiveElement.current) {
         previousActiveElement.current.focus();
@@ -140,12 +205,7 @@ export function Modal({
 
   const modal = (
     <div
-      className={`
-        fixed inset-0 z-modal flex items-center justify-center p-4
-        bg-black/50 backdrop-blur-sm
-        animate-in fade-in duration-200
-        ${overlayClassName}
-      `.trim()}
+      style={overlayStyle}
       onClick={handleOverlayClick}
       aria-modal="true"
       role="dialog"
@@ -154,21 +214,18 @@ export function Modal({
       <div
         ref={modalRef}
         tabIndex={-1}
-        className={`
-          w-full ${sizes[size]}
-          bg-surface rounded-xl shadow-2xl
-          animate-in zoom-in-95 slide-in-from-bottom-4 duration-200
-          focus:outline-none
-          ${className}
-        `.trim()}
+        style={{
+          ...modalContainerStyle,
+          maxWidth: sizes[size] || sizes.md,
+        }}
       >
         {/* Header */}
         {(title || showCloseButton) && (
-          <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant">
+          <div style={headerStyle}>
             {title && (
               <h2
                 id="modal-title"
-                className="text-lg font-semibold text-surface-onSurface"
+                style={titleStyle}
               >
                 {title}
               </h2>
@@ -177,13 +234,15 @@ export function Modal({
               <button
                 type="button"
                 onClick={onClose}
-                className="
-                  p-1.5 rounded-lg
-                  text-surface-onSurfaceVariant hover:text-surface-onSurface
-                  hover:bg-surface-containerHigh
-                  transition-colors duration-150
-                  focus:outline-none focus:ring-2 focus:ring-primary-300
-                "
+                style={closeButtonStyle}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                  e.currentTarget.style.color = 'var(--hc-text)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.backgroundColor = 'transparent';
+                  e.currentTarget.style.color = 'var(--hc-text-muted)';
+                }}
                 aria-label="Close modal"
               >
                 <CloseIcon />
@@ -193,13 +252,13 @@ export function Modal({
         )}
 
         {/* Content */}
-        <div className="px-6 py-4 max-h-[60vh] overflow-y-auto">
+        <div style={contentStyle}>
           {children}
         </div>
 
         {/* Footer */}
         {footer && (
-          <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-outline-variant bg-surface-containerLow rounded-b-xl">
+          <div style={footerStyle}>
             {footer}
           </div>
         )}
@@ -226,6 +285,42 @@ export interface ConfirmModalProps {
   loading?: boolean;
 }
 
+const cancelButtonStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  color: 'var(--hc-text)',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 150ms',
+};
+
+const confirmButtonBaseStyle: CSSProperties = {
+  padding: '8px 16px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '8px',
+  color: 'white',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 150ms',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const spinnerStyle: CSSProperties = {
+  width: '16px',
+  height: '16px',
+  animation: 'spin 1s linear infinite',
+};
+
+const messageStyle: CSSProperties = {
+  color: 'var(--hc-text-muted)',
+};
+
 export function ConfirmModal({
   isOpen,
   onClose,
@@ -237,9 +332,12 @@ export function ConfirmModal({
   variant = 'default',
   loading = false,
 }: ConfirmModalProps) {
-  const confirmButtonClass = variant === 'danger'
-    ? 'bg-error text-white hover:bg-error-dark'
-    : 'bg-primary text-white hover:bg-primary-dark';
+  const confirmButtonStyle: CSSProperties = {
+    ...confirmButtonBaseStyle,
+    backgroundColor: variant === 'danger' ? 'var(--hc-error)' : 'var(--hc-primary)',
+    opacity: loading ? 0.5 : 1,
+    cursor: loading ? 'not-allowed' : 'pointer',
+  };
 
   return (
     <Modal
@@ -253,13 +351,19 @@ export function ConfirmModal({
             type="button"
             onClick={onClose}
             disabled={loading}
-            className="
-              px-4 py-2 text-sm font-medium rounded-lg
-              text-surface-onSurface bg-surface-container
-              hover:bg-surface-containerHigh
-              disabled:opacity-50 disabled:cursor-not-allowed
-              transition-colors duration-150
-            "
+            style={{
+              ...cancelButtonStyle,
+              opacity: loading ? 0.5 : 1,
+              cursor: loading ? 'not-allowed' : 'pointer',
+            }}
+            onMouseEnter={(e) => {
+              if (!loading) {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
+            }}
           >
             {cancelText}
           </button>
@@ -267,23 +371,25 @@ export function ConfirmModal({
             type="button"
             onClick={onConfirm}
             disabled={loading}
-            className={`
-              px-4 py-2 text-sm font-medium rounded-lg
-              ${confirmButtonClass}
-              disabled:opacity-50 disabled:cursor-not-allowed
-              transition-colors duration-150
-              flex items-center gap-2
-            `}
+            style={confirmButtonStyle}
+            onMouseEnter={(e) => {
+              if (!loading) {
+                e.currentTarget.style.opacity = '0.9';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = loading ? '0.5' : '1';
+            }}
           >
             {loading && (
               <svg
-                className="animate-spin w-4 h-4"
+                style={spinnerStyle}
                 xmlns="http://www.w3.org/2000/svg"
                 fill="none"
                 viewBox="0 0 24 24"
               >
                 <circle
-                  className="opacity-25"
+                  style={{ opacity: 0.25 }}
                   cx="12"
                   cy="12"
                   r="10"
@@ -291,7 +397,7 @@ export function ConfirmModal({
                   strokeWidth="4"
                 />
                 <path
-                  className="opacity-75"
+                  style={{ opacity: 0.75 }}
                   fill="currentColor"
                   d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
                 />
@@ -302,7 +408,7 @@ export function ConfirmModal({
         </>
       }
     >
-      <p className="text-surface-onSurfaceVariant">{message}</p>
+      <p style={messageStyle}>{message}</p>
     </Modal>
   );
 }

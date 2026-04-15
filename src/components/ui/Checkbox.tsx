@@ -1,23 +1,23 @@
 /**
  * Checkbox & Switch Components
- * 
+ *
  * Toggle components for boolean values with accessible labels and descriptions.
  */
 
-import { forwardRef, useId, type InputHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type CSSProperties } from 'react';
 
-// Size configurations
-const checkboxSizes = {
-  sm: 'w-4 h-4',
-  md: 'w-5 h-5',
-  lg: 'w-6 h-6',
-} as const;
+// Size configurations (width/height in pixels)
+const checkboxSizes: Record<string, { width: string; height: string }> = {
+  sm: { width: '16px', height: '16px' },
+  md: { width: '20px', height: '20px' },
+  lg: { width: '24px', height: '24px' },
+};
 
-const switchSizes = {
-  sm: { track: 'w-8 h-4', thumb: 'w-3 h-3', translate: 'translate-x-4' },
-  md: { track: 'w-10 h-5', thumb: 'w-4 h-4', translate: 'translate-x-5' },
-  lg: { track: 'w-12 h-6', thumb: 'w-5 h-5', translate: 'translate-x-6' },
-} as const;
+const switchSizes: Record<string, { trackWidth: string; trackHeight: string; thumbSize: string; translateX: string }> = {
+  sm: { trackWidth: '32px', trackHeight: '16px', thumbSize: '12px', translateX: '16px' },
+  md: { trackWidth: '40px', trackHeight: '20px', thumbSize: '16px', translateX: '20px' },
+  lg: { trackWidth: '48px', trackHeight: '24px', thumbSize: '20px', translateX: '24px' },
+};
 
 // =============================================================================
 // CHECKBOX COMPONENT
@@ -41,7 +41,7 @@ export interface CheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement
 /**
  * Check icon for checkbox
  */
-function CheckIcon({ className = '' }: { className?: string }) {
+function CheckIcon() {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -49,7 +49,7 @@ function CheckIcon({ className = '' }: { className?: string }) {
       viewBox="0 0 24 24"
       strokeWidth={3}
       stroke="currentColor"
-      className={className}
+      style={{ width: '12px', height: '12px' }}
     >
       <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
     </svg>
@@ -59,7 +59,7 @@ function CheckIcon({ className = '' }: { className?: string }) {
 /**
  * Minus icon for indeterminate state
  */
-function MinusIcon({ className = '' }: { className?: string }) {
+function MinusIcon() {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -67,12 +67,42 @@ function MinusIcon({ className = '' }: { className?: string }) {
       viewBox="0 0 24 24"
       strokeWidth={3}
       stroke="currentColor"
-      className={className}
+      style={{ width: '12px', height: '12px' }}
     >
       <path strokeLinecap="round" strokeLinejoin="round" d="M18 12H6" />
     </svg>
   );
 }
+
+// Styles
+const containerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '12px',
+};
+
+const checkboxWrapperStyle: CSSProperties = {
+  position: 'relative',
+  display: 'flex',
+  alignItems: 'center',
+};
+
+const hiddenInputStyle: CSSProperties = {
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+};
+
+const labelContainerStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+};
 
 export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
   (
@@ -84,8 +114,6 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
       error = false,
       disabled = false,
       checked,
-      className = '',
-      containerClassName = '',
       id,
       ...props
     },
@@ -93,37 +121,64 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
   ) => {
     const generatedId = useId();
     const inputId = id ?? generatedId;
-    const sizeClass = checkboxSizes[size];
+    const sizeConfig = checkboxSizes[size] || checkboxSizes.md;
+
+    const getCheckboxStyle = (): CSSProperties => {
+      const isCheckedOrIndeterminate = checked || indeterminate;
+
+      return {
+        width: sizeConfig.width,
+        height: sizeConfig.height,
+        borderRadius: '4px',
+        borderWidth: '2px',
+        borderStyle: 'solid',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        transition: 'all 150ms',
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        opacity: disabled ? 0.5 : 1,
+        backgroundColor: isCheckedOrIndeterminate
+          ? (error ? 'var(--hc-error)' : 'var(--hc-primary)')
+          : 'transparent',
+        borderColor: isCheckedOrIndeterminate
+          ? (error ? 'var(--hc-error)' : 'var(--hc-primary)')
+          : (error ? 'var(--hc-error)' : 'var(--hc-border)'),
+      };
+    };
+
+    const getLabelStyle = (): CSSProperties => ({
+      fontSize: '14px',
+      fontWeight: 500,
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      userSelect: 'none',
+      color: disabled
+        ? 'var(--hc-text-muted)'
+        : (error ? 'var(--hc-error)' : 'var(--hc-text)'),
+    });
+
+    const getDescriptionStyle = (): CSSProperties => ({
+      fontSize: '12px',
+      marginTop: '2px',
+      color: disabled ? 'var(--hc-text-disabled)' : 'var(--hc-text-muted)',
+    });
 
     return (
-      <div className={`flex items-start gap-3 ${containerClassName}`}>
+      <div style={containerStyle}>
         {/* Checkbox input */}
-        <div className="relative flex items-center">
+        <div style={checkboxWrapperStyle}>
           <input
             ref={ref}
             type="checkbox"
             id={inputId}
             checked={checked}
             disabled={disabled}
-            className="sr-only peer"
+            style={hiddenInputStyle}
             aria-describedby={description ? `${inputId}-description` : undefined}
             {...props}
           />
           <div
-            className={`
-              ${sizeClass}
-              rounded border-2 flex items-center justify-center
-              transition-all duration-150
-              cursor-pointer
-              peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300 peer-focus-visible:ring-offset-2
-              ${disabled ? 'cursor-not-allowed opacity-50' : ''}
-              ${error
-                ? 'border-error peer-checked:bg-error peer-checked:border-error'
-                : 'border-outline-variant peer-checked:bg-primary peer-checked:border-primary'
-              }
-              ${!checked && !indeterminate ? 'bg-transparent' : ''}
-              ${indeterminate ? 'bg-primary border-primary' : ''}
-            `}
+            style={getCheckboxStyle()}
             onClick={() => {
               if (!disabled) {
                 const input = document.getElementById(inputId) as HTMLInputElement;
@@ -132,12 +187,8 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
             }}
           >
             {(checked || indeterminate) && (
-              <span className="text-white">
-                {indeterminate ? (
-                  <MinusIcon className="w-3 h-3" />
-                ) : (
-                  <CheckIcon className="w-3 h-3" />
-                )}
+              <span style={{ color: 'white' }}>
+                {indeterminate ? <MinusIcon /> : <CheckIcon />}
               </span>
             )}
           </div>
@@ -145,15 +196,11 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
 
         {/* Label and description */}
         {(label || description) && (
-          <div className="flex flex-col">
+          <div style={labelContainerStyle}>
             {label && (
               <label
                 htmlFor={inputId}
-                className={`
-                  text-sm font-medium cursor-pointer select-none
-                  ${disabled ? 'text-surface-onSurfaceVariant/50 cursor-not-allowed' : 'text-surface-onSurface'}
-                  ${error ? 'text-error' : ''}
-                `}
+                style={getLabelStyle()}
               >
                 {label}
               </label>
@@ -161,10 +208,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
             {description && (
               <p
                 id={`${inputId}-description`}
-                className={`
-                  text-xs mt-0.5
-                  ${disabled ? 'text-surface-onSurfaceVariant/40' : 'text-surface-onSurfaceVariant'}
-                `}
+                style={getDescriptionStyle()}
               >
                 {description}
               </p>
@@ -204,8 +248,6 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
       error = false,
       disabled = false,
       checked,
-      className = '',
-      containerClassName = '',
       id,
       ...props
     },
@@ -213,37 +255,68 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
   ) => {
     const generatedId = useId();
     const inputId = id ?? generatedId;
-    const { track, thumb, translate } = switchSizes[size];
+    const sizeConfig = switchSizes[size] || switchSizes.md;
+
+    const getTrackStyle = (): CSSProperties => ({
+      width: sizeConfig.trackWidth,
+      height: sizeConfig.trackHeight,
+      borderRadius: '9999px',
+      transition: 'background-color 200ms',
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      opacity: disabled ? 0.5 : 1,
+      backgroundColor: checked
+        ? (error ? 'var(--hc-error)' : 'var(--hc-primary)')
+        : 'var(--hc-bg-tertiary)',
+      position: 'relative',
+    });
+
+    const getThumbStyle = (): CSSProperties => ({
+      width: sizeConfig.thumbSize,
+      height: sizeConfig.thumbSize,
+      position: 'absolute',
+      top: '2px',
+      left: '2px',
+      borderRadius: '9999px',
+      backgroundColor: 'white',
+      boxShadow: '0 1px 2px rgba(0, 0, 0, 0.1)',
+      transition: 'transform 200ms',
+      transform: checked ? `translateX(${sizeConfig.translateX})` : 'translateX(0)',
+    });
+
+    const getLabelStyle = (): CSSProperties => ({
+      fontSize: '14px',
+      fontWeight: 500,
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      userSelect: 'none',
+      color: disabled
+        ? 'var(--hc-text-muted)'
+        : (error ? 'var(--hc-error)' : 'var(--hc-text)'),
+    });
+
+    const getDescriptionStyle = (): CSSProperties => ({
+      fontSize: '12px',
+      marginTop: '2px',
+      color: disabled ? 'var(--hc-text-disabled)' : 'var(--hc-text-muted)',
+    });
 
     return (
-      <div className={`flex items-start gap-3 ${containerClassName}`}>
+      <div style={containerStyle}>
         {/* Switch input */}
-        <div className="relative flex items-center">
+        <div style={checkboxWrapperStyle}>
           <input
             ref={ref}
             type="checkbox"
             id={inputId}
             checked={checked}
             disabled={disabled}
-            className="sr-only peer"
+            style={hiddenInputStyle}
             role="switch"
             aria-checked={checked}
             aria-describedby={description ? `${inputId}-description` : undefined}
             {...props}
           />
           <div
-            className={`
-              ${track}
-              rounded-full
-              transition-colors duration-200
-              cursor-pointer
-              peer-focus-visible:ring-2 peer-focus-visible:ring-primary-300 peer-focus-visible:ring-offset-2
-              ${disabled ? 'cursor-not-allowed opacity-50' : ''}
-              ${checked
-                ? error ? 'bg-error' : 'bg-primary'
-                : 'bg-surface-containerHighest'
-              }
-            `}
+            style={getTrackStyle()}
             onClick={() => {
               if (!disabled) {
                 const input = document.getElementById(inputId) as HTMLInputElement;
@@ -251,29 +324,17 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
               }
             }}
           >
-            <div
-              className={`
-                ${thumb}
-                absolute top-0.5 left-0.5
-                rounded-full bg-white shadow-sm
-                transition-transform duration-200
-                ${checked ? translate : 'translate-x-0'}
-              `}
-            />
+            <div style={getThumbStyle()} />
           </div>
         </div>
 
         {/* Label and description */}
         {(label || description) && (
-          <div className="flex flex-col">
+          <div style={labelContainerStyle}>
             {label && (
               <label
                 htmlFor={inputId}
-                className={`
-                  text-sm font-medium cursor-pointer select-none
-                  ${disabled ? 'text-surface-onSurfaceVariant/50 cursor-not-allowed' : 'text-surface-onSurface'}
-                  ${error ? 'text-error' : ''}
-                `}
+                style={getLabelStyle()}
               >
                 {label}
               </label>
@@ -281,10 +342,7 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
             {description && (
               <p
                 id={`${inputId}-description`}
-                className={`
-                  text-xs mt-0.5
-                  ${disabled ? 'text-surface-onSurfaceVariant/40' : 'text-surface-onSurfaceVariant'}
-                `}
+                style={getDescriptionStyle()}
               >
                 {description}
               </p>
