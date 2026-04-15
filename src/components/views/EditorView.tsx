@@ -1,6 +1,6 @@
 /**
  * Editor View
- * 
+ *
  * Google Blue themed main workspace.
  * Supports both light and dark modes.
  */
@@ -31,17 +31,17 @@ import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
-  const { 
-    loadSegments, 
+  const {
+    loadSegments,
     loadProjectSegments,
     currentSegment,
     segmentContext,
     filteredSegments,
     getIdenticalSegments,
   } = useEditorStore();
-  const { 
-    rightPanelOpen, 
-    rightPanelWidth, 
+  const {
+    rightPanelOpen,
+    rightPanelWidth,
     activeRightPanel,
     splitViewHorizontal,
     propagationModalOpen,
@@ -103,48 +103,162 @@ export function EditorView() {
 
   if (filteredSegments.length === 0) {
     return (
-      <div className="h-full flex items-center justify-center text-surface-700 dark:text-surface-500 bg-surface-100 dark:bg-surface-800">
-        <div className="text-center">
-          <p className="text-xl font-medium text-surface-800 dark:text-surface-300">No segments found</p>
-          <p className="text-base mt-2">Check your filters or import a file</p>
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--hc-text-subtle)',
+          backgroundColor: 'var(--hc-bg)',
+        }}
+      >
+        <div style={{ textAlign: 'center' }}>
+          <p
+            style={{
+              fontSize: '20px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+            }}
+          >
+            No segments found
+          </p>
+          <p style={{ fontSize: '16px', marginTop: '8px' }}>
+            Check your filters or import a file
+          </p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="h-full flex overflow-hidden bg-surface-100 dark:bg-surface-800">
+    <div
+      style={{
+        height: '100%',
+        display: 'flex',
+        overflow: 'hidden',
+        backgroundColor: 'var(--hc-bg)',
+      }}
+    >
       {/* Center Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
-        
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          minWidth: 0,
+        }}
+      >
+
         {/* Top: Segment Grid (Main Focus) */}
-        <div className="flex-1 overflow-hidden relative z-0">
+        <div
+          style={{
+            flex: 1,
+            overflow: 'hidden',
+            position: 'relative',
+            zIndex: 0,
+          }}
+        >
           <SegmentGrid />
         </div>
 
         {/* Bottom: Active Segment Editor (Workbench) */}
         {currentSegment && (
-          <div 
-            className={`bg-surface dark:bg-surface-900 shadow-lg z-10 flex m-4 mt-0 rounded-xl border border-surface-400 dark:border-surface-600 overflow-hidden ${
-              splitViewHorizontal ? 'flex-row' : 'flex-col'
-            }`}
-            style={{ height: '35%', minHeight: '200px' }}
+          <div
+            style={{
+              backgroundColor: 'var(--hc-bg-surface)',
+              boxShadow: '0 -4px 6px -1px rgba(0, 0, 0, 0.1)',
+              zIndex: 10,
+              display: 'flex',
+              flexDirection: splitViewHorizontal ? 'row' : 'column',
+              margin: '0 16px 16px 16px',
+              borderRadius: '12px',
+              border: '1px solid var(--hc-border)',
+              overflow: 'hidden',
+              height: '35%',
+              minHeight: '200px',
+            }}
           >
-            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2 border-r border-surface-300 dark:border-surface-600' : 'h-1/2 border-b border-surface-300 dark:border-surface-600'}`}>
-               <div className="h-9 px-4 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center text-sm font-medium text-surface-800 dark:text-surface-300">
+            <div
+              style={{
+                flex: 1,
+                overflow: 'hidden',
+                width: splitViewHorizontal ? '50%' : undefined,
+                height: splitViewHorizontal ? undefined : '50%',
+                borderRight: splitViewHorizontal ? '1px solid var(--hc-border)' : undefined,
+                borderBottom: splitViewHorizontal ? undefined : '1px solid var(--hc-border)',
+              }}
+            >
+               <div
+                 style={{
+                   height: '36px',
+                   padding: '0 16px',
+                   backgroundColor: 'var(--hc-bg-subtle)',
+                   borderBottom: '1px solid var(--hc-border)',
+                   display: 'flex',
+                   alignItems: 'center',
+                   fontSize: '14px',
+                   fontWeight: 500,
+                   color: 'var(--hc-text)',
+                 }}
+               >
                  Source
                </div>
-               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4">
+               <div
+                 style={{
+                   height: 'calc(100% - 36px)',
+                   overflow: 'auto',
+                   padding: '16px',
+                 }}
+               >
                  <SourcePanel segment={currentSegment} context={segmentContext} />
                </div>
             </div>
 
-            <div className={`flex-1 overflow-hidden ${splitViewHorizontal ? 'w-1/2' : 'h-1/2'}`}>
-               <div className="h-9 px-4 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between text-sm font-medium text-surface-800 dark:text-surface-300">
+            <div
+              style={{
+                flex: 1,
+                overflow: 'hidden',
+                width: splitViewHorizontal ? '50%' : undefined,
+                height: splitViewHorizontal ? undefined : '50%',
+              }}
+            >
+               <div
+                 style={{
+                   height: '36px',
+                   padding: '0 16px',
+                   backgroundColor: 'var(--hc-bg-subtle)',
+                   borderBottom: '1px solid var(--hc-border)',
+                   display: 'flex',
+                   alignItems: 'center',
+                   justifyContent: 'space-between',
+                   fontSize: '14px',
+                   fontWeight: 500,
+                   color: 'var(--hc-text)',
+                 }}
+               >
                  <span>Target</span>
-                 <span className="text-primary dark:text-primary-300 text-xs bg-primary-100 dark:bg-primary-800 px-2.5 py-0.5 rounded-full font-semibold">Editing</span>
+                 <span
+                   style={{
+                     color: 'var(--hc-primary)',
+                     fontSize: '12px',
+                     backgroundColor: 'var(--hc-primary-subtle)',
+                     padding: '2px 10px',
+                     borderRadius: '9999px',
+                     fontWeight: 600,
+                   }}
+                 >
+                   Editing
+                 </span>
                </div>
-               <div className="h-[calc(100%-2.25rem)] overflow-auto p-4 bg-surface dark:bg-surface-900">
+               <div
+                 style={{
+                   height: 'calc(100% - 36px)',
+                   overflow: 'auto',
+                   padding: '16px',
+                   backgroundColor: 'var(--hc-bg-surface)',
+                 }}
+               >
                  <TargetEditor segment={currentSegment} />
                </div>
             </div>
@@ -154,9 +268,19 @@ export function EditorView() {
 
       {/* Right Sidebar (Tools) */}
       {rightPanelOpen && (
-        <div 
-          className="bg-surface dark:bg-surface-900 flex flex-col z-20 shadow-lg m-4 ml-0 rounded-xl border border-surface-400 dark:border-surface-600 overflow-hidden"
-          style={{ width: rightPanelWidth }}
+        <div
+          style={{
+            backgroundColor: 'var(--hc-bg-surface)',
+            display: 'flex',
+            flexDirection: 'column',
+            zIndex: 20,
+            boxShadow: '-4px 0 6px -1px rgba(0, 0, 0, 0.1)',
+            margin: '16px 16px 16px 0',
+            borderRadius: '12px',
+            border: '1px solid var(--hc-border)',
+            overflow: 'hidden',
+            width: rightPanelWidth,
+          }}
         >
           {renderRightPanel()}
         </div>

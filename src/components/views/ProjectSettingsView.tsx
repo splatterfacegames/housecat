@@ -1,6 +1,6 @@
 /**
  * Project Settings View
- * 
+ *
  * Configure project-specific settings.
  */
 
@@ -25,7 +25,15 @@ export function ProjectSettingsView() {
 
   if (!currentProject) {
     return (
-      <div className="h-full flex items-center justify-center text-surface-500 dark:text-surface-500">
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--hc-text-subtle)',
+        }}
+      >
         No project open
       </div>
     );
@@ -33,7 +41,7 @@ export function ProjectSettingsView() {
 
   const handleSave = async () => {
     if (!currentProject) return;
-    
+
     await updateProject({
       ...currentProject,
       name,
@@ -55,51 +63,137 @@ export function ProjectSettingsView() {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-2xl mx-auto space-y-8">
-        <h1 className="text-2xl font-bold text-surface-900 dark:text-surface-100">
+    <div
+      style={{
+        height: '100%',
+        overflowY: 'auto',
+        padding: '24px',
+      }}
+    >
+      <div
+        style={{
+          maxWidth: '672px',
+          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '32px',
+        }}
+      >
+        <h1
+          style={{
+            fontSize: '24px',
+            fontWeight: 700,
+            color: 'var(--hc-text)',
+          }}
+        >
           Project Settings
         </h1>
 
         {/* General settings */}
         <section>
-          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100 mb-4">
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+              marginBottom: '16px',
+            }}
+          >
             General
           </h2>
-          <div className="space-y-4">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
-              <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text-subtle)',
+                  marginBottom: '4px',
+                }}
+              >
                 Project Name
               </label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded focus:outline-none focus:border-primary dark:focus:border-primary-300"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  backgroundColor: 'var(--hc-bg-input)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, 1fr)',
+                gap: '16px',
+              }}
+            >
               <div>
-                <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '14px',
+                    fontWeight: 500,
+                    color: 'var(--hc-text-subtle)',
+                    marginBottom: '4px',
+                  }}
+                >
                   Source Language
                 </label>
                 <input
                   type="text"
                   value={currentProject.source_lang}
                   disabled
-                  className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded opacity-50"
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    backgroundColor: 'var(--hc-bg-input)',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '4px',
+                    fontSize: '14px',
+                    color: 'var(--hc-text)',
+                    opacity: 0.5,
+                    cursor: 'not-allowed',
+                  }}
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '14px',
+                    fontWeight: 500,
+                    color: 'var(--hc-text-subtle)',
+                    marginBottom: '4px',
+                  }}
+                >
                   Target Language
                 </label>
                 <input
                   type="text"
                   value={currentProject.target_lang}
                   disabled
-                  className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded opacity-50"
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    backgroundColor: 'var(--hc-bg-input)',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '4px',
+                    fontSize: '14px',
+                    color: 'var(--hc-text)',
+                    opacity: 0.5,
+                    cursor: 'not-allowed',
+                  }}
                 />
               </div>
             </div>
@@ -108,44 +202,96 @@ export function ProjectSettingsView() {
 
         {/* TM settings */}
         <section>
-          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100 mb-4">
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+              marginBottom: '16px',
+            }}
+          >
             Translation Memory
           </h2>
-          <div className="space-y-4">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
-              <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-2">
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text-subtle)',
+                  marginBottom: '8px',
+                }}
+              >
                 Active TMs
               </label>
-              <div className="space-y-2">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {tms.length === 0 ? (
-                  <p className="text-sm text-surface-500 dark:text-surface-500">
+                  <p
+                    style={{
+                      fontSize: '14px',
+                      color: 'var(--hc-text-subtle)',
+                    }}
+                  >
                     No translation memories available
                   </p>
                 ) : (
                   tms.map((tm) => (
                     <label
                       key={tm.id}
-                      className="flex items-center gap-3 p-3 bg-surface-200 dark:bg-surface-800 rounded cursor-pointer hover:bg-surface-300 dark:hover:bg-surface-700"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '12px',
+                        padding: '12px',
+                        backgroundColor: 'var(--hc-bg-card)',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-card)'}
                     >
                       <input
                         type="checkbox"
                         checked={selectedTms.includes(tm.id)}
                         onChange={() => toggleTm(tm.id)}
-                        className="w-4 h-4"
+                        style={{
+                          width: '16px',
+                          height: '16px',
+                          cursor: 'pointer',
+                        }}
                       />
-                      <div className="flex-1">
-                        <div className="font-medium text-surface-900 dark:text-surface-100">
+                      <div style={{ flex: 1 }}>
+                        <div
+                          style={{
+                            fontWeight: 500,
+                            color: 'var(--hc-text)',
+                          }}
+                        >
                           {tm.name}
                         </div>
-                        <div className="text-sm text-surface-700 dark:text-surface-300">
+                        <div
+                          style={{
+                            fontSize: '14px',
+                            color: 'var(--hc-text-subtle)',
+                          }}
+                        >
                           {tm.source_lang} → {tm.target_lang} · {tm.entry_count} entries
                         </div>
                       </div>
-                      <span className={`text-xs px-2 py-0.5 rounded ${
-                        tm.tm_type === 'master'
-                          ? 'bg-primary/20 dark:bg-primary-300/20 text-primary dark:text-primary-300'
-                          : 'bg-green-500/20 dark:bg-green-400/20 text-green-600 dark:text-green-400'
-                      }`}>
+                      <span
+                        style={{
+                          fontSize: '12px',
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          backgroundColor: tm.tm_type === 'master'
+                            ? 'var(--hc-primary-subtle)'
+                            : 'var(--hc-success-subtle)',
+                          color: tm.tm_type === 'master'
+                            ? 'var(--hc-primary)'
+                            : 'var(--hc-success)',
+                        }}
+                      >
                         {tm.tm_type}
                       </span>
                     </label>
@@ -155,7 +301,15 @@ export function ProjectSettingsView() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1">
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text-subtle)',
+                  marginBottom: '4px',
+                }}
+              >
                 Fuzzy Match Threshold: {matchThreshold}%
               </label>
               <input
@@ -164,18 +318,37 @@ export function ProjectSettingsView() {
                 max="99"
                 value={matchThreshold}
                 onChange={(e) => setMatchThreshold(Number(e.target.value))}
-                className="w-full"
+                style={{
+                  width: '100%',
+                  cursor: 'pointer',
+                }}
               />
             </div>
 
-            <label className="flex items-center gap-3">
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                cursor: 'pointer',
+              }}
+            >
               <input
                 type="checkbox"
                 checked={autoPropagate}
                 onChange={(e) => setAutoPropagate(e.target.checked)}
-                className="w-4 h-4"
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  cursor: 'pointer',
+                }}
               />
-              <span className="text-sm text-surface-900 dark:text-surface-100">
+              <span
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                }}
+              >
                 Auto-propagate 100% matches
               </span>
             </label>
@@ -183,10 +356,22 @@ export function ProjectSettingsView() {
         </section>
 
         {/* Save button */}
-        <div className="flex justify-end">
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button
             onClick={handleSave}
-            className="px-4 py-2 bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 transition-opacity"
+            style={{
+              padding: '8px 16px',
+              backgroundColor: 'var(--hc-primary)',
+              color: 'white',
+              border: 'none',
+              borderRadius: '4px',
+              fontSize: '14px',
+              fontWeight: 500,
+              cursor: 'pointer',
+              transition: 'opacity 0.15s',
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
+            onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
           >
             Save Changes
           </button>

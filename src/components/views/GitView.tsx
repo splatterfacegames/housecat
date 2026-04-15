@@ -1,6 +1,6 @@
 /**
  * Git/Version History View
- * 
+ *
  * Visual commit graph similar to GitKraken.
  */
 
@@ -28,7 +28,7 @@ export function GitView() {
 
   const loadCommitGraph = async () => {
     if (!currentProject) return;
-    
+
     setIsLoading(true);
     setError(null);
     try {
@@ -43,43 +43,108 @@ export function GitView() {
 
   if (!currentProject) {
     return (
-      <div className="h-full flex items-center justify-center text-surface-500 dark:text-surface-500">
+      <div
+        style={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--hc-text-subtle)',
+        }}
+      >
         No project open
       </div>
     );
   }
 
   return (
-    <div className="h-full flex">
+    <div style={{ height: '100%', display: 'flex' }}>
       {/* Commit Graph */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
         {/* Header */}
-        <div className="p-4 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between">
-          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
+        <div
+          style={{
+            padding: '16px',
+            borderBottom: '1px solid var(--hc-border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+            }}
+          >
             Version History
           </h2>
           <button
             onClick={loadCommitGraph}
             disabled={isLoading}
-            className="p-2 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-surface-700 dark:text-surface-300 disabled:opacity-50"
+            style={{
+              padding: '8px',
+              borderRadius: '4px',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: isLoading ? 'not-allowed' : 'pointer',
+              color: 'var(--hc-text-subtle)',
+              opacity: isLoading ? 0.5 : 1,
+            }}
             title="Refresh"
+            onMouseEnter={(e) => {
+              if (!isLoading) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+            }}
+            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
           >
-            <ArrowPathIcon className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} />
+            <ArrowPathIcon
+              style={{
+                width: '20px',
+                height: '20px',
+                animation: isLoading ? 'spin 1s linear infinite' : 'none',
+              }}
+            />
           </button>
         </div>
 
         {/* Branches */}
         {commitGraph && commitGraph.branches.length > 0 && (
-          <div className="p-4 border-b border-surface-300 dark:border-surface-600">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div
+            style={{
+              padding: '16px',
+              borderBottom: '1px solid var(--hc-border)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
               {commitGraph.branches.map((branch) => (
                 <span
                   key={branch.name}
-                  className={`px-2 py-1 text-xs rounded ${
-                    branch.is_current
-                      ? 'bg-primary dark:bg-primary-300 text-white'
-                      : 'bg-surface-200 dark:bg-surface-800 text-surface-700 dark:text-surface-300'
-                  }`}
+                  style={{
+                    padding: '4px 8px',
+                    fontSize: '12px',
+                    borderRadius: '4px',
+                    backgroundColor: branch.is_current
+                      ? 'var(--hc-primary)'
+                      : 'var(--hc-bg-card)',
+                    color: branch.is_current
+                      ? 'white'
+                      : 'var(--hc-text-subtle)',
+                  }}
                 >
                   {branch.name}
                 </span>
@@ -89,64 +154,163 @@ export function GitView() {
         )}
 
         {/* Commit list */}
-        <div className="flex-1 overflow-y-auto">
+        <div style={{ flex: 1, overflowY: 'auto' }}>
           {isLoading ? (
-            <div className="flex items-center justify-center h-32 text-surface-500 dark:text-surface-500">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '128px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
               Loading history...
             </div>
           ) : error ? (
-            <div className="flex flex-col items-center justify-center h-32 text-surface-500 dark:text-surface-500">
-              <p className="text-red-600 dark:text-red-400">{error}</p>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '128px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
+              <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
               <button
                 onClick={loadCommitGraph}
-                className="mt-2 text-primary dark:text-primary-300 hover:underline text-sm"
+                style={{
+                  marginTop: '8px',
+                  color: 'var(--hc-primary)',
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  textDecoration: 'underline',
+                }}
               >
                 Try again
               </button>
             </div>
           ) : !commitGraph || commitGraph.commits.length === 0 ? (
-            <div className="flex items-center justify-center h-32 text-surface-500 dark:text-surface-500">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '128px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
               No version history yet
             </div>
           ) : (
-            <div className="divide-y divide-surface-300 dark:divide-surface-600">
-              {commitGraph.commits.map((node) => (
+            <div>
+              {commitGraph.commits.map((node, index) => (
                 <button
                   key={node.commit.id}
                   onClick={() => setSelectedCommit(node.commit)}
-                  className={`w-full text-left p-4 hover:bg-surface-200 dark:hover:bg-surface-600 transition-colors ${
-                    selectedCommit?.id === node.commit.id
-                      ? 'bg-primary/10 dark:bg-primary-300/10'
-                      : ''
-                  }`}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '16px',
+                    backgroundColor: selectedCommit?.id === node.commit.id
+                      ? 'var(--hc-primary-subtle)'
+                      : 'transparent',
+                    borderBottom: index < commitGraph.commits.length - 1
+                      ? '1px solid var(--hc-border)'
+                      : 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'background-color 0.15s',
+                  }}
+                  onMouseEnter={(e) => {
+                    if (selectedCommit?.id !== node.commit.id) {
+                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    if (selectedCommit?.id !== node.commit.id) {
+                      e.currentTarget.style.backgroundColor = 'transparent';
+                    }
+                  }}
                 >
-                  <div className="flex items-start gap-4">
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
                     {/* Graph visualization placeholder */}
-                    <div className="w-8 flex-shrink-0 flex items-center justify-center">
-                      <div 
-                        className="w-3 h-3 rounded-full bg-primary dark:bg-primary-300"
-                        style={node.colors[0] ? { backgroundColor: node.colors[0] } : undefined}
+                    <div
+                      style={{
+                        width: '32px',
+                        flexShrink: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: '12px',
+                          height: '12px',
+                          borderRadius: '50%',
+                          backgroundColor: node.colors[0] || 'var(--hc-primary)',
+                        }}
                       />
                     </div>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs text-primary dark:text-primary-300">
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span
+                          style={{
+                            fontFamily: 'monospace',
+                            fontSize: '12px',
+                            color: 'var(--hc-primary)',
+                          }}
+                        >
                           {node.commit.short_id}
                         </span>
                         {node.branch_name && (
-                          <span className="px-1.5 py-0.5 text-xs bg-surface-200 dark:bg-surface-800 rounded">
+                          <span
+                            style={{
+                              padding: '2px 6px',
+                              fontSize: '12px',
+                              backgroundColor: 'var(--hc-bg-card)',
+                              borderRadius: '4px',
+                              color: 'var(--hc-text-subtle)',
+                            }}
+                          >
                             {node.branch_name}
                           </span>
                         )}
                         {node.is_merge && (
-                          <ArrowsRightLeftIcon className="w-4 h-4 text-surface-500 dark:text-surface-500" />
+                          <ArrowsRightLeftIcon
+                            style={{
+                              width: '16px',
+                              height: '16px',
+                              color: 'var(--hc-text-subtle)',
+                            }}
+                          />
                         )}
                       </div>
-                      <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 truncate">
+                      <div
+                        style={{
+                          fontSize: '14px',
+                          color: 'var(--hc-text)',
+                          marginTop: '4px',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {node.commit.message}
                       </div>
-                      <div className="text-xs text-surface-500 dark:text-surface-500 mt-1">
+                      <div
+                        style={{
+                          fontSize: '12px',
+                          color: 'var(--hc-text-subtlest)',
+                          marginTop: '4px',
+                        }}
+                      >
                         {node.commit.author} · {formatTimestamp(node.commit.timestamp)}
                       </div>
                     </div>
@@ -160,56 +324,140 @@ export function GitView() {
 
       {/* Commit Details */}
       {selectedCommit && (
-        <div className="w-96 border-l border-surface-300 dark:border-surface-600 p-4 overflow-y-auto">
-          <h3 className="font-medium text-surface-900 dark:text-surface-100 mb-4">
+        <div
+          style={{
+            width: '384px',
+            borderLeft: '1px solid var(--hc-border)',
+            padding: '16px',
+            overflowY: 'auto',
+          }}
+        >
+          <h3
+            style={{
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+              marginBottom: '16px',
+            }}
+          >
             Commit Details
           </h3>
 
-          <div className="space-y-4">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
-              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
+              <label
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtlest)',
+                  textTransform: 'uppercase',
+                }}
+              >
                 SHA
               </label>
-              <div className="font-mono text-sm text-surface-900 dark:text-surface-100 mt-1">
+              <div
+                style={{
+                  fontFamily: 'monospace',
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  marginTop: '4px',
+                }}
+              >
                 {selectedCommit.id}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
+              <label
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtlest)',
+                  textTransform: 'uppercase',
+                }}
+              >
                 Message
               </label>
-              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 whitespace-pre-wrap">
+              <div
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  marginTop: '4px',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
                 {selectedCommit.message}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
+              <label
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtlest)',
+                  textTransform: 'uppercase',
+                }}
+              >
                 Author
               </label>
-              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1">
+              <div
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  marginTop: '4px',
+                }}
+              >
                 {selectedCommit.author}
               </div>
             </div>
 
             <div>
-              <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
+              <label
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtlest)',
+                  textTransform: 'uppercase',
+                }}
+              >
                 Date
               </label>
-              <div className="text-sm text-surface-900 dark:text-surface-100 mt-1">
+              <div
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  marginTop: '4px',
+                }}
+              >
                 {new Date(selectedCommit.timestamp).toLocaleString()}
               </div>
             </div>
 
             {selectedCommit.parent_ids.length > 0 && (
               <div>
-                <label className="text-xs text-surface-500 dark:text-surface-500 uppercase">
+                <label
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--hc-text-subtlest)',
+                    textTransform: 'uppercase',
+                  }}
+                >
                   Parents
                 </label>
-                <div className="text-sm text-surface-900 dark:text-surface-100 mt-1 space-y-1">
+                <div
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text)',
+                    marginTop: '4px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
                   {selectedCommit.parent_ids.map((id) => (
-                    <div key={id} className="font-mono text-xs">
+                    <div
+                      key={id}
+                      style={{
+                        fontFamily: 'monospace',
+                        fontSize: '12px',
+                      }}
+                    >
                       {id.substring(0, 7)}
                     </div>
                   ))}
@@ -217,11 +465,43 @@ export function GitView() {
               </div>
             )}
 
-            <div className="pt-4 flex gap-2">
-              <button className="flex-1 px-3 py-2 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600">
+            <div
+              style={{
+                paddingTop: '16px',
+                display: 'flex',
+                gap: '8px',
+              }}
+            >
+              <button
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  backgroundColor: 'transparent',
+                  color: 'var(--hc-text)',
+                  cursor: 'pointer',
+                }}
+                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+              >
                 Compare
               </button>
-              <button className="flex-1 px-3 py-2 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600">
+              <button
+                style={{
+                  flex: 1,
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  backgroundColor: 'transparent',
+                  color: 'var(--hc-text)',
+                  cursor: 'pointer',
+                }}
+                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+              >
                 Rollback
               </button>
             </div>

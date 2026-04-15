@@ -1,6 +1,6 @@
 /**
  * TM Management View
- * 
+ *
  * Full-page view for managing translation memories.
  */
 
@@ -45,81 +45,215 @@ export function TMView() {
   };
 
   return (
-    <div className="h-full flex">
+    <div style={{ height: '100%', display: 'flex' }}>
       {/* TM List */}
-      <div className="w-80 border-r border-surface-300 dark:border-surface-600 flex flex-col">
+      <div
+        style={{
+          width: '320px',
+          borderRight: '1px solid var(--hc-border)',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
         {/* Header */}
-        <div className="p-4 border-b border-surface-300 dark:border-surface-600">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
+        <div
+          style={{
+            padding: '16px',
+            borderBottom: '1px solid var(--hc-border)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: '12px',
+            }}
+          >
+            <h2
+              style={{
+                fontSize: '18px',
+                fontWeight: 500,
+                color: 'var(--hc-text)',
+              }}
+            >
               Translation Memories
             </h2>
             <button
               onClick={openNewTmModal}
-              className="p-2 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-primary dark:text-primary-300"
+              style={{
+                padding: '8px',
+                borderRadius: '4px',
+                backgroundColor: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                color: 'var(--hc-primary)',
+              }}
               title="Create new TM"
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <PlusIcon className="w-5 h-5" />
+              <PlusIcon style={{ width: '20px', height: '20px' }} />
             </button>
           </div>
 
           {/* Search */}
-          <div className="relative">
-            <MagnifyingGlassIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-500 dark:text-surface-500" />
+          <div style={{ position: 'relative' }}>
+            <MagnifyingGlassIcon
+              style={{
+                position: 'absolute',
+                left: '12px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                width: '16px',
+                height: '16px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search TMs..."
-              className="w-full pl-9 pr-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+              style={{
+                width: '100%',
+                paddingLeft: '36px',
+                paddingRight: '12px',
+                paddingTop: '8px',
+                paddingBottom: '8px',
+                backgroundColor: 'var(--hc-bg-input)',
+                border: '1px solid var(--hc-border)',
+                borderRadius: '4px',
+                fontSize: '14px',
+                color: 'var(--hc-text)',
+                outline: 'none',
+              }}
             />
           </div>
         </div>
 
         {/* TM List */}
-        <div className="flex-1 overflow-y-auto p-2">
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: '8px',
+          }}
+        >
           {isLoading ? (
-            <div className="flex items-center justify-center h-32 text-surface-500 dark:text-surface-500">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '128px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
               Loading...
             </div>
           ) : filteredTms.length === 0 ? (
-            <div className="text-center text-surface-500 dark:text-surface-500 py-8">
+            <div
+              style={{
+                textAlign: 'center',
+                color: 'var(--hc-text-subtle)',
+                padding: '32px 0',
+              }}
+            >
               <p>No translation memories</p>
               <button
                 onClick={openNewTmModal}
-                className="mt-2 text-primary dark:text-primary-300 hover:underline text-sm"
+                style={{
+                  marginTop: '8px',
+                  color: 'var(--hc-primary)',
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  textDecoration: 'underline',
+                }}
               >
                 Create one
               </button>
             </div>
           ) : (
-            <div className="space-y-1">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               {filteredTms.map((tm) => (
                 <button
                   key={tm.id}
                   onClick={() => setSelectedTm(tm)}
-                  className={`w-full text-left p-3 rounded transition-colors ${
-                    selectedTm?.id === tm.id
-                      ? 'bg-primary/20 dark:bg-primary-300/20 border border-primary dark:border-primary-300'
-                      : 'hover:bg-surface-200 dark:hover:bg-surface-600 border border-transparent'
-                  }`}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '12px',
+                    borderRadius: '4px',
+                    border: selectedTm?.id === tm.id
+                      ? '1px solid var(--hc-primary)'
+                      : '1px solid transparent',
+                    backgroundColor: selectedTm?.id === tm.id
+                      ? 'var(--hc-primary-subtle)'
+                      : 'transparent',
+                    cursor: 'pointer',
+                    transition: 'background-color 0.15s',
+                  }}
+                  onMouseEnter={(e) => {
+                    if (selectedTm?.id !== tm.id) {
+                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    if (selectedTm?.id !== tm.id) {
+                      e.currentTarget.style.backgroundColor = 'transparent';
+                    }
+                  }}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-surface-900 dark:text-surface-100">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontWeight: 500,
+                        color: 'var(--hc-text)',
+                      }}
+                    >
                       {tm.name}
                     </span>
-                    <span className={`text-xs px-2 py-0.5 rounded ${
-                      tm.tm_type === 'master'
-                        ? 'bg-primary/20 dark:bg-primary-300/20 text-primary dark:text-primary-300'
-                        : 'bg-green-500/20 dark:bg-green-400/20 text-green-600 dark:text-green-400'
-                    }`}>
+                    <span
+                      style={{
+                        fontSize: '12px',
+                        padding: '2px 8px',
+                        borderRadius: '4px',
+                        backgroundColor: tm.tm_type === 'master'
+                          ? 'var(--hc-primary-subtle)'
+                          : 'var(--hc-success-subtle)',
+                        color: tm.tm_type === 'master'
+                          ? 'var(--hc-primary)'
+                          : 'var(--hc-success)',
+                      }}
+                    >
                       {tm.tm_type}
                     </span>
                   </div>
-                  <div className="text-sm text-surface-700 dark:text-surface-300 mt-1">
+                  <div
+                    style={{
+                      fontSize: '14px',
+                      color: 'var(--hc-text-subtle)',
+                      marginTop: '4px',
+                    }}
+                  >
                     {tm.source_lang} → {tm.target_lang}
                   </div>
-                  <div className="text-xs text-surface-500 dark:text-surface-500 mt-1">
+                  <div
+                    style={{
+                      fontSize: '12px',
+                      color: 'var(--hc-text-subtlest)',
+                      marginTop: '4px',
+                    }}
+                  >
                     {tm.entry_count.toLocaleString()} entries
                   </div>
                 </button>
@@ -130,85 +264,223 @@ export function TMView() {
       </div>
 
       {/* TM Details */}
-      <div className="flex-1 p-6">
+      <div style={{ flex: 1, padding: '24px' }}>
         {selectedTm ? (
-          <div className="max-w-2xl">
-            <div className="flex items-start justify-between mb-6">
+          <div style={{ maxWidth: '672px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'space-between',
+                marginBottom: '24px',
+              }}
+            >
               <div>
-                <h1 className="text-2xl font-bold text-surface-900 dark:text-surface-100">
+                <h1
+                  style={{
+                    fontSize: '24px',
+                    fontWeight: 700,
+                    color: 'var(--hc-text)',
+                  }}
+                >
                   {selectedTm.name}
                 </h1>
-                <p className="text-surface-700 dark:text-surface-300 mt-1">
+                <p
+                  style={{
+                    color: 'var(--hc-text-subtle)',
+                    marginTop: '4px',
+                  }}
+                >
                   {selectedTm.source_lang} → {selectedTm.target_lang}
                 </p>
               </div>
 
-              <div className="flex gap-2">
+              <div style={{ display: 'flex', gap: '8px' }}>
                 <button
                   onClick={() => setImportModalOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    fontSize: '14px',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '4px',
+                    backgroundColor: 'transparent',
+                    color: 'var(--hc-text)',
+                    cursor: 'pointer',
+                  }}
                   title="Import TMX"
+                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <ArrowDownTrayIcon className="w-4 h-4" />
+                  <ArrowDownTrayIcon style={{ width: '16px', height: '16px' }} />
                   Import
                 </button>
                 <button
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-200 dark:hover:bg-surface-600"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    fontSize: '14px',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '4px',
+                    backgroundColor: 'transparent',
+                    color: 'var(--hc-text)',
+                    cursor: 'pointer',
+                  }}
                   title="Export TMX"
+                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <ArrowUpTrayIcon className="w-4 h-4" />
+                  <ArrowUpTrayIcon style={{ width: '16px', height: '16px' }} />
                   Export
                 </button>
                 <button
                   onClick={() => handleDelete(selectedTm.id)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-red-600 dark:text-red-400 border border-red-600 dark:border-red-400 rounded hover:bg-red-600/10 dark:hover:bg-red-400/10"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    fontSize: '14px',
+                    border: '1px solid var(--hc-danger)',
+                    borderRadius: '4px',
+                    backgroundColor: 'transparent',
+                    color: 'var(--hc-danger)',
+                    cursor: 'pointer',
+                  }}
+                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-danger-subtle)'}
+                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <TrashIcon className="w-4 h-4" />
+                  <TrashIcon style={{ width: '16px', height: '16px' }} />
                   Delete
                 </button>
               </div>
             </div>
 
             {/* Stats */}
-            <div className="grid grid-cols-3 gap-4 mb-8">
-              <div className="p-4 bg-surface-100 dark:bg-surface-700 rounded-lg">
-                <div className="text-2xl font-bold text-surface-900 dark:text-surface-100">
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '16px',
+                marginBottom: '32px',
+              }}
+            >
+              <div
+                style={{
+                  padding: '16px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  borderRadius: '8px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '24px',
+                    fontWeight: 700,
+                    color: 'var(--hc-text)',
+                  }}
+                >
                   {selectedTm.entry_count.toLocaleString()}
                 </div>
-                <div className="text-sm text-surface-700 dark:text-surface-300">
+                <div
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   Translation Units
                 </div>
               </div>
-              <div className="p-4 bg-surface-100 dark:bg-surface-700 rounded-lg">
-                <div className="text-2xl font-bold text-surface-900 dark:text-surface-100 capitalize">
+              <div
+                style={{
+                  padding: '16px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  borderRadius: '8px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '24px',
+                    fontWeight: 700,
+                    color: 'var(--hc-text)',
+                    textTransform: 'capitalize',
+                  }}
+                >
                   {selectedTm.tm_type}
                 </div>
-                <div className="text-sm text-surface-700 dark:text-surface-300">
+                <div
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   TM Type
                 </div>
               </div>
-              <div className="p-4 bg-surface-100 dark:bg-surface-700 rounded-lg">
-                <div className="text-2xl font-bold text-surface-900 dark:text-surface-100">
+              <div
+                style={{
+                  padding: '16px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  borderRadius: '8px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '24px',
+                    fontWeight: 700,
+                    color: 'var(--hc-text)',
+                  }}
+                >
                   {new Date(selectedTm.created_at).toLocaleDateString()}
                 </div>
-                <div className="text-sm text-surface-700 dark:text-surface-300">
+                <div
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   Created
                 </div>
               </div>
             </div>
 
             {/* Info */}
-            <div className="bg-surface-100 dark:bg-surface-700 rounded-lg p-4">
-              <h3 className="font-medium text-surface-900 dark:text-surface-100 mb-2">
+            <div
+              style={{
+                backgroundColor: 'var(--hc-bg-card)',
+                borderRadius: '8px',
+                padding: '16px',
+              }}
+            >
+              <h3
+                style={{
+                  fontWeight: 500,
+                  color: 'var(--hc-text)',
+                  marginBottom: '8px',
+                }}
+              >
                 About {selectedTm.tm_type === 'master' ? 'Master' : 'Project'} TMs
               </h3>
               {selectedTm.tm_type === 'master' ? (
-                <p className="text-sm text-surface-700 dark:text-surface-300">
+                <p
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   Master TMs are your personal translation memories that are never shared with clients.
                   They accumulate your translations over time and help maintain consistency across all projects.
                 </p>
               ) : (
-                <p className="text-sm text-surface-700 dark:text-surface-300">
+                <p
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   Project TMs are client-specific and can be exported when delivering work.
                   They only contain translations from the associated project or client.
                 </p>
@@ -216,7 +488,15 @@ export function TMView() {
             </div>
           </div>
         ) : (
-          <div className="h-full flex items-center justify-center text-surface-500 dark:text-surface-500">
+          <div
+            style={{
+              height: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--hc-text-subtle)',
+            }}
+          >
             Select a translation memory to view details
           </div>
         )}
