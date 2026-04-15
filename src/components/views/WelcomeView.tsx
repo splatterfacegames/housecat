@@ -4,53 +4,299 @@
  * Clean Atlassian-style projects dashboard.
  */
 
+import { useState, type CSSProperties } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import StarOutlineIcon from '@mui/icons-material/StarOutline';
+import StarIcon from '@mui/icons-material/Star';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+
+// Styles
+const containerStyle: CSSProperties = {
+  flex: 1,
+  overflow: 'auto',
+  backgroundColor: 'var(--hc-bg-page)',
+};
+
+const contentStyle: CSSProperties = {
+  padding: '24px',
+  maxWidth: '1200px',
+  margin: '0 auto',
+};
+
+const headerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  marginBottom: '24px',
+};
+
+const titleStyle: CSSProperties = {
+  fontSize: '20px',
+  fontWeight: 600,
+  color: 'var(--hc-text)',
+  margin: 0,
+};
+
+const subtitleStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-subtle)',
+  marginTop: '2px',
+};
+
+const buttonGroupStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const buttonBaseStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '8px 12px',
+  fontSize: '14px',
+  fontWeight: 500,
+  borderRadius: '3px',
+  border: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 0.15s',
+};
+
+const primaryButtonStyle: CSSProperties = {
+  ...buttonBaseStyle,
+  backgroundColor: 'var(--hc-primary)',
+  color: 'var(--hc-text-inverse)',
+};
+
+const secondaryButtonStyle: CSSProperties = {
+  ...buttonBaseStyle,
+  backgroundColor: 'var(--hc-bg-secondary)',
+  color: 'var(--hc-text)',
+  border: '1px solid var(--hc-border)',
+};
+
+const cardStyle: CSSProperties = {
+  backgroundColor: 'var(--hc-bg-card)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '3px',
+  overflow: 'hidden',
+};
+
+const emptyStateStyle: CSSProperties = {
+  padding: '64px 24px',
+  textAlign: 'center',
+};
+
+const emptyIconStyle: CSSProperties = {
+  color: 'var(--hc-text-subtlest)',
+  marginBottom: '24px',
+};
+
+const emptyTitleStyle: CSSProperties = {
+  fontSize: '16px',
+  fontWeight: 600,
+  color: 'var(--hc-text)',
+  marginBottom: '8px',
+};
+
+const emptyDescStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-subtle)',
+  marginBottom: '24px',
+  lineHeight: 1.5,
+};
+
+const tableHeaderStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
+  gap: '16px',
+  padding: '12px 16px',
+  borderBottom: '1px solid var(--hc-border)',
+  backgroundColor: 'var(--hc-bg-secondary)',
+};
+
+const tableHeaderCellStyle: CSSProperties = {
+  fontSize: '11px',
+  fontWeight: 600,
+  color: 'var(--hc-text-subtle)',
+  textTransform: 'uppercase',
+  letterSpacing: '0.5px',
+};
+
+const tableRowStyle: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
+  gap: '16px',
+  padding: '12px 16px',
+  alignItems: 'center',
+  borderBottom: '1px solid var(--hc-border)',
+  transition: 'background-color 0.1s',
+};
+
+const iconButtonStyle: CSSProperties = {
+  width: '32px',
+  height: '32px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  background: 'none',
+  border: 'none',
+  borderRadius: '3px',
+  cursor: 'pointer',
+  color: 'var(--hc-text-subtle)',
+  transition: 'background-color 0.1s, color 0.1s',
+};
+
+const nameCellStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '12px',
+  background: 'none',
+  border: 'none',
+  padding: 0,
+  cursor: 'pointer',
+  textAlign: 'left',
+  minWidth: 0,
+};
+
+const avatarStyle: CSSProperties = {
+  width: '32px',
+  height: '32px',
+  borderRadius: '3px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  fontSize: '12px',
+  fontWeight: 700,
+  flexShrink: 0,
+  backgroundColor: 'var(--hc-teal-500)',
+  color: 'var(--hc-text-inverse)',
+};
+
+const nameContainerStyle: CSSProperties = {
+  minWidth: 0,
+  overflow: 'hidden',
+};
+
+const nameTextStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text-link)',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+const segmentCountStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-subtle)',
+  marginTop: '2px',
+};
+
+const langCellStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  fontSize: '14px',
+};
+
+const langCodeStyle: CSSProperties = {
+  fontWeight: 500,
+  color: 'var(--hc-text)',
+};
+
+const langArrowStyle: CSSProperties = {
+  color: 'var(--hc-text-subtlest)',
+};
+
+const progressCellStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+};
+
+const progressBarContainerStyle: CSSProperties = {
+  flex: 1,
+  height: '6px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderRadius: '3px',
+  overflow: 'hidden',
+};
+
+const progressBarFillStyle: CSSProperties = {
+  height: '100%',
+  backgroundColor: 'var(--hc-primary)',
+  borderRadius: '3px',
+  transition: 'width 0.3s ease',
+};
+
+const progressTextStyle: CSSProperties = {
+  fontSize: '12px',
+  fontWeight: 500,
+  color: 'var(--hc-text-subtle)',
+  width: '32px',
+  textAlign: 'right',
+};
+
+const modifiedCellStyle: CSSProperties = {
+  fontSize: '14px',
+  color: 'var(--hc-text-subtle)',
+};
+
+const actionsCellStyle: CSSProperties = {
+  opacity: 0,
+  transition: 'opacity 0.1s',
+};
 
 export function WelcomeView() {
   const { projects, openProject } = useProjectStore();
   const { openNewProjectModal } = useUIStore();
+  const [hoveredRow, setHoveredRow] = useState<string | null>(null);
+  const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
 
   // Sort projects by modified date
   const recentProjects = [...projects]
     .sort((a, b) => new Date(b.modified_at).getTime() - new Date(a.modified_at).getTime());
 
+  const toggleStar = (projectId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setStarredProjects(prev => {
+      const next = new Set(prev);
+      if (next.has(projectId)) {
+        next.delete(projectId);
+      } else {
+        next.add(projectId);
+      }
+      return next;
+    });
+  };
+
   return (
-    <div
-      className="flex-1 overflow-auto"
-      style={{ backgroundColor: 'var(--hc-bg-page)' }}
-    >
-      {/* Page content with proper margins */}
-      <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
+    <div style={containerStyle}>
+      <div style={contentStyle}>
         {/* Page Header */}
-        <div className="flex items-center justify-between mb-6">
+        <div style={headerStyle}>
           <div>
-            <h1
-              className="text-xl font-semibold"
-              style={{ color: 'var(--hc-text)' }}
-            >
-              Projects
-            </h1>
-            <p
-              className="text-sm mt-0.5"
-              style={{ color: 'var(--hc-text-subtle)' }}
-            >
-              Manage your translation projects
-            </p>
+            <h1 style={titleStyle}>Projects</h1>
+            <p style={subtitleStyle}>Manage your translation projects</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button className="btn btn-secondary">
+          <div style={buttonGroupStyle}>
+            <button
+              style={secondaryButtonStyle}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
+            >
               <FolderOpenOutlinedIcon sx={{ fontSize: 18 }} />
               <span>Open</span>
             </button>
             <button
               onClick={openNewProjectModal}
-              className="btn btn-primary"
+              style={primaryButtonStyle}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
             >
               <AddIcon sx={{ fontSize: 18 }} />
               <span>Create project</span>
@@ -59,44 +305,23 @@ export function WelcomeView() {
         </div>
 
         {/* Projects Table Card */}
-        <div
-          style={{
-            backgroundColor: 'var(--hc-bg-card)',
-            border: '1px solid var(--hc-border)',
-            borderRadius: '3px',
-            padding: '16px',
-          }}
-        >
+        <div style={cardStyle}>
           {recentProjects.length === 0 ? (
             /* Empty State */
-            <div style={{ padding: '64px 24px', textAlign: 'center' }}>
+            <div style={emptyStateStyle}>
               <DescriptionOutlinedIcon
                 sx={{ fontSize: 64 }}
-                style={{ color: 'var(--hc-n50)', marginBottom: '24px' }}
+                style={emptyIconStyle}
               />
-              <h3
-                style={{
-                  fontSize: '16px',
-                  fontWeight: 600,
-                  color: 'var(--hc-text)',
-                  marginBottom: '8px',
-                }}
-              >
-                No projects yet
-              </h3>
-              <p
-                style={{
-                  fontSize: '14px',
-                  color: 'var(--hc-text-subtle)',
-                  marginBottom: '24px',
-                  lineHeight: 1.5,
-                }}
-              >
+              <h3 style={emptyTitleStyle}>No projects yet</h3>
+              <p style={emptyDescStyle}>
                 Create your first translation project to get started
               </p>
               <button
                 onClick={openNewProjectModal}
-                className="btn btn-primary"
+                style={primaryButtonStyle}
+                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
+                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
               >
                 <AddIcon sx={{ fontSize: 18 }} />
                 <span>Create project</span>
@@ -105,19 +330,12 @@ export function WelcomeView() {
           ) : (
             <>
               {/* Table Header */}
-              <div
-                className="grid gap-4 px-4 py-3"
-                style={{
-                  gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
-                  borderBottom: '1px solid var(--hc-border)',
-                  backgroundColor: 'var(--hc-n10)',
-                }}
-              >
+              <div style={tableHeaderStyle}>
                 <div></div>
-                <div className="table-header">Name</div>
-                <div className="table-header">Languages</div>
-                <div className="table-header">Progress</div>
-                <div className="table-header">Modified</div>
+                <div style={tableHeaderCellStyle}>Name</div>
+                <div style={tableHeaderCellStyle}>Languages</div>
+                <div style={tableHeaderCellStyle}>Progress</div>
+                <div style={tableHeaderCellStyle}>Modified</div>
                 <div></div>
               </div>
 
@@ -127,101 +345,94 @@ export function WelcomeView() {
                   const progressPercent = project.stats.total_segments > 0
                     ? (project.stats.translated_segments / project.stats.total_segments) * 100
                     : 0;
+                  const isHovered = hoveredRow === project.id;
+                  const isStarred = starredProjects.has(project.id);
 
                   return (
                     <div
                       key={project.id}
-                      className="group grid gap-4 px-4 py-3 items-center transition-colors"
                       style={{
-                        gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
-                        borderBottom: '1px solid var(--hc-border)',
+                        ...tableRowStyle,
+                        backgroundColor: isHovered ? 'var(--hc-bg-hover)' : 'transparent',
                       }}
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                      onMouseEnter={() => setHoveredRow(project.id)}
+                      onMouseLeave={() => setHoveredRow(null)}
                     >
                       {/* Star */}
                       <button
-                        className="icon-btn"
-                        style={{ width: '32px', height: '32px' }}
+                        onClick={(e) => toggleStar(project.id, e)}
+                        style={{
+                          ...iconButtonStyle,
+                          color: isStarred ? 'var(--hc-warning)' : 'var(--hc-text-subtle)',
+                        }}
+                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                       >
-                        <StarOutlineIcon sx={{ fontSize: 18 }} />
+                        {isStarred ? (
+                          <StarIcon sx={{ fontSize: 18 }} />
+                        ) : (
+                          <StarOutlineIcon sx={{ fontSize: 18 }} />
+                        )}
                       </button>
 
                       {/* Name */}
                       <button
                         onClick={() => openProject(project.id)}
-                        className="flex items-center gap-3 text-left min-w-0"
+                        style={nameCellStyle}
                       >
-                        <div
-                          className="w-8 h-8 rounded flex items-center justify-center text-xs font-bold shrink-0"
-                          style={{
-                            backgroundColor: 'var(--hc-teal-500)',
-                            color: 'var(--hc-text-inverse)',
-                          }}
-                        >
+                        <div style={avatarStyle}>
                           {project.name.charAt(0).toUpperCase()}
                         </div>
-                        <div className="min-w-0">
-                          <div
-                            className="font-medium truncate hover:underline"
-                            style={{ color: 'var(--hc-text-link)' }}
-                          >
+                        <div style={nameContainerStyle}>
+                          <div style={nameTextStyle}>
                             {project.name}
                           </div>
-                          <div
-                            className="text-xs"
-                            style={{ color: 'var(--hc-text-subtle)' }}
-                          >
+                          <div style={segmentCountStyle}>
                             {project.stats.total_segments} segments
                           </div>
                         </div>
                       </button>
 
                       {/* Languages */}
-                      <div className="flex items-center gap-1 text-sm">
-                        <span
-                          className="font-medium"
-                          style={{ color: 'var(--hc-text)' }}
-                        >
+                      <div style={langCellStyle}>
+                        <span style={langCodeStyle}>
                           {project.source_lang.toUpperCase()}
                         </span>
-                        <span style={{ color: 'var(--hc-text-subtlest)' }}>→</span>
-                        <span
-                          className="font-medium"
-                          style={{ color: 'var(--hc-text)' }}
-                        >
+                        <span style={langArrowStyle}>→</span>
+                        <span style={langCodeStyle}>
                           {project.target_lang.toUpperCase()}
                         </span>
                       </div>
 
                       {/* Progress */}
-                      <div className="flex items-center gap-2">
-                        <div className="progress-bar flex-1">
+                      <div style={progressCellStyle}>
+                        <div style={progressBarContainerStyle}>
                           <div
-                            className="progress-bar-fill"
-                            style={{ width: `${progressPercent}%` }}
+                            style={{
+                              ...progressBarFillStyle,
+                              width: `${progressPercent}%`,
+                            }}
                           />
                         </div>
-                        <span
-                          className="text-xs font-medium w-8 text-right"
-                          style={{ color: 'var(--hc-text-subtle)' }}
-                        >
+                        <span style={progressTextStyle}>
                           {progressPercent.toFixed(0)}%
                         </span>
                       </div>
 
                       {/* Modified */}
-                      <div
-                        className="text-sm"
-                        style={{ color: 'var(--hc-text-subtle)' }}
-                      >
+                      <div style={modifiedCellStyle}>
                         {formatDate(project.modified_at)}
                       </div>
 
                       {/* Actions */}
                       <button
-                        className="icon-btn opacity-0 group-hover:opacity-100 transition-opacity"
-                        style={{ width: '32px', height: '32px' }}
+                        style={{
+                          ...iconButtonStyle,
+                          ...actionsCellStyle,
+                          opacity: isHovered ? 1 : 0,
+                        }}
+                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                       >
                         <MoreHorizIcon sx={{ fontSize: 18 }} />
                       </button>
