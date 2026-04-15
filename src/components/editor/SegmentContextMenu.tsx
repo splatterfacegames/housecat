@@ -1,10 +1,10 @@
 /**
  * Segment Context Menu Component
- * 
+ *
  * Right-click context menu for segment operations.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 // Icons
@@ -52,26 +52,92 @@ interface MenuItemProps {
   shortcut?: string;
 }
 
+// Styles
+const menuContainerStyle: CSSProperties = {
+  position: 'fixed',
+  zIndex: 100,
+  minWidth: '200px',
+  backgroundColor: 'var(--hc-bg-card)',
+  borderRadius: '12px',
+  boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
+  border: '1px solid var(--hc-border)',
+  padding: '8px 4px',
+};
+
+const menuItemStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '12px',
+  width: '100%',
+  padding: '8px 12px',
+  fontSize: '14px',
+  borderRadius: '8px',
+  transition: 'background-color 150ms',
+  border: 'none',
+  backgroundColor: 'transparent',
+  textAlign: 'left',
+};
+
+const iconContainerStyle: CSSProperties = {
+  width: '20px',
+  height: '20px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  opacity: 0.7,
+};
+
+const labelStyle: CSSProperties = {
+  flex: 1,
+  textAlign: 'left',
+};
+
+const shortcutStyle: CSSProperties = {
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  opacity: 0.6,
+};
+
+const dividerStyle: CSSProperties = {
+  margin: '4px 0',
+  borderTop: '1px solid var(--hc-border)',
+};
+
 function MenuItem({ icon, label, onClick, disabled, variant = 'default', shortcut }: MenuItemProps) {
-  const baseClasses = "flex items-center gap-3 w-full px-3 py-2 text-sm rounded-lg transition-colors";
-  const variantClasses = variant === 'danger'
-    ? "text-error hover:bg-error/10"
-    : "text-surface-onSurface hover:bg-surface-containerHigh";
-  const disabledClasses = disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer";
+  const getMenuItemStyle = (): CSSProperties => ({
+    ...menuItemStyle,
+    color: variant === 'danger' ? 'var(--hc-error)' : 'var(--hc-text)',
+    opacity: disabled ? 0.5 : 1,
+    cursor: disabled ? 'not-allowed' : 'pointer',
+  });
+
+  const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!disabled) {
+      e.currentTarget.style.backgroundColor = variant === 'danger'
+        ? 'rgba(239, 68, 68, 0.1)'
+        : 'var(--hc-bg-hover)';
+    }
+  };
+
+  const handleMouseLeave = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.backgroundColor = 'transparent';
+  };
 
   return (
     <button
       type="button"
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
-      className={`${baseClasses} ${variantClasses} ${disabledClasses}`}
+      style={getMenuItemStyle()}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
     >
-      <span className="w-5 h-5 flex items-center justify-center opacity-70">
+      <span style={iconContainerStyle}>
         {icon}
       </span>
-      <span className="flex-1 text-left">{label}</span>
+      <span style={labelStyle}>{label}</span>
       {shortcut && (
-        <span className="text-xs text-surface-onSurfaceVariant opacity-60">
+        <span style={shortcutStyle}>
           {shortcut}
         </span>
       )}
@@ -80,7 +146,7 @@ function MenuItem({ icon, label, onClick, disabled, variant = 'default', shortcu
 }
 
 function MenuDivider() {
-  return <div className="my-1 border-t border-outline-variant" />;
+  return <div style={dividerStyle} />;
 }
 
 export function SegmentContextMenu({
@@ -133,8 +199,8 @@ export function SegmentContextMenu({
   const menu = (
     <div
       ref={menuRef}
-      className="fixed z-[100] min-w-[200px] bg-surface rounded-xl shadow-lg border border-outline-variant py-2 px-1 animate-in fade-in zoom-in-95 duration-100"
       style={{
+        ...menuContainerStyle,
         left: adjustedPosition.x,
         top: adjustedPosition.y,
       }}
@@ -145,7 +211,7 @@ export function SegmentContextMenu({
         onClick={() => { onCopySource(); onClose(); }}
         shortcut="Ctrl+Shift+C"
       />
-      
+
       <MenuItem
         icon={<CallSplitOutlinedIcon sx={{ fontSize: 18 }} />}
         label={`Propagate to ${identicalCount} identical`}

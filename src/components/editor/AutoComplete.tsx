@@ -1,15 +1,15 @@
 /**
  * Auto-Complete Component
- * 
+ *
  * Provides auto-completion suggestions from:
  * - Glossary entries (source term matching)
  * - TM matches (fuzzy and exact)
  * - Translation history (previously used translations)
- * 
+ *
  * Triggered by Ctrl+Space or automatically on typing.
  */
 
-import { useState, useEffect, useCallback, useRef, memo, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, memo, useMemo, type CSSProperties } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -62,6 +62,59 @@ function getWordAtCursor(text: string, cursorPosition: number): string {
   return text.slice(start, cursorPosition);
 }
 
+// Styles
+const containerStyle: CSSProperties = {
+  position: 'fixed',
+  zIndex: 50,
+  backgroundColor: 'var(--hc-bg-card)',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '8px',
+  boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
+  overflow: 'hidden',
+  minWidth: '280px',
+  maxWidth: '400px',
+  maxHeight: '300px',
+  overflowY: 'auto',
+};
+
+const headerStyle: CSSProperties = {
+  padding: '8px 12px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderBottom: '1px solid var(--hc-border)',
+  fontSize: '12px',
+  color: 'var(--hc-text-muted)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+};
+
+const headerHintStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  fontSize: '10px',
+};
+
+const suggestionsListStyle: CSSProperties = {
+  padding: '4px 0',
+};
+
+const footerStyle: CSSProperties = {
+  padding: '6px 12px',
+  backgroundColor: 'var(--hc-bg-secondary)',
+  borderTop: '1px solid var(--hc-border)',
+  fontSize: '10px',
+  color: 'var(--hc-text-muted)',
+};
+
+const kbdStyle: CSSProperties = {
+  padding: '2px 4px',
+  backgroundColor: 'var(--hc-bg-tertiary)',
+  borderRadius: '3px',
+  fontSize: '9px',
+  fontFamily: 'monospace',
+};
+
 export const AutoComplete = memo(function AutoComplete({
   isOpen,
   currentText,
@@ -73,12 +126,12 @@ export const AutoComplete = memo(function AutoComplete({
   const { currentSegment } = useEditorStore();
   const { currentMatches } = useTmStore();
   const { currentProject } = useProjectStore();
-  
+
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
   const [translationHistory, setTranslationHistory] = useState<string[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
-  
+
   // Get the word being typed
   const currentWord = useMemo(
     () => getWordAtCursor(currentText, cursorPosition),
@@ -129,7 +182,7 @@ export const AutoComplete = memo(function AutoComplete({
     // Add TM match suggestions
     currentMatches.forEach(match => {
       // Only include if it somewhat matches what's being typed
-      if (lowerWord.length === 0 || 
+      if (lowerWord.length === 0 ||
           match.tu.target.toLowerCase().includes(lowerWord) ||
           match.tu.source.toLowerCase().includes(lowerWord)) {
         // Check for duplicates
@@ -211,55 +264,114 @@ export const AutoComplete = memo(function AutoComplete({
     return null;
   }
 
+  const getIconColor = (type: Suggestion['type']): string => {
+    switch (type) {
+      case 'glossary':
+        return '#a855f7'; // purple-500
+      case 'tm':
+        return '#3b82f6'; // blue-500
+      case 'history':
+        return '#9ca3af'; // gray-400
+      default:
+        return 'var(--hc-text-muted)';
+    }
+  };
+
+  const getBadgeStyle = (type: Suggestion['type']): CSSProperties => {
+    const baseStyle: CSSProperties = {
+      fontSize: '10px',
+      padding: '2px 6px',
+      borderRadius: '4px',
+      fontWeight: 500,
+    };
+
+    switch (type) {
+      case 'glossary':
+        return {
+          ...baseStyle,
+          backgroundColor: 'rgba(168, 85, 247, 0.1)',
+          color: '#a855f7',
+        };
+      case 'tm':
+        return {
+          ...baseStyle,
+          backgroundColor: 'rgba(59, 130, 246, 0.1)',
+          color: '#3b82f6',
+        };
+      case 'history':
+        return {
+          ...baseStyle,
+          backgroundColor: 'var(--hc-bg-tertiary)',
+          color: 'var(--hc-text-muted)',
+        };
+      default:
+        return baseStyle;
+    }
+  };
+
+  const getSuggestionStyle = (isSelected: boolean): CSSProperties => ({
+    width: '100%',
+    padding: '8px 12px',
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: '8px',
+    transition: 'background-color 150ms',
+    backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+    border: 'none',
+    cursor: 'pointer',
+    textAlign: 'left',
+  });
+
   return (
     <div
       ref={containerRef}
-      className="fixed z-50 bg-surface dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded-lg shadow-xl overflow-hidden min-w-[280px] max-w-[400px] max-h-[300px] overflow-y-auto"
-      style={{ top: position.top, left: position.left }}
+      style={{ ...containerStyle, top: position.top, left: position.left }}
     >
       {/* Header */}
-      <div className="px-3 py-2 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 text-xs text-surface-500 dark:text-surface-400 flex items-center justify-between">
+      <div style={headerStyle}>
         <span>Auto-complete suggestions</span>
-        <span className="flex items-center gap-1 text-[10px]">
+        <span style={headerHintStyle}>
           <KeyboardReturnOutlinedIcon sx={{ fontSize: 12 }} />
           to select
         </span>
       </div>
 
       {/* Suggestions list */}
-      <div className="py-1">
+      <div style={suggestionsListStyle}>
         {suggestions.map((suggestion, index) => (
           <button
             key={`${suggestion.type}-${index}`}
             data-index={index}
             onClick={() => onSelect(suggestion.text)}
             onMouseEnter={() => setSelectedIndex(index)}
-            className={`w-full px-3 py-2 flex items-start gap-2 transition-colors ${
-              index === selectedIndex
-                ? 'bg-primary/10 dark:bg-primary/20'
-                : 'hover:bg-surface-100 dark:hover:bg-surface-700'
-            }`}
+            style={getSuggestionStyle(index === selectedIndex)}
           >
             {/* Icon */}
-            <span className={`mt-0.5 ${
-              suggestion.type === 'glossary' 
-                ? 'text-purple-500' 
-                : suggestion.type === 'tm'
-                ? 'text-blue-500'
-                : 'text-gray-400'
-            }`}>
+            <span style={{ marginTop: '2px', color: getIconColor(suggestion.type) }}>
               {suggestion.type === 'glossary' && <MenuBookOutlinedIcon sx={{ fontSize: 16 }} />}
               {suggestion.type === 'tm' && <TranslateOutlinedIcon sx={{ fontSize: 16 }} />}
               {suggestion.type === 'history' && <HistoryOutlinedIcon sx={{ fontSize: 16 }} />}
             </span>
 
             {/* Content */}
-            <div className="flex-1 min-w-0 text-left">
-              <div className="text-sm text-surface-900 dark:text-surface-100 truncate">
+            <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+              <div style={{
+                fontSize: '14px',
+                color: 'var(--hc-text)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}>
                 {suggestion.text}
               </div>
               {suggestion.source && (
-                <div className="text-xs text-surface-500 dark:text-surface-400 truncate">
+                <div style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-muted)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}>
                   {suggestion.type === 'glossary' && `Term: ${suggestion.source}`}
                   {suggestion.type === 'tm' && `${suggestion.matchPercentage}% match`}
                 </div>
@@ -267,13 +379,7 @@ export const AutoComplete = memo(function AutoComplete({
             </div>
 
             {/* Badge */}
-            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-              suggestion.type === 'glossary'
-                ? 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300'
-                : suggestion.type === 'tm'
-                ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
-            }`}>
+            <span style={getBadgeStyle(suggestion.type)}>
               {suggestion.type === 'glossary' && 'Glossary'}
               {suggestion.type === 'tm' && 'TM'}
               {suggestion.type === 'history' && 'History'}
@@ -283,21 +389,21 @@ export const AutoComplete = memo(function AutoComplete({
       </div>
 
       {/* Footer hint */}
-      <div className="px-3 py-1.5 bg-surface-100 dark:bg-surface-700 border-t border-surface-300 dark:border-surface-600 text-[10px] text-surface-400 dark:text-surface-500">
-        <span className="inline-flex items-center gap-1">
-          <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-600 rounded text-[9px]">↑</kbd>
-          <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-600 rounded text-[9px]">↓</kbd>
+      <div style={footerStyle}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <kbd style={kbdStyle}>up</kbd>
+          <kbd style={kbdStyle}>down</kbd>
           navigate
         </span>
-        <span className="mx-2">|</span>
-        <span className="inline-flex items-center gap-1">
-          <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-600 rounded text-[9px]">Tab</kbd>
-          <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-600 rounded text-[9px]">Enter</kbd>
+        <span style={{ margin: '0 8px' }}>|</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <kbd style={kbdStyle}>Tab</kbd>
+          <kbd style={kbdStyle}>Enter</kbd>
           select
         </span>
-        <span className="mx-2">|</span>
-        <span className="inline-flex items-center gap-1">
-          <kbd className="px-1 py-0.5 bg-surface-200 dark:bg-surface-600 rounded text-[9px]">Esc</kbd>
+        <span style={{ margin: '0 8px' }}>|</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <kbd style={kbdStyle}>Esc</kbd>
           close
         </span>
       </div>

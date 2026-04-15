@@ -1,6 +1,6 @@
 /**
  * Whitespace Renderer Component
- * 
+ *
  * Renders text with visible markers for whitespace characters:
  * - Regular spaces (shown as dots)
  * - Non-breaking spaces (shown as special character)
@@ -9,7 +9,7 @@
  * - Bidi control characters (LRM, RLM, etc.)
  */
 
-import { memo, useMemo } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 
 interface WhitespaceRendererProps {
@@ -52,6 +52,37 @@ interface TextPart {
   marker?: string;
 }
 
+// Styles for different marker types
+const spaceStyle: CSSProperties = {
+  color: 'rgba(96, 165, 250, 0.6)', // blue-400/60
+  userSelect: 'none',
+};
+
+const nbspStyle: CSSProperties = {
+  color: 'rgba(251, 146, 60, 0.8)', // orange-400/80
+  userSelect: 'none',
+};
+
+const tabStyle: CSSProperties = {
+  color: 'rgba(192, 132, 252, 0.6)', // purple-400/60
+  userSelect: 'none',
+};
+
+const newlineStyle: CSSProperties = {
+  color: 'rgba(74, 222, 128, 0.6)', // green-400/60
+  userSelect: 'none',
+};
+
+const bidiStyle: CSSProperties = {
+  color: 'rgba(248, 113, 113, 0.8)', // red-400/80
+  fontSize: '10px',
+  fontFamily: 'monospace',
+  backgroundColor: 'rgba(239, 68, 68, 0.2)', // red-500/20
+  borderRadius: '2px',
+  padding: '0 2px',
+  userSelect: 'none',
+};
+
 /**
  * Parse text into parts with whitespace markers
  */
@@ -63,14 +94,14 @@ function parseText(
   showParagraphs: boolean
 ): TextPart[] {
   if (!text) return [];
-  
+
   const parts: TextPart[] = [];
   let currentText = '';
-  
+
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
     const code = char.charCodeAt(0);
-    
+
     // Check for bidi characters
     if (showBidi && BIDI_CHARS[char]) {
       if (currentText) {
@@ -80,7 +111,7 @@ function parseText(
       parts.push({ type: 'bidi', content: char, marker: BIDI_CHARS[char] });
       continue;
     }
-    
+
     // Check for newlines/paragraphs
     if (showParagraphs && (char === '\n' || char === '\r')) {
       if (currentText) {
@@ -94,7 +125,7 @@ function parseText(
       parts.push({ type: 'newline', content: '\n', marker: MARKERS.paragraph });
       continue;
     }
-    
+
     // Check for tabs
     if (showWhitespace && char === '\t') {
       if (currentText) {
@@ -104,7 +135,7 @@ function parseText(
       parts.push({ type: 'tab', content: '\t', marker: MARKERS.tab });
       continue;
     }
-    
+
     // Check for non-breaking spaces (U+00A0)
     if (showNbsp && code === 0x00A0) {
       if (currentText) {
@@ -114,7 +145,7 @@ function parseText(
       parts.push({ type: 'nbsp', content: char, marker: MARKERS.nonBreakingSpace });
       continue;
     }
-    
+
     // Check for regular spaces
     if (showWhitespace && char === ' ') {
       if (currentText) {
@@ -124,16 +155,16 @@ function parseText(
       parts.push({ type: 'space', content: ' ', marker: MARKERS.space });
       continue;
     }
-    
+
     // Regular character
     currentText += char;
   }
-  
+
   // Add remaining text
   if (currentText) {
     parts.push({ type: 'text', content: currentText });
   }
-  
+
   return parts;
 }
 
@@ -145,71 +176,71 @@ export const WhitespaceRenderer = memo(function WhitespaceRenderer({
   className = '',
 }: WhitespaceRendererProps) {
   const { settings } = useSettingsStore();
-  
+
   const {
     show_whitespace: showWhitespace,
     show_non_breaking_spaces: showNbsp,
     show_bidi_chars: showBidi,
     show_paragraph_markers: showParagraphs,
   } = settings;
-  
+
   const parts = useMemo(
     () => parseText(text, showWhitespace, showNbsp, showBidi, showParagraphs),
     [text, showWhitespace, showNbsp, showBidi, showParagraphs]
   );
-  
+
   // If no markers enabled, return plain text
   if (!showWhitespace && !showNbsp && !showBidi && !showParagraphs) {
     return <span className={className}>{text}</span>;
   }
-  
+
   return (
     <span className={className}>
       {parts.map((part, index) => {
         switch (part.type) {
           case 'text':
             return <span key={index}>{part.content}</span>;
-          
+
           case 'space':
             return (
               <span
                 key={index}
-                className="text-blue-400/60 select-none"
+                style={spaceStyle}
                 aria-hidden="true"
               >
                 {part.marker}
               </span>
             );
-          
+
           case 'nbsp':
             return (
               <span
                 key={index}
-                className="text-orange-400/80 select-none"
+                style={nbspStyle}
                 title="Non-breaking space"
                 aria-hidden="true"
               >
                 {part.marker}
               </span>
             );
-          
+
           case 'tab':
             return (
               <span
                 key={index}
-                className="text-purple-400/60 select-none"
+                style={tabStyle}
                 title="Tab"
                 aria-hidden="true"
               >
                 {part.marker}
               </span>
             );
-          
+
           case 'newline':
             return (
               <span key={index}>
                 <span
-                  className="text-green-400/60 select-none"
+                  style={newlineStyle}
                   title="Newline/Paragraph"
                   aria-hidden="true"
                 >
@@ -218,19 +249,19 @@ export const WhitespaceRenderer = memo(function WhitespaceRenderer({
                 {'\n'}
               </span>
             );
-          
+
           case 'bidi':
             return (
               <span
                 key={index}
-                className="text-red-400/80 text-[10px] font-mono bg-red-500/20 rounded px-0.5 select-none"
+                style={bidiStyle}
                 title={`Bidi control character: ${part.marker}`}
                 aria-hidden="true"
               >
                 {part.marker}
               </span>
             );
-          
+
           default:
             return <span key={index}>{part.content}</span>;
         }
@@ -244,7 +275,7 @@ export const WhitespaceRenderer = memo(function WhitespaceRenderer({
  */
 export function useWhitespaceText(text: string) {
   const { settings } = useSettingsStore();
-  
+
   return useMemo(() => ({
     text,
     hasWhitespaceMarkers: settings.show_whitespace || settings.show_non_breaking_spaces,

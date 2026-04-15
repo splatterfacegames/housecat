@@ -1,6 +1,6 @@
 /**
  * Status Indicator Component
- * 
+ *
  * Shows segment translation status with click-to-change functionality.
  * Provides a dropdown menu to quickly change segment status.
  */
@@ -26,51 +26,52 @@ interface StatusIndicatorProps {
 }
 
 const STATUS_OPTIONS: { value: SegmentStatus; label: string; icon: React.ReactNode; color: string }[] = [
-  { 
-    value: 'initial', 
-    label: 'Untranslated', 
+  {
+    value: 'initial',
+    label: 'Untranslated',
     icon: <RadioButtonUncheckedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-surface-onSurfaceVariant'
+    color: 'var(--hc-text-subtle)'
   },
-  { 
-    value: 'draft', 
-    label: 'Draft', 
+  {
+    value: 'draft',
+    label: 'Draft',
     icon: <EditOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-amber-600 dark:text-amber-500'
+    color: '#d97706'
   },
-  { 
-    value: 'translated', 
-    label: 'Translated', 
+  {
+    value: 'translated',
+    label: 'Translated',
     icon: <HourglassEmptyOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-success'
+    color: '#16a34a'
   },
-  { 
-    value: 'reviewed', 
-    label: 'Reviewed', 
+  {
+    value: 'reviewed',
+    label: 'Reviewed',
     icon: <CheckCircleIcon sx={{ fontSize: 16 }} />,
-    color: 'text-primary'
+    color: 'var(--hc-primary)'
   },
-  { 
-    value: 'approved', 
-    label: 'Approved', 
+  {
+    value: 'approved',
+    label: 'Approved',
     icon: <VerifiedOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-success'
+    color: '#16a34a'
   },
-  { 
-    value: 'rejected', 
-    label: 'Rejected', 
+  {
+    value: 'rejected',
+    label: 'Rejected',
     icon: <BlockOutlinedIcon sx={{ fontSize: 16 }} />,
-    color: 'text-error'
+    color: '#dc2626'
   },
 ];
 
-export function StatusIndicator({ 
-  status, 
-  locked = false, 
+export function StatusIndicator({
+  status,
+  locked = false,
   onStatusChange,
   disabled = false,
 }: StatusIndicatorProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -120,10 +121,27 @@ export function StatusIndicator({
   // Locked state - show status with lock badge overlay
   if (locked) {
     return (
-      <div className="relative flex items-center justify-center" title={`${status} (Locked)`}>
+      <div
+        style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+        title={`${status} (Locked)`}
+      >
         {renderStatusIcon(status)}
-        <div className="absolute -bottom-0.5 -right-0.5 bg-surface dark:bg-surface-container rounded-full p-0.5">
-          <LockOutlinedIcon sx={{ fontSize: 10 }} className="text-amber-600 dark:text-amber-500" />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '-2px',
+            right: '-2px',
+            backgroundColor: 'var(--hc-bg-surface)',
+            borderRadius: '9999px',
+            padding: '2px',
+          }}
+        >
+          <LockOutlinedIcon sx={{ fontSize: 10 }} style={{ color: '#d97706' }} />
         </div>
       </div>
     );
@@ -132,18 +150,39 @@ export function StatusIndicator({
   // Read-only state (no onStatusChange)
   if (!onStatusChange || disabled) {
     return (
-      <div className="relative flex items-center justify-center" title={status}>
+      <div
+        style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+        title={status}
+      >
         {renderStatusIcon(status)}
       </div>
     );
   }
 
   return (
-    <div className="relative">
+    <div style={{ position: 'relative' }}>
       <button
         ref={buttonRef}
         onClick={handleClick}
-        className="flex items-center justify-center w-8 h-8 rounded-full hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest transition-colors group"
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: '32px',
+          height: '32px',
+          borderRadius: '9999px',
+          border: 'none',
+          backgroundColor: isHovered ? 'var(--hc-bg-hover)' : 'transparent',
+          cursor: 'pointer',
+          transition: 'all 0.15s',
+        }}
         title={`Status: ${status} (click to change)`}
       >
         {renderStatusIcon(status)}
@@ -153,27 +192,28 @@ export function StatusIndicator({
       {isOpen && (
         <div
           ref={menuRef}
-          className="absolute left-1/2 -translate-x-1/2 top-full mt-1 z-50 bg-surface dark:bg-surface-container rounded-xl shadow-lg border border-outline-variant py-1 min-w-[150px] animate-in fade-in-0 zoom-in-95 duration-150"
+          style={{
+            position: 'absolute',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            top: '100%',
+            marginTop: '4px',
+            zIndex: 50,
+            backgroundColor: 'var(--hc-bg-surface)',
+            borderRadius: '12px',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+            border: '1px solid var(--hc-border)',
+            padding: '4px 0',
+            minWidth: '150px',
+          }}
         >
           {STATUS_OPTIONS.map((option) => (
-            <button
+            <StatusOptionButton
               key={option.value}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleStatusSelect(option.value);
-              }}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
-                option.value === status
-                  ? 'bg-primary/10 text-primary'
-                  : 'text-surface-onSurface hover:bg-surface-containerHigh dark:hover:bg-surface-containerHighest'
-              }`}
-            >
-              <span className={option.color}>{option.icon}</span>
-              <span>{option.label}</span>
-              {option.value === status && (
-                <CheckOutlinedIcon sx={{ fontSize: 14 }} className="ml-auto text-primary" />
-              )}
-            </button>
+              option={option}
+              isSelected={option.value === status}
+              onClick={() => handleStatusSelect(option.value)}
+            />
           ))}
         </div>
       )}
@@ -181,21 +221,107 @@ export function StatusIndicator({
   );
 }
 
+function StatusOptionButton({
+  option,
+  isSelected,
+  onClick,
+}: {
+  option: typeof STATUS_OPTIONS[0];
+  isSelected: boolean;
+  onClick: () => void;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      style={{
+        width: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '8px 12px',
+        fontSize: '14px',
+        textAlign: 'left',
+        border: 'none',
+        cursor: 'pointer',
+        transition: 'all 0.15s',
+        backgroundColor: isSelected
+          ? 'rgba(66, 133, 244, 0.1)'
+          : isHovered
+            ? 'var(--hc-bg-hover)'
+            : 'transparent',
+        color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
+      }}
+    >
+      <span style={{ color: option.color }}>{option.icon}</span>
+      <span>{option.label}</span>
+      {isSelected && (
+        <CheckOutlinedIcon
+          sx={{ fontSize: 14 }}
+          style={{ marginLeft: 'auto', color: 'var(--hc-primary)' }}
+        />
+      )}
+    </button>
+  );
+}
+
 function renderStatusIcon(status: SegmentStatus) {
   switch (status) {
     case 'approved':
-      return <CheckOutlinedIcon sx={{ fontSize: 20 }} className="text-success" />;
+      return <CheckOutlinedIcon sx={{ fontSize: 20 }} style={{ color: '#16a34a' }} />;
     case 'reviewed':
-      return <CheckCircleIcon sx={{ fontSize: 20 }} className="text-primary" />;
+      return <CheckCircleIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />;
     case 'translated':
-      return <div className="w-3 h-3 rounded-full bg-success" />;
+      return (
+        <div
+          style={{
+            width: '12px',
+            height: '12px',
+            borderRadius: '9999px',
+            backgroundColor: '#16a34a',
+          }}
+        />
+      );
     case 'draft':
-      return <div className="w-3 h-3 rounded-full bg-amber-600 dark:bg-amber-500" />;
+      return (
+        <div
+          style={{
+            width: '12px',
+            height: '12px',
+            borderRadius: '9999px',
+            backgroundColor: '#d97706',
+          }}
+        />
+      );
     case 'rejected':
-      return <div className="w-3 h-3 rounded-full bg-error" />;
+      return (
+        <div
+          style={{
+            width: '12px',
+            height: '12px',
+            borderRadius: '9999px',
+            backgroundColor: '#dc2626',
+          }}
+        />
+      );
     case 'initial':
     default:
-      return <div className="w-3 h-3 rounded-full border-2 border-outline-variant" />;
+      return (
+        <div
+          style={{
+            width: '12px',
+            height: '12px',
+            borderRadius: '9999px',
+            border: '2px solid var(--hc-border)',
+          }}
+        />
+      );
   }
 }
 

@@ -1,6 +1,6 @@
 /**
  * Target Editor Component
- * 
+ *
  * Editable text area for translation with keyboard shortcuts.
  * Supports inline tag insertion via F8 key.
  */
@@ -31,7 +31,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const lastPushedValueRef = useRef<string | null>(null);
   const [cursorPosition, setCursorPosition] = useState(0);
   const autoComplete = useAutoComplete();
-  
+
   const {
     editingTarget,
     setEditingTarget,
@@ -45,7 +45,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     pushHistory,
     lockSegment,
   } = useEditorStore();
-  
+
   const { currentMatches } = useTmStore();
 
   // Reset last pushed value when segment changes
@@ -62,13 +62,13 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   }, [pushHistory]);
 
   // Calculate tag statistics
-  const tagStats = useMemo(() => 
+  const tagStats = useMemo(() =>
     getTagStats(segment.source, editingTarget),
     [segment.source, editingTarget]
   );
 
   // Get missing tags for F8 insertion
-  const missingTags = useMemo(() => 
+  const missingTags = useMemo(() =>
     getMissingTags(segment.source, editingTarget),
     [segment.source, editingTarget]
   );
@@ -82,16 +82,16 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const insertNextTag = useCallback(() => {
     const nextTag = getNextTagToInsert(segment.source, editingTarget);
     if (!nextTag || !textareaRef.current) return;
-    
+
     // Push history before inserting tag
     maybePushHistory(editingTarget, 'insert_tag');
-    
+
     const textarea = textareaRef.current;
     const cursorPos = textarea.selectionStart;
     const newValue = editingTarget.slice(0, cursorPos) + nextTag.content + editingTarget.slice(cursorPos);
-    
+
     setEditingTarget(newValue);
-    
+
     // Move cursor after inserted tag
     setTimeout(() => {
       const newPos = cursorPos + nextTag.content.length;
@@ -103,17 +103,17 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // Insert all missing tags at cursor
   const insertAllMissingTags = useCallback(() => {
     if (missingTags.length === 0 || !textareaRef.current) return;
-    
+
     // Push history before inserting tags
     maybePushHistory(editingTarget, 'insert_all_tags');
-    
+
     const textarea = textareaRef.current;
     const cursorPos = textarea.selectionStart;
     const allTags = missingTags.map(t => t.content).join('');
     const newValue = editingTarget.slice(0, cursorPos) + allTags + editingTarget.slice(cursorPos);
-    
+
     setEditingTarget(newValue);
-    
+
     setTimeout(() => {
       const newPos = cursorPos + allTags.length;
       textarea.setSelectionRange(newPos, newPos);
@@ -124,18 +124,18 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // Insert source text at cursor position (Ctrl+Shift+I)
   const insertSourceAtCursor = useCallback(() => {
     if (!textareaRef.current) return;
-    
+
     // Push history before inserting source
     maybePushHistory(editingTarget, 'insert_source');
-    
+
     const textarea = textareaRef.current;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const textToInsert = segment.source;
     const newValue = editingTarget.slice(0, start) + textToInsert + editingTarget.slice(end);
-    
+
     setEditingTarget(newValue);
-    
+
     setTimeout(() => {
       const newPos = start + textToInsert.length;
       textarea.setSelectionRange(newPos, newPos);
@@ -146,17 +146,17 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // Insert TM match at cursor position (Ctrl+I)
   const insertMatchAtCursor = useCallback((matchTarget: string) => {
     if (!textareaRef.current) return;
-    
+
     // Push history before inserting match
     maybePushHistory(editingTarget, 'insert_match');
-    
+
     const textarea = textareaRef.current;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const newValue = editingTarget.slice(0, start) + matchTarget + editingTarget.slice(end);
-    
+
     setEditingTarget(newValue);
-    
+
     setTimeout(() => {
       const newPos = start + matchTarget.length;
       textarea.setSelectionRange(newPos, newPos);
@@ -281,54 +281,112 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     return cjkChars + westernWords;
   }, [editingTarget]);
   const charCount = editingTarget.length;
-  
+
   // Max length check
   const maxLength = segment.metadata?.max_length;
   const isOverLimit = maxLength !== undefined && charCount > maxLength;
 
+  // Get status badge color
+  const getStatusBadgeStyle = (status: string): React.CSSProperties => {
+    let backgroundColor = 'var(--hc-text-subtle)';
+    switch (status) {
+      case 'initial': backgroundColor = '#94a3b8'; break;
+      case 'draft': backgroundColor = '#3b82f6'; break;
+      case 'translated': backgroundColor = '#f59e0b'; break;
+      case 'reviewed': backgroundColor = '#10b981'; break;
+      case 'approved': backgroundColor = '#16a34a'; break;
+      case 'locked': backgroundColor = '#ef4444'; break;
+    }
+    return {
+      padding: '2px 8px',
+      fontSize: '12px',
+      color: 'white',
+      borderRadius: '4px',
+      textTransform: 'capitalize' as const,
+      backgroundColor,
+    };
+  };
+
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div
+      style={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      }}
+    >
       {/* Header */}
-      <div className="px-4 py-2 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-surface-700 dark:text-surface-300">
+      <div
+        style={{
+          padding: '8px 16px',
+          backgroundColor: 'var(--hc-bg-subtle)',
+          borderBottom: '1px solid var(--hc-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span
+            style={{
+              fontSize: '14px',
+              fontWeight: 500,
+              color: 'var(--hc-text)',
+            }}
+          >
             Target
           </span>
           {isDirty && (
-            <span className="text-xs text-amber-500 dark:text-amber-400">
+            <span
+              style={{
+                fontSize: '12px',
+                color: '#f59e0b',
+              }}
+            >
               (unsaved)
             </span>
           )}
           {/* Lock indicator with toggle */}
           <button
             onClick={() => lockSegment(!segment.locked)}
-            className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-xs transition-colors ${
-              segment.locked 
-                ? 'bg-amber-100 text-amber-700 hover:bg-amber-200' 
-                : 'text-surface-500 dark:text-surface-500 hover:bg-surface-200 dark:hover:bg-surface-600 hover:text-surface-700 dark:hover:text-surface-300'
-            }`}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '2px 6px',
+              borderRadius: '4px',
+              fontSize: '12px',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'all 0.15s',
+              backgroundColor: segment.locked ? '#fef3c7' : 'transparent',
+              color: segment.locked ? '#b45309' : 'var(--hc-text-subtle)',
+            }}
             title={segment.locked ? 'Click to unlock (Ctrl+L)' : 'Click to lock (Ctrl+L)'}
           >
             {segment.locked ? (
               <>
-                <LockClosedIcon className="w-3.5 h-3.5" />
+                <LockClosedIcon style={{ width: '14px', height: '14px' }} />
                 <span>Locked</span>
               </>
             ) : (
-              <LockOpenIcon className="w-3.5 h-3.5" />
+              <LockOpenIcon style={{ width: '14px', height: '14px' }} />
             )}
           </button>
         </div>
-        <div className="flex items-center gap-4">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
           {/* Tag status indicator */}
           {tagStats.sourceCount > 0 && (
-            <div className={`flex items-center gap-1 text-xs ${
-              tagStats.missingCount > 0 
-                ? 'text-amber-600' 
-                : tagStats.isValid 
-                  ? 'text-green-600' 
-                  : 'text-red-600'
-            }`}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontSize: '12px',
+                color: tagStats.missingCount > 0 ? '#d97706' : tagStats.isValid ? '#16a34a' : '#dc2626',
+              }}
+            >
               {tagStats.missingCount > 0 ? (
                 <>
                   <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />
@@ -342,20 +400,30 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               )}
             </div>
           )}
-          <span className={`text-xs ${
-            isOverLimit 
-              ? 'text-red-600 font-medium' 
-              : 'text-surface-500 dark:text-surface-500'
-          }`}>
+          <span
+            style={{
+              fontSize: '12px',
+              color: isOverLimit ? '#dc2626' : 'var(--hc-text-subtle)',
+              fontWeight: isOverLimit ? 500 : 400,
+            }}
+          >
             {wordCount} words · {charCount}{maxLength ? `/${maxLength}` : ''} chars
             {isOverLimit && ' (over limit!)'}
           </span>
-          <StatusBadge status={segment.status} />
+          <span style={getStatusBadgeStyle(segment.status)}>
+            {segment.status}
+          </span>
         </div>
       </div>
 
       {/* Editor */}
-      <div className={`flex-1 p-4 ${isOverLimit ? 'bg-red-50 dark:bg-red-900/20' : ''}`}>
+      <div
+        style={{
+          flex: 1,
+          padding: '16px',
+          backgroundColor: isOverLimit ? 'rgba(254, 202, 202, 0.2)' : undefined,
+        }}
+      >
         <textarea
           ref={textareaRef}
           value={editingTarget}
@@ -367,10 +435,20 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           }}
           disabled={segment.locked}
           placeholder="Enter translation..."
-          className={`w-full h-full resize-none bg-transparent text-base text-surface-900 dark:text-surface-100 editor-font leading-relaxed focus:outline-none placeholder:text-surface-400 dark:placeholder:text-surface-500 disabled:opacity-50 ${
-            isOverLimit ? 'text-red-700 dark:text-red-300' : ''
-          }`}
-          spellCheck="true"
+          style={{
+            width: '100%',
+            height: '100%',
+            resize: 'none',
+            backgroundColor: 'transparent',
+            fontSize: '16px',
+            color: isOverLimit ? '#b91c1c' : 'var(--hc-text)',
+            lineHeight: 1.625,
+            border: 'none',
+            outline: 'none',
+            fontFamily: 'inherit',
+            opacity: segment.locked ? 0.5 : 1,
+          }}
+          spellCheck={true}
         />
       </div>
 
@@ -400,16 +478,37 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       />
 
       {/* Toolbar */}
-      <div className="px-4 py-2 bg-surface-100 dark:bg-surface-700 border-t border-surface-300 dark:border-surface-600 flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div
+        style={{
+          padding: '8px 16px',
+          backgroundColor: 'var(--hc-bg-subtle)',
+          borderTop: '1px solid var(--hc-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {/* Copy source */}
           <button
             onClick={copySourceToTarget}
             disabled={segment.locked}
-            className="flex items-center gap-1 px-2 py-1 text-xs text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded disabled:opacity-50"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '4px 8px',
+              fontSize: '12px',
+              color: 'var(--hc-text)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: segment.locked ? 'not-allowed' : 'pointer',
+              opacity: segment.locked ? 0.5 : 1,
+            }}
             title="Copy source (Ctrl+Shift+C)"
           >
-            <DocumentDuplicateIcon className="w-4 h-4" />
+            <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
             Copy source
           </button>
 
@@ -418,10 +517,22 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             <button
               onClick={() => insertMatch(currentMatches[0]!.tu.target)}
               disabled={segment.locked}
-              className="flex items-center gap-1 px-2 py-1 text-xs text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded disabled:opacity-50"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '4px 8px',
+                fontSize: '12px',
+                color: 'var(--hc-text)',
+                backgroundColor: 'transparent',
+                border: 'none',
+                borderRadius: '4px',
+                cursor: segment.locked ? 'not-allowed' : 'pointer',
+                opacity: segment.locked ? 0.5 : 1,
+              }}
               title="Insert best match (Ctrl+1)"
             >
-              <ArrowDownIcon className="w-4 h-4" />
+              <ArrowDownIcon style={{ width: '16px', height: '16px' }} />
               Insert match ({currentMatches[0]!.match_percentage}%)
             </button>
           )}
@@ -431,7 +542,19 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             <button
               onClick={insertNextTag}
               disabled={segment.locked}
-              className="flex items-center gap-1 px-2 py-1 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded disabled:opacity-50"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '4px 8px',
+                fontSize: '12px',
+                color: '#d97706',
+                backgroundColor: 'transparent',
+                border: 'none',
+                borderRadius: '4px',
+                cursor: segment.locked ? 'not-allowed' : 'pointer',
+                opacity: segment.locked ? 0.5 : 1,
+              }}
               title="Insert next missing tag (F8)"
             >
               <LocalOfferOutlinedIcon sx={{ fontSize: 16 }} />
@@ -440,55 +563,61 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {/* Navigation */}
           <button
             onClick={previousSegment}
-            className="p-1.5 text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded"
+            style={{
+              padding: '6px',
+              color: 'var(--hc-text)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
             title="Previous segment (Ctrl+Up)"
           >
-            <ArrowUpIcon className="w-4 h-4" />
+            <ArrowUpIcon style={{ width: '16px', height: '16px' }} />
           </button>
           <button
             onClick={nextSegment}
-            className="p-1.5 text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100 hover:bg-surface-200 dark:hover:bg-surface-600 rounded"
+            style={{
+              padding: '6px',
+              color: 'var(--hc-text)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
             title="Next segment (Ctrl+Down)"
           >
-            <ArrowDownIcon className="w-4 h-4" />
+            <ArrowDownIcon style={{ width: '16px', height: '16px' }} />
           </button>
 
           {/* Confirm */}
           <button
             onClick={confirmSegment}
             disabled={segment.locked || !editingTarget.trim()}
-            className="flex items-center gap-1 px-3 py-1.5 text-sm bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 disabled:opacity-50"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '6px 12px',
+              fontSize: '14px',
+              backgroundColor: 'var(--hc-primary)',
+              color: 'white',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: (segment.locked || !editingTarget.trim()) ? 'not-allowed' : 'pointer',
+              opacity: (segment.locked || !editingTarget.trim()) ? 0.5 : 1,
+            }}
             title="Confirm and next (Ctrl+Enter)"
           >
-            <CheckIcon className="w-4 h-4" />
+            <CheckIcon style={{ width: '16px', height: '16px' }} />
             Confirm
           </button>
         </div>
       </div>
     </div>
-  );
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const getColor = () => {
-    switch (status) {
-      case 'initial': return 'bg-slate-400 dark:bg-slate-500';
-      case 'draft': return 'bg-blue-500 dark:bg-blue-400';
-      case 'translated': return 'bg-amber-500 dark:bg-amber-400';
-      case 'reviewed': return 'bg-emerald-500 dark:bg-emerald-400';
-      case 'approved': return 'bg-green-600 dark:bg-green-500';
-      case 'locked': return 'bg-red-500 dark:bg-red-400';
-      default: return 'bg-surface-500 dark:bg-surface-500';
-    }
-  };
-
-  return (
-    <span className={`px-2 py-0.5 text-xs text-white rounded capitalize ${getColor()}`}>
-      {status}
-    </span>
   );
 }

@@ -1,9 +1,9 @@
 /**
  * Segment Grid Component
- * 
+ *
  * Material Design 3 styled translation segment grid with virtual scrolling
  * for large file support (1000+ segments).
- * 
+ *
  * Uses react-window for efficient rendering of large lists.
  */
 
@@ -81,9 +81,9 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
 }
 
 export function SegmentGrid() {
-  const { 
+  const {
     segments,
-    filteredSegments, 
+    filteredSegments,
     currentSegmentIndex,
     selectSegment,
     filterStatus,
@@ -101,7 +101,7 @@ export function SegmentGrid() {
     confirmAllSegments,
     clearAllTargets,
   } = useEditorStore();
-  
+
   // Calculate segment stats
   const stats = {
     total: segments.length,
@@ -109,11 +109,11 @@ export function SegmentGrid() {
     reviewed: segments.filter(s => s.status === 'reviewed' || s.status === 'approved').length,
   };
   const progressPercent = stats.total > 0 ? Math.round((stats.translated / stats.total) * 100) : 0;
-  
+
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
-  
+
   // Handle batch propagation
   const handleBatchPropagate = async () => {
     setIsPropagating(true);
@@ -135,7 +135,7 @@ export function SegmentGrid() {
       setIsPropagating(false);
     }
   };
-  
+
   // Handle confirm all
   const handleConfirmAll = async () => {
     setIsConfirming(true);
@@ -157,13 +157,13 @@ export function SegmentGrid() {
       setIsConfirming(false);
     }
   };
-  
+
   // Handle clear all targets
   const handleClearAll = async () => {
     if (!window.confirm('Are you sure you want to clear ALL translations? This cannot be undone.')) {
       return;
     }
-    
+
     setIsClearing(true);
     try {
       const result = await clearAllTargets();
@@ -185,10 +185,10 @@ export function SegmentGrid() {
   };
 
   const { currentProject } = useProjectStore();
-  
+
   // Get the current segment for glossary lookup
   const currentSegment = currentSegmentIndex >= 0 ? filteredSegments[currentSegmentIndex] : null;
-  
+
   // Fetch glossary terms for the selected segment
   const { terms: glossaryTerms } = useGlossaryHighlight(
     currentSegment?.source,
@@ -202,7 +202,7 @@ export function SegmentGrid() {
   const getRowHeight = useCallback((index: number): number => {
     const segment = filteredSegments[index];
     if (!segment) return ESTIMATED_ROW_HEIGHT;
-    
+
     const cached = rowHeightCache.get(segment.id);
     if (cached) return Math.max(cached, MIN_ROW_HEIGHT);
 
@@ -210,7 +210,7 @@ export function SegmentGrid() {
     const sourceLength = segment.source?.length ?? 0;
     const targetLength = segment.target?.length ?? 0;
     const maxLength = Math.max(sourceLength, targetLength);
-    
+
     // Rough estimate: ~50 chars per line, ~24px per line
     const estimatedLines = Math.ceil(maxLength / 50);
     return Math.max(MIN_ROW_HEIGHT, 40 + estimatedLines * 24);
@@ -270,17 +270,46 @@ export function SegmentGrid() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-surface-container dark:bg-surface-containerLowest p-6">
+    <div
+      style={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        backgroundColor: 'var(--hc-bg)',
+        padding: '24px',
+      }}
+    >
       {/* Toolbar / Filter Bar */}
-      <div className="flex items-center justify-between px-5 py-3.5 bg-surface dark:bg-surface-container rounded-full shadow-sm border border-outline-variant mb-5">
-        
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '14px 20px',
+          backgroundColor: 'var(--hc-bg-surface)',
+          borderRadius: '9999px',
+          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+          border: '1px solid var(--hc-border)',
+          marginBottom: '20px',
+        }}
+      >
+
         {/* Left: Filters */}
-        <div className="flex items-center gap-3">
-          <FilterListOutlinedIcon sx={{ fontSize: 22 }} className="text-primary" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <FilterListOutlinedIcon sx={{ fontSize: 22 }} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
-            className="bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant text-surface-onSurface text-sm rounded-full px-4 py-2 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
+            style={{
+              backgroundColor: 'var(--hc-bg-subtle)',
+              border: '1px solid var(--hc-border)',
+              color: 'var(--hc-text)',
+              fontSize: '14px',
+              borderRadius: '9999px',
+              padding: '8px 16px',
+              outline: 'none',
+              cursor: 'pointer',
+            }}
           >
             {statuses.map((status) => (
               <option key={status.value} value={status.value}>
@@ -291,7 +320,16 @@ export function SegmentGrid() {
           <select
             value={filterMatchType}
             onChange={(e) => setFilterMatchType(e.target.value as typeof filterMatchType)}
-            className="bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant text-surface-onSurface text-sm rounded-full px-4 py-2 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
+            style={{
+              backgroundColor: 'var(--hc-bg-subtle)',
+              border: '1px solid var(--hc-border)',
+              color: 'var(--hc-text)',
+              fontSize: '14px',
+              borderRadius: '9999px',
+              padding: '8px 16px',
+              outline: 'none',
+              cursor: 'pointer',
+            }}
           >
             {matchTypes.map((matchType) => (
               <option key={matchType.value} value={matchType.value}>
@@ -299,7 +337,7 @@ export function SegmentGrid() {
               </option>
             ))}
           </select>
-          
+
           {/* QA Filter Toggle */}
           <button
             onClick={() => {
@@ -310,42 +348,107 @@ export function SegmentGrid() {
               setFilterQaIssues(!filterQaIssues);
             }}
             disabled={qaLoading}
-            className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-full border transition-all ${
-              filterQaIssues
-                ? 'bg-warning/15 border-warning text-warning font-medium'
-                : 'bg-surface-containerHigh dark:bg-surface-containerHighest border-outline-variant text-surface-onSurfaceVariant hover:border-warning hover:text-warning'
-            } ${qaLoading ? 'opacity-50 cursor-wait' : 'cursor-pointer'}`}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '8px 12px',
+              fontSize: '14px',
+              borderRadius: '9999px',
+              border: filterQaIssues ? '1px solid #f59e0b' : '1px solid var(--hc-border)',
+              transition: 'all 0.15s',
+              backgroundColor: filterQaIssues ? 'rgba(245, 158, 11, 0.15)' : 'var(--hc-bg-subtle)',
+              color: filterQaIssues ? '#f59e0b' : 'var(--hc-text-subtle)',
+              fontWeight: filterQaIssues ? 500 : 400,
+              cursor: qaLoading ? 'wait' : 'pointer',
+              opacity: qaLoading ? 0.5 : 1,
+            }}
             title={filterQaIssues ? 'Show all segments' : 'Show only segments with QA issues'}
           >
             <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />
             {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
           </button>
-          
-          <div className="flex items-center gap-3 ml-2 border-l border-outline-variant pl-4">
-            <span className="text-sm text-surface-onSurfaceVariant">
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '12px',
+              marginLeft: '8px',
+              borderLeft: '1px solid var(--hc-border)',
+              paddingLeft: '16px',
+            }}
+          >
+            <span
+              style={{
+                fontSize: '14px',
+                color: 'var(--hc-text-subtle)',
+              }}
+            >
               {filteredSegments.length} segments
             </span>
             {stats.total > 0 && (
-              <div className="flex items-center gap-2">
-                <div className="w-20 h-1.5 bg-surface-containerHighest rounded-full overflow-hidden">
-                  <div 
-                    className="h-full bg-primary transition-all duration-300"
-                    style={{ width: `${progressPercent}%` }}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div
+                  style={{
+                    width: '80px',
+                    height: '6px',
+                    backgroundColor: 'var(--hc-bg-subtle)',
+                    borderRadius: '9999px',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      height: '100%',
+                      backgroundColor: 'var(--hc-primary)',
+                      transition: 'width 0.3s',
+                      width: `${progressPercent}%`,
+                    }}
                   />
                 </div>
-                <span className="text-xs text-surface-onSurfaceVariant font-medium">
+                <span
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--hc-text-subtle)',
+                    fontWeight: 500,
+                  }}
+                >
                   {progressPercent}%
                 </span>
               </div>
             )}
           </div>
-          
+
           {/* Batch Actions */}
-          <div className="flex items-center gap-1 ml-4 border-l border-outline-variant pl-4">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              marginLeft: '16px',
+              borderLeft: '1px solid var(--hc-border)',
+              paddingLeft: '16px',
+            }}
+          >
             <button
               onClick={handleBatchPropagate}
               disabled={isPropagating}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-primary bg-primary/10 hover:bg-primary/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: 'var(--hc-primary)',
+                backgroundColor: 'rgba(66, 133, 244, 0.1)',
+                border: 'none',
+                borderRadius: '9999px',
+                transition: 'all 0.15s',
+                cursor: isPropagating ? 'not-allowed' : 'pointer',
+                opacity: isPropagating ? 0.5 : 1,
+              }}
               title="Propagate all identical segments"
             >
               <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
@@ -354,7 +457,21 @@ export function SegmentGrid() {
             <button
               onClick={handleConfirmAll}
               disabled={isConfirming}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-success bg-success/10 hover:bg-success/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#16a34a',
+                backgroundColor: 'rgba(22, 163, 74, 0.1)',
+                border: 'none',
+                borderRadius: '9999px',
+                transition: 'all 0.15s',
+                cursor: isConfirming ? 'not-allowed' : 'pointer',
+                opacity: isConfirming ? 0.5 : 1,
+              }}
               title="Confirm all segments with translations"
             >
               <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
@@ -363,7 +480,21 @@ export function SegmentGrid() {
             <button
               onClick={handleClearAll}
               disabled={isClearing}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-error bg-error/10 hover:bg-error/20 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#dc2626',
+                backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                border: 'none',
+                borderRadius: '9999px',
+                transition: 'all 0.15s',
+                cursor: isClearing ? 'not-allowed' : 'pointer',
+                opacity: isClearing ? 0.5 : 1,
+              }}
               title="Clear all translations (cannot be undone)"
             >
               <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
@@ -373,35 +504,92 @@ export function SegmentGrid() {
         </div>
 
         {/* Right: Search */}
-        <div className="relative w-72">
-          <SearchOutlinedIcon sx={{ fontSize: 20 }} className="absolute left-4 top-1/2 -translate-y-1/2 text-surface-onSurfaceVariant" />
+        <div style={{ position: 'relative', width: '288px' }}>
+          <SearchOutlinedIcon
+            sx={{ fontSize: 20 }}
+            style={{
+              position: 'absolute',
+              left: '16px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--hc-text-subtle)',
+            }}
+          />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search source or target..."
-            className="w-full pl-11 pr-4 py-2.5 text-sm bg-surface-containerHigh dark:bg-surface-containerHighest border border-outline-variant rounded-full text-surface-onSurface placeholder-surface-onSurfaceVariant focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
+            style={{
+              width: '100%',
+              paddingLeft: '44px',
+              paddingRight: '16px',
+              paddingTop: '10px',
+              paddingBottom: '10px',
+              fontSize: '14px',
+              backgroundColor: 'var(--hc-bg-subtle)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '9999px',
+              color: 'var(--hc-text)',
+              outline: 'none',
+            }}
           />
         </div>
       </div>
 
       {/* Segment Table */}
-      <div className="flex-1 bg-surface dark:bg-surface-container rounded-3xl shadow-sm border border-outline-variant overflow-hidden flex flex-col">
+      <div
+        style={{
+          flex: 1,
+          backgroundColor: 'var(--hc-bg-surface)',
+          borderRadius: '24px',
+          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+          border: '1px solid var(--hc-border)',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
         {/* Grid Header */}
-        <div className="flex items-center px-6 py-3.5 bg-surface-container dark:bg-surface-containerHigh border-b border-outline-variant text-xs font-semibold text-surface-onSurfaceVariant uppercase tracking-wider shrink-0 select-none">
-          <div className="w-16 text-center shrink-0">#</div>
-          <div className="w-12 text-center shrink-0">Status</div>
-          <div className="flex-1 px-6">Source</div>
-          <div className="flex-1 px-6">Target</div>
-          <div className="w-20 text-center shrink-0">Match</div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            padding: '14px 24px',
+            backgroundColor: 'var(--hc-bg-subtle)',
+            borderBottom: '1px solid var(--hc-border)',
+            fontSize: '11px',
+            fontWeight: 600,
+            color: 'var(--hc-text-subtle)',
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            flexShrink: 0,
+            userSelect: 'none',
+          }}
+        >
+          <div style={{ width: '64px', textAlign: 'center', flexShrink: 0 }}>#</div>
+          <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
+          <div style={{ flex: 1, padding: '0 24px' }}>Source</div>
+          <div style={{ flex: 1, padding: '0 24px' }}>Target</div>
+          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0 }}>Match</div>
         </div>
 
         {/* Virtualized Segment List */}
-        <div className="flex-1">
+        <div style={{ flex: 1 }}>
           {filteredSegments.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-surface-onSurfaceVariant py-20">
-              <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} className="mb-4" />
-              <p className="text-base font-medium">No segments match your filter</p>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '100%',
+                color: 'var(--hc-text-subtle)',
+                padding: '80px 0',
+              }}
+            >
+              <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} style={{ marginBottom: '16px' }} />
+              <p style={{ fontSize: '16px', fontWeight: 500 }}>No segments match your filter</p>
             </div>
           ) : (
             <AutoSizer>
@@ -415,7 +603,6 @@ export function SegmentGrid() {
                   estimatedItemSize={ESTIMATED_ROW_HEIGHT}
                   itemData={itemData}
                   overscanCount={5}
-                  className="divide-y divide-outline-variant"
                 >
                   {VirtualRow}
                 </List>
