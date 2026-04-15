@@ -1,22 +1,20 @@
 /**
  * Export File Modal
- * 
+ *
  * Atlassian/Jira-style dialog for exporting translated files.
  * Supports Android XML, XLIFF, JSON, and more.
  */
 
 import { useState, useEffect } from 'react';
 import { useUIStore } from '../../stores/uiStore';
-import { 
-  XMarkIcon, 
-  ArrowDownTrayIcon,
-  DocumentTextIcon,
-  DevicePhoneMobileIcon,
-  CodeBracketIcon,
-  FilmIcon,
-  FolderIcon,
-  CheckIcon,
-} from '@heroicons/react/24/outline';
+import CloseIcon from '@mui/icons-material/Close';
+import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
+import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
+import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import { save } from '@tauri-apps/plugin-dialog';
 import { fileApi } from '../../lib/api';
 
@@ -25,42 +23,42 @@ interface ExportFormat {
   name: string;
   description: string;
   extension: string;
-  icon: React.ComponentType<{ className?: string }>;
+  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
   color: string;
 }
 
 const EXPORT_FORMATS: ExportFormat[] = [
-  { 
-    id: 'android_xml', 
-    name: 'Android XML', 
+  {
+    id: 'android_xml',
+    name: 'Android XML',
     description: 'Export as strings.xml for Android',
     extension: 'xml',
-    icon: DevicePhoneMobileIcon,
-    color: 'bg-green-500',
+    Icon: PhoneAndroidOutlinedIcon,
+    color: 'var(--hc-success)',
   },
-  { 
-    id: 'xliff', 
-    name: 'XLIFF', 
+  {
+    id: 'xliff',
+    name: 'XLIFF',
     description: 'Industry standard bilingual format',
     extension: 'xliff',
-    icon: CodeBracketIcon,
-    color: 'bg-blue-500',
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
   },
-  { 
-    id: 'json', 
-    name: 'JSON', 
+  {
+    id: 'json',
+    name: 'JSON',
     description: 'Localization JSON file',
     extension: 'json',
-    icon: CodeBracketIcon,
-    color: 'bg-yellow-500',
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-warning)',
   },
-  { 
-    id: 'srt', 
-    name: 'Subtitles', 
+  {
+    id: 'srt',
+    name: 'Subtitles',
     description: 'SRT subtitle file',
     extension: 'srt',
-    icon: FilmIcon,
-    color: 'bg-purple-500',
+    Icon: SubtitlesOutlinedIcon,
+    color: 'var(--hc-purple-500)',
   },
 ];
 
@@ -71,14 +69,7 @@ interface ExportFileModalProps {
 }
 
 // Default format is Android XML - verified to exist
-const DEFAULT_FORMAT: ExportFormat = {
-  id: 'android_xml', 
-  name: 'Android XML', 
-  description: 'Export as strings.xml for Android',
-  extension: 'xml',
-  icon: DevicePhoneMobileIcon,
-  color: 'bg-green-500',
-};
+const DEFAULT_FORMAT: ExportFormat = EXPORT_FORMATS[0];
 
 export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalProps) {
   const { addNotification } = useUIStore();
@@ -90,7 +81,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   useEffect(() => {
     const ext = filename.split('.').pop()?.toLowerCase() || '';
     const name = filename.toLowerCase();
-    
+
     if (ext === 'xml' || name.includes('strings')) {
       const format = EXPORT_FORMATS.find(f => f.id === 'android_xml');
       if (format) setSelectedFormat(format);
@@ -156,65 +147,159 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <>
       {/* Backdrop */}
-      <div 
-        className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+      <div
         onClick={onClose}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(9, 30, 66, 0.54)',
+          zIndex: 100,
+        }}
       />
-      
+
       {/* Modal */}
-      <div className="relative w-full max-w-lg bg-white rounded-lg shadow-2xl animate-fade-in">
-        {/* Header - Jira style */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-50 rounded-lg">
-              <ArrowDownTrayIcon className="w-5 h-5 text-green-600" />
+      <div
+        style={{
+          position: 'fixed',
+          top: '50%',
+          left: '50%',
+          transform: 'translate(-50%, -50%)',
+          width: '100%',
+          maxWidth: '520px',
+          backgroundColor: 'var(--hc-bg-card)',
+          borderRadius: '3px',
+          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
+          zIndex: 101,
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '20px 24px 16px',
+            borderBottom: '1px solid var(--hc-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                padding: '8px',
+                backgroundColor: 'var(--hc-success-subtle)',
+                borderRadius: '3px',
+              }}
+            >
+              <FileDownloadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-success)' }} />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-slate-900">
-                Export File
+              <h2
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text)',
+                  margin: 0,
+                }}
+              >
+                Export file
               </h2>
-              <p className="text-sm text-slate-500">
+              <p
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text-subtle)',
+                  margin: 0,
+                }}
+              >
                 Save translated content
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
+            className="icon-btn"
+            style={{ width: '32px', height: '32px' }}
           >
-            <XMarkIcon className="w-5 h-5" />
+            <CloseIcon sx={{ fontSize: 20 }} />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6">
+        <div style={{ padding: '24px' }}>
           {/* Source file info */}
-          <div className="flex items-center gap-3 p-4 bg-slate-50 rounded-lg border border-slate-200">
-            <DocumentTextIcon className="w-5 h-5 text-slate-500" />
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-slate-700">Source file</p>
-              <p className="text-sm text-slate-500 truncate">{filename}</p>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '12px',
+              padding: '16px',
+              backgroundColor: 'var(--hc-n10)',
+              borderRadius: '3px',
+              border: '1px solid var(--hc-border)',
+              marginBottom: '24px',
+            }}
+          >
+            <DescriptionOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p
+                style={{
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text)',
+                  margin: 0,
+                }}
+              >
+                Source file
+              </p>
+              <p
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text-subtle)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  margin: 0,
+                }}
+              >
+                {filename}
+              </p>
             </div>
           </div>
 
-          {/* Format selection - Jira radio card style */}
-          <div>
-            <h3 className="text-sm font-medium text-slate-700 mb-3">
+          {/* Format selection */}
+          <div style={{ marginBottom: '24px' }}>
+            <h3
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                color: 'var(--hc-text-subtle)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                marginBottom: '12px',
+              }}
+            >
               Export format
             </h3>
-            <div className="space-y-2">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {EXPORT_FORMATS.map((format) => (
                 <label
                   key={format.id}
-                  className={`
-                    flex items-center gap-4 p-4 rounded-lg border cursor-pointer transition-all
-                    ${selectedFormat.id === format.id 
-                      ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-100' 
-                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                    }
-                  `}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '16px',
+                    padding: '16px',
+                    borderRadius: '3px',
+                    border: selectedFormat.id === format.id
+                      ? '2px solid var(--hc-primary)'
+                      : '1px solid var(--hc-n40)',
+                    backgroundColor: selectedFormat.id === format.id
+                      ? 'var(--hc-primary-subtle)'
+                      : 'transparent',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s',
+                  }}
                 >
                   <input
                     type="radio"
@@ -222,23 +307,43 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                     value={format.id}
                     checked={selectedFormat.id === format.id}
                     onChange={() => setSelectedFormat(format)}
-                    className="sr-only"
+                    style={{ display: 'none' }}
                   />
-                  <div className={`p-2 rounded-lg ${format.color}`}>
-                    <format.icon className="w-5 h-5 text-white" />
+                  <div
+                    style={{
+                      padding: '8px',
+                      borderRadius: '3px',
+                      backgroundColor: format.color,
+                    }}
+                  >
+                    <format.Icon sx={{ fontSize: 20 }} style={{ color: 'white' }} />
                   </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-slate-900">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <p
+                      style={{
+                        fontSize: '14px',
+                        fontWeight: 500,
+                        color: 'var(--hc-text)',
+                        margin: 0,
+                      }}
+                    >
                       {format.name}
                     </p>
-                    <p className="text-xs text-slate-500">
+                    <p
+                      style={{
+                        fontSize: '12px',
+                        color: 'var(--hc-text-subtle)',
+                        margin: 0,
+                      }}
+                    >
                       {format.description}
                     </p>
                   </div>
                   {selectedFormat.id === format.id && (
-                    <div className="p-1 bg-blue-500 rounded-full">
-                      <CheckIcon className="w-4 h-4 text-white" />
-                    </div>
+                    <CheckCircleIcon
+                      sx={{ fontSize: 20 }}
+                      style={{ color: 'var(--hc-primary)' }}
+                    />
                   )}
                 </label>
               ))}
@@ -247,20 +352,63 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
 
           {/* Output path */}
           <div>
-            <h3 className="text-sm font-medium text-slate-700 mb-2">
+            <h3
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                color: 'var(--hc-text-subtle)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                marginBottom: '8px',
+              }}
+            >
               Save location
             </h3>
             <button
               onClick={handleSelectPath}
-              className="w-full flex items-center gap-3 p-4 border border-slate-300 border-dashed rounded-lg hover:border-blue-400 hover:bg-slate-50 transition-colors text-left"
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '16px',
+                border: '2px dashed var(--hc-n40)',
+                borderRadius: '3px',
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'all 0.15s',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.borderColor = 'var(--hc-primary)';
+                e.currentTarget.style.backgroundColor = 'var(--hc-n10)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.borderColor = 'var(--hc-n40)';
+                e.currentTarget.style.backgroundColor = 'transparent';
+              }}
             >
-              <FolderIcon className="w-5 h-5 text-slate-400" />
+              <FolderOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
               {outputPath ? (
-                <span className="text-sm text-slate-700 truncate flex-1">
+                <span
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flex: 1,
+                  }}
+                >
                   {outputPath.split(/[/\\]/).pop()}
                 </span>
               ) : (
-                <span className="text-sm text-slate-500">
+                <span
+                  style={{
+                    fontSize: '14px',
+                    color: 'var(--hc-text-subtle)',
+                  }}
+                >
                   Click to choose save location...
                 </span>
               )}
@@ -268,30 +416,50 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
           </div>
         </div>
 
-        {/* Footer - Jira style buttons */}
-        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-lg">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200 rounded-lg transition-colors"
-          >
+        {/* Footer */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '8px',
+            padding: '16px 24px',
+            borderTop: '1px solid var(--hc-border)',
+            backgroundColor: 'var(--hc-n10)',
+          }}
+        >
+          <button onClick={onClose} className="btn btn-secondary">
             Cancel
           </button>
           <button
             onClick={handleExport}
             disabled={isExporting}
-            className={`
-              px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200
-              ${isExporting
-                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                : 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm hover:shadow'
-              }
-            `}
+            className="btn btn-primary"
+            style={{ opacity: isExporting ? 0.5 : 1 }}
           >
             {isExporting ? (
-              <span className="flex items-center gap-2">
-                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <svg
+                  style={{
+                    animation: 'spin 1s linear infinite',
+                    width: '16px',
+                    height: '16px',
+                  }}
+                  viewBox="0 0 24 24"
+                >
+                  <circle
+                    style={{ opacity: 0.25 }}
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                    fill="none"
+                  />
+                  <path
+                    style={{ opacity: 0.75 }}
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  />
                 </svg>
                 Exporting...
               </span>
@@ -301,6 +469,6 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
           </button>
         </div>
       </div>
-    </div>
+    </>
   );
 }

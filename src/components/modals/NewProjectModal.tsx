@@ -1,13 +1,14 @@
 /**
  * New Project Modal
- * 
- * Dialog for creating a new translation project.
+ *
+ * Clean Atlassian-style dialog for creating a new translation project.
  */
 
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { XMarkIcon, FolderIcon } from '@heroicons/react/24/outline';
+import CloseIcon from '@mui/icons-material/Close';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import { open } from '@tauri-apps/plugin-dialog';
 
 // Common language codes
@@ -64,41 +65,67 @@ export function NewProjectModal() {
   const isValid = name.trim() && path && sourceLang !== targetLang;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-md bg-surface-100 dark:bg-surface-700 rounded-lg shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center">
+      {/* Backdrop */}
+      <div
+        className="absolute inset-0"
+        style={{ backgroundColor: 'rgba(9, 30, 66, 0.54)' }}
+        onClick={closeNewProjectModal}
+      />
+
+      {/* Modal */}
+      <div
+        className="relative w-full max-w-md"
+        style={{
+          backgroundColor: 'var(--hc-bg-card)',
+          borderRadius: '3px',
+          boxShadow: 'var(--hc-shadow-xl)',
+        }}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-surface-300 dark:border-surface-600">
-          <h2 className="text-lg font-medium text-surface-900 dark:text-surface-100">
-            New Project
+        <div
+          className="flex items-center justify-between px-6 py-4"
+          style={{ borderBottom: '1px solid var(--hc-border)' }}
+        >
+          <h2
+            className="text-lg font-semibold"
+            style={{ color: 'var(--hc-text)' }}
+          >
+            Create project
           </h2>
           <button
             onClick={closeNewProjectModal}
-            className="p-1 rounded hover:bg-surface-200 dark:hover:bg-surface-600 text-surface-700 dark:text-surface-300"
+            className="icon-btn"
           >
-            <XMarkIcon className="w-5 h-5" />
+            <CloseIcon sx={{ fontSize: 20 }} />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-4">
+        <div className="p-6 space-y-5">
           {/* Error message */}
           {error && (
-            <div className="p-3 bg-red-500/10 dark:bg-red-500/10 border border-red-500 dark:border-red-500 rounded text-sm text-red-600 dark:text-red-400">
+            <div
+              className="p-3 rounded text-sm"
+              style={{
+                backgroundColor: 'var(--hc-danger-subtle)',
+                color: 'var(--hc-red-700)',
+                border: '1px solid var(--hc-red-400)',
+              }}
+            >
               {error}
             </div>
           )}
 
           {/* Project name */}
           <div>
-            <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
-              Project Name
-            </label>
+            <label className="label">Project Name</label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My Translation Project"
-              className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+              className="input"
               autoFocus
             />
           </div>
@@ -106,13 +133,11 @@ export function NewProjectModal() {
           {/* Language pair */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
-                Source Language
-              </label>
+              <label className="label">Source Language</label>
               <select
                 value={sourceLang}
                 onChange={(e) => setSourceLang(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+                className="input select"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -122,13 +147,11 @@ export function NewProjectModal() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
-                Target Language
-              </label>
+              <label className="label">Target Language</label>
               <select
                 value={targetLang}
                 onChange={(e) => setTargetLang(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+                className="input select"
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -140,49 +163,56 @@ export function NewProjectModal() {
           </div>
 
           {sourceLang === targetLang && (
-            <p className="text-xs text-amber-500 dark:text-amber-400">
+            <p
+              className="text-xs"
+              style={{ color: 'var(--hc-warning)' }}
+            >
               Source and target language must be different
             </p>
           )}
 
           {/* Project folder */}
           <div>
-            <label className="block text-sm font-medium text-surface-900 dark:text-surface-100 mb-1">
-              Project Folder
-            </label>
+            <label className="label">Project Folder</label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={path}
-                onChange={(e) => setPath(e.target.value)}
                 placeholder="Select a folder..."
-                className="flex-1 px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300"
+                className="input flex-1"
                 readOnly
               />
               <button
                 onClick={handleSelectPath}
-                className="px-3 py-2 bg-surface-200 dark:bg-surface-800 border border-surface-300 dark:border-surface-600 rounded hover:bg-surface-300 dark:hover:bg-surface-600 transition-colors"
+                className="btn btn-secondary"
+                title="Browse folders"
               >
-                <FolderIcon className="w-5 h-5 text-surface-700 dark:text-surface-300" />
+                <FolderOutlinedIcon sx={{ fontSize: 20 }} />
               </button>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 p-4 border-t border-surface-300 dark:border-surface-600">
+        <div
+          className="flex justify-end gap-2 px-6 py-4"
+          style={{
+            borderTop: '1px solid var(--hc-border)',
+            backgroundColor: 'var(--hc-n10)',
+          }}
+        >
           <button
             onClick={closeNewProjectModal}
-            className="px-4 py-2 text-sm text-surface-700 dark:text-surface-300 hover:text-surface-900 dark:hover:text-surface-100"
+            className="btn btn-subtle"
           >
             Cancel
           </button>
           <button
             onClick={handleCreate}
             disabled={!isValid || isLoading}
-            className="px-4 py-2 text-sm bg-primary dark:bg-primary-300 text-white rounded hover:opacity-90 disabled:opacity-50"
+            className="btn btn-primary"
           >
-            {isLoading ? 'Creating...' : 'Create Project'}
+            {isLoading ? 'Creating...' : 'Create project'}
           </button>
         </div>
       </div>

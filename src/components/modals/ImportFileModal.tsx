@@ -1,23 +1,21 @@
 /**
  * Import File Modal
- * 
- * Atlassian/Jira-style dialog for importing translation files.
+ *
+ * Atlassian/JIRA-style dialog for importing translation files.
  * Supports Android XML (strings.xml), XLIFF, DOCX, JSON, and more.
  */
 
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { 
-  XMarkIcon, 
-  DocumentPlusIcon, 
-  FolderOpenIcon,
-  DocumentTextIcon,
-  DevicePhoneMobileIcon,
-  CodeBracketIcon,
-  FilmIcon,
-  CheckCircleIcon,
-} from '@heroicons/react/24/outline';
+import CloseIcon from '@mui/icons-material/Close';
+import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
+import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
+import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
+import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { open } from '@tauri-apps/plugin-dialog';
 
 interface FileFormat {
@@ -25,50 +23,50 @@ interface FileFormat {
   name: string;
   description: string;
   extensions: string[];
-  icon: React.ComponentType<{ className?: string }>;
+  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
   color: string;
 }
 
 const SUPPORTED_FORMATS: FileFormat[] = [
-  { 
-    id: 'android', 
-    name: 'Android XML', 
+  {
+    id: 'android',
+    name: 'Android XML',
     description: 'strings.xml, arrays.xml, plurals.xml',
     extensions: ['xml'],
-    icon: DevicePhoneMobileIcon,
-    color: 'bg-green-500',
+    Icon: PhoneAndroidOutlinedIcon,
+    color: 'var(--hc-success)',
   },
-  { 
-    id: 'xliff', 
-    name: 'XLIFF', 
+  {
+    id: 'xliff',
+    name: 'XLIFF',
     description: 'Industry standard bilingual format',
     extensions: ['xliff', 'xlf', 'sdlxliff'],
-    icon: CodeBracketIcon,
-    color: 'bg-blue-500',
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
   },
-  { 
-    id: 'docx', 
-    name: 'Word Document', 
+  {
+    id: 'docx',
+    name: 'Word Document',
     description: 'Microsoft Word files',
     extensions: ['docx'],
-    icon: DocumentTextIcon,
-    color: 'bg-indigo-500',
+    Icon: DescriptionOutlinedIcon,
+    color: 'var(--hc-secondary)',
   },
-  { 
-    id: 'json', 
-    name: 'JSON (i18n)', 
+  {
+    id: 'json',
+    name: 'JSON (i18n)',
     description: 'Localization JSON files',
     extensions: ['json'],
-    icon: CodeBracketIcon,
-    color: 'bg-yellow-500',
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-warning)',
   },
-  { 
-    id: 'srt', 
-    name: 'Subtitles', 
+  {
+    id: 'srt',
+    name: 'Subtitles',
     description: 'SRT subtitle files',
     extensions: ['srt'],
-    icon: FilmIcon,
-    color: 'bg-purple-500',
+    Icon: SubtitlesOutlinedIcon,
+    color: 'var(--hc-purple-500)',
   },
 ];
 
@@ -83,12 +81,12 @@ export function ImportFileModal() {
   const detectFormat = (filename: string): FileFormat | null => {
     const ext = filename.split('.').pop()?.toLowerCase() || '';
     const name = filename.toLowerCase();
-    
+
     // Special detection for Android XML
     if (ext === 'xml' && (name.includes('strings') || name.includes('arrays') || name.includes('plurals'))) {
       return SUPPORTED_FORMATS.find(f => f.id === 'android') || null;
     }
-    
+
     return SUPPORTED_FORMATS.find(f => f.extensions.includes(ext)) || null;
   };
 
@@ -164,128 +162,268 @@ export function ImportFileModal() {
   const filename = selectedFile.split(/[/\\]/).pop() || '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <>
       {/* Backdrop */}
-      <div 
-        className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+      <div
         onClick={closeImportFileModal}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(9, 30, 66, 0.54)',
+          zIndex: 100,
+        }}
       />
-      
+
       {/* Modal */}
-      <div className="relative w-full max-w-lg bg-white rounded-lg shadow-2xl animate-fade-in">
-        {/* Header - Jira style */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-50 rounded-lg">
-              <DocumentPlusIcon className="w-5 h-5 text-blue-600" />
+      <div
+        style={{
+          position: 'fixed',
+          top: '50%',
+          left: '50%',
+          transform: 'translate(-50%, -50%)',
+          width: '100%',
+          maxWidth: '520px',
+          backgroundColor: 'var(--hc-bg-card)',
+          borderRadius: '3px',
+          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
+          zIndex: 101,
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '20px 24px 16px',
+            borderBottom: '1px solid var(--hc-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                padding: '8px',
+                backgroundColor: 'var(--hc-primary-subtle)',
+                borderRadius: '3px',
+              }}
+            >
+              <FileUploadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-slate-900">
-                Import File
+              <h2
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text)',
+                  margin: 0,
+                }}
+              >
+                Import file
               </h2>
-              <p className="text-sm text-slate-500">
+              <p
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text-subtle)',
+                  margin: 0,
+                }}
+              >
                 Add a file to translate
               </p>
             </div>
           </div>
           <button
             onClick={closeImportFileModal}
-            className="p-2 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
+            className="icon-btn"
+            style={{ width: '32px', height: '32px' }}
           >
-            <XMarkIcon className="w-5 h-5" />
+            <CloseIcon sx={{ fontSize: 20 }} />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6">
-          {/* Error message - Jira style */}
+        <div style={{ padding: '24px' }}>
+          {/* Error message */}
           {error && (
-            <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 rounded-lg">
-              <div className="flex-shrink-0 w-5 h-5 mt-0.5 text-red-500">
-                <svg viewBox="0 0 20 20" fill="currentColor">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <div>
-                <h4 className="text-sm font-medium text-red-800">Import Error</h4>
-                <p className="text-sm text-red-600 mt-1">{error}</p>
-              </div>
+            <div
+              style={{
+                padding: '12px',
+                backgroundColor: 'var(--hc-error-subtle)',
+                border: '1px solid var(--hc-error)',
+                borderRadius: '3px',
+                fontSize: '14px',
+                color: 'var(--hc-error)',
+                marginBottom: '24px',
+              }}
+            >
+              {error}
             </div>
           )}
 
-          {/* File drop zone - Jira/Atlassian style */}
+          {/* File drop zone */}
           <div
             onClick={handleSelectFile}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            className={`
-              relative p-8 border-2 border-dashed rounded-lg cursor-pointer transition-all duration-200
-              ${isDragging 
-                ? 'border-blue-400 bg-blue-50' 
-                : selectedFile 
-                  ? 'border-green-300 bg-green-50' 
-                  : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
-              }
-            `}
+            style={{
+              position: 'relative',
+              padding: '32px',
+              border: `2px dashed ${isDragging ? 'var(--hc-primary)' : selectedFile ? 'var(--hc-success)' : 'var(--hc-n40)'}`,
+              borderRadius: '3px',
+              cursor: 'pointer',
+              transition: 'all 0.2s',
+              backgroundColor: isDragging
+                ? 'var(--hc-primary-subtle)'
+                : selectedFile
+                  ? 'var(--hc-success-subtle)'
+                  : 'transparent',
+              marginBottom: '24px',
+            }}
           >
             {selectedFile ? (
-              <div className="flex items-center gap-4">
-                <div className={`p-3 rounded-lg ${detectedFormat?.color || 'bg-slate-500'}`}>
-                  {detectedFormat?.icon ? (
-                    <detectedFormat.icon className="w-6 h-6 text-white" />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                <div
+                  style={{
+                    padding: '12px',
+                    borderRadius: '3px',
+                    backgroundColor: detectedFormat?.color || 'var(--hc-n400)',
+                  }}
+                >
+                  {detectedFormat?.Icon ? (
+                    <detectedFormat.Icon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
                   ) : (
-                    <DocumentTextIcon className="w-6 h-6 text-white" />
+                    <DescriptionOutlinedIcon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
                   )}
                 </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-slate-900 truncate">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <p
+                    style={{
+                      fontSize: '14px',
+                      fontWeight: 500,
+                      color: 'var(--hc-text)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      margin: 0,
+                    }}
+                  >
                     {filename}
                   </p>
-                  <p className="text-sm text-slate-500">
-                    {detectedFormat?.name || 'Unknown format'} • Click to change
+                  <p
+                    style={{
+                      fontSize: '14px',
+                      color: 'var(--hc-text-subtle)',
+                      margin: 0,
+                    }}
+                  >
+                    {detectedFormat?.name || 'Unknown format'} - Click to change
                   </p>
                 </div>
-                <CheckCircleIcon className="w-6 h-6 text-green-500 flex-shrink-0" />
+                <CheckCircleOutlineIcon
+                  sx={{ fontSize: 24 }}
+                  style={{ color: 'var(--hc-success)', flexShrink: 0 }}
+                />
               </div>
             ) : (
-              <div className="text-center">
-                <FolderOpenIcon className="w-12 h-12 mx-auto text-slate-400 mb-3" />
-                <p className="text-sm font-medium text-slate-700">
+              <div style={{ textAlign: 'center' }}>
+                <FolderOpenOutlinedIcon
+                  sx={{ fontSize: 48 }}
+                  style={{ color: 'var(--hc-n200)', marginBottom: '12px' }}
+                />
+                <p
+                  style={{
+                    fontSize: '14px',
+                    fontWeight: 500,
+                    color: 'var(--hc-text)',
+                    margin: 0,
+                  }}
+                >
                   Click to select a file
                 </p>
-                <p className="text-xs text-slate-500 mt-1">
+                <p
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--hc-text-subtle)',
+                    marginTop: '4px',
+                  }}
+                >
                   or drag and drop here
                 </p>
               </div>
             )}
           </div>
 
-          {/* Supported formats grid - Jira card style */}
+          {/* Supported formats grid */}
           <div>
-            <h3 className="text-sm font-medium text-slate-700 mb-3">
+            <h3
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                color: 'var(--hc-text-subtle)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                marginBottom: '12px',
+              }}
+            >
               Supported formats
             </h3>
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '8px',
+              }}
+            >
               {SUPPORTED_FORMATS.map((format) => (
                 <div
                   key={format.id}
-                  className={`
-                    flex items-center gap-3 p-3 rounded-lg border transition-colors
-                    ${detectedFormat?.id === format.id 
-                      ? 'border-blue-300 bg-blue-50' 
-                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
-                    }
-                  `}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '12px',
+                    borderRadius: '3px',
+                    border: detectedFormat?.id === format.id
+                      ? '2px solid var(--hc-primary)'
+                      : '1px solid var(--hc-n40)',
+                    backgroundColor: detectedFormat?.id === format.id
+                      ? 'var(--hc-primary-subtle)'
+                      : 'transparent',
+                  }}
                 >
-                  <div className={`p-1.5 rounded ${format.color}`}>
-                    <format.icon className="w-4 h-4 text-white" />
+                  <div
+                    style={{
+                      padding: '6px',
+                      borderRadius: '3px',
+                      backgroundColor: format.color,
+                    }}
+                  >
+                    <format.Icon sx={{ fontSize: 16 }} style={{ color: 'white' }} />
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-700 truncate">
+                  <div style={{ minWidth: 0 }}>
+                    <p
+                      style={{
+                        fontSize: '14px',
+                        fontWeight: 500,
+                        color: 'var(--hc-text)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        margin: 0,
+                      }}
+                    >
                       {format.name}
                     </p>
-                    <p className="text-xs text-slate-500 truncate">
+                    <p
+                      style={{
+                        fontSize: '12px',
+                        color: 'var(--hc-text-subtle)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        margin: 0,
+                      }}
+                    >
                       {format.description}
                     </p>
                   </div>
@@ -295,39 +433,59 @@ export function ImportFileModal() {
           </div>
         </div>
 
-        {/* Footer - Jira style buttons */}
-        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-lg">
-          <button
-            onClick={closeImportFileModal}
-            className="px-4 py-2 text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-200 rounded-lg transition-colors"
-          >
+        {/* Footer */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '8px',
+            padding: '16px 24px',
+            borderTop: '1px solid var(--hc-border)',
+            backgroundColor: 'var(--hc-n10)',
+          }}
+        >
+          <button onClick={closeImportFileModal} className="btn btn-secondary">
             Cancel
           </button>
           <button
             onClick={handleImport}
             disabled={!selectedFile || isLoading}
-            className={`
-              px-4 py-2 text-sm font-medium rounded-lg transition-all duration-200
-              ${!selectedFile || isLoading
-                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                : 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm hover:shadow'
-              }
-            `}
+            className="btn btn-primary"
+            style={{ opacity: !selectedFile || isLoading ? 0.5 : 1 }}
           >
             {isLoading ? (
-              <span className="flex items-center gap-2">
-                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <svg
+                  style={{
+                    animation: 'spin 1s linear infinite',
+                    width: '16px',
+                    height: '16px',
+                  }}
+                  viewBox="0 0 24 24"
+                >
+                  <circle
+                    style={{ opacity: 0.25 }}
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                    fill="none"
+                  />
+                  <path
+                    style={{ opacity: 0.75 }}
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  />
                 </svg>
                 Importing...
               </span>
             ) : (
-              'Import File'
+              'Import file'
             )}
           </button>
         </div>
       </div>
-    </div>
+    </>
   );
 }
