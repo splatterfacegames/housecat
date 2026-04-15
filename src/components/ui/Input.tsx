@@ -92,7 +92,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const hasError = state === 'error' || !!errorMessage;
     const displayState = hasError ? 'error' : state;
     const displayMessage = errorMessage ?? helperText;
-    const sizeConfig = sizes[size] || sizes.md;
+    const sizeConfig = sizes[size] ?? sizes.md!;
 
     const getInputStyle = (): CSSProperties => {
       let backgroundColor = 'var(--hc-bg-secondary)';
@@ -257,7 +257,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
     const hasError = state === 'error' || !!errorMessage;
     const displayState = hasError ? 'error' : state;
     const displayMessage = errorMessage ?? helperText;
-    const sizeConfig = sizes[size] || sizes.md;
+    const sizeConfig = sizes[size] ?? sizes.md!;
 
     const getTextareaStyle = (): CSSProperties => {
       let backgroundColor = 'var(--hc-bg-secondary)';

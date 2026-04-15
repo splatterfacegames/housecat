@@ -15,7 +15,7 @@ import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import { save } from '@tauri-apps/plugin-dialog';
+import { saveDialog } from '../../lib/tauri';
 import { fileApi } from '../../lib/api';
 
 interface ExportFormat {
@@ -69,7 +69,7 @@ interface ExportFileModalProps {
 }
 
 // Default format is Android XML - verified to exist
-const DEFAULT_FORMAT: ExportFormat = EXPORT_FORMATS[0];
+const DEFAULT_FORMAT: ExportFormat = EXPORT_FORMATS[0]!;
 
 export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalProps) {
   const { addNotification } = useUIStore();
@@ -100,7 +100,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   const handleSelectPath = async () => {
     try {
       const baseName = filename.replace(/\.[^/.]+$/, '');
-      const selected = await save({
+      const selected = await saveDialog({
         title: 'Export translated file',
         defaultPath: `${baseName}_translated.${selectedFormat.extension}`,
         filters: [

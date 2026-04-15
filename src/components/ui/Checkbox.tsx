@@ -121,7 +121,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
   ) => {
     const generatedId = useId();
     const inputId = id ?? generatedId;
-    const sizeConfig = checkboxSizes[size] || checkboxSizes.md;
+    const sizeConfig = checkboxSizes[size] ?? checkboxSizes.md!;
 
     const getCheckboxStyle = (): CSSProperties => {
       const isCheckedOrIndeterminate = checked || indeterminate;
@@ -255,7 +255,7 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
   ) => {
     const generatedId = useId();
     const inputId = id ?? generatedId;
-    const sizeConfig = switchSizes[size] || switchSizes.md;
+    const sizeConfig = switchSizes[size] ?? switchSizes.md!;
 
     const getTrackStyle = (): CSSProperties => ({
       width: sizeConfig.trackWidth,

@@ -70,7 +70,7 @@ function InfoIcon({ color }: { color: string }) {
 }
 
 function getToastIcon(type: ToastType) {
-  const color = toastTypeStyles[type]?.iconColor || toastTypeStyles.info.iconColor;
+  const color = toastTypeStyles[type]?.iconColor ?? toastTypeStyles.info!.iconColor;
   switch (type) {
     case 'success':
       return <SuccessIcon color={color} />;
@@ -270,7 +270,7 @@ function ToastItem({
   onDismiss: (id: string) => void;
 }) {
   const [isExiting, setIsExiting] = useState(false);
-  const typeStyle = toastTypeStyles[toastData.type] || toastTypeStyles.info;
+  const typeStyle = toastTypeStyles[toastData.type] ?? toastTypeStyles.info!;
 
   // Auto-dismiss timer
   useEffect(() => {

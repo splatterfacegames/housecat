@@ -399,7 +399,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
           >
             <RefreshOutlinedIcon
               sx={{ fontSize: 16 }}
-              style={isLoading ? spinnerStyle : undefined}
+              style={isLoading ? spinnerStyle : {}}
             />
             Refresh
           </button>

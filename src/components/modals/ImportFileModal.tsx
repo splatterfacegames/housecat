@@ -16,7 +16,7 @@ import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import { open } from '@tauri-apps/plugin-dialog';
+import { openDialog } from '../../lib/tauri';
 
 interface FileFormat {
   id: string;
@@ -92,7 +92,7 @@ export function ImportFileModal() {
 
   const handleSelectFile = async () => {
     try {
-      const selected = await open({
+      const selected = await openDialog({
         multiple: false,
         title: 'Select file to import',
         filters: [

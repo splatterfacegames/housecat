@@ -9,7 +9,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import { open } from '@tauri-apps/plugin-dialog';
+import { openDialog } from '../../lib/tauri';
 
 // Common language codes
 const LANGUAGES = [
@@ -66,7 +66,7 @@ export function NewProjectModal() {
 
   const handleSelectPath = async () => {
     try {
-      const selected = await open({
+      const selected = await openDialog({
         directory: true,
         title: 'Select project folder',
       });

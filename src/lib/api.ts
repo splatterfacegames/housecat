@@ -1,11 +1,12 @@
 /**
  * Tauri API bindings for HouseCat
- * 
+ *
  * This module provides type-safe wrappers around Tauri's invoke API
  * for communicating with the Rust backend.
+ *
+ * Includes browser-safe fallbacks for UI development without Tauri.
  */
 
-import { invoke } from '@tauri-apps/api/core';
 import type {
   Project,
   ProjectStats,
@@ -36,6 +37,50 @@ import type {
   TranslationResponse,
   GlossaryHint,
 } from '../types';
+
+// =============================================================================
+// Tauri Detection & Safe Invoke
+// =============================================================================
+
+/**
+ * Check if we're running inside Tauri's native window
+ */
+const isTauri = (): boolean => {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+};
+
+/**
+ * Lazily imported invoke function (only loads when actually in Tauri)
+ */
+let tauriInvoke: typeof import('@tauri-apps/api/core').invoke | null = null;
+
+/**
+ * Browser-safe invoke wrapper
+ * - In Tauri: calls the real backend
+ * - In browser: throws a helpful error
+ */
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    console.warn(`[Browser Mode] Tauri command "${cmd}" not available`);
+    throw new Error(
+      `This feature requires the desktop app. ` +
+      `Run "npm run tauri:dev" to use full functionality.`
+    );
+  }
+
+  // Lazy load the Tauri invoke function
+  if (!tauriInvoke) {
+    const tauri = await import('@tauri-apps/api/core');
+    tauriInvoke = tauri.invoke;
+  }
+
+  return tauriInvoke<T>(cmd, args);
+}
+
+/**
+ * Check if running in browser mode (for UI components to show appropriate messages)
+ */
+export const isBrowserMode = (): boolean => !isTauri();
 
 // =============================================================================
 // Project Commands

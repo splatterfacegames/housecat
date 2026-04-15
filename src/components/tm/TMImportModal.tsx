@@ -6,8 +6,7 @@
  */
 
 import { useState, useEffect, useCallback, type CSSProperties } from 'react';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
+import { listen, openDialog } from '../../lib/tauri';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import { tmApi } from '../../lib/api';
@@ -224,7 +223,7 @@ export function TMImportModal({
 
   // Listen for progress events
   useEffect(() => {
-    let unlisten: UnlistenFn | null = null;
+    let unlisten: (() => void) | null = null;
 
     if (isOpen && state === 'importing') {
       listen<TmImportProgress>('tm-import-progress', (event) => {
@@ -250,7 +249,7 @@ export function TMImportModal({
     setState('selecting');
 
     try {
-      const selected = await open({
+      const selected = await openDialog({
         multiple: false,
         filters: [{
           name: 'TMX Files',

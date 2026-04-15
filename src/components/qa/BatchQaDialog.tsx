@@ -459,7 +459,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             >
               <RefreshOutlinedIcon
                 sx={{ fontSize: 18 }}
-                style={isLoading ? spinnerStyle : undefined}
+                style={isLoading ? spinnerStyle : {}}
               />
               Re-check
             </button>

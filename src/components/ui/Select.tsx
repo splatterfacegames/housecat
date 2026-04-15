@@ -185,7 +185,7 @@ export const Select = forwardRef<HTMLDivElement, SelectProps>(
 
     const hasError = !!errorMessage;
     const displayMessage = errorMessage ?? helperText;
-    const sizeConfig = sizes[size] || sizes.md;
+    const sizeConfig = sizes[size] ?? sizes.md!;
 
     // Normalize value to array
     const selectedValues = multiple
