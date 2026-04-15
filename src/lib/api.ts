@@ -4,7 +4,7 @@
  * This module provides type-safe wrappers around Tauri's invoke API
  * for communicating with the Rust backend.
  *
- * Includes browser-safe fallbacks for UI development without Tauri.
+ * In browser mode, returns mock data for full UI testing without Tauri.
  */
 
 import type {
@@ -38,6 +38,26 @@ import type {
   GlossaryHint,
 } from '../types';
 
+import {
+  mockState,
+  mockSegments,
+  mockFiles,
+  mockTMs,
+  mockTmMatches,
+  mockGlossaries,
+  mockGlossaryEntries,
+  mockCommits,
+  mockBranches,
+  mockCommitGraph,
+  mockQaResult,
+  mockBatchQaResult,
+  mockQaProfile,
+  mockSettings,
+  mockProjectStats,
+  mockDetailedStats,
+  mockVersionDiff,
+} from './mockData';
+
 // =============================================================================
 // Tauri Detection & Safe Invoke
 // =============================================================================
@@ -55,25 +75,13 @@ const isTauri = (): boolean => {
 let tauriInvoke: typeof import('@tauri-apps/api/core').invoke | null = null;
 
 /**
- * Browser-safe invoke wrapper
- * - In Tauri: calls the real backend
- * - In browser: throws a helpful error
+ * Invoke Tauri command (only used when in Tauri mode)
  */
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauri()) {
-    console.warn(`[Browser Mode] Tauri command "${cmd}" not available`);
-    throw new Error(
-      `This feature requires the desktop app. ` +
-      `Run "npm run tauri:dev" to use full functionality.`
-    );
-  }
-
-  // Lazy load the Tauri invoke function
   if (!tauriInvoke) {
     const tauri = await import('@tauri-apps/api/core');
     tauriInvoke = tauri.invoke;
   }
-
   return tauriInvoke<T>(cmd, args);
 }
 
@@ -82,48 +90,100 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
  */
 export const isBrowserMode = (): boolean => !isTauri();
 
+/**
+ * Simulate network delay for realistic mock behavior
+ */
+const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
+
 // =============================================================================
 // Project Commands
 // =============================================================================
 
 export const projectApi = {
-  create: (
+  create: async (
     name: string,
     sourceLang: string,
     targetLang: string,
     path: string
-  ): Promise<Project> =>
-    invoke('create_project', {
-      name,
-      sourceLang,
-      targetLang,
-      path,
-    }),
+  ): Promise<Project> => {
+    if (isTauri()) {
+      return invoke('create_project', { name, sourceLang, targetLang, path });
+    }
+    await delay(200);
+    return mockState.createProject(name, sourceLang, targetLang, path);
+  },
 
-  get: (id: string): Promise<Project | null> =>
-    invoke('get_project', { id }),
+  get: async (id: string): Promise<Project | null> => {
+    if (isTauri()) {
+      return invoke('get_project', { id });
+    }
+    await delay();
+    return mockState.getProject(id) || null;
+  },
 
-  list: (): Promise<Project[]> =>
-    invoke('list_projects'),
+  list: async (): Promise<Project[]> => {
+    if (isTauri()) {
+      return invoke('list_projects');
+    }
+    await delay();
+    return mockState.projects;
+  },
 
-  update: (project: Project): Promise<void> =>
-    invoke('update_project', { project }),
+  update: async (project: Project): Promise<void> => {
+    if (isTauri()) {
+      return invoke('update_project', { project });
+    }
+    await delay();
+    const idx = mockState.projects.findIndex(p => p.id === project.id);
+    if (idx >= 0) {
+      mockState.projects[idx] = project;
+    }
+  },
 
-  delete: (id: string): Promise<void> =>
-    invoke('delete_project', { id }),
+  delete: async (id: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('delete_project', { id });
+    }
+    await delay();
+    mockState.projects = mockState.projects.filter(p => p.id !== id);
+  },
 
-  getStats: (id: string): Promise<ProjectStats> =>
-    invoke('get_project_stats', { id }),
+  getStats: async (id: string): Promise<ProjectStats> => {
+    if (isTauri()) {
+      return invoke('get_project_stats', { id });
+    }
+    await delay();
+    const project = mockState.getProject(id);
+    return project?.stats || mockProjectStats;
+  },
 
-  calculateDetailedStats: (projectId: string): Promise<DetailedProjectStats> =>
-    invoke('calculate_project_stats', { projectId }),
+  calculateDetailedStats: async (projectId: string): Promise<DetailedProjectStats> => {
+    if (isTauri()) {
+      return invoke('calculate_project_stats', { projectId });
+    }
+    await delay(300);
+    return mockDetailedStats;
+  },
 
-  pretranslate: (
+  pretranslate: async (
     projectId: string,
     tmIds: string[],
     settings: PreTranslationSettings
-  ): Promise<PreTranslationResult> =>
-    invoke('pretranslate_project', { projectId, tmIds, settings }),
+  ): Promise<PreTranslationResult> => {
+    if (isTauri()) {
+      return invoke('pretranslate_project', { projectId, tmIds, settings });
+    }
+    await delay(500);
+    return {
+      total_segments: 50,
+      processed_segments: 35,
+      exact_matches: 20,
+      fuzzy_matches: 15,
+      mt_translations: 0,
+      skipped_segments: 0,
+      errors: [],
+    };
+  },
 };
 
 // =============================================================================
@@ -131,52 +191,132 @@ export const projectApi = {
 // =============================================================================
 
 export const segmentApi = {
-  get: (id: string): Promise<Segment | null> =>
-    invoke('get_segment', { id }),
+  get: async (id: string): Promise<Segment | null> => {
+    if (isTauri()) {
+      return invoke('get_segment', { id });
+    }
+    await delay();
+    return mockSegments.find(s => s.id === id) || null;
+  },
 
-  listByFile: (fileId: string): Promise<Segment[]> =>
-    invoke('list_segments_by_file', { fileId }),
+  listByFile: async (fileId: string): Promise<Segment[]> => {
+    if (isTauri()) {
+      return invoke('list_segments_by_file', { fileId });
+    }
+    await delay();
+    return mockSegments.filter(s => s.file_id === fileId);
+  },
 
-  listByProject: (projectId: string): Promise<Segment[]> =>
-    invoke('list_segments_by_project', { projectId }),
+  listByProject: async (projectId: string): Promise<Segment[]> => {
+    if (isTauri()) {
+      return invoke('list_segments_by_project', { projectId });
+    }
+    await delay();
+    return mockState.getSegments(projectId).length > 0
+      ? mockState.getSegments(projectId)
+      : mockSegments;
+  },
 
-  updateTarget: (
+  updateTarget: async (
     id: string,
     target: string,
     status: SegmentStatus
-  ): Promise<void> =>
-    invoke('update_segment_target', { id, target, status }),
+  ): Promise<void> => {
+    if (isTauri()) {
+      return invoke('update_segment_target', { id, target, status });
+    }
+    await delay(50);
+    mockState.updateSegment(id, target, status);
+  },
 
-  confirm: (id: string): Promise<void> =>
-    invoke('confirm_segment', { id }),
+  confirm: async (id: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('confirm_segment', { id });
+    }
+    await delay(50);
+    mockState.updateSegment(id, '', 'approved');
+  },
 
-  lock: (id: string, locked: boolean): Promise<void> =>
-    invoke('lock_segment', { id, locked }),
+  lock: async (id: string, locked: boolean): Promise<void> => {
+    if (isTauri()) {
+      return invoke('lock_segment', { id, locked });
+    }
+    await delay(50);
+    const seg = mockSegments.find(s => s.id === id);
+    if (seg) seg.locked = locked;
+  },
 
-  getWithContext: (id: string): Promise<SegmentWithContext> =>
-    invoke('get_segment_with_context', { id }),
+  getWithContext: async (id: string): Promise<SegmentWithContext> => {
+    if (isTauri()) {
+      return invoke('get_segment_with_context', { id });
+    }
+    await delay();
+    const idx = mockSegments.findIndex(s => s.id === id);
+    const result: SegmentWithContext = {
+      current: mockSegments[idx] || mockSegments[0]!,
+    };
+    const prev = mockSegments[idx - 1];
+    const next = mockSegments[idx + 1];
+    if (idx > 0 && prev) result.previous = prev;
+    if (idx < mockSegments.length - 1 && next) result.next = next;
+    return result;
+  },
 
-  addNote: (
+  addNote: async (
     segmentId: string,
     content: string,
     noteType: NoteType = 'comment'
-  ): Promise<SegmentNote> =>
-    invoke('add_segment_note', { segmentId, content, noteType }),
+  ): Promise<SegmentNote> => {
+    if (isTauri()) {
+      return invoke('add_segment_note', { segmentId, content, noteType });
+    }
+    await delay();
+    return {
+      id: Math.random().toString(36).substring(2),
+      segment_id: segmentId,
+      content,
+      note_type: noteType,
+      created_at: new Date().toISOString(),
+    };
+  },
 
-  getNotes: (segmentId: string): Promise<SegmentNote[]> =>
-    invoke('get_segment_notes', { segmentId }),
+  getNotes: async (segmentId: string): Promise<SegmentNote[]> => {
+    if (isTauri()) {
+      return invoke('get_segment_notes', { segmentId });
+    }
+    await delay();
+    return [
+      {
+        id: 'note-1',
+        segment_id: segmentId,
+        content: 'Check terminology with client',
+        note_type: 'comment',
+        created_at: new Date().toISOString(),
+      },
+    ];
+  },
 
-  findInProject: (
+  findInProject: async (
     projectId: string,
     settings: FindReplaceSettings
-  ): Promise<FindReplaceResult> =>
-    invoke('find_in_project', { projectId, settings }),
+  ): Promise<FindReplaceResult> => {
+    if (isTauri()) {
+      return invoke('find_in_project', { projectId, settings });
+    }
+    await delay(200);
+    return { matches: [], total_matches: 0, replaced_count: 0, segments_affected: 0 };
+  },
 
-  replaceInProject: (
+  replaceInProject: async (
     projectId: string,
     settings: FindReplaceSettings
-  ): Promise<FindReplaceResult> =>
-    invoke('replace_in_project', { projectId, settings }),
+  ): Promise<FindReplaceResult> => {
+    if (isTauri()) {
+      return invoke('replace_in_project', { projectId, settings });
+    }
+    await delay(300);
+    return { matches: [], total_matches: 0, replaced_count: 0, segments_affected: 0 };
+  },
 };
 
 // =============================================================================
@@ -184,24 +324,56 @@ export const segmentApi = {
 // =============================================================================
 
 export const tmApi = {
-  create: (
+  create: async (
     name: string,
     sourceLang: string,
     targetLang: string,
     tmType: 'master' | 'project'
-  ): Promise<TranslationMemory> =>
-    invoke('create_tm', { name, sourceLang, targetLang, tmType }),
+  ): Promise<TranslationMemory> => {
+    if (isTauri()) {
+      return invoke('create_tm', { name, sourceLang, targetLang, tmType });
+    }
+    await delay(200);
+    const tm: TranslationMemory = {
+      id: Math.random().toString(36).substring(2),
+      name,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      tm_type: tmType,
+      entry_count: 0,
+      created_at: new Date().toISOString(),
+      modified_at: new Date().toISOString(),
+    };
+    mockTMs.push(tm);
+    return tm;
+  },
 
-  get: (id: string): Promise<TranslationMemory | null> =>
-    invoke('get_tm', { id }),
+  get: async (id: string): Promise<TranslationMemory | null> => {
+    if (isTauri()) {
+      return invoke('get_tm', { id });
+    }
+    await delay();
+    return mockTMs.find(tm => tm.id === id) || null;
+  },
 
-  list: (): Promise<TranslationMemory[]> =>
-    invoke('list_tms'),
+  list: async (): Promise<TranslationMemory[]> => {
+    if (isTauri()) {
+      return invoke('list_tms');
+    }
+    await delay();
+    return mockTMs;
+  },
 
-  delete: (id: string): Promise<void> =>
-    invoke('delete_tm', { id }),
+  delete: async (id: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('delete_tm', { id });
+    }
+    await delay();
+    const idx = mockTMs.findIndex(tm => tm.id === id);
+    if (idx >= 0) mockTMs.splice(idx, 1);
+  },
 
-  findMatches: (
+  findMatches: async (
     sourceText: string,
     sourceLang: string,
     targetLang: string,
@@ -210,19 +382,28 @@ export const tmApi = {
     precedingSource?: string,
     followingSource?: string,
     fuzzyThreshold?: number
-  ): Promise<TmMatch[]> =>
-    invoke('find_tm_matches', {
-      sourceText,
-      sourceLang,
-      targetLang,
-      tmIds,
-      projectId,
-      precedingSource,
-      followingSource,
-      fuzzyThreshold,
-    }),
+  ): Promise<TmMatch[]> => {
+    if (isTauri()) {
+      return invoke('find_tm_matches', {
+        sourceText,
+        sourceLang,
+        targetLang,
+        tmIds,
+        projectId,
+        precedingSource,
+        followingSource,
+        fuzzyThreshold,
+      });
+    }
+    await delay(150);
+    // Return mock matches that roughly match the source
+    return mockTmMatches.filter(m =>
+      sourceText.toLowerCase().includes('welcome') ||
+      m.tu.source.toLowerCase().includes(sourceText.toLowerCase().substring(0, 5))
+    );
+  },
 
-  addTu: (
+  addTu: async (
     tmId: string,
     source: string,
     target: string,
@@ -230,37 +411,72 @@ export const tmApi = {
     targetLang: string,
     contextPrev?: string,
     contextNext?: string
-  ): Promise<TranslationUnit> =>
-    invoke('add_tu_to_tm', {
-      tmId,
+  ): Promise<TranslationUnit> => {
+    if (isTauri()) {
+      return invoke('add_tu_to_tm', {
+        tmId,
+        source,
+        target,
+        sourceLang,
+        targetLang,
+        contextPrev,
+        contextNext,
+      });
+    }
+    await delay();
+    const tu: TranslationUnit = {
+      id: Math.random().toString(36).substring(2),
+      tm_id: tmId,
       source,
       target,
-      sourceLang,
-      targetLang,
-      contextPrev,
-      contextNext,
-    }),
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      source_normalized: source.toLowerCase(),
+      source_hash: Math.random().toString(36).substring(2, 10),
+      metadata: { properties: {} },
+      created_at: new Date().toISOString(),
+      modified_at: new Date().toISOString(),
+      use_count: 0,
+    };
+    if (contextPrev) tu.context_prev = contextPrev;
+    if (contextNext) tu.context_next = contextNext;
+    return tu;
+  },
 
-  concordanceSearch: (
+  concordanceSearch: async (
     query: string,
     sourceLang: string,
     targetLang: string,
     tmIds: string[],
     limit?: number
-  ): Promise<TranslationUnit[]> =>
-    invoke('concordance_search', {
-      query,
-      sourceLang,
-      targetLang,
-      tmIds,
-      limit,
-    }),
+  ): Promise<TranslationUnit[]> => {
+    if (isTauri()) {
+      return invoke('concordance_search', {
+        query,
+        sourceLang,
+        targetLang,
+        tmIds,
+        limit,
+      });
+    }
+    await delay(200);
+    return [];
+  },
 
-  importTmx: (tmId: string, filePath: string): Promise<number> =>
-    invoke('import_tmx', { tmId, filePath }),
+  importTmx: async (tmId: string, filePath: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke('import_tmx', { tmId, filePath });
+    }
+    await delay(1000);
+    return 150; // Mock: imported 150 entries
+  },
 
-  exportTmx: (tmId: string, outputPath: string): Promise<void> =>
-    invoke('export_tmx', { tmId, outputPath }),
+  exportTmx: async (tmId: string, outputPath: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('export_tmx', { tmId, outputPath });
+    }
+    await delay(500);
+  },
 };
 
 // =============================================================================
@@ -268,43 +484,116 @@ export const tmApi = {
 // =============================================================================
 
 export const glossaryApi = {
-  create: (
+  create: async (
     name: string,
     sourceLang: string,
     targetLang: string
-  ): Promise<Glossary> =>
-    invoke('create_glossary', { name, sourceLang, targetLang }),
+  ): Promise<Glossary> => {
+    if (isTauri()) {
+      return invoke('create_glossary', { name, sourceLang, targetLang });
+    }
+    await delay(200);
+    const glossary: Glossary = {
+      id: Math.random().toString(36).substring(2),
+      name,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      entry_count: 0,
+      created_at: new Date().toISOString(),
+      modified_at: new Date().toISOString(),
+    };
+    mockGlossaries.push(glossary);
+    return glossary;
+  },
 
-  get: (id: string): Promise<Glossary | null> =>
-    invoke('get_glossary', { id }),
+  get: async (id: string): Promise<Glossary | null> => {
+    if (isTauri()) {
+      return invoke('get_glossary', { id });
+    }
+    await delay();
+    return mockGlossaries.find(g => g.id === id) || null;
+  },
 
-  list: (): Promise<Glossary[]> =>
-    invoke('list_glossaries'),
+  list: async (): Promise<Glossary[]> => {
+    if (isTauri()) {
+      return invoke('list_glossaries');
+    }
+    await delay();
+    return mockGlossaries;
+  },
 
-  delete: (id: string): Promise<void> =>
-    invoke('delete_glossary', { id }),
+  delete: async (id: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('delete_glossary', { id });
+    }
+    await delay();
+    const idx = mockGlossaries.findIndex(g => g.id === id);
+    if (idx >= 0) mockGlossaries.splice(idx, 1);
+  },
 
-  addEntry: (
+  addEntry: async (
     glossaryId: string,
     sourceTerm: string,
     targetTerm: string
-  ): Promise<GlossaryEntry> =>
-    invoke('add_glossary_entry', { glossaryId, sourceTerm, targetTerm }),
+  ): Promise<GlossaryEntry> => {
+    if (isTauri()) {
+      return invoke('add_glossary_entry', { glossaryId, sourceTerm, targetTerm });
+    }
+    await delay();
+    const entry: GlossaryEntry = {
+      id: Math.random().toString(36).substring(2),
+      glossary_id: glossaryId,
+      source_term: sourceTerm,
+      target_term: targetTerm,
+      case_sensitive: false,
+      match_type: 'exact',
+      status: 'approved',
+      created_at: new Date().toISOString(),
+      modified_at: new Date().toISOString(),
+    };
+    mockGlossaryEntries.push(entry);
+    return entry;
+  },
 
-  listEntries: (glossaryId: string): Promise<GlossaryEntry[]> =>
-    invoke('list_glossary_entries', { glossaryId }),
+  listEntries: async (glossaryId: string): Promise<GlossaryEntry[]> => {
+    if (isTauri()) {
+      return invoke('list_glossary_entries', { glossaryId });
+    }
+    await delay();
+    return mockGlossaryEntries.filter(e => e.glossary_id === glossaryId);
+  },
 
-  updateEntry: (entry: GlossaryEntry): Promise<void> =>
-    invoke('update_glossary_entry', { entry }),
+  updateEntry: async (entry: GlossaryEntry): Promise<void> => {
+    if (isTauri()) {
+      return invoke('update_glossary_entry', { entry });
+    }
+    await delay();
+    const idx = mockGlossaryEntries.findIndex(e => e.id === entry.id);
+    if (idx >= 0) mockGlossaryEntries[idx] = entry;
+  },
 
-  deleteEntry: (id: string): Promise<void> =>
-    invoke('delete_glossary_entry', { id }),
+  deleteEntry: async (id: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('delete_glossary_entry', { id });
+    }
+    await delay();
+    const idx = mockGlossaryEntries.findIndex(e => e.id === id);
+    if (idx >= 0) mockGlossaryEntries.splice(idx, 1);
+  },
 
-  findMatchingTerms: (
+  findMatchingTerms: async (
     text: string,
     glossaryIds: string[]
-  ): Promise<GlossaryEntry[]> =>
-    invoke('find_matching_terms', { text, glossaryIds }),
+  ): Promise<GlossaryEntry[]> => {
+    if (isTauri()) {
+      return invoke('find_matching_terms', { text, glossaryIds });
+    }
+    await delay();
+    const textLower = text.toLowerCase();
+    return mockGlossaryEntries.filter(e =>
+      textLower.includes(e.source_term.toLowerCase())
+    );
+  },
 };
 
 // =============================================================================
@@ -312,47 +601,127 @@ export const glossaryApi = {
 // =============================================================================
 
 export const gitApi = {
-  init: (path: string): Promise<void> =>
-    invoke('git_init', { path }),
+  init: async (path: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_init', { path });
+    }
+    await delay(200);
+  },
 
-  isRepo: (path: string): Promise<boolean> =>
-    invoke('git_is_repo', { path }),
+  isRepo: async (path: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('git_is_repo', { path });
+    }
+    await delay();
+    return true;
+  },
 
-  createCheckpoint: (path: string, message: string): Promise<string> =>
-    invoke('git_create_checkpoint', { path, message }),
+  createCheckpoint: async (path: string, message: string): Promise<string> => {
+    if (isTauri()) {
+      return invoke('git_create_checkpoint', { path, message });
+    }
+    await delay(300);
+    return Math.random().toString(36).substring(2, 10);
+  },
 
-  getHistory: (path: string, maxCount?: number): Promise<CommitInfo[]> =>
-    invoke('git_get_history', { path, maxCount }),
+  getHistory: async (path: string, maxCount?: number): Promise<CommitInfo[]> => {
+    if (isTauri()) {
+      return invoke('git_get_history', { path, maxCount });
+    }
+    await delay();
+    return mockCommits.slice(0, maxCount || 10);
+  },
 
-  getCommitGraph: (path: string, maxCount?: number): Promise<CommitGraph> =>
-    invoke('git_get_commit_graph', { path, maxCount }),
+  getCommitGraph: async (path: string, maxCount?: number): Promise<CommitGraph> => {
+    if (isTauri()) {
+      return invoke('git_get_commit_graph', { path, maxCount });
+    }
+    await delay();
+    return mockCommitGraph;
+  },
 
-  listBranches: (path: string): Promise<BranchInfo[]> =>
-    invoke('git_list_branches', { path }),
+  listBranches: async (path: string): Promise<BranchInfo[]> => {
+    if (isTauri()) {
+      return invoke('git_list_branches', { path });
+    }
+    await delay();
+    return mockBranches;
+  },
 
-  currentBranch: (path: string): Promise<string> =>
-    invoke('git_current_branch', { path }),
+  currentBranch: async (path: string): Promise<string> => {
+    if (isTauri()) {
+      return invoke('git_current_branch', { path });
+    }
+    await delay();
+    return 'main';
+  },
 
-  createBranch: (path: string, name: string, message: string): Promise<void> =>
-    invoke('git_create_branch', { path, name, message }),
+  createBranch: async (path: string, name: string, message: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_create_branch', { path, name, message });
+    }
+    await delay(200);
+    mockBranches.push({
+      name,
+      is_current: false,
+      commit_id: 'new123',
+      commit_message: message,
+      ahead: 0,
+      behind: 0,
+    });
+  },
 
-  switchBranch: (path: string, name: string): Promise<void> =>
-    invoke('git_switch_branch', { path, name }),
+  switchBranch: async (path: string, name: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_switch_branch', { path, name });
+    }
+    await delay(200);
+    mockBranches.forEach(b => b.is_current = b.name === name);
+  },
 
-  mergeBranch: (path: string, branchName: string): Promise<string> =>
-    invoke('git_merge_branch', { path, branchName }),
+  mergeBranch: async (path: string, branchName: string): Promise<string> => {
+    if (isTauri()) {
+      return invoke('git_merge_branch', { path, branchName });
+    }
+    await delay(300);
+    return 'merge123';
+  },
 
-  deleteBranch: (path: string, name: string): Promise<void> =>
-    invoke('git_delete_branch', { path, name }),
+  deleteBranch: async (path: string, name: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_delete_branch', { path, name });
+    }
+    await delay(200);
+    const idx = mockBranches.findIndex(b => b.name === name);
+    if (idx >= 0) mockBranches.splice(idx, 1);
+  },
 
-  rollbackTo: (path: string, commitId: string): Promise<void> =>
-    invoke('git_rollback_to', { path, commitId }),
+  rollbackTo: async (path: string, commitId: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_rollback_to', { path, commitId });
+    }
+    await delay(300);
+  },
 
-  compare: (path: string, fromRef: string, toRef: string): Promise<VersionDiff> =>
-    invoke('git_compare', { path, fromRef, toRef }),
+  compare: async (path: string, fromRef: string, toRef: string): Promise<VersionDiff> => {
+    if (isTauri()) {
+      return invoke('git_compare', { path, fromRef, toRef });
+    }
+    await delay(200);
+    return {
+      ...mockVersionDiff,
+      from_ref: fromRef,
+      to_ref: toRef,
+    };
+  },
 
-  hasChanges: (path: string): Promise<boolean> =>
-    invoke('git_has_changes', { path }),
+  hasChanges: async (path: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('git_has_changes', { path });
+    }
+    await delay();
+    return true;
+  },
 };
 
 // =============================================================================
@@ -360,17 +729,45 @@ export const gitApi = {
 // =============================================================================
 
 export const fileApi = {
-  import: (projectId: string, filePath: string): Promise<ImportResult> =>
-    invoke('import_file', { projectId, filePath }),
+  import: async (projectId: string, filePath: string): Promise<ImportResult> => {
+    if (isTauri()) {
+      return invoke('import_file', { projectId, filePath });
+    }
+    await delay(500);
+    const filename = filePath.split(/[/\\]/).pop() || 'imported.xml';
+    return {
+      file_id: Math.random().toString(36).substring(2),
+      filename,
+      segment_count: 25,
+    };
+  },
 
-  export: (fileId: string, outputPath: string, format: string): Promise<void> =>
-    invoke('export_file', { fileId, outputPath, format }),
+  export: async (fileId: string, outputPath: string, format: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('export_file', { fileId, outputPath, format });
+    }
+    await delay(500);
+  },
 
-  importTmx: (tmId: string, filePath: string): Promise<number> =>
-    invoke('import_tmx', { tmId, filePath }),
+  importTmx: async (tmId: string, filePath: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke('import_tmx', { tmId, filePath });
+    }
+    await delay(1000);
+    return 150;
+  },
 
-  exportTmx: (tmId: string, outputPath: string): Promise<void> =>
-    invoke('export_tmx', { tmId, outputPath }),
+  exportTmx: async (tmId: string, outputPath: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('export_tmx', { tmId, outputPath });
+    }
+    await delay(500);
+  },
+
+  list: async (projectId: string): Promise<typeof mockFiles> => {
+    await delay();
+    return mockFiles.filter(f => f.project_id === projectId);
+  },
 };
 
 // =============================================================================
@@ -378,61 +775,103 @@ export const fileApi = {
 // =============================================================================
 
 export const mtApi = {
-  translateWithDeepL: (
+  translateWithDeepL: async (
     apiKey: string,
     text: string,
     sourceLang: string,
     targetLang: string,
     formality?: string
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_deepl', {
-      apiKey,
-      text,
-      sourceLang,
-      targetLang,
-      formality,
-    }),
+  ): Promise<TranslationResponse> => {
+    if (isTauri()) {
+      return invoke('translate_with_deepl', {
+        apiKey,
+        text,
+        sourceLang,
+        targetLang,
+        formality,
+      });
+    }
+    await delay(500);
+    return {
+      translated_text: `[DeepL Mock] ${text}`,
+      detected_source_lang: sourceLang,
+      provider: 'deepl',
+    };
+  },
 
-  translateWithOpenAI: (
+  translateWithOpenAI: async (
     apiKey: string,
     text: string,
     sourceLang: string,
     targetLang: string,
     model?: string,
     glossaryHints?: GlossaryHint[]
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_openai', {
-      apiKey,
-      text,
-      sourceLang,
-      targetLang,
-      model,
-      glossaryHints,
-    }),
+  ): Promise<TranslationResponse> => {
+    if (isTauri()) {
+      return invoke('translate_with_openai', {
+        apiKey,
+        text,
+        sourceLang,
+        targetLang,
+        model,
+        glossaryHints,
+      });
+    }
+    await delay(700);
+    return {
+      translated_text: `[OpenAI Mock] ${text}`,
+      detected_source_lang: sourceLang,
+      provider: 'openai',
+    };
+  },
 
-  translateWithOllama: (
+  translateWithOllama: async (
     text: string,
     sourceLang: string,
     targetLang: string,
     endpoint?: string,
     model?: string
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_ollama', {
-      text,
-      sourceLang,
-      targetLang,
-      endpoint,
-      model,
-    }),
+  ): Promise<TranslationResponse> => {
+    if (isTauri()) {
+      return invoke('translate_with_ollama', {
+        text,
+        sourceLang,
+        targetLang,
+        endpoint,
+        model,
+      });
+    }
+    await delay(400);
+    return {
+      translated_text: `[Ollama Mock] ${text}`,
+      detected_source_lang: sourceLang,
+      provider: 'ollama',
+    };
+  },
 
-  testDeepLConnection: (apiKey: string): Promise<boolean> =>
-    invoke('test_deepl_connection', { apiKey }),
+  testDeepLConnection: async (apiKey: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('test_deepl_connection', { apiKey });
+    }
+    await delay(300);
+    return apiKey.length > 0;
+  },
 
-  testOpenAIConnection: (apiKey: string): Promise<boolean> =>
-    invoke('test_openai_connection', { apiKey }),
+  testOpenAIConnection: async (apiKey: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('test_openai_connection', { apiKey });
+    }
+    await delay(300);
+    return apiKey.length > 0;
+  },
 
-  testOllamaConnection: (endpoint?: string): Promise<boolean> =>
-    invoke('test_ollama_connection', { endpoint }),
+  testOllamaConnection: async (endpoint?: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('test_ollama_connection', { endpoint });
+    }
+    await delay(300);
+    return true;
+  },
 };
 
 // =============================================================================
@@ -440,20 +879,35 @@ export const mtApi = {
 // =============================================================================
 
 export const qaApi = {
-  runCheck: (
+  runCheck: async (
     segmentId: string,
     profile?: QaProfile
-  ): Promise<QaResult> =>
-    invoke('run_qa_check', { segmentId, profile }),
+  ): Promise<QaResult> => {
+    if (isTauri()) {
+      return invoke('run_qa_check', { segmentId, profile });
+    }
+    await delay(100);
+    return { ...mockQaResult, segment_id: segmentId };
+  },
 
-  runBatch: (
+  runBatch: async (
     projectId: string,
     profile?: QaProfile
-  ): Promise<BatchQaResult> =>
-    invoke('run_batch_qa', { projectId, profile }),
+  ): Promise<BatchQaResult> => {
+    if (isTauri()) {
+      return invoke('run_batch_qa', { projectId, profile });
+    }
+    await delay(500);
+    return mockBatchQaResult;
+  },
 
-  getDefaultProfile: (): Promise<QaProfile> =>
-    invoke('get_default_qa_profile'),
+  getDefaultProfile: async (): Promise<QaProfile> => {
+    if (isTauri()) {
+      return invoke('get_default_qa_profile');
+    }
+    await delay();
+    return mockQaProfile;
+  },
 };
 
 // =============================================================================
@@ -461,14 +915,29 @@ export const qaApi = {
 // =============================================================================
 
 export const settingsApi = {
-  get: (): Promise<AppSettings> =>
-    invoke('get_settings'),
+  get: async (): Promise<AppSettings> => {
+    if (isTauri()) {
+      return invoke('get_settings');
+    }
+    await delay();
+    return mockSettings;
+  },
 
-  save: (settings: AppSettings): Promise<void> =>
-    invoke('save_settings', { settings }),
+  save: async (settings: AppSettings): Promise<void> => {
+    if (isTauri()) {
+      return invoke('save_settings', { settings });
+    }
+    await delay();
+    Object.assign(mockSettings, settings);
+  },
 
-  getDataDirectory: (): Promise<string> =>
-    invoke('get_data_directory'),
+  getDataDirectory: async (): Promise<string> => {
+    if (isTauri()) {
+      return invoke('get_data_directory');
+    }
+    await delay();
+    return 'C:\\Users\\Demo\\AppData\\Local\\HouseCat';
+  },
 };
 
 // =============================================================================
