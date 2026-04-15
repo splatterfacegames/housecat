@@ -1,11 +1,9 @@
 /**
- * Tauri API bindings for HouseCat
- * 
- * This module provides type-safe wrappers around Tauri's invoke API
- * for communicating with the Rust backend.
+ * HTTP API Client for HouseCat Web
+ *
+ * Replaces Tauri IPC with HTTP calls to Express backend.
  */
 
-import { invoke } from '@tauri-apps/api/core';
 import type {
   Project,
   ProjectStats,
@@ -18,17 +16,91 @@ import type {
   TmMatch,
   Glossary,
   GlossaryEntry,
-  CommitInfo,
-  CommitGraph,
-  BranchInfo,
-  VersionDiff,
-  QaProfile,
-  QaResult,
-  BatchQaResult,
   AppSettings,
-  TranslationResponse,
-  GlossaryHint,
 } from '../types';
+
+const API_BASE = 'http://localhost:3001/api';
+
+// Auth state
+let authToken: string | null = localStorage.getItem('housecat_token');
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+  if (token) {
+    localStorage.setItem('housecat_token', token);
+  } else {
+    localStorage.removeItem('housecat_token');
+  }
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+// HTTP helpers
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string>),
+  };
+
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(error.error || `HTTP ${response.status}`);
+  }
+
+  return response.json();
+}
+
+// =============================================================================
+// Auth API
+// =============================================================================
+
+export const authApi = {
+  register: async (
+    email: string,
+    password: string,
+    name?: string
+  ): Promise<{ token: string; user: { id: string; email: string; name?: string } }> => {
+    const result = await request<{ token: string; user: any }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name }),
+    });
+    setAuthToken(result.token);
+    return result;
+  },
+
+  login: async (
+    email: string,
+    password: string
+  ): Promise<{ token: string; user: { id: string; email: string; name?: string } }> => {
+    const result = await request<{ token: string; user: any }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    setAuthToken(result.token);
+    return result;
+  },
+
+  logout: () => {
+    setAuthToken(null);
+  },
+
+  getCurrentUser: (): Promise<{ id: string; email: string; name?: string }> =>
+    request('/auth/me'),
+};
 
 // =============================================================================
 // Project Commands
@@ -39,29 +111,49 @@ export const projectApi = {
     name: string,
     sourceLang: string,
     targetLang: string,
-    path: string
+    path?: string
   ): Promise<Project> =>
-    invoke('create_project', {
-      name,
-      sourceLang,
-      targetLang,
-      path,
+    request('/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        path,
+      }),
     }),
 
   get: (id: string): Promise<Project | null> =>
-    invoke('get_project', { id }),
+    request(`/projects/${id}`).catch(() => null),
 
   list: (): Promise<Project[]> =>
-    invoke('list_projects'),
+    request('/projects'),
 
-  update: (project: Project): Promise<void> =>
-    invoke('update_project', { project }),
+  update: (project: Partial<Project> & { id: string }): Promise<Project> =>
+    request(`/projects/${project.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(project),
+    }),
 
   delete: (id: string): Promise<void> =>
-    invoke('delete_project', { id }),
+    request(`/projects/${id}`, { method: 'DELETE' }),
 
   getStats: (id: string): Promise<ProjectStats> =>
-    invoke('get_project_stats', { id }),
+    request(`/projects/${id}`).then((p: any) => p.stats),
+
+  importFile: (
+    projectId: string,
+    content: string,
+    filename: string,
+    format?: string
+  ): Promise<ImportResult> =>
+    request(`/projects/${projectId}/import`, {
+      method: 'POST',
+      body: JSON.stringify({ content, filename, format }),
+    }),
+
+  getFiles: (projectId: string): Promise<any[]> =>
+    request(`/projects/${projectId}/files`),
 };
 
 // =============================================================================
@@ -70,29 +162,35 @@ export const projectApi = {
 
 export const segmentApi = {
   get: (id: string): Promise<Segment | null> =>
-    invoke('get_segment', { id }),
+    request(`/segments/${id}`).catch(() => null),
 
   listByFile: (fileId: string): Promise<Segment[]> =>
-    invoke('list_segments_by_file', { fileId }),
+    request(`/segments/file/${fileId}`),
 
   listByProject: (projectId: string): Promise<Segment[]> =>
-    invoke('list_segments_by_project', { projectId }),
+    request(`/segments/project/${projectId}`),
 
   updateTarget: (
     id: string,
     target: string,
     status: SegmentStatus
-  ): Promise<void> =>
-    invoke('update_segment_target', { id, target, status }),
+  ): Promise<Segment> =>
+    request(`/segments/${id}/target`, {
+      method: 'PUT',
+      body: JSON.stringify({ target, status }),
+    }),
 
   confirm: (id: string): Promise<void> =>
-    invoke('confirm_segment', { id }),
+    request(`/segments/${id}/confirm`, { method: 'POST' }),
 
   lock: (id: string, locked: boolean): Promise<void> =>
-    invoke('lock_segment', { id, locked }),
+    request(`/segments/${id}/lock`, {
+      method: 'PUT',
+      body: JSON.stringify({ locked }),
+    }),
 
   getWithContext: (id: string): Promise<SegmentWithContext> =>
-    invoke('get_segment_with_context', { id }),
+    request(`/segments/${id}/context`),
 };
 
 // =============================================================================
@@ -106,16 +204,24 @@ export const tmApi = {
     targetLang: string,
     tmType: 'master' | 'project'
   ): Promise<TranslationMemory> =>
-    invoke('create_tm', { name, sourceLang, targetLang, tmType }),
+    request('/tm', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        tm_type: tmType,
+      }),
+    }),
 
   get: (id: string): Promise<TranslationMemory | null> =>
-    invoke('get_tm', { id }),
+    request(`/tm/${id}`).catch(() => null),
 
   list: (): Promise<TranslationMemory[]> =>
-    invoke('list_tms'),
+    request('/tm'),
 
   delete: (id: string): Promise<void> =>
-    invoke('delete_tm', { id }),
+    request(`/tm/${id}`, { method: 'DELETE' }),
 
   findMatches: (
     sourceText: string,
@@ -127,15 +233,18 @@ export const tmApi = {
     followingSource?: string,
     fuzzyThreshold?: number
   ): Promise<TmMatch[]> =>
-    invoke('find_tm_matches', {
-      sourceText,
-      sourceLang,
-      targetLang,
-      tmIds,
-      projectId,
-      precedingSource,
-      followingSource,
-      fuzzyThreshold,
+    request('/tm/matches', {
+      method: 'POST',
+      body: JSON.stringify({
+        source_text: sourceText,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        tm_ids: tmIds,
+        project_id: projectId,
+        preceding_source: precedingSource,
+        following_source: followingSource,
+        fuzzy_threshold: fuzzyThreshold,
+      }),
     }),
 
   addTu: (
@@ -147,14 +256,16 @@ export const tmApi = {
     contextPrev?: string,
     contextNext?: string
   ): Promise<TranslationUnit> =>
-    invoke('add_tu_to_tm', {
-      tmId,
-      source,
-      target,
-      sourceLang,
-      targetLang,
-      contextPrev,
-      contextNext,
+    request(`/tm/${tmId}/units`, {
+      method: 'POST',
+      body: JSON.stringify({
+        source,
+        target,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        context_prev: contextPrev,
+        context_next: contextNext,
+      }),
     }),
 
   concordanceSearch: (
@@ -164,12 +275,15 @@ export const tmApi = {
     tmIds: string[],
     limit?: number
   ): Promise<TranslationUnit[]> =>
-    invoke('concordance_search', {
-      query,
-      sourceLang,
-      targetLang,
-      tmIds,
-      limit,
+    request('/tm/concordance', {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+        tm_ids: tmIds,
+        limit,
+      }),
     }),
 };
 
@@ -183,202 +297,141 @@ export const glossaryApi = {
     sourceLang: string,
     targetLang: string
   ): Promise<Glossary> =>
-    invoke('create_glossary', { name, sourceLang, targetLang }),
+    request('/glossaries', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        source_lang: sourceLang,
+        target_lang: targetLang,
+      }),
+    }),
 
   get: (id: string): Promise<Glossary | null> =>
-    invoke('get_glossary', { id }),
+    request(`/glossaries/${id}`).catch(() => null),
 
   list: (): Promise<Glossary[]> =>
-    invoke('list_glossaries'),
+    request('/glossaries'),
 
   delete: (id: string): Promise<void> =>
-    invoke('delete_glossary', { id }),
+    request(`/glossaries/${id}`, { method: 'DELETE' }),
 
   addEntry: (
     glossaryId: string,
     sourceTerm: string,
     targetTerm: string
   ): Promise<GlossaryEntry> =>
-    invoke('add_glossary_entry', { glossaryId, sourceTerm, targetTerm }),
+    request(`/glossaries/${glossaryId}/entries`, {
+      method: 'POST',
+      body: JSON.stringify({
+        source_term: sourceTerm,
+        target_term: targetTerm,
+      }),
+    }),
 
   listEntries: (glossaryId: string): Promise<GlossaryEntry[]> =>
-    invoke('list_glossary_entries', { glossaryId }),
+    request(`/glossaries/${glossaryId}/entries`),
 
-  updateEntry: (entry: GlossaryEntry): Promise<void> =>
-    invoke('update_glossary_entry', { entry }),
+  updateEntry: (entry: GlossaryEntry): Promise<GlossaryEntry> =>
+    request(`/glossaries/entries/${entry.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(entry),
+    }),
 
   deleteEntry: (id: string): Promise<void> =>
-    invoke('delete_glossary_entry', { id }),
+    request(`/glossaries/entries/${id}`, { method: 'DELETE' }),
 
   findMatchingTerms: (
     text: string,
     glossaryIds: string[]
   ): Promise<GlossaryEntry[]> =>
-    invoke('find_matching_terms', { text, glossaryIds }),
+    request('/glossaries/match', {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        glossary_ids: glossaryIds,
+      }),
+    }),
 };
 
 // =============================================================================
-// Git Commands
+// Settings Commands (stubbed for web - stored in localStorage)
+// =============================================================================
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'system',
+  language: 'en',
+  font_size: 14,
+  auto_save: true,
+  auto_save_interval: 30,
+  default_source_lang: 'en',
+  default_target_lang: 'ja',
+  keyboard_shortcuts: {},
+  mt_settings: {
+    enabled: false,
+  },
+};
+
+export const settingsApi = {
+  get: (): Promise<AppSettings> => {
+    const stored = localStorage.getItem('housecat_settings');
+    return Promise.resolve(stored ? JSON.parse(stored) : DEFAULT_SETTINGS);
+  },
+
+  save: (settings: AppSettings): Promise<void> => {
+    localStorage.setItem('housecat_settings', JSON.stringify(settings));
+    return Promise.resolve();
+  },
+
+  getDataDirectory: (): Promise<string> =>
+    Promise.resolve('/data'),
+};
+
+// =============================================================================
+// Stubbed APIs (Not needed for web or to be implemented later)
 // =============================================================================
 
 export const gitApi = {
-  init: (path: string): Promise<void> =>
-    invoke('git_init', { path }),
-
-  isRepo: (path: string): Promise<boolean> =>
-    invoke('git_is_repo', { path }),
-
-  createCheckpoint: (path: string, message: string): Promise<string> =>
-    invoke('git_create_checkpoint', { path, message }),
-
-  getHistory: (path: string, maxCount?: number): Promise<CommitInfo[]> =>
-    invoke('git_get_history', { path, maxCount }),
-
-  getCommitGraph: (path: string, maxCount?: number): Promise<CommitGraph> =>
-    invoke('git_get_commit_graph', { path, maxCount }),
-
-  listBranches: (path: string): Promise<BranchInfo[]> =>
-    invoke('git_list_branches', { path }),
-
-  currentBranch: (path: string): Promise<string> =>
-    invoke('git_current_branch', { path }),
-
-  createBranch: (path: string, name: string, message: string): Promise<void> =>
-    invoke('git_create_branch', { path, name, message }),
-
-  switchBranch: (path: string, name: string): Promise<void> =>
-    invoke('git_switch_branch', { path, name }),
-
-  mergeBranch: (path: string, branchName: string): Promise<string> =>
-    invoke('git_merge_branch', { path, branchName }),
-
-  deleteBranch: (path: string, name: string): Promise<void> =>
-    invoke('git_delete_branch', { path, name }),
-
-  rollbackTo: (path: string, commitId: string): Promise<void> =>
-    invoke('git_rollback_to', { path, commitId }),
-
-  compare: (path: string, fromRef: string, toRef: string): Promise<VersionDiff> =>
-    invoke('git_compare', { path, fromRef, toRef }),
-
-  hasChanges: (path: string): Promise<boolean> =>
-    invoke('git_has_changes', { path }),
+  init: () => Promise.resolve(),
+  isRepo: () => Promise.resolve(false),
+  createCheckpoint: () => Promise.resolve(''),
+  getHistory: () => Promise.resolve([]),
+  getCommitGraph: () => Promise.resolve({ commits: [], branches: [] }),
+  listBranches: () => Promise.resolve([]),
+  currentBranch: () => Promise.resolve('main'),
+  createBranch: () => Promise.resolve(),
+  switchBranch: () => Promise.resolve(),
+  mergeBranch: () => Promise.resolve(''),
+  deleteBranch: () => Promise.resolve(),
+  rollbackTo: () => Promise.resolve(),
+  compare: () => Promise.resolve({ changes: [] }),
+  hasChanges: () => Promise.resolve(false),
 };
-
-// =============================================================================
-// File Commands
-// =============================================================================
 
 export const fileApi = {
   import: (projectId: string, filePath: string): Promise<ImportResult> =>
-    invoke('import_file', { projectId, filePath }),
-
-  export: (fileId: string, outputPath: string, format: string): Promise<void> =>
-    invoke('export_file', { fileId, outputPath, format }),
-
-  importTmx: (tmId: string, filePath: string): Promise<number> =>
-    invoke('import_tmx', { tmId, filePath }),
-
-  exportTmx: (tmId: string, outputPath: string): Promise<void> =>
-    invoke('export_tmx', { tmId, outputPath }),
+    Promise.reject(new Error('Use projectApi.importFile for web')),
+  export: () => Promise.resolve(),
+  importTmx: () => Promise.resolve(0),
+  exportTmx: () => Promise.resolve(),
 };
-
-// =============================================================================
-// MT Commands
-// =============================================================================
 
 export const mtApi = {
-  translateWithDeepL: (
-    apiKey: string,
-    text: string,
-    sourceLang: string,
-    targetLang: string,
-    formality?: string
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_deepl', {
-      apiKey,
-      text,
-      sourceLang,
-      targetLang,
-      formality,
-    }),
-
-  translateWithOpenAI: (
-    apiKey: string,
-    text: string,
-    sourceLang: string,
-    targetLang: string,
-    model?: string,
-    glossaryHints?: GlossaryHint[]
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_openai', {
-      apiKey,
-      text,
-      sourceLang,
-      targetLang,
-      model,
-      glossaryHints,
-    }),
-
-  translateWithOllama: (
-    text: string,
-    sourceLang: string,
-    targetLang: string,
-    endpoint?: string,
-    model?: string
-  ): Promise<TranslationResponse> =>
-    invoke('translate_with_ollama', {
-      text,
-      sourceLang,
-      targetLang,
-      endpoint,
-      model,
-    }),
-
-  testDeepLConnection: (apiKey: string): Promise<boolean> =>
-    invoke('test_deepl_connection', { apiKey }),
-
-  testOpenAIConnection: (apiKey: string): Promise<boolean> =>
-    invoke('test_openai_connection', { apiKey }),
-
-  testOllamaConnection: (endpoint?: string): Promise<boolean> =>
-    invoke('test_ollama_connection', { endpoint }),
+  translateWithDeepL: () => Promise.resolve({ text: '', provider: 'deepl' }),
+  translateWithOpenAI: () => Promise.resolve({ text: '', provider: 'openai' }),
+  translateWithOllama: () => Promise.resolve({ text: '', provider: 'ollama' }),
+  testDeepLConnection: () => Promise.resolve(false),
+  testOpenAIConnection: () => Promise.resolve(false),
+  testOllamaConnection: () => Promise.resolve(false),
 };
-
-// =============================================================================
-// QA Commands
-// =============================================================================
 
 export const qaApi = {
-  runCheck: (
-    segmentId: string,
-    profile?: QaProfile
-  ): Promise<QaResult> =>
-    invoke('run_qa_check', { segmentId, profile }),
-
-  runBatch: (
-    projectId: string,
-    profile?: QaProfile
-  ): Promise<BatchQaResult> =>
-    invoke('run_batch_qa', { projectId, profile }),
-
-  getDefaultProfile: (): Promise<QaProfile> =>
-    invoke('get_default_qa_profile'),
-};
-
-// =============================================================================
-// Settings Commands
-// =============================================================================
-
-export const settingsApi = {
-  get: (): Promise<AppSettings> =>
-    invoke('get_settings'),
-
-  save: (settings: AppSettings): Promise<void> =>
-    invoke('save_settings', { settings }),
-
-  getDataDirectory: (): Promise<string> =>
-    invoke('get_data_directory'),
+  runCheck: () => Promise.resolve({ issues: [], passed: true }),
+  runBatch: () => Promise.resolve({ results: [], total_issues: 0 }),
+  getDefaultProfile: () => Promise.resolve({
+    id: 'default',
+    name: 'Default',
+    checks: [],
+  }),
 };
 
 // =============================================================================
@@ -386,6 +439,7 @@ export const settingsApi = {
 // =============================================================================
 
 export const api = {
+  auth: authApi,
   project: projectApi,
   segment: segmentApi,
   tm: tmApi,

@@ -33,8 +33,9 @@ interface ProjectState {
   deleteProject: (id: string) => Promise<void>;
   
   // File actions
-  importFile: (filePath: string) => Promise<ImportResult>;
+  importFile: (content: string, filename?: string) => Promise<ImportResult>;
   selectFile: (file: ProjectFile | null) => void;
+  loadFiles: () => Promise<void>;
   
   // Utility
   clearError: () => void;
@@ -162,8 +163,8 @@ export const useProjectStore = create<ProjectState>()(
         }
       },
 
-      // Import a file into current project
-      importFile: async (filePath) => {
+      // Import a file into current project (web version - takes content directly)
+      importFile: async (content: string, filename?: string) => {
         const { currentProject } = get();
         if (!currentProject) {
           throw new Error('No project open');
@@ -171,9 +172,14 @@ export const useProjectStore = create<ProjectState>()(
 
         set({ isLoading: true, error: null });
         try {
-          const result = await fileApi.import(currentProject.id, filePath);
-          // TODO: Refresh files list
-          set({ isLoading: false });
+          const result = await projectApi.importFile(
+            currentProject.id,
+            content,
+            filename || 'imported.txt'
+          );
+          // Refresh files list
+          const files = await projectApi.getFiles(currentProject.id);
+          set({ files, isLoading: false });
           return result;
         } catch (error) {
           set({
@@ -187,6 +193,19 @@ export const useProjectStore = create<ProjectState>()(
       // Select a file
       selectFile: (file) => {
         set({ currentFile: file });
+      },
+
+      // Load files for current project
+      loadFiles: async () => {
+        const { currentProject } = get();
+        if (!currentProject) return;
+
+        try {
+          const files = await projectApi.getFiles(currentProject.id);
+          set({ files });
+        } catch (error) {
+          console.error('Failed to load files:', error);
+        }
       },
 
       // Clear error

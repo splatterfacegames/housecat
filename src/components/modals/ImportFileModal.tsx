@@ -1,65 +1,72 @@
 /**
  * Import File Modal
- * 
- * Dialog for importing translation files.
+ *
+ * Dialog for importing translation files (Web version with file input).
  */
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { XMarkIcon, DocumentPlusIcon } from '@heroicons/react/24/outline';
-import { open } from '@tauri-apps/plugin-dialog';
+import { XMarkIcon, DocumentPlusIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
 
 const SUPPORTED_FORMATS = [
-  { ext: 'xliff', name: 'XLIFF', pattern: '*.xliff,*.xlf' },
-  { ext: 'sdlxliff', name: 'SDL XLIFF', pattern: '*.sdlxliff' },
-  { ext: 'docx', name: 'Word Document', pattern: '*.docx' },
-  { ext: 'json', name: 'JSON (i18n)', pattern: '*.json' },
-  { ext: 'srt', name: 'Subtitles (SRT)', pattern: '*.srt' },
-  { ext: 'txt', name: 'Plain Text', pattern: '*.txt' },
+  { ext: 'txt', name: 'Plain Text' },
+  { ext: 'xliff', name: 'XLIFF' },
+  { ext: 'json', name: 'JSON (i18n)' },
+  { ext: 'srt', name: 'Subtitles (SRT)' },
 ];
 
 export function ImportFileModal() {
   const { currentProject, importFile, isLoading, error } = useProjectStore();
   const { closeImportFileModal, addNotification } = useUIStore();
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [selectedFile, setSelectedFile] = useState<string>('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [fileContent, setFileContent] = useState<string>('');
+  const [pasteMode, setPasteMode] = useState(false);
+  const [pastedText, setPastedText] = useState('');
 
-  const handleSelectFile = async () => {
-    try {
-      const selected = await open({
-        multiple: false,
-        title: 'Select file to import',
-        filters: [
-          {
-            name: 'Supported Files',
-            extensions: ['xliff', 'xlf', 'sdlxliff', 'docx', 'json', 'srt', 'txt'],
-          },
-          { name: 'XLIFF', extensions: ['xliff', 'xlf'] },
-          { name: 'SDL XLIFF', extensions: ['sdlxliff'] },
-          { name: 'Word Document', extensions: ['docx'] },
-          { name: 'JSON', extensions: ['json'] },
-          { name: 'Subtitles', extensions: ['srt'] },
-          { name: 'All Files', extensions: ['*'] },
-        ],
-      });
-      if (selected) {
-        setSelectedFile(selected as string);
-      }
-    } catch (error) {
-      console.error('Failed to open file dialog:', error);
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setSelectedFile(file);
+
+      // Read file content
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setFileContent(event.target?.result as string || '');
+      };
+      reader.readAsText(file);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      setSelectedFile(file);
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setFileContent(event.target?.result as string || '');
+      };
+      reader.readAsText(file);
     }
   };
 
   const handleImport = async () => {
-    if (!selectedFile || !currentProject) return;
+    if (!currentProject) return;
+
+    const content = pasteMode ? pastedText : fileContent;
+    const filename = pasteMode ? 'pasted-content.txt' : selectedFile?.name || 'imported.txt';
+
+    if (!content.trim()) return;
 
     try {
-      const result = await importFile(selectedFile);
+      const result = await importFile(content, filename);
       addNotification({
         type: 'success',
         title: 'File imported',
-        message: `Imported ${result.segment_count} segments from ${result.filename}`,
+        message: `Imported ${result.segment_count} segments`,
       });
       closeImportFileModal();
     } catch (err) {
@@ -75,19 +82,48 @@ export function ImportFileModal() {
     return null;
   }
 
+  const hasContent = pasteMode ? pastedText.trim() : fileContent.trim();
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-md bg-[var(--bg-secondary)] rounded-lg shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#202124]/60 backdrop-blur-sm"
+      onClick={(e) => e.target === e.currentTarget && closeImportFileModal()}
+    >
+      <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden mx-4">
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--border-color)]">
-          <h2 className="text-lg font-medium text-[var(--text-primary)]">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E8EAED]">
+          <h2 className="text-lg font-semibold text-[#202124]">
             Import File
           </h2>
           <button
             onClick={closeImportFileModal}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+            className="p-2 rounded-full hover:bg-[#F1F3F4] text-[#5F6368] transition-colors"
           >
             <XMarkIcon className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Mode Toggle */}
+        <div className="flex border-b border-[#E8EAED]">
+          <button
+            onClick={() => setPasteMode(false)}
+            className={`flex-1 py-3 text-sm font-medium transition-colors ${
+              !pasteMode
+                ? 'text-[#1A73E8] border-b-2 border-[#1A73E8] bg-[#E8F0FE]'
+                : 'text-[#5F6368] hover:bg-[#F1F3F4]'
+            }`}
+          >
+            Upload File
+          </button>
+          <button
+            onClick={() => setPasteMode(true)}
+            className={`flex-1 py-3 text-sm font-medium transition-colors ${
+              pasteMode
+                ? 'text-[#1A73E8] border-b-2 border-[#1A73E8] bg-[#E8F0FE]'
+                : 'text-[#5F6368] hover:bg-[#F1F3F4]'
+            }`}
+          >
+            Paste Text
           </button>
         </div>
 
@@ -95,69 +131,107 @@ export function ImportFileModal() {
         <div className="p-6 space-y-4">
           {/* Error message */}
           {error && (
-            <div className="p-3 bg-[var(--accent-error)] bg-opacity-10 border border-[var(--accent-error)] rounded text-sm text-[var(--accent-error)]">
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
               {error}
             </div>
           )}
 
-          {/* File selection */}
-          <div
-            onClick={handleSelectFile}
-            className="p-8 border-2 border-dashed border-[var(--border-color)] rounded-lg cursor-pointer hover:border-[var(--accent-primary)] transition-colors text-center"
-          >
-            {selectedFile ? (
-              <div>
-                <DocumentPlusIcon className="w-12 h-12 mx-auto text-[var(--accent-primary)] mb-2" />
-                <p className="text-sm text-[var(--text-primary)] truncate">
-                  {selectedFile.split(/[/\\]/).pop()}
-                </p>
-                <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Click to change
-                </p>
-              </div>
-            ) : (
-              <div>
-                <DocumentPlusIcon className="w-12 h-12 mx-auto text-[var(--text-muted)] mb-2" />
-                <p className="text-sm text-[var(--text-primary)]">
-                  Click to select a file
-                </p>
-                <p className="text-xs text-[var(--text-muted)] mt-1">
-                  or drag and drop
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* Supported formats */}
-          <div>
-            <p className="text-xs text-[var(--text-muted)] mb-2">
-              Supported formats:
-            </p>
-            <div className="flex flex-wrap gap-1">
-              {SUPPORTED_FORMATS.map((format) => (
-                <span
-                  key={format.ext}
-                  className="px-2 py-0.5 text-xs bg-[var(--bg-tertiary)] rounded"
-                >
-                  {format.name}
-                </span>
-              ))}
+          {pasteMode ? (
+            /* Paste text area */
+            <div>
+              <label className="block text-sm font-medium text-[#5F6368] mb-1.5">
+                Paste your source text (one segment per line)
+              </label>
+              <textarea
+                value={pastedText}
+                onChange={(e) => setPastedText(e.target.value)}
+                placeholder="Enter text to translate...&#10;Each line will become a segment."
+                rows={10}
+                className="w-full px-4 py-3 bg-[#F1F3F4] border border-[#DADCE0] rounded-xl text-sm text-[#202124] placeholder-[#80868B] focus:outline-none focus:border-[#1A73E8] focus:ring-2 focus:ring-[#D2E3FC] transition-all resize-none font-mono"
+                autoFocus
+              />
+              <p className="text-xs text-[#80868B] mt-2">
+                {pastedText.split('\n').filter(l => l.trim()).length} segments detected
+              </p>
             </div>
-          </div>
+          ) : (
+            /* File selection */
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".txt,.xliff,.xlf,.json,.srt"
+                onChange={handleFileSelect}
+                className="hidden"
+              />
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={handleDrop}
+                className={`p-8 border-2 border-dashed rounded-2xl cursor-pointer transition-all text-center ${
+                  selectedFile
+                    ? 'border-[#1A73E8] bg-[#E8F0FE]'
+                    : 'border-[#DADCE0] hover:border-[#1A73E8] hover:bg-[#F8F9FA]'
+                }`}
+              >
+                {selectedFile ? (
+                  <div>
+                    <DocumentTextIcon className="w-12 h-12 mx-auto text-[#1A73E8] mb-3" />
+                    <p className="text-sm font-medium text-[#202124] truncate">
+                      {selectedFile.name}
+                    </p>
+                    <p className="text-xs text-[#5F6368] mt-1">
+                      {(selectedFile.size / 1024).toFixed(1)} KB
+                    </p>
+                    <p className="text-xs text-[#1A73E8] mt-2">
+                      Click to change
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <DocumentPlusIcon className="w-12 h-12 mx-auto text-[#80868B] mb-3" />
+                    <p className="text-sm font-medium text-[#202124]">
+                      Click to select a file
+                    </p>
+                    <p className="text-xs text-[#80868B] mt-1">
+                      or drag and drop
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Supported formats */}
+              <div className="pt-2">
+                <p className="text-xs text-[#80868B] mb-2">
+                  Supported formats:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {SUPPORTED_FORMATS.map((format) => (
+                    <span
+                      key={format.ext}
+                      className="px-2.5 py-1 text-xs bg-[#F1F3F4] text-[#5F6368] rounded-full"
+                    >
+                      {format.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 p-4 border-t border-[var(--border-color)]">
+        <div className="flex justify-end gap-3 px-6 py-4 border-t border-[#E8EAED] bg-[#F8F9FA]">
           <button
             onClick={closeImportFileModal}
-            className="px-4 py-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="px-5 py-2.5 text-sm font-medium text-[#5F6368] hover:text-[#202124] hover:bg-[#E8EAED] rounded-xl transition-all"
           >
             Cancel
           </button>
           <button
             onClick={handleImport}
-            disabled={!selectedFile || isLoading}
-            className="px-4 py-2 text-sm bg-[var(--accent-primary)] text-white rounded hover:opacity-90 disabled:opacity-50"
+            disabled={!hasContent || isLoading}
+            className="px-5 py-2.5 text-sm font-medium bg-[#1A73E8] text-white rounded-xl hover:bg-[#1557B0] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
           >
             {isLoading ? 'Importing...' : 'Import'}
           </button>
