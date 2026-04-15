@@ -28,6 +28,33 @@ const LANGUAGES = [
   { code: 'ar', name: 'Arabic' },
 ];
 
+// Shared styles
+const labelStyle: React.CSSProperties = {
+  display: 'block',
+  fontSize: '12px',
+  fontWeight: 600,
+  color: 'var(--hc-text-subtle)',
+  marginBottom: '8px',
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+};
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '8px 12px',
+  fontSize: '14px',
+  backgroundColor: 'var(--hc-n0)',
+  border: '1px solid var(--hc-n40)',
+  borderRadius: '3px',
+  color: 'var(--hc-text)',
+  outline: 'none',
+};
+
+const selectStyle: React.CSSProperties = {
+  ...inputStyle,
+  cursor: 'pointer',
+};
+
 export function NewProjectModal() {
   const { createProject, isLoading, error } = useProjectStore();
   const { closeNewProjectModal } = useUIStore();
@@ -65,49 +92,80 @@ export function NewProjectModal() {
   const isValid = name.trim() && path && sourceLang !== targetLang;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <>
       {/* Backdrop */}
       <div
-        className="absolute inset-0"
-        style={{ backgroundColor: 'rgba(9, 30, 66, 0.54)' }}
         onClick={closeNewProjectModal}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(9, 30, 66, 0.54)',
+          zIndex: 100,
+        }}
       />
 
       {/* Modal */}
       <div
-        className="relative w-full max-w-md"
         style={{
+          position: 'fixed',
+          top: '50%',
+          left: '50%',
+          transform: 'translate(-50%, -50%)',
+          width: '100%',
+          maxWidth: '448px',
           backgroundColor: 'var(--hc-bg-card)',
           borderRadius: '3px',
-          boxShadow: 'var(--hc-shadow-xl)',
+          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
+          zIndex: 101,
+          display: 'flex',
+          flexDirection: 'column',
         }}
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-6 py-4"
-          style={{ borderBottom: '1px solid var(--hc-border)' }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '16px 24px',
+            borderBottom: '1px solid var(--hc-border)',
+          }}
         >
           <h2
-            className="text-lg font-semibold"
-            style={{ color: 'var(--hc-text)' }}
+            style={{
+              fontSize: '18px',
+              fontWeight: 600,
+              color: 'var(--hc-text)',
+              margin: 0,
+            }}
           >
             Create project
           </h2>
           <button
             onClick={closeNewProjectModal}
             className="icon-btn"
+            style={{ width: '32px', height: '32px' }}
           >
             <CloseIcon sx={{ fontSize: 20 }} />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-5">
+        <div
+          style={{
+            padding: '24px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '20px',
+          }}
+        >
           {/* Error message */}
           {error && (
             <div
-              className="p-3 rounded text-sm"
               style={{
+                padding: '12px',
+                borderRadius: '3px',
+                fontSize: '14px',
                 backgroundColor: 'var(--hc-danger-subtle)',
                 color: 'var(--hc-red-700)',
                 border: '1px solid var(--hc-red-400)',
@@ -119,25 +177,31 @@ export function NewProjectModal() {
 
           {/* Project name */}
           <div>
-            <label className="label">Project Name</label>
+            <label style={labelStyle}>Project Name</label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My Translation Project"
-              className="input"
+              style={inputStyle}
               autoFocus
             />
           </div>
 
           {/* Language pair */}
-          <div className="grid grid-cols-2 gap-4">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '16px',
+            }}
+          >
             <div>
-              <label className="label">Source Language</label>
+              <label style={labelStyle}>Source Language</label>
               <select
                 value={sourceLang}
                 onChange={(e) => setSourceLang(e.target.value)}
-                className="input select"
+                style={selectStyle}
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -147,11 +211,11 @@ export function NewProjectModal() {
               </select>
             </div>
             <div>
-              <label className="label">Target Language</label>
+              <label style={labelStyle}>Target Language</label>
               <select
                 value={targetLang}
                 onChange={(e) => setTargetLang(e.target.value)}
-                className="input select"
+                style={selectStyle}
               >
                 {LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -164,8 +228,11 @@ export function NewProjectModal() {
 
           {sourceLang === targetLang && (
             <p
-              className="text-xs"
-              style={{ color: 'var(--hc-warning)' }}
+              style={{
+                fontSize: '12px',
+                color: 'var(--hc-warning)',
+                margin: 0,
+              }}
             >
               Source and target language must be different
             </p>
@@ -173,19 +240,25 @@ export function NewProjectModal() {
 
           {/* Project folder */}
           <div>
-            <label className="label">Project Folder</label>
-            <div className="flex gap-2">
+            <label style={labelStyle}>Project Folder</label>
+            <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 type="text"
                 value={path}
                 placeholder="Select a folder..."
-                className="input flex-1"
+                style={{ ...inputStyle, flex: 1 }}
                 readOnly
               />
               <button
                 onClick={handleSelectPath}
                 className="btn btn-secondary"
                 title="Browse folders"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '8px 12px',
+                }}
               >
                 <FolderOutlinedIcon sx={{ fontSize: 20 }} />
               </button>
@@ -195,15 +268,18 @@ export function NewProjectModal() {
 
         {/* Footer */}
         <div
-          className="flex justify-end gap-2 px-6 py-4"
           style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '8px',
+            padding: '16px 24px',
             borderTop: '1px solid var(--hc-border)',
             backgroundColor: 'var(--hc-n10)',
           }}
         >
           <button
             onClick={closeNewProjectModal}
-            className="btn btn-subtle"
+            className="btn btn-secondary"
           >
             Cancel
           </button>
@@ -211,11 +287,12 @@ export function NewProjectModal() {
             onClick={handleCreate}
             disabled={!isValid || isLoading}
             className="btn btn-primary"
+            style={{ opacity: !isValid || isLoading ? 0.5 : 1 }}
           >
             {isLoading ? 'Creating...' : 'Create project'}
           </button>
         </div>
       </div>
-    </div>
+    </>
   );
 }
