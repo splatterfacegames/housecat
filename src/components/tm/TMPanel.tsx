@@ -1,6 +1,6 @@
 /**
  * TM Panel Component
- * 
+ *
  * Google Blue styled TM and Concordance search panel.
  * Features fuzzy diff highlighting for non-exact matches.
  * Supports both light and dark modes.
@@ -28,12 +28,12 @@ import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
   const concordanceInputRef = useRef<HTMLInputElement>(null);
-  
+
   const { currentMatches, concordanceResults, isSearching, concordanceSearch } = useTmStore();
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
-  
+
   // Focus concordance input when switching to concordance tab
   useEffect(() => {
     if (tmPanelTab === 'concordance') {
@@ -43,7 +43,7 @@ export function TMPanel() {
 
   const handleConcordanceSearch = () => {
     if (!currentProject || !concordanceQuery.trim()) return;
-    
+
     const tmIds = currentProject.settings.tm_ids || [];
     concordanceSearch(
       concordanceQuery,
@@ -54,33 +54,57 @@ export function TMPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-surface dark:bg-surface-900 text-surface-900 dark:text-surface-100">
+    <div style={{
+      height: '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      backgroundColor: 'var(--hc-bg-card)',
+      color: 'var(--hc-text)',
+    }}>
       {/* Tab header */}
-      <div className="flex border-b border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700 text-xs font-semibold uppercase tracking-wide">
+      <div style={{
+        display: 'flex',
+        borderBottom: '1px solid var(--hc-border)',
+        backgroundColor: 'var(--hc-bg-subtle)',
+        fontSize: '12px',
+        fontWeight: 600,
+        textTransform: 'uppercase',
+        letterSpacing: '0.05em',
+      }}>
         <button
           onClick={() => setTmPanelTab('matches')}
-          className={`flex-1 px-4 py-3.5 transition-colors ${
-            tmPanelTab === 'matches'
-              ? 'text-primary dark:text-primary-300 border-b-2 border-primary dark:border-primary-300 bg-surface dark:bg-surface-800'
-              : 'text-surface-800 dark:text-surface-400 hover:text-surface-900 dark:hover:text-surface-200 hover:bg-surface-200 dark:hover:bg-surface-600'
-          }`}
+          style={{
+            flex: 1,
+            padding: '14px 16px',
+            transition: 'all 0.15s ease',
+            border: 'none',
+            cursor: 'pointer',
+            backgroundColor: tmPanelTab === 'matches' ? 'var(--hc-bg-card)' : 'transparent',
+            color: tmPanelTab === 'matches' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
+            borderBottom: tmPanelTab === 'matches' ? '2px solid var(--hc-primary)' : '2px solid transparent',
+          }}
         >
           Matches ({currentMatches.length})
         </button>
         <button
           onClick={() => setTmPanelTab('concordance')}
-          className={`flex-1 px-4 py-3.5 transition-colors ${
-            tmPanelTab === 'concordance'
-              ? 'text-primary dark:text-primary-300 border-b-2 border-primary dark:border-primary-300 bg-surface dark:bg-surface-800'
-              : 'text-surface-800 dark:text-surface-400 hover:text-surface-900 dark:hover:text-surface-200 hover:bg-surface-200 dark:hover:bg-surface-600'
-          }`}
+          style={{
+            flex: 1,
+            padding: '14px 16px',
+            transition: 'all 0.15s ease',
+            border: 'none',
+            cursor: 'pointer',
+            backgroundColor: tmPanelTab === 'concordance' ? 'var(--hc-bg-card)' : 'transparent',
+            color: tmPanelTab === 'concordance' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
+            borderBottom: tmPanelTab === 'concordance' ? '2px solid var(--hc-primary)' : '2px solid transparent',
+          }}
         >
           Concordance
         </button>
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-hidden">
+      <div style={{ flex: 1, overflow: 'hidden' }}>
         {tmPanelTab === 'matches' ? (
           <MatchList matches={currentMatches} onInsert={insertMatch} />
         ) : (
@@ -114,13 +138,13 @@ function MatchList({ matches, onInsert }: MatchListProps) {
       if (match.diff || match.match_percentage >= 100) {
         return match;
       }
-      
+
       // Generate client-side diff for fuzzy matches
       const diffChunks = generateFuzzyDiff(currentSource, {
         source: match.tu.source,
         match_percentage: match.match_percentage,
       });
-      
+
       if (diffChunks) {
         return {
           ...match,
@@ -130,24 +154,39 @@ function MatchList({ matches, onInsert }: MatchListProps) {
           },
         };
       }
-      
+
       return match;
     });
   }, [matches, currentSource]);
 
   if (matchesWithDiffs.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-64 text-surface-700 dark:text-surface-500 text-sm">
-        <AutoAwesomeOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} className="mb-3" />
+      <div style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        height: '256px',
+        color: 'var(--hc-text-subtle)',
+        fontSize: '14px',
+      }}>
+        <AutoAwesomeOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
         <p>No TM matches found</p>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto p-3 space-y-2">
+    <div style={{
+      height: '100%',
+      overflowY: 'auto',
+      padding: '12px',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '8px',
+    }}>
       {matchesWithDiffs.map((match, index) => (
-        <MatchCard 
+        <MatchCard
           key={match.tu.id}
           match={match}
           index={index}
@@ -165,32 +204,72 @@ interface MatchCardProps {
 }
 
 function MatchCard({ match, index, onInsert }: MatchCardProps) {
+  const [isHovered, setIsHovered] = useState(false);
+
   return (
     <div
-      className="group rounded-2xl border border-surface-400 dark:border-surface-600 bg-surface dark:bg-surface-800 hover:border-primary dark:hover:border-primary-300 hover:shadow-md transition-all overflow-hidden cursor-pointer"
+      style={{
+        borderRadius: '16px',
+        border: `1px solid ${isHovered ? 'var(--hc-primary)' : 'var(--hc-border)'}`,
+        backgroundColor: 'var(--hc-bg-card)',
+        boxShadow: isHovered ? '0 4px 12px rgba(0,0,0,0.1)' : 'none',
+        transition: 'all 0.15s ease',
+        overflow: 'hidden',
+        cursor: 'pointer',
+      }}
       onClick={() => onInsert(match.tu.target)}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
     >
       {/* Match header */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600">
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono text-surface-700 dark:text-surface-500 w-4">
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '10px 16px',
+        backgroundColor: 'var(--hc-bg-subtle)',
+        borderBottom: '1px solid var(--hc-border)',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{
+            fontSize: '10px',
+            fontFamily: 'monospace',
+            color: 'var(--hc-text-subtle)',
+            width: '16px',
+          }}>
             {index + 1}
           </span>
           <TmSourceIcon tmSource={match.tm_source} fromProjectTm={match.from_project_tm} matchType={match.match_type} />
-          <MatchBadge 
-            type={match.match_type} 
-            percentage={match.match_percentage} 
+          <MatchBadge
+            type={match.match_type}
+            percentage={match.match_percentage}
             originalPercentage={match.original_percentage}
             penalty={match.penalty_applied}
           />
           {match.tu.metadata.project && (
-            <span className="text-[10px] text-surface-700 dark:text-surface-500 truncate max-w-[100px]" title={match.tu.metadata.project}>
+            <span style={{
+              fontSize: '10px',
+              color: 'var(--hc-text-subtle)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: '100px',
+            }} title={match.tu.metadata.project}>
               {match.tu.metadata.project}
             </span>
           )}
         </div>
-        <button 
-          className="text-surface-800 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-primary-100 dark:hover:bg-primary-800"
+        <button
+          style={{
+            color: 'var(--hc-text-subtle)',
+            opacity: isHovered ? 1 : 0,
+            transition: 'opacity 0.15s ease',
+            padding: '4px',
+            borderRadius: '50%',
+            backgroundColor: 'transparent',
+            border: 'none',
+            cursor: 'pointer',
+          }}
           title="Insert (Ctrl+Num)"
           onClick={(e) => {
             e.stopPropagation();
@@ -201,9 +280,13 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
         </button>
       </div>
 
-      <div className="p-4 text-sm">
+      <div style={{ padding: '16px', fontSize: '14px' }}>
         {/* Source with diff highlighting */}
-        <div className="text-surface-800 dark:text-surface-400 mb-2 leading-relaxed">
+        <div style={{
+          color: 'var(--hc-text-subtle)',
+          marginBottom: '8px',
+          lineHeight: 1.6,
+        }}>
           {match.diff ? (
             <DiffDisplay chunks={match.diff.source_diff} />
           ) : (
@@ -212,7 +295,12 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
         </div>
 
         {/* Target */}
-        <div className="text-surface-900 dark:text-surface-100 leading-relaxed pl-3 border-l-2 border-primary dark:border-primary-300">
+        <div style={{
+          color: 'var(--hc-text)',
+          lineHeight: 1.6,
+          paddingLeft: '12px',
+          borderLeft: '2px solid var(--hc-primary)',
+        }}>
           {match.tu.target}
         </div>
       </div>
@@ -220,20 +308,20 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
   );
 }
 
-function MatchBadge({ type, percentage, originalPercentage, penalty }: { 
-  type: string; 
+function MatchBadge({ type, percentage, originalPercentage, penalty }: {
+  type: string;
   percentage: number;
   originalPercentage?: number | undefined;
   penalty?: number | undefined;
 }) {
   const getColor = () => {
-    if (percentage >= 100 && type === 'context_102') return 'bg-match-102';
-    if (percentage >= 100 && type === 'context_101') return 'bg-match-101';
-    if (percentage >= 100) return 'bg-match-100';
-    if (percentage >= 90) return 'bg-secondary-dark';
-    if (percentage >= 80) return 'bg-secondary-700';
-    if (type === 'mt') return 'bg-match-mt';
-    return 'bg-secondary-600';
+    if (percentage >= 100 && type === 'context_102') return 'var(--hc-match-102)';
+    if (percentage >= 100 && type === 'context_101') return 'var(--hc-match-101)';
+    if (percentage >= 100) return 'var(--hc-match-100)';
+    if (percentage >= 90) return 'var(--hc-secondary)';
+    if (percentage >= 80) return 'var(--hc-secondary-700)';
+    if (type === 'mt') return 'var(--hc-match-mt)';
+    return 'var(--hc-secondary-600)';
   };
 
   const getLabel = () => {
@@ -246,68 +334,78 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
   const isContextMatch = type === 'context_101' || type === 'context_102';
   const hasPenalty = penalty && penalty > 0 && originalPercentage;
 
-  const tooltip = hasPenalty 
+  const tooltip = hasPenalty
     ? `Original: ${originalPercentage}%, Penalty: -${penalty}%`
-    : isContextMatch 
-    ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}` 
+    : isContextMatch
+    ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}`
     : undefined;
 
   return (
-    <span 
-      className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-bold text-white rounded-full ${getColor()}`}
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        padding: '2px 10px',
+        fontSize: '10px',
+        fontWeight: 700,
+        color: 'white',
+        borderRadius: '9999px',
+        backgroundColor: getColor(),
+      }}
       title={tooltip}
     >
       {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
       {getLabel()}
       {hasPenalty && (
-        <span className="opacity-70 text-[8px]">(-{penalty})</span>
+        <span style={{ opacity: 0.7, fontSize: '8px' }}>(-{penalty})</span>
       )}
     </span>
   );
 }
 
 /** TM Source Icon - indicates where the match came from */
-function TmSourceIcon({ tmSource, fromProjectTm, matchType }: { 
-  tmSource: TmSourceType | undefined; 
-  fromProjectTm: boolean | undefined; 
+function TmSourceIcon({ tmSource, fromProjectTm, matchType }: {
+  tmSource: TmSourceType | undefined;
+  fromProjectTm: boolean | undefined;
   matchType: string;
 }) {
   // Use explicit tm_source if available, otherwise fall back to legacy logic
   const source = tmSource ?? (matchType === 'mt' ? 'mt' : fromProjectTm ? 'project' : 'master');
-  
+
   switch (source) {
     case 'mt':
       return (
-        <span title="Machine Translation" className="text-match-mt">
+        <span title="Machine Translation" style={{ color: 'var(--hc-match-mt)' }}>
           <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
         </span>
       );
-    
+
     case 'client':
       return (
-        <span title="Client TM (quarantined)" className="text-warning">
+        <span title="Client TM (quarantined)" style={{ color: 'var(--hc-warning)' }}>
           <PersonOutlinedIcon sx={{ fontSize: 14 }} />
         </span>
       );
-    
+
     case 'project':
       return (
-        <span title="Project TM" className="text-secondary">
+        <span title="Project TM" style={{ color: 'var(--hc-secondary)' }}>
           <FolderOutlinedIcon sx={{ fontSize: 14 }} />
         </span>
       );
-    
+
     case 'reference':
       return (
-        <span title="Reference TM (read-only)" className="text-surface-600 dark:text-surface-400">
+        <span title="Reference TM (read-only)" style={{ color: 'var(--hc-text-subtle)' }}>
           <MenuBookOutlinedIcon sx={{ fontSize: 14 }} />
         </span>
       );
-    
+
     case 'master':
     default:
       return (
-        <span title="Master TM (your career corpus)" className="text-success">
+        <span title="Master TM (your career corpus)" style={{ color: 'var(--hc-success)' }}>
           <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
         </span>
       );
@@ -320,12 +418,23 @@ function DiffDisplay({ chunks }: { chunks: { text: string; type: string }[] }) {
       {chunks.map((chunk, index) => (
         <span
           key={index}
-          className={
+          style={
             chunk.type === 'added'
-              ? 'bg-success-container dark:bg-success-dark/30 text-success dark:text-success-light rounded px-0.5'
+              ? {
+                  backgroundColor: 'var(--hc-success-container)',
+                  color: 'var(--hc-success)',
+                  borderRadius: '2px',
+                  padding: '0 2px',
+                }
               : chunk.type === 'removed'
-              ? 'bg-error-container dark:bg-error-dark/30 text-error dark:text-error-light line-through decoration-error dark:decoration-error-light rounded px-0.5'
-              : ''
+              ? {
+                  backgroundColor: 'var(--hc-error-container)',
+                  color: 'var(--hc-error)',
+                  textDecoration: 'line-through',
+                  borderRadius: '2px',
+                  padding: '0 2px',
+                }
+              : {}
           }
         >
           {chunk.text}
@@ -359,11 +468,24 @@ function ConcordancePanel({
   };
 
   return (
-    <div className="h-full flex flex-col">
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* Search input */}
-      <div className="p-3 border-b border-surface-300 dark:border-surface-600 bg-surface-100 dark:bg-surface-700">
-        <div className="relative">
-          <SearchOutlinedIcon sx={{ fontSize: 18 }} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-700 dark:text-surface-500" />
+      <div style={{
+        padding: '12px',
+        borderBottom: '1px solid var(--hc-border)',
+        backgroundColor: 'var(--hc-bg-subtle)',
+      }}>
+        <div style={{ position: 'relative' }}>
+          <SearchOutlinedIcon
+            sx={{ fontSize: 18 }}
+            style={{
+              position: 'absolute',
+              left: '12px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--hc-text-subtle)',
+            }}
+          />
           <input
             ref={inputRef}
             type="text"
@@ -371,28 +493,72 @@ function ConcordancePanel({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Search TM..."
-            className="w-full pl-10 pr-4 py-2.5 bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-full text-sm focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800 transition-all"
+            style={{
+              width: '100%',
+              paddingLeft: '40px',
+              paddingRight: '16px',
+              paddingTop: '10px',
+              paddingBottom: '10px',
+              backgroundColor: 'var(--hc-bg-card)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '9999px',
+              fontSize: '14px',
+              color: 'var(--hc-text)',
+              outline: 'none',
+            }}
           />
         </div>
       </div>
 
       {/* Results */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+      <div style={{
+        flex: 1,
+        overflowY: 'auto',
+        padding: '12px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+      }}>
         {isSearching ? (
-          <div className="flex items-center justify-center h-32 text-surface-700 dark:text-surface-500 text-xs">
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            height: '128px',
+            color: 'var(--hc-text-subtle)',
+            fontSize: '12px',
+          }}>
             Searching...
           </div>
         ) : results.length === 0 ? (
-          <div className="flex items-center justify-center h-32 text-surface-700 dark:text-surface-500 text-xs">
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            height: '128px',
+            color: 'var(--hc-text-subtle)',
+            fontSize: '12px',
+          }}>
             {query ? 'No results found' : 'Enter a search term'}
           </div>
         ) : (
           results.map((tu) => (
-            <div key={tu.id} className="p-4 rounded-2xl border border-surface-400 dark:border-surface-600 bg-surface dark:bg-surface-800 text-sm hover:shadow-md transition-shadow">
-              <div className="text-surface-800 dark:text-surface-400 mb-2">
+            <div key={tu.id} style={{
+              padding: '16px',
+              borderRadius: '16px',
+              border: '1px solid var(--hc-border)',
+              backgroundColor: 'var(--hc-bg-card)',
+              fontSize: '14px',
+              transition: 'box-shadow 0.15s ease',
+            }}>
+              <div style={{ color: 'var(--hc-text-subtle)', marginBottom: '8px' }}>
                 {highlightQuery(tu.source, query)}
               </div>
-              <div className="text-surface-900 dark:text-surface-100 pl-3 border-l-2 border-surface-400 dark:border-surface-600">
+              <div style={{
+                color: 'var(--hc-text)',
+                paddingLeft: '12px',
+                borderLeft: '2px solid var(--hc-border)',
+              }}>
                 {highlightQuery(tu.target, query)}
               </div>
             </div>
@@ -405,13 +571,19 @@ function ConcordancePanel({
 
 function highlightQuery(text: string, query: string): React.ReactNode {
   if (!query) return text;
-  
+
   const regex = new RegExp(`(${escapeRegex(query)})`, 'gi');
   const parts = text.split(regex);
-  
+
   return parts.map((part, index) =>
     part.toLowerCase() === query.toLowerCase() ? (
-      <mark key={index} className="bg-primary-100 dark:bg-primary-800 text-primary dark:text-primary-300 rounded px-0.5 font-medium">
+      <mark key={index} style={{
+        backgroundColor: 'var(--hc-primary-100)',
+        color: 'var(--hc-primary)',
+        borderRadius: '2px',
+        padding: '0 2px',
+        fontWeight: 500,
+      }}>
         {part}
       </mark>
     ) : (

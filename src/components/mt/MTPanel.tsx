@@ -1,9 +1,9 @@
 /**
  * MT Panel Component
- * 
+ *
  * Machine Translation panel with provider selection, translation button,
  * and MT result display with insert action.
- * 
+ *
  * Google Blue styled to match the theme.
  * Supports both light and dark modes.
  */
@@ -26,9 +26,9 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
-  { id: 'deepl', name: 'DeepL', icon: '🌐', description: 'High-quality neural MT' },
-  { id: 'openai', name: 'OpenAI', icon: '🤖', description: 'GPT-powered translation' },
-  { id: 'ollama', name: 'Ollama', icon: '🦙', description: 'Local LLM (offline)' },
+  { id: 'deepl', name: 'DeepL', icon: '', description: 'High-quality neural MT' },
+  { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
+  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
 ];
 
 export function MTPanel() {
@@ -43,9 +43,9 @@ export function MTPanel() {
     setError,
     setProvider,
   } = useMtStore();
-  
+
   const [showSettings, setShowSettings] = useState(false);
-  
+
   // API keys stored locally (in real app, would be from settings store)
   const [apiKeys, setApiKeys] = useState({
     deepl: '',
@@ -67,7 +67,7 @@ export function MTPanel() {
       // Get glossary hints for better translation
       let glossaryHints: GlossaryHint[] = [];
       const glossaryIds = currentProject.settings.glossary_ids;
-      
+
       if (glossaryIds?.length) {
         try {
           const entries = await glossaryApi.findMatchingTerms(
@@ -141,24 +141,48 @@ export function MTPanel() {
   }, [currentResult, insertMatch]);
 
   const isStale = currentSegment?.source !== lastTranslatedSource;
+  const [resultHovered, setResultHovered] = useState(false);
 
   return (
-    <div className="h-full flex flex-col bg-surface dark:bg-surface-900 text-surface-900 dark:text-surface-100">
+    <div style={{
+      height: '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      backgroundColor: 'var(--hc-bg-card)',
+      color: 'var(--hc-text)',
+    }}>
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3.5 bg-surface-100 dark:bg-surface-700 border-b border-surface-400 dark:border-surface-600">
-        <div className="flex items-center gap-2">
-          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} className="text-primary dark:text-primary-300" />
-          <span className="text-xs font-semibold uppercase tracking-wide text-surface-800 dark:text-surface-400">
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '14px 16px',
+        backgroundColor: 'var(--hc-bg-subtle)',
+        borderBottom: '1px solid var(--hc-border)',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+          <span style={{
+            fontSize: '12px',
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            color: 'var(--hc-text-subtle)',
+          }}>
             Machine Translation
           </span>
         </div>
         <button
           onClick={() => setShowSettings(!showSettings)}
-          className={`p-1.5 rounded-full transition-colors ${
-            showSettings 
-              ? 'bg-primary-100 dark:bg-primary-800 text-primary dark:text-primary-300' 
-              : 'text-surface-800 dark:text-surface-400 hover:bg-surface-200 dark:hover:bg-surface-600'
-          }`}
+          style={{
+            padding: '6px',
+            borderRadius: '50%',
+            transition: 'all 0.15s ease',
+            backgroundColor: showSettings ? 'var(--hc-primary-100)' : 'transparent',
+            color: showSettings ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
+            border: 'none',
+            cursor: 'pointer',
+          }}
           title="MT Settings"
         >
           <SettingsOutlinedIcon sx={{ fontSize: 18 }} />
@@ -167,55 +191,113 @@ export function MTPanel() {
 
       {/* Settings panel (collapsible) */}
       {showSettings && (
-        <div className="p-4 bg-surface-100 dark:bg-surface-700 border-b border-surface-400 dark:border-surface-600 space-y-3">
-          <div className="text-xs font-medium text-surface-800 dark:text-surface-400 uppercase tracking-wide mb-2">
+        <div style={{
+          padding: '16px',
+          backgroundColor: 'var(--hc-bg-subtle)',
+          borderBottom: '1px solid var(--hc-border)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '12px',
+        }}>
+          <div style={{
+            fontSize: '12px',
+            fontWeight: 500,
+            color: 'var(--hc-text-subtle)',
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            marginBottom: '8px',
+          }}>
             API Configuration
           </div>
-          
+
           {/* DeepL API Key */}
           <div>
-            <label className="text-xs text-surface-800 dark:text-surface-400 mb-1 block">DeepL API Key</label>
+            <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+              DeepL API Key
+            </label>
             <input
               type="password"
               value={apiKeys.deepl}
               onChange={(e) => setApiKeys(prev => ({ ...prev, deepl: e.target.value }))}
               placeholder="Enter DeepL API key..."
-              className="w-full px-3 py-2 text-sm bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-lg focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800"
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                fontSize: '14px',
+                backgroundColor: 'var(--hc-bg-card)',
+                border: '1px solid var(--hc-border)',
+                borderRadius: '8px',
+                color: 'var(--hc-text)',
+                outline: 'none',
+              }}
             />
           </div>
 
           {/* OpenAI API Key */}
           <div>
-            <label className="text-xs text-surface-800 dark:text-surface-400 mb-1 block">OpenAI API Key</label>
+            <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+              OpenAI API Key
+            </label>
             <input
               type="password"
               value={apiKeys.openai}
               onChange={(e) => setApiKeys(prev => ({ ...prev, openai: e.target.value }))}
               placeholder="Enter OpenAI API key..."
-              className="w-full px-3 py-2 text-sm bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-lg focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800"
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                fontSize: '14px',
+                backgroundColor: 'var(--hc-bg-card)',
+                border: '1px solid var(--hc-border)',
+                borderRadius: '8px',
+                color: 'var(--hc-text)',
+                outline: 'none',
+              }}
             />
           </div>
 
           {/* Ollama Settings */}
-          <div className="grid grid-cols-2 gap-2">
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
             <div>
-              <label className="text-xs text-surface-800 dark:text-surface-400 mb-1 block">Ollama Endpoint</label>
+              <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+                Ollama Endpoint
+              </label>
               <input
                 type="text"
                 value={apiKeys.ollamaEndpoint}
                 onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaEndpoint: e.target.value }))}
                 placeholder="http://localhost:11434"
-                className="w-full px-3 py-2 text-sm bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-lg focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
               />
             </div>
             <div>
-              <label className="text-xs text-surface-800 dark:text-surface-400 mb-1 block">Ollama Model</label>
+              <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+                Ollama Model
+              </label>
               <input
                 type="text"
                 value={apiKeys.ollamaModel}
                 onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
                 placeholder="llama3.2"
-                className="w-full px-3 py-2 text-sm bg-surface dark:bg-surface-800 border border-surface-400 dark:border-surface-600 rounded-lg focus:outline-none focus:border-primary dark:focus:border-primary-300 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-800"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
               />
             </div>
           </div>
@@ -223,20 +305,30 @@ export function MTPanel() {
       )}
 
       {/* Provider Selection */}
-      <div className="p-3 border-b border-surface-300 dark:border-surface-600">
-        <div className="flex gap-2">
+      <div style={{
+        padding: '12px',
+        borderBottom: '1px solid var(--hc-border)',
+      }}>
+        <div style={{ display: 'flex', gap: '8px' }}>
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
               onClick={() => setProvider(p.id)}
-              className={`flex-1 px-3 py-2.5 rounded-xl text-xs font-medium transition-all ${
-                provider === p.id
-                  ? 'bg-primary-100 dark:bg-primary-800 text-primary dark:text-primary-300 border border-primary dark:border-primary-300'
-                  : 'bg-surface-100 dark:bg-surface-700 text-surface-800 dark:text-surface-400 border border-transparent hover:bg-surface-200 dark:hover:bg-surface-600'
-              }`}
+              style={{
+                flex: 1,
+                padding: '10px 12px',
+                borderRadius: '12px',
+                fontSize: '12px',
+                fontWeight: 500,
+                transition: 'all 0.15s ease',
+                backgroundColor: provider === p.id ? 'var(--hc-primary-100)' : 'var(--hc-bg-subtle)',
+                color: provider === p.id ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
+                border: provider === p.id ? '1px solid var(--hc-primary)' : '1px solid transparent',
+                cursor: 'pointer',
+              }}
               title={p.description}
             >
-              <span className="mr-1">{p.icon}</span>
+              {p.icon && <span style={{ marginRight: '4px' }}>{p.icon}</span>}
               {p.name}
             </button>
           ))}
@@ -244,19 +336,31 @@ export function MTPanel() {
       </div>
 
       {/* Translate Button */}
-      <div className="p-4">
+      <div style={{ padding: '16px' }}>
         <button
           onClick={translate}
           disabled={!currentSegment || isTranslating}
-          className={`w-full flex items-center justify-center gap-2 px-4 py-3 rounded-full font-medium text-sm transition-all ${
-            !currentSegment || isTranslating
-              ? 'bg-surface-300 dark:bg-surface-600 text-surface-700 dark:text-surface-500 cursor-not-allowed'
-              : 'bg-primary dark:bg-primary-300 text-white dark:text-primary-900 hover:bg-primary-dark dark:hover:bg-primary-400 active:bg-primary-800 shadow-md hover:shadow-lg'
-          }`}
+          style={{
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            padding: '12px 16px',
+            borderRadius: '9999px',
+            fontWeight: 500,
+            fontSize: '14px',
+            transition: 'all 0.15s ease',
+            backgroundColor: (!currentSegment || isTranslating) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
+            color: (!currentSegment || isTranslating) ? 'var(--hc-text-subtle)' : 'white',
+            border: 'none',
+            cursor: (!currentSegment || isTranslating) ? 'not-allowed' : 'pointer',
+            boxShadow: (!currentSegment || isTranslating) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
+          }}
         >
           {isTranslating ? (
             <>
-              <RefreshOutlinedIcon sx={{ fontSize: 18 }} className="animate-spin" />
+              <RefreshOutlinedIcon sx={{ fontSize: 18 }} style={{ animation: 'spin 1s linear infinite' }} />
               Translating...
             </>
           ) : (
@@ -269,19 +373,42 @@ export function MTPanel() {
       </div>
 
       {/* Result / Error Display */}
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
+      <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 16px' }}>
         {mtError && (
-          <div className="flex items-start gap-2 p-4 rounded-2xl bg-error-container dark:bg-error-dark/30 border border-error/30 dark:border-error-light/30 text-error dark:text-error-light">
-            <ErrorOutlineIcon sx={{ fontSize: 18 }} className="mt-0.5 shrink-0" />
-            <div className="flex-1">
-              <div className="font-medium text-sm">Translation failed</div>
-              <div className="text-xs mt-1 opacity-80">{mtError}</div>
+          <div style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '8px',
+            padding: '16px',
+            borderRadius: '16px',
+            backgroundColor: 'var(--hc-error-container)',
+            border: '1px solid var(--hc-error)',
+            color: 'var(--hc-error)',
+          }}>
+            <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ marginTop: '2px', flexShrink: 0 }} />
+            <div style={{ flex: 1 }}>
+              <div style={{ fontWeight: 500, fontSize: '14px' }}>Translation failed</div>
+              <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{mtError}</div>
               <button
                 onClick={translate}
                 disabled={isTranslating}
-                className="mt-2 flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-error/20 dark:bg-error-light/20 hover:bg-error/30 dark:hover:bg-error-light/30 rounded-full transition-colors"
+                style={{
+                  marginTop: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 500,
+                  backgroundColor: 'rgba(255,255,255,0.2)',
+                  border: 'none',
+                  borderRadius: '9999px',
+                  cursor: isTranslating ? 'not-allowed' : 'pointer',
+                  color: 'inherit',
+                  transition: 'background-color 0.15s ease',
+                }}
               >
-                <RefreshOutlinedIcon sx={{ fontSize: 14 }} className={isTranslating ? 'animate-spin' : ''} />
+                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
                 Retry
               </button>
             </div>
@@ -289,34 +416,71 @@ export function MTPanel() {
         )}
 
         {currentResult && (
-          <div 
-            className={`group rounded-2xl border overflow-hidden transition-all cursor-pointer ${
-              isStale 
-                ? 'border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700 opacity-60' 
-                : 'border-surface-400 dark:border-surface-600 bg-surface dark:bg-surface-800 hover:border-primary dark:hover:border-primary-300 hover:shadow-md'
-            }`}
+          <div
+            style={{
+              borderRadius: '16px',
+              border: `1px solid ${resultHovered && !isStale ? 'var(--hc-primary)' : 'var(--hc-border)'}`,
+              overflow: 'hidden',
+              transition: 'all 0.15s ease',
+              cursor: 'pointer',
+              backgroundColor: isStale ? 'var(--hc-bg-subtle)' : 'var(--hc-bg-card)',
+              opacity: isStale ? 0.6 : 1,
+              boxShadow: resultHovered && !isStale ? '0 4px 12px rgba(0,0,0,0.1)' : 'none',
+            }}
             onClick={handleInsert}
+            onMouseEnter={() => setResultHovered(true)}
+            onMouseLeave={() => setResultHovered(false)}
           >
             {/* Result header */}
-            <div className="flex items-center justify-between px-4 py-2.5 bg-surface-100 dark:bg-surface-700 border-b border-surface-300 dark:border-surface-600">
-              <div className="flex items-center gap-2">
-                <CheckCircleOutlinedIcon sx={{ fontSize: 16 }} className="text-success dark:text-success-light" />
-                <span className="text-[10px] font-bold text-white bg-primary dark:bg-primary-300 dark:text-primary-900 px-2 py-0.5 rounded-full">
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '10px 16px',
+              backgroundColor: 'var(--hc-bg-subtle)',
+              borderBottom: '1px solid var(--hc-border)',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <CheckCircleOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-success)' }} />
+                <span style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  color: 'white',
+                  backgroundColor: 'var(--hc-primary)',
+                  padding: '2px 8px',
+                  borderRadius: '9999px',
+                }}>
                   MT
                 </span>
-                <span className="text-[10px] text-surface-700 dark:text-surface-500 uppercase">
+                <span style={{
+                  fontSize: '10px',
+                  color: 'var(--hc-text-subtle)',
+                  textTransform: 'uppercase',
+                }}>
                   {currentResult.provider}
                 </span>
                 {isStale && (
-                  <span className="text-[10px] text-error dark:text-error-light font-medium">
+                  <span style={{
+                    fontSize: '10px',
+                    color: 'var(--hc-error)',
+                    fontWeight: 500,
+                  }}>
                     (outdated)
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 {isStale && (
-                  <button 
-                    className="text-primary dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-800 p-1 rounded-full transition-colors"
+                  <button
+                    style={{
+                      color: 'var(--hc-primary)',
+                      padding: '4px',
+                      borderRadius: '50%',
+                      backgroundColor: 'transparent',
+                      border: 'none',
+                      cursor: isTranslating ? 'not-allowed' : 'pointer',
+                      transition: 'background-color 0.15s ease',
+                    }}
                     title="Re-translate current segment"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -324,11 +488,20 @@ export function MTPanel() {
                     }}
                     disabled={isTranslating}
                   >
-                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} className={isTranslating ? 'animate-spin' : ''} />
+                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
                   </button>
                 )}
-                <button 
-                  className="text-surface-800 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-primary-100 dark:hover:bg-primary-800"
+                <button
+                  style={{
+                    color: 'var(--hc-text-subtle)',
+                    opacity: resultHovered ? 1 : 0,
+                    transition: 'opacity 0.15s ease',
+                    padding: '4px',
+                    borderRadius: '50%',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
                   title="Insert (Ctrl+M)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -341,21 +514,32 @@ export function MTPanel() {
             </div>
 
             {/* Translation result */}
-            <div className="p-4 text-sm">
-              <div className="text-surface-900 dark:text-surface-100 leading-relaxed">
+            <div style={{ padding: '16px', fontSize: '14px' }}>
+              <div style={{ color: 'var(--hc-text)', lineHeight: 1.6 }}>
                 {currentResult.translated_text}
               </div>
-              
+
               {/* Confidence indicator */}
               {currentResult.confidence !== undefined && (
-                <div className="mt-3 flex items-center gap-2">
-                  <div className="flex-1 h-1 bg-surface-300 dark:bg-surface-600 rounded-full overflow-hidden">
-                    <div 
-                      className="h-full bg-primary dark:bg-primary-300 rounded-full transition-all"
-                      style={{ width: `${currentResult.confidence * 100}%` }}
+                <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{
+                    flex: 1,
+                    height: '4px',
+                    backgroundColor: 'var(--hc-bg-subtle)',
+                    borderRadius: '9999px',
+                    overflow: 'hidden',
+                  }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        backgroundColor: 'var(--hc-primary)',
+                        borderRadius: '9999px',
+                        transition: 'width 0.3s ease',
+                        width: `${currentResult.confidence * 100}%`,
+                      }}
                     />
                   </div>
-                  <span className="text-[10px] text-surface-700 dark:text-surface-500">
+                  <span style={{ fontSize: '10px', color: 'var(--hc-text-subtle)' }}>
                     {Math.round(currentResult.confidence * 100)}% confident
                   </span>
                 </div>
@@ -363,11 +547,21 @@ export function MTPanel() {
 
               {/* Alternatives */}
               {currentResult.alternatives && currentResult.alternatives.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-surface-300 dark:border-surface-600">
-                  <div className="text-[10px] text-surface-700 dark:text-surface-500 uppercase tracking-wide mb-2">
+                <div style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--hc-border)',
+                }}>
+                  <div style={{
+                    fontSize: '10px',
+                    color: 'var(--hc-text-subtle)',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em',
+                    marginBottom: '8px',
+                  }}>
                     Alternatives
                   </div>
-                  <div className="space-y-1">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     {currentResult.alternatives.map((alt: string, idx: number) => (
                       <button
                         key={idx}
@@ -375,7 +569,19 @@ export function MTPanel() {
                           e.stopPropagation();
                           insertMatch(alt);
                         }}
-                        className="block w-full text-left text-xs text-surface-800 dark:text-surface-400 hover:text-primary dark:hover:text-primary-300 hover:bg-surface-100 dark:hover:bg-surface-700 px-2 py-1.5 rounded-lg transition-colors"
+                        style={{
+                          display: 'block',
+                          width: '100%',
+                          textAlign: 'left',
+                          fontSize: '12px',
+                          color: 'var(--hc-text-subtle)',
+                          padding: '6px 8px',
+                          borderRadius: '8px',
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
                       >
                         {alt}
                       </button>
@@ -389,10 +595,17 @@ export function MTPanel() {
 
         {/* Empty state */}
         {!currentResult && !mtError && !isTranslating && (
-          <div className="flex flex-col items-center justify-center h-48 text-surface-700 dark:text-surface-500">
-            <TranslateOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} className="mb-3" />
-            <p className="text-sm">No translation yet</p>
-            <p className="text-xs mt-1 opacity-60">
+          <div style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            height: '192px',
+            color: 'var(--hc-text-subtle)',
+          }}>
+            <TranslateOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+            <p style={{ fontSize: '14px' }}>No translation yet</p>
+            <p style={{ fontSize: '12px', marginTop: '4px', opacity: 0.6 }}>
               Select a segment and click Translate
             </p>
           </div>

@@ -1,10 +1,10 @@
 /**
  * Collapsible Panel Wrapper
- * 
+ *
  * Wraps panel content with a header that can collapse/expand the content.
  */
 
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
@@ -30,29 +30,61 @@ export function CollapsiblePanel({
 }: CollapsiblePanelProps) {
   const { collapsedPanels, togglePanelCollapsed } = useUIStore();
   const isCollapsed = collapsedPanels[panelType];
+  const [isHeaderHovered, setIsHeaderHovered] = useState(false);
 
   return (
-    <div className="h-full flex flex-col bg-surface dark:bg-surface-900">
+    <div style={{
+      height: '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      backgroundColor: 'var(--hc-bg-card)',
+    }}>
       {/* Header */}
-      <div 
-        className="flex items-center justify-between px-4 py-3 border-b border-surface-400 dark:border-surface-600 bg-surface-100 dark:bg-surface-700 cursor-pointer select-none"
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '12px 16px',
+          borderBottom: '1px solid var(--hc-border)',
+          backgroundColor: isHeaderHovered ? 'var(--hc-bg-hover)' : 'var(--hc-bg-subtle)',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'background-color 0.15s ease',
+        }}
         onClick={() => togglePanelCollapsed(panelType)}
+        onMouseEnter={() => setIsHeaderHovered(true)}
+        onMouseLeave={() => setIsHeaderHovered(false)}
       >
-        <div className="flex items-center gap-2">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {icon}
-          <span className="text-xs font-semibold text-surface-900 dark:text-surface-100 uppercase tracking-wide">
+          <span style={{
+            fontSize: '12px',
+            fontWeight: 600,
+            color: 'var(--hc-text)',
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+          }}>
             {title}
           </span>
           {badge}
         </div>
-        <div className="flex items-center gap-1">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           {headerActions}
           <button
             onClick={(e) => {
               e.stopPropagation();
               togglePanelCollapsed(panelType);
             }}
-            className="p-1 rounded-full text-surface-600 dark:text-surface-400 hover:bg-surface-200 dark:hover:bg-surface-600 transition-colors"
+            style={{
+              padding: '4px',
+              borderRadius: '50%',
+              color: 'var(--hc-text-subtle)',
+              backgroundColor: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              transition: 'background-color 0.15s ease',
+            }}
             title={isCollapsed ? 'Expand panel' : 'Collapse panel'}
           >
             {isCollapsed ? (
@@ -66,14 +98,21 @@ export function CollapsiblePanel({
 
       {/* Content (collapsible) */}
       {!isCollapsed && (
-        <div className="flex-1 overflow-y-auto">
+        <div style={{ flex: 1, overflowY: 'auto' }}>
           {children}
         </div>
       )}
-      
+
       {/* Collapsed state message */}
       {isCollapsed && (
-        <div className="flex items-center justify-center py-4 text-xs text-surface-500 dark:text-surface-600">
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '16px',
+          fontSize: '12px',
+          color: 'var(--hc-text-subtlest)',
+        }}>
           Click header to expand
         </div>
       )}
