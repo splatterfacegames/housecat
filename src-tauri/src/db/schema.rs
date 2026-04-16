@@ -299,6 +299,100 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 
 -- ============================================================
+-- Segment Revisions (LLM translation history)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS segment_revisions (
+    id TEXT PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    target_text TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
+    character_card_id TEXT,
+    prompt_id TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_by TEXT,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
+    FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sr_segment ON segment_revisions(segment_id);
+CREATE INDEX IF NOT EXISTS idx_sr_segment_version ON segment_revisions(segment_id, version);
+CREATE INDEX IF NOT EXISTS idx_sr_character_card ON segment_revisions(character_card_id);
+CREATE INDEX IF NOT EXISTS idx_sr_prompt ON segment_revisions(prompt_id);
+CREATE INDEX IF NOT EXISTS idx_sr_source_type ON segment_revisions(source_type);
+
+-- ============================================================
+-- Character Card Groups
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_card_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ============================================================
+-- Character Cards (Voice Profiles for LLM)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_cards (
+    id TEXT PRIMARY KEY,
+    group_id TEXT,
+    name TEXT NOT NULL,
+    voice_profile TEXT NOT NULL, -- JSON: formality, speech patterns
+    vocabulary_notes TEXT,
+    example_segment_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of segment IDs
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (group_id) REFERENCES character_card_groups(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cc_group ON character_cards(group_id);
+CREATE INDEX IF NOT EXISTS idx_cc_name ON character_cards(name);
+
+-- ============================================================
+-- Project-Character Card Links
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS project_character_cards (
+    project_id TEXT NOT NULL,
+    character_card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, character_card_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+-- ============================================================
+-- Translation Prompts (Versioned LLM prompts)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS translation_prompts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    model_target TEXT, -- optional: target model/provider (e.g., "gpt-4", "ollama:llama3")
+    system_prompt TEXT NOT NULL,
+    user_template TEXT NOT NULL, -- with placeholders: {source}, {target}, {character}, {context_before}, {context_after}
+    character_card_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of character card UUIDs
+    parent_id TEXT, -- links to previous version
+    is_deleted INTEGER NOT NULL DEFAULT 0, -- soft delete flag
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (parent_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tp_name ON translation_prompts(name);
+CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_target);
+CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
+CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
+CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
+
+-- ============================================================
 -- Schema Version
 -- ============================================================
 
@@ -311,4 +405,4 @@ INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 4;

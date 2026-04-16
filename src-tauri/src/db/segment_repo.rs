@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus};
 
-use super::{Database, DbResult};
+use super::{Database, DbResult, RevisionRepository, RevisionSourceType};
 
 /// Segment Repository
 pub struct SegmentRepository<'a> {
@@ -142,17 +142,59 @@ impl<'a> SegmentRepository<'a> {
         Ok(Some((prev, segment, next)))
     }
 
-    /// Update segment target
+    /// Update segment target (creates a revision entry for history tracking)
     pub fn update_segment_target(&self, id: &Uuid, target: &str, status: SegmentStatus) -> DbResult<()> {
+        self.update_segment_target_with_revision(id, target, status, RevisionSourceType::Human, None, None, None)
+    }
+
+    /// Update segment target with full revision context
+    pub fn update_segment_target_with_revision(
+        &self,
+        id: &Uuid,
+        target: &str,
+        status: SegmentStatus,
+        source_type: RevisionSourceType,
+        character_card_id: Option<&Uuid>,
+        prompt_id: Option<&Uuid>,
+        notes: Option<&str>,
+    ) -> DbResult<()> {
+        // Get current target to check if it actually changed
         let conn = self.db.get()?;
+        let current_target: Option<String> = conn
+            .query_row(
+                "SELECT target FROM segments WHERE id = ?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        // Only create revision if target text actually changed
+        let target_changed = current_target.as_deref() != Some(target);
+
+        // Update the segment
         conn.execute(
             r#"
-            UPDATE segments 
+            UPDATE segments
             SET target = ?, status = ?, modified_at = datetime('now')
             WHERE id = ?
             "#,
             params![target, status_to_str(&status), id.to_string()],
         )?;
+
+        // Create revision entry if target changed and is not empty
+        if target_changed && !target.is_empty() {
+            let revision_repo = RevisionRepository::new(self.db);
+            revision_repo.create_revision(
+                id,
+                target,
+                source_type,
+                character_card_id,
+                prompt_id,
+                notes,
+            )?;
+        }
+
         Ok(())
     }
 
@@ -168,6 +210,7 @@ impl<'a> SegmentRepository<'a> {
     }
 
     /// Update segment target with match info (for pre-translation)
+    /// Creates a revision entry with source_type based on match_info
     pub fn update_segment_with_match(
         &self,
         id: &Uuid,
@@ -175,16 +218,54 @@ impl<'a> SegmentRepository<'a> {
         status: SegmentStatus,
         match_info: Option<MatchInfo>,
     ) -> DbResult<()> {
+        // Get current target to check if it actually changed
         let conn = self.db.get()?;
-        let match_info_json = match_info.map(|m| serde_json::to_string(&m).unwrap_or_default());
+        let current_target: Option<String> = conn
+            .query_row(
+                "SELECT target FROM segments WHERE id = ?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        let target_changed = current_target.as_deref() != Some(target);
+
+        let match_info_json = match_info.as_ref().map(|m| serde_json::to_string(&m).unwrap_or_default());
         conn.execute(
             r#"
-            UPDATE segments 
+            UPDATE segments
             SET target = ?, status = ?, match_info = ?, modified_at = datetime('now')
             WHERE id = ?
             "#,
             params![target, status_to_str(&status), match_info_json, id.to_string()],
         )?;
+
+        // Create revision entry if target changed and is not empty
+        if target_changed && !target.is_empty() {
+            // Determine source type from match info
+            let source_type = match &match_info {
+                Some(mi) => match mi.match_type {
+                    crate::models::MatchType::MachineTranslation => RevisionSourceType::Mt,
+                    _ => RevisionSourceType::Import, // TM matches are treated as imports
+                },
+                None => RevisionSourceType::Human,
+            };
+
+            let revision_repo = RevisionRepository::new(self.db);
+            let note = match_info.as_ref().map(|mi| {
+                format!("{}% match from TM", mi.score)
+            });
+            revision_repo.create_revision(
+                id,
+                target,
+                source_type,
+                None,
+                None,
+                note.as_deref(),
+            )?;
+        }
+
         Ok(())
     }
 

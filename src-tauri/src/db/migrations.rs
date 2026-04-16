@@ -63,12 +63,133 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
         1 => {},
 
         // Version 2: Add staged column to segments for commit flow
+        // (column may already exist in base schema for new databases)
         2 => {
-            println!("Migration 2: Adding staged column to segments table");
+            println!("Migration 2: Adding staged column to segments table (if not exists)");
+            let has_column: bool = tx.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('segments') WHERE name = 'staged'",
+                [],
+                |row| row.get(0),
+            ).unwrap_or(false);
+
+            if !has_column {
+                tx.execute_batch(r#"
+                    ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
+                "#)?;
+                println!("Migration 2: Added staged column");
+            } else {
+                println!("Migration 2: staged column already exists, skipping");
+            }
+        },
+
+        // Version 3: Add LLM-integrated translation workflow tables
+        3 => {
+            println!("Migration 3: Adding LLM translation workflow tables");
             tx.execute_batch(r#"
-                ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
+                -- Character Card Groups
+                CREATE TABLE IF NOT EXISTS character_card_groups (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                -- Character Cards (must be created before segment_revisions due to FK)
+                CREATE TABLE IF NOT EXISTS character_cards (
+                    id TEXT PRIMARY KEY,
+                    group_id TEXT,
+                    name TEXT NOT NULL,
+                    voice_profile TEXT NOT NULL,
+                    vocabulary_notes TEXT,
+                    example_segment_ids TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    FOREIGN KEY (group_id) REFERENCES character_card_groups(id) ON DELETE SET NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_cc_group ON character_cards(group_id);
+                CREATE INDEX IF NOT EXISTS idx_cc_name ON character_cards(name);
+
+                -- Translation Prompts (must be created before segment_revisions due to FK)
+                CREATE TABLE IF NOT EXISTS translation_prompts (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    model_target TEXT NOT NULL DEFAULT 'any' CHECK (model_target IN ('translategemma', 'gemma4', 'any')),
+                    system_prompt TEXT NOT NULL,
+                    user_template TEXT NOT NULL,
+                    character_card_ids TEXT NOT NULL DEFAULT '[]',
+                    parent_id TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    FOREIGN KEY (parent_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tp_name ON translation_prompts(name);
+                CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_target);
+                CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
+                CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
+
+                -- Segment Revisions
+                CREATE TABLE IF NOT EXISTS segment_revisions (
+                    id TEXT PRIMARY KEY,
+                    segment_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    target_text TEXT NOT NULL,
+                    source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
+                    character_card_id TEXT,
+                    prompt_id TEXT,
+                    notes TEXT,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    created_by TEXT,
+                    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+                    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
+                    FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_sr_segment ON segment_revisions(segment_id);
+                CREATE INDEX IF NOT EXISTS idx_sr_segment_version ON segment_revisions(segment_id, version);
+                CREATE INDEX IF NOT EXISTS idx_sr_character_card ON segment_revisions(character_card_id);
+                CREATE INDEX IF NOT EXISTS idx_sr_prompt ON segment_revisions(prompt_id);
+                CREATE INDEX IF NOT EXISTS idx_sr_source_type ON segment_revisions(source_type);
+
+                -- Project-Character Card Links
+                CREATE TABLE IF NOT EXISTS project_character_cards (
+                    project_id TEXT NOT NULL,
+                    character_card_id TEXT NOT NULL,
+                    PRIMARY KEY (project_id, character_card_id),
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+                );
             "#)?;
-            println!("Migration 2: Successfully added staged column");
+            println!("Migration 3: Successfully added LLM translation workflow tables");
+        },
+
+        // Version 4: Add is_deleted column to translation_prompts for soft delete support
+        // (column may already exist in base schema for new databases)
+        4 => {
+            println!("Migration 4: Adding is_deleted column to translation_prompts (if not exists)");
+            // Check if column already exists
+            let has_column: bool = tx.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('translation_prompts') WHERE name = 'is_deleted'",
+                [],
+                |row| row.get(0),
+            ).unwrap_or(false);
+
+            if !has_column {
+                tx.execute_batch(r#"
+                    ALTER TABLE translation_prompts ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;
+                "#)?;
+                println!("Migration 4: Added is_deleted column");
+            } else {
+                println!("Migration 4: is_deleted column already exists, skipping");
+            }
+            // Create index (IF NOT EXISTS handles idempotency)
+            tx.execute_batch(r#"
+                CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
+            "#)?;
+            println!("Migration 4: Successfully completed");
         },
 
         _ => {
@@ -110,6 +231,16 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 2,
         description: "Add staged column for commit flow",
         sql: "ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;",
+    },
+    Migration {
+        version: 3,
+        description: "Add LLM translation workflow tables (segment_revisions, character_cards, character_card_groups, project_character_cards, translation_prompts)",
+        sql: "", // Multi-statement migration handled in run_migration()
+    },
+    Migration {
+        version: 4,
+        description: "Add is_deleted column to translation_prompts for soft delete and versioning support",
+        sql: "", // Multi-statement migration handled in run_migration()
     },
 ];
 

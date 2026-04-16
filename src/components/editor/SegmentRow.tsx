@@ -17,6 +17,7 @@ import { StatusIndicator } from './StatusIndicator';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useHistoryStore } from '../../stores/historyStore';
 
 // MUI Icons
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
@@ -26,6 +27,7 @@ import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import BookmarkIcon from '@mui/icons-material/Bookmark';
 import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
 import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -61,7 +63,8 @@ export const SegmentRow = memo(function SegmentRow({
     isBookmarked,
     toggleBookmark,
   } = useEditorStore();
-  const { openPropagationModal } = useUIStore();
+  const { openPropagationModal, openBatchTranslationModal } = useUIStore();
+  const { openPanel: openHistoryPanel } = useHistoryStore();
 
   // Context menu state
   const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
@@ -113,6 +116,16 @@ export const SegmentRow = memo(function SegmentRow({
   const handleClearTarget = useCallback(() => {
     selectSegmentById(segment.id).then(() => setEditingTarget(''));
   }, [segment.id, selectSegmentById, setEditingTarget]);
+
+  const handleBatchTranslate = useCallback(() => {
+    openBatchTranslationModal([segment.id]);
+  }, [segment.id, openBatchTranslationModal]);
+
+  // Handle opening history panel
+  const handleOpenHistory = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    openHistoryPanel(segment.id);
+  }, [segment.id, openHistoryPanel]);
 
   // Handle status change
   const handleStatusChange = (newStatus: SegmentStatus) => {
@@ -361,6 +374,34 @@ export const SegmentRow = memo(function SegmentRow({
           />
         )}
       </div>
+
+      {/* 6. History Button Column */}
+      <div
+        style={{
+          width: '40px',
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <button
+          onClick={handleOpenHistory}
+          style={{
+            padding: '6px',
+            borderRadius: '9999px',
+            border: 'none',
+            backgroundColor: 'transparent',
+            color: 'var(--hc-text-subtle)',
+            cursor: 'pointer',
+            transition: 'all 0.15s',
+            opacity: isHovered ? 0.8 : 0,
+          }}
+          title="View revision history"
+        >
+          <HistoryOutlinedIcon sx={{ fontSize: 16 }} />
+        </button>
+      </div>
     </div>
 
     {/* Context Menu */}
@@ -375,6 +416,7 @@ export const SegmentRow = memo(function SegmentRow({
       onToggleLock={handleToggleLock}
       onConfirm={handleConfirm}
       onClearTarget={handleClearTarget}
+      onBatchTranslate={handleBatchTranslate}
     />
     </>
   );

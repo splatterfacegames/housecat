@@ -10,6 +10,7 @@ pub mod voice_profile;
 pub mod language;
 pub mod qa;
 pub mod mt;
+pub mod prompt;
 
 // Re-export project types (excluding MtProviderConfig which is in mt module)
 pub use project::{
@@ -30,3 +31,4 @@ pub use mt::{
     MtResponse, DeepLSettings, OpenAISettings, OllamaSettings,
     MtBatchRequest, MtBatchResponse,
 };
+pub use prompt::{TranslationPrompt, PromptContext, PromptSummary};

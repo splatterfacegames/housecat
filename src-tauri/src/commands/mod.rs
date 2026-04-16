@@ -12,6 +12,10 @@ pub mod mt;
 pub mod qa;
 pub mod settings;
 pub mod watcher;
+pub mod character_card;
+pub mod analysis;
+pub mod prompt;
+pub mod revision;
 
 pub use project::*;
 pub use segment::*;
@@ -23,3 +27,7 @@ pub use mt::*;
 pub use qa::*;
 pub use settings::*;
 pub use watcher::*;
+pub use character_card::*;
+pub use analysis::*;
+pub use prompt::*;
+pub use revision::*;

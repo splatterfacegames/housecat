@@ -7,10 +7,14 @@
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
+import { useUIStore } from '../../stores/uiStore';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 
 export function ProjectSettingsView() {
-  const { currentProject, updateProject } = useProjectStore();
+  const { currentProject, updateProject, deleteProject, closeProject } = useProjectStore();
   const { tms } = useTmStore();
+  const { setCurrentView } = useUIStore();
 
   const [name, setName] = useState(currentProject?.name || '');
   const [selectedTms, setSelectedTms] = useState<string[]>(
@@ -22,6 +26,11 @@ export function ProjectSettingsView() {
   const [autoPropagate, setAutoPropagate] = useState(
     currentProject?.settings.auto_propagate || false
   );
+
+  // Delete confirmation state
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
 
   if (!currentProject) {
     return (
@@ -376,6 +385,164 @@ export function ProjectSettingsView() {
             Save Changes
           </button>
         </div>
+
+        {/* Danger Zone */}
+        <section
+          style={{
+            marginTop: '32px',
+            padding: '24px',
+            backgroundColor: 'var(--hc-red-50)',
+            border: '1px solid var(--hc-red-200)',
+            borderRadius: '8px',
+          }}
+        >
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 500,
+              color: 'var(--hc-red-700)',
+              marginBottom: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <WarningAmberIcon sx={{ fontSize: 20 }} />
+            Danger Zone
+          </h2>
+          <p
+            style={{
+              fontSize: '14px',
+              color: 'var(--hc-red-600)',
+              marginBottom: '16px',
+            }}
+          >
+            Deleting a project is permanent and cannot be undone. All project files and segments will be removed from the database.
+          </p>
+
+          {!showDeleteConfirm ? (
+            <button
+              onClick={() => setShowDeleteConfirm(true)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 16px',
+                backgroundColor: 'transparent',
+                color: 'var(--hc-red-600)',
+                border: '1px solid var(--hc-red-300)',
+                borderRadius: '4px',
+                fontSize: '14px',
+                fontWeight: 500,
+                cursor: 'pointer',
+                transition: 'all 0.15s',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = 'var(--hc-red-100)';
+                e.currentTarget.style.borderColor = 'var(--hc-red-400)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = 'transparent';
+                e.currentTarget.style.borderColor = 'var(--hc-red-300)';
+              }}
+            >
+              <DeleteOutlineIcon sx={{ fontSize: 18 }} />
+              Delete Project
+            </button>
+          ) : (
+            <div
+              style={{
+                padding: '16px',
+                backgroundColor: 'var(--hc-bg-card)',
+                borderRadius: '6px',
+                border: '1px solid var(--hc-red-300)',
+              }}
+            >
+              <p
+                style={{
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  marginBottom: '12px',
+                }}
+              >
+                To confirm deletion, type <strong>{currentProject.name}</strong> below:
+              </p>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="Type project name to confirm"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  backgroundColor: 'var(--hc-bg-input)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  fontSize: '14px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                  marginBottom: '12px',
+                }}
+                autoFocus
+              />
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                <button
+                  onClick={() => {
+                    setShowDeleteConfirm(false);
+                    setDeleteConfirmText('');
+                  }}
+                  style={{
+                    padding: '8px 16px',
+                    backgroundColor: 'transparent',
+                    color: 'var(--hc-text)',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '4px',
+                    fontSize: '14px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={async () => {
+                    if (deleteConfirmText !== currentProject.name) return;
+                    setIsDeleting(true);
+                    try {
+                      await deleteProject(currentProject.id);
+                      closeProject();
+                      setCurrentView('editor');
+                    } catch (error) {
+                      console.error('Failed to delete project:', error);
+                      alert(`Failed to delete project: ${error}`);
+                    } finally {
+                      setIsDeleting(false);
+                    }
+                  }}
+                  disabled={deleteConfirmText !== currentProject.name || isDeleting}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 16px',
+                    backgroundColor: deleteConfirmText === currentProject.name
+                      ? 'var(--hc-red-500)'
+                      : 'var(--hc-red-200)',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '4px',
+                    fontSize: '14px',
+                    fontWeight: 500,
+                    cursor: deleteConfirmText === currentProject.name ? 'pointer' : 'not-allowed',
+                    opacity: isDeleting ? 0.7 : 1,
+                  }}
+                >
+                  <DeleteOutlineIcon sx={{ fontSize: 18 }} />
+                  {isDeleting ? 'Deleting...' : 'Delete Project'}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

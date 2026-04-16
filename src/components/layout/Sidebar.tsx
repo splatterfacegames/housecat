@@ -1,10 +1,10 @@
 /**
  * Sidebar Component
  *
- * Clean Atlassian-style left navigation panel.
+ * Clean Atlassian-style left navigation panel with VS Code-style file tree.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -16,17 +16,279 @@ import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import ChatOutlinedIcon from '@mui/icons-material/ChatOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
 import AddIcon from '@mui/icons-material/Add';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+
+// Tree node types for file tree structure
+interface FileTreeNode {
+  type: 'file';
+  file: ProjectFile;
+  name: string;
+}
+
+interface FolderTreeNode {
+  type: 'folder';
+  name: string;
+  path: string;
+  children: TreeNode[];
+}
+
+type TreeNode = FileTreeNode | FolderTreeNode;
+
+/**
+ * Build a tree structure from flat file list based on relative_path
+ */
+function buildFileTree(files: ProjectFile[]): TreeNode[] {
+  const root: TreeNode[] = [];
+  const folderMap = new Map<string, FolderTreeNode>();
+
+  // Sort files by path for consistent ordering (folders first, then alphabetically)
+  const sortedFiles = [...files].sort((a, b) => {
+    const aPath = a.relative_path || a.filename;
+    const bPath = b.relative_path || b.filename;
+    return aPath.localeCompare(bPath);
+  });
+
+  for (const file of sortedFiles) {
+    const relativePath = file.relative_path || file.filename;
+    // Normalize path separators to forward slash
+    const normalizedPath = relativePath.replace(/\\/g, '/');
+    const parts = normalizedPath.split('/');
+
+    if (parts.length === 1) {
+      // File is at root level
+      root.push({ type: 'file', file, name: file.filename });
+    } else {
+      // File is in a subfolder - ensure all parent folders exist
+      let currentPath = '';
+      let currentChildren: TreeNode[] = root;
+
+      for (let i = 0; i < parts.length - 1; i++) {
+        const folderName = parts[i]!; // Safe: length check above guarantees at least 2 elements
+        currentPath = currentPath ? `${currentPath}/${folderName}` : folderName;
+
+        let folder = folderMap.get(currentPath);
+        if (!folder) {
+          const newFolder: FolderTreeNode = {
+            type: 'folder',
+            name: folderName,
+            path: currentPath,
+            children: [],
+          };
+          folderMap.set(currentPath, newFolder);
+          currentChildren.push(newFolder);
+          folder = newFolder;
+        }
+        currentChildren = folder.children;
+      }
+
+      // Add the file to the deepest folder
+      currentChildren.push({ type: 'file', file, name: file.filename });
+    }
+  }
+
+  // Sort each level: folders first, then files, both alphabetically
+  const sortNodes = (nodes: TreeNode[]): TreeNode[] => {
+    return nodes.sort((a, b) => {
+      if (a.type !== b.type) {
+        return a.type === 'folder' ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+  };
+
+  const sortRecursive = (nodes: TreeNode[]): TreeNode[] => {
+    for (const node of nodes) {
+      if (node.type === 'folder') {
+        node.children = sortRecursive(sortNodes(node.children));
+      }
+    }
+    return sortNodes(nodes);
+  };
+
+  return sortRecursive(root);
+}
 
 interface FileContextMenuPosition {
   x: number;
   y: number;
   file: ProjectFile;
+}
+
+interface FileTreeItemProps {
+  node: TreeNode;
+  depth: number;
+  currentFileId: string | undefined;
+  expandedFolders: Set<string>;
+  onToggleFolder: (path: string) => void;
+  onFileSelect: (file: ProjectFile) => void;
+  onContextMenu: (e: React.MouseEvent, file: ProjectFile) => void;
+  onExport: (fileId: string, filename: string) => void;
+}
+
+function FileTreeItem({
+  node,
+  depth,
+  currentFileId,
+  expandedFolders,
+  onToggleFolder,
+  onFileSelect,
+  onContextMenu,
+  onExport,
+}: FileTreeItemProps) {
+  const indent = depth * 12;
+
+  if (node.type === 'folder') {
+    const isExpanded = expandedFolders.has(node.path);
+    return (
+      <>
+        <li style={{ marginBottom: '1px' }}>
+          <button
+            onClick={() => onToggleFolder(node.path)}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '6px 8px',
+              paddingLeft: `${8 + indent}px`,
+              borderRadius: '3px',
+              fontSize: '13px',
+              fontWeight: 500,
+              backgroundColor: 'transparent',
+              color: 'var(--hc-text)',
+              border: 'none',
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent';
+            }}
+          >
+            {isExpanded ? (
+              <KeyboardArrowDownIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-text-subtle)' }} />
+            ) : (
+              <KeyboardArrowRightIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-text-subtle)' }} />
+            )}
+            {isExpanded ? (
+              <FolderOpenOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-amber-500)' }} />
+            ) : (
+              <FolderOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-amber-500)' }} />
+            )}
+            <span
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {node.name}
+            </span>
+          </button>
+        </li>
+        {isExpanded && node.children.map((child) => (
+          <FileTreeItem
+            key={child.type === 'folder' ? child.path : child.file.id}
+            node={child}
+            depth={depth + 1}
+            currentFileId={currentFileId}
+            expandedFolders={expandedFolders}
+            onToggleFolder={onToggleFolder}
+            onFileSelect={onFileSelect}
+            onContextMenu={onContextMenu}
+            onExport={onExport}
+          />
+        ))}
+      </>
+    );
+  }
+
+  // File node
+  const file = node.file;
+  const isSelected = currentFileId === file.id;
+
+  return (
+    <li style={{ marginBottom: '1px' }} className="group">
+      <div style={{ display: 'flex', alignItems: 'center' }}>
+        <button
+          onClick={() => onFileSelect(file)}
+          onContextMenu={(e) => onContextMenu(e, file)}
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: '6px 8px',
+            paddingLeft: `${8 + indent + 20}px`, // Extra indent to align with folder names
+            borderRadius: '3px',
+            fontSize: '13px',
+            backgroundColor: isSelected ? 'var(--hc-bg-selected)' : 'transparent',
+            color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
+            border: 'none',
+            cursor: 'pointer',
+            textAlign: 'left',
+            position: 'relative',
+          }}
+          onMouseEnter={(e) => {
+            if (!isSelected) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+          }}
+          onMouseLeave={(e) => {
+            if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent';
+          }}
+        >
+          {isSelected && (
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                width: '3px',
+                height: '16px',
+                borderRadius: '0 2px 2px 0',
+                backgroundColor: 'var(--hc-primary)',
+              }}
+            />
+          )}
+          <InsertDriveFileOutlinedIcon
+            sx={{ fontSize: 16 }}
+            style={{ color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text-subtle)' }}
+          />
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {node.name}
+          </span>
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onExport(file.id, file.filename);
+          }}
+          className="icon-btn opacity-0 group-hover:opacity-100 transition-opacity"
+          style={{ width: '24px', height: '24px', marginRight: '4px' }}
+          title="Export file"
+        >
+          <FileDownloadOutlinedIcon sx={{ fontSize: 14 }} />
+        </button>
+      </div>
+    </li>
+  );
 }
 
 export function Sidebar() {
@@ -43,6 +305,37 @@ export function Sidebar() {
 
   const [contextMenu, setContextMenu] = useState<FileContextMenuPosition | null>(null);
   const [isReimporting, setIsReimporting] = useState(false);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+
+  // Build tree structure from flat file list
+  const fileTree = useMemo(() => buildFileTree(files), [files]);
+
+  // Auto-expand folders when files change (expand all by default)
+  useMemo(() => {
+    const allFolders = new Set<string>();
+    const collectFolders = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (node.type === 'folder') {
+          allFolders.add(node.path);
+          collectFolders(node.children);
+        }
+      }
+    };
+    collectFolders(fileTree);
+    setExpandedFolders(allFolders);
+  }, [fileTree]);
+
+  const toggleFolder = useCallback((path: string) => {
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  }, []);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, file: ProjectFile) => {
     e.preventDefault();
@@ -101,6 +394,8 @@ export function Sidebar() {
     { id: 'editor', label: 'Editor', Icon: DescriptionOutlinedIcon },
     { id: 'tm', label: 'Translation Memory', Icon: TranslateOutlinedIcon },
     { id: 'glossary', label: 'Glossary', Icon: MenuBookOutlinedIcon },
+    { id: 'characters', label: 'Characters', Icon: PersonOutlineIcon },
+    { id: 'prompts', label: 'Prompts', Icon: ChatOutlinedIcon },
     { id: 'git', label: 'Version Control', Icon: HistoryOutlinedIcon },
     { id: 'project-settings', label: 'Project settings', Icon: SettingsOutlinedIcon },
   ] as const;
@@ -321,83 +616,19 @@ export function Sidebar() {
             </div>
           ) : (
             <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-              {files.map((file) => {
-                const isSelected = currentFile?.id === file.id;
-                return (
-                  <li
-                    key={file.id}
-                    style={{ marginBottom: '2px' }}
-                    className="group"
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center' }}>
-                      <button
-                        onClick={() => handleFileSelect(file)}
-                        onContextMenu={(e) => handleContextMenu(e, file)}
-                        style={{
-                          flex: 1,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '8px 12px',
-                          borderRadius: '3px',
-                          fontSize: '14px',
-                          backgroundColor: isSelected ? 'var(--hc-bg-selected)' : 'transparent',
-                          color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
-                          border: 'none',
-                          cursor: 'pointer',
-                          textAlign: 'left',
-                          position: 'relative',
-                        }}
-                        onMouseEnter={(e) => {
-                          if (!isSelected) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                        }}
-                        onMouseLeave={(e) => {
-                          if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent';
-                        }}
-                      >
-                        {isSelected && (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              left: 0,
-                              top: '50%',
-                              transform: 'translateY(-50%)',
-                              width: '3px',
-                              height: '16px',
-                              borderRadius: '0 2px 2px 0',
-                              backgroundColor: 'var(--hc-primary)',
-                            }}
-                          />
-                        )}
-                        <InsertDriveFileOutlinedIcon
-                          sx={{ fontSize: 16 }}
-                          style={{ color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text-subtle)' }}
-                        />
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {file.filename}
-                        </span>
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openExportFileModal(file.id, file.filename);
-                        }}
-                        className="icon-btn opacity-0 group-hover:opacity-100 transition-opacity"
-                        style={{ width: '28px', height: '28px' }}
-                        title="Export file"
-                      >
-                        <FileDownloadOutlinedIcon sx={{ fontSize: 14 }} />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
+              {fileTree.map((node) => (
+                <FileTreeItem
+                  key={node.type === 'folder' ? node.path : node.file.id}
+                  node={node}
+                  depth={0}
+                  currentFileId={currentFile?.id}
+                  expandedFolders={expandedFolders}
+                  onToggleFolder={toggleFolder}
+                  onFileSelect={handleFileSelect}
+                  onContextMenu={handleContextMenu}
+                  onExport={openExportFileModal}
+                />
+              ))}
             </ul>
           )}
         </div>

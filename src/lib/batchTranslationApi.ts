@@ -1,0 +1,564 @@
+/**
+ * Batch Translation API
+ *
+ * Provides batch translation capabilities for translating multiple segments
+ * at once using MT providers like Ollama.
+ */
+
+import type { Segment, SegmentStatus } from '../types';
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/** Scope of batch translation */
+export type BatchTranslationScope =
+  | 'all_project'        // All segments in project
+  | 'current_file'       // All segments in current file
+  | 'selected_segments'  // Only selected segments
+  | 'filtered';          // Currently filtered segments
+
+/** Status filter for batch translation */
+export type BatchStatusFilter =
+  | 'all'
+  | 'untranslated'     // initial status only
+  | 'draft'            // draft status only
+  | 'needs_review';    // initial + draft
+
+/** Character card for context-aware translation */
+export interface CharacterCard {
+  id: string;
+  name: string;
+  description: string;
+  traits: string[];
+  speakingStyle?: string;
+}
+
+/** Saved prompt template */
+export interface TranslationPrompt {
+  id: string;
+  name: string;
+  content: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+/** Options for batch translation */
+export interface BatchTranslationOptions {
+  /** Segment IDs to translate */
+  segmentIds: string[];
+  /** Ollama model to use (e.g., "translategemma") */
+  modelId: string;
+  /** Ollama endpoint */
+  endpoint: string;
+  /** Source language */
+  sourceLang: string;
+  /** Target language */
+  targetLang: string;
+  /** Optional prompt template ID */
+  promptId?: string;
+  /** Custom prompt content (overrides promptId) */
+  customPrompt?: string;
+  /** Optional character card ID for context */
+  characterCardId?: string;
+  /** Character card data (if using inline card) */
+  characterCard?: CharacterCard;
+  /** Overwrite existing translations */
+  overwriteExisting: boolean;
+  /** Create revision history entries */
+  createRevisions: boolean;
+  /** Batch size (segments per batch) */
+  batchSize: number;
+  /** Maximum concurrent translations */
+  concurrency: number;
+  /** Status to set after translation */
+  targetStatus: SegmentStatus;
+}
+
+/** Progress update during batch translation */
+export interface BatchTranslationProgress {
+  /** Total segments to translate */
+  total: number;
+  /** Segments completed */
+  completed: number;
+  /** Segments skipped (already translated, locked, etc.) */
+  skipped: number;
+  /** Segments that failed */
+  failed: number;
+  /** Current segment being translated */
+  currentSegment?: {
+    id: string;
+    source: string;
+    index: number;
+  };
+  /** Estimated time remaining in seconds */
+  estimatedTimeRemaining?: number;
+  /** Average time per segment in ms */
+  averageTimePerSegment?: number;
+}
+
+/** Result of a single segment translation */
+export interface SegmentTranslationResult {
+  segmentId: string;
+  success: boolean;
+  translatedText?: string;
+  error?: string;
+  timeTaken: number; // ms
+}
+
+/** Final result of batch translation */
+export interface BatchTranslationResult {
+  /** Total segments processed */
+  totalProcessed: number;
+  /** Successfully translated */
+  translated: number;
+  /** Skipped (already translated, locked) */
+  skipped: number;
+  /** Failed translations */
+  failed: number;
+  /** Individual results */
+  results: SegmentTranslationResult[];
+  /** Total time taken in ms */
+  totalTime: number;
+  /** Errors encountered */
+  errors: string[];
+}
+
+/** Callback for progress updates */
+export type ProgressCallback = (progress: BatchTranslationProgress) => void;
+
+/** Callback to check if cancelled */
+export type CancellationCallback = () => boolean;
+
+// =============================================================================
+// Default Prompts
+// =============================================================================
+
+export const DEFAULT_PROMPTS: TranslationPrompt[] = [
+  {
+    id: 'default',
+    name: 'Default Translation',
+    content: 'Translate the following text from {sourceLang} to {targetLang}. Preserve formatting and maintain the original meaning.\n\nText: {source}',
+    description: 'Simple, direct translation prompt',
+    isDefault: true,
+  },
+  {
+    id: 'formal',
+    name: 'Formal Translation',
+    content: 'Translate the following text from {sourceLang} to {targetLang} using formal language and professional tone.\n\nText: {source}',
+    description: 'For business and official documents',
+  },
+  {
+    id: 'casual',
+    name: 'Casual Translation',
+    content: 'Translate the following text from {sourceLang} to {targetLang} using casual, conversational language.\n\nText: {source}',
+    description: 'For informal content',
+  },
+  {
+    id: 'literary',
+    name: 'Literary Translation',
+    content: 'Translate the following text from {sourceLang} to {targetLang}, preserving literary style, metaphors, and cultural nuances.\n\nText: {source}',
+    description: 'For novels, poetry, creative writing',
+  },
+  {
+    id: 'technical',
+    name: 'Technical Translation',
+    content: 'Translate the following technical text from {sourceLang} to {targetLang}. Maintain precise terminology and technical accuracy.\n\nText: {source}',
+    description: 'For technical documentation',
+  },
+  {
+    id: 'game',
+    name: 'Game Localization',
+    content: 'Translate the following game text from {sourceLang} to {targetLang}. Consider character voice, context, and player experience.\n\nText: {source}',
+    description: 'For video game localization',
+  },
+];
+
+// =============================================================================
+// Mock Character Cards (for development)
+// =============================================================================
+
+export const MOCK_CHARACTER_CARDS: CharacterCard[] = [
+  {
+    id: 'protagonist',
+    name: 'Main Character',
+    description: 'The protagonist of the story',
+    traits: ['brave', 'determined', 'kind'],
+    speakingStyle: 'Direct and honest',
+  },
+  {
+    id: 'mentor',
+    name: 'Wise Mentor',
+    description: 'An elderly mentor figure',
+    traits: ['wise', 'patient', 'mysterious'],
+    speakingStyle: 'Formal, often speaks in riddles',
+  },
+  {
+    id: 'villain',
+    name: 'Antagonist',
+    description: 'The main villain',
+    traits: ['cunning', 'ambitious', 'ruthless'],
+    speakingStyle: 'Eloquent but threatening',
+  },
+];
+
+// =============================================================================
+// Tauri Detection & Safe Invoke
+// =============================================================================
+
+const isTauri = (): boolean => {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+};
+
+let tauriInvoke: typeof import('@tauri-apps/api/core').invoke | null = null;
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!tauriInvoke) {
+    const tauri = await import('@tauri-apps/api/core');
+    tauriInvoke = tauri.invoke;
+  }
+  return tauriInvoke<T>(cmd, args);
+}
+
+const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
+
+// =============================================================================
+// API Functions
+// =============================================================================
+
+/**
+ * Translate a single segment using Ollama
+ */
+async function translateSegmentWithOllama(
+  source: string,
+  sourceLang: string,
+  targetLang: string,
+  endpoint: string,
+  model: string,
+  prompt?: string,
+  characterCard?: CharacterCard
+): Promise<string> {
+  if (isTauri()) {
+    // Build the full prompt with character context if provided
+    let fullPrompt = prompt || DEFAULT_PROMPTS[0]!.content;
+
+    // Replace placeholders
+    fullPrompt = fullPrompt
+      .replace('{sourceLang}', sourceLang)
+      .replace('{targetLang}', targetLang)
+      .replace('{source}', source);
+
+    // Add character context if provided
+    if (characterCard) {
+      const characterContext = `\n\nCharacter context:\nName: ${characterCard.name}\nDescription: ${characterCard.description}\nTraits: ${characterCard.traits.join(', ')}\nSpeaking style: ${characterCard.speakingStyle || 'Natural'}`;
+      fullPrompt = characterContext + '\n\n' + fullPrompt;
+    }
+
+    const response = await invoke<{ translated_text: string }>('translate_with_ollama_prompt', {
+      text: source,
+      sourceLang,
+      targetLang,
+      endpoint,
+      model,
+      prompt: fullPrompt,
+    });
+    return response.translated_text;
+  }
+
+  // Mock response for browser mode
+  await delay(200 + Math.random() * 300);
+  return `[MT: ${model}] ${source}`;
+}
+
+/**
+ * Run batch translation
+ */
+export async function translateBatch(
+  options: BatchTranslationOptions,
+  segments: Segment[],
+  onProgress?: ProgressCallback,
+  isCancelled?: CancellationCallback
+): Promise<BatchTranslationResult> {
+  const startTime = Date.now();
+  const results: SegmentTranslationResult[] = [];
+  const errors: string[] = [];
+
+  let translated = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  // Filter segments based on options
+  const segmentsToProcess = segments.filter(s => {
+    // Skip if not in the provided list
+    if (!options.segmentIds.includes(s.id)) return false;
+
+    // Skip locked segments
+    if (s.locked) {
+      skipped++;
+      return false;
+    }
+
+    // Skip if has translation and not overwriting
+    if (!options.overwriteExisting && s.target && s.target.trim() !== '') {
+      skipped++;
+      return false;
+    }
+
+    return true;
+  });
+
+  const total = segmentsToProcess.length;
+  const times: number[] = [];
+
+  // Get prompt content
+  let promptContent = options.customPrompt;
+  if (!promptContent && options.promptId) {
+    const prompt = DEFAULT_PROMPTS.find(p => p.id === options.promptId);
+    promptContent = prompt?.content;
+  }
+
+  // Get character card
+  let characterCard = options.characterCard;
+  if (!characterCard && options.characterCardId) {
+    characterCard = MOCK_CHARACTER_CARDS.find(c => c.id === options.characterCardId);
+  }
+
+  // Process in batches with concurrency control
+  for (let i = 0; i < segmentsToProcess.length; i++) {
+    // Check for cancellation
+    if (isCancelled?.()) {
+      errors.push('Translation cancelled by user');
+      break;
+    }
+
+    const segment = segmentsToProcess[i]!;
+    const segmentStartTime = Date.now();
+
+    // Report progress
+    if (onProgress) {
+      const avgTime = times.length > 0
+        ? times.reduce((a, b) => a + b, 0) / times.length
+        : 500;
+      const remaining = (segmentsToProcess.length - i) * avgTime / 1000;
+
+      onProgress({
+        total,
+        completed: translated + skipped + failed,
+        skipped,
+        failed,
+        currentSegment: {
+          id: segment.id,
+          source: segment.source,
+          index: i,
+        },
+        estimatedTimeRemaining: remaining,
+        averageTimePerSegment: avgTime,
+      });
+    }
+
+    try {
+      const translatedText = await translateSegmentWithOllama(
+        segment.source,
+        options.sourceLang,
+        options.targetLang,
+        options.endpoint,
+        options.modelId,
+        promptContent,
+        characterCard
+      );
+
+      // Update segment in database
+      if (isTauri()) {
+        await invoke('update_segment_target', {
+          id: segment.id,
+          target: translatedText,
+          status: options.targetStatus,
+        });
+
+        // Create revision if enabled
+        if (options.createRevisions) {
+          await invoke('create_segment_revision', {
+            segmentId: segment.id,
+            target: translatedText,
+            source: 'batch_mt',
+          }).catch(() => {
+            // Ignore revision errors
+          });
+        }
+      }
+
+      const timeTaken = Date.now() - segmentStartTime;
+      times.push(timeTaken);
+
+      results.push({
+        segmentId: segment.id,
+        success: true,
+        translatedText,
+        timeTaken,
+      });
+
+      translated++;
+    } catch (error) {
+      const timeTaken = Date.now() - segmentStartTime;
+      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+
+      results.push({
+        segmentId: segment.id,
+        success: false,
+        error: errorMsg,
+        timeTaken,
+      });
+
+      errors.push(`Segment ${segment.segment_number + 1}: ${errorMsg}`);
+      failed++;
+    }
+  }
+
+  // Final progress update
+  if (onProgress) {
+    onProgress({
+      total,
+      completed: translated + skipped + failed,
+      skipped,
+      failed,
+      estimatedTimeRemaining: 0,
+    });
+  }
+
+  return {
+    totalProcessed: translated + skipped + failed,
+    translated,
+    skipped,
+    failed,
+    results,
+    totalTime: Date.now() - startTime,
+    errors,
+  };
+}
+
+/**
+ * List available Ollama models
+ */
+export async function listOllamaModels(endpoint: string): Promise<OllamaModelInfo[]> {
+  if (isTauri()) {
+    return invoke('list_ollama_server_models', { endpoint });
+  }
+
+  // Mock data for browser mode
+  await delay(200);
+  return [
+    {
+      name: 'translategemma:latest',
+      displayName: 'TranslateGemma',
+      size: '3.8B',
+      modifiedAt: new Date().toISOString(),
+      isLoaded: true,
+    },
+    {
+      name: 'llama3.1:latest',
+      displayName: 'Llama 3.1',
+      size: '8B',
+      modifiedAt: new Date().toISOString(),
+      isLoaded: false,
+    },
+    {
+      name: 'mistral:latest',
+      displayName: 'Mistral',
+      size: '7B',
+      modifiedAt: new Date().toISOString(),
+      isLoaded: false,
+    },
+    {
+      name: 'qwen2:latest',
+      displayName: 'Qwen 2',
+      size: '7B',
+      modifiedAt: new Date().toISOString(),
+      isLoaded: false,
+    },
+  ];
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  displayName?: string;
+  size?: string;
+  modifiedAt?: string;
+  isLoaded?: boolean;
+}
+
+/**
+ * Check Ollama server status
+ */
+export async function checkOllamaStatus(_endpoint: string): Promise<{ running: boolean; version?: string }> {
+  if (isTauri()) {
+    try {
+      const result = await invoke<{ running: boolean; version?: string }>('detect_ollama_server');
+      return result;
+    } catch {
+      return { running: false };
+    }
+  }
+
+  // Mock for browser mode
+  await delay(100);
+  return { running: true, version: '0.1.0' };
+}
+
+/**
+ * Get saved prompts (from local storage or database)
+ */
+export function getSavedPrompts(): TranslationPrompt[] {
+  // In a real implementation, this would load from the database
+  // For now, return default prompts plus any from localStorage
+  try {
+    const saved = localStorage.getItem('housecat-custom-prompts');
+    if (saved) {
+      const customPrompts = JSON.parse(saved) as TranslationPrompt[];
+      return [...DEFAULT_PROMPTS, ...customPrompts];
+    }
+  } catch {
+    // Ignore localStorage errors
+  }
+  return DEFAULT_PROMPTS;
+}
+
+/**
+ * Save a custom prompt
+ */
+export function saveCustomPrompt(prompt: Omit<TranslationPrompt, 'id'>): TranslationPrompt {
+  const newPrompt: TranslationPrompt = {
+    ...prompt,
+    id: `custom-${Date.now()}`,
+  };
+
+  try {
+    const saved = localStorage.getItem('housecat-custom-prompts');
+    const existing = saved ? JSON.parse(saved) as TranslationPrompt[] : [];
+    existing.push(newPrompt);
+    localStorage.setItem('housecat-custom-prompts', JSON.stringify(existing));
+  } catch {
+    // Ignore localStorage errors
+  }
+
+  return newPrompt;
+}
+
+/**
+ * Get character cards (mock implementation)
+ */
+export function getCharacterCards(): CharacterCard[] {
+  // In a real implementation, this would load from project settings or database
+  return MOCK_CHARACTER_CARDS;
+}
+
+export const batchTranslationApi = {
+  translateBatch,
+  listOllamaModels,
+  checkOllamaStatus,
+  getSavedPrompts,
+  saveCustomPrompt,
+  getCharacterCards,
+  DEFAULT_PROMPTS,
+};
+
+export default batchTranslationApi;

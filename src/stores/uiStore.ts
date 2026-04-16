@@ -9,15 +9,17 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import type { Theme } from '../types';
 
-type ViewType = 
+type ViewType =
   | 'editor'
   | 'project-settings'
   | 'tm'
   | 'glossary'
+  | 'characters'
+  | 'prompts'
   | 'git'
   | 'qa';
 
-type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
+type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes' | 'chat';
 type TmPanelTab = 'matches' | 'concordance';
 
 /** Track which panels have their content collapsed (header only) */
@@ -74,6 +76,8 @@ interface UIState {
   pretranslateModalOpen: boolean;
   findReplaceModalOpen: boolean;
   keyboardShortcutsModalOpen: boolean;
+  batchTranslationModalOpen: boolean;
+  batchTranslationSelectedIds: string[];
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -131,7 +135,9 @@ interface UIState {
   closeFindReplaceModal: () => void;
   openKeyboardShortcutsModal: () => void;
   closeKeyboardShortcutsModal: () => void;
-  
+  openBatchTranslationModal: (selectedIds?: string[]) => void;
+  closeBatchTranslationModal: () => void;
+
   // Editor UI actions
   toggleSourcePreview: () => void;
   toggleTargetPreview: () => void;
@@ -175,6 +181,7 @@ export const useUIStore = create<UIState>()(
           qa: false,
           mt: false,
           notes: false,
+          chat: false,
         } as CollapsedPanels,
         
         lastSearch: null,
@@ -196,6 +203,8 @@ export const useUIStore = create<UIState>()(
         pretranslateModalOpen: false,
         findReplaceModalOpen: false,
         keyboardShortcutsModalOpen: false,
+        batchTranslationModalOpen: false,
+        batchTranslationSelectedIds: [],
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -263,6 +272,14 @@ export const useUIStore = create<UIState>()(
         closeFindReplaceModal: () => set({ findReplaceModalOpen: false }),
         openKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: true }),
         closeKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: false }),
+        openBatchTranslationModal: (selectedIds?: string[]) => set({
+          batchTranslationModalOpen: true,
+          batchTranslationSelectedIds: selectedIds || [],
+        }),
+        closeBatchTranslationModal: () => set({
+          batchTranslationModalOpen: false,
+          batchTranslationSelectedIds: [],
+        }),
 
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),

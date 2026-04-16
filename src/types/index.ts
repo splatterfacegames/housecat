@@ -9,3 +9,8 @@ export * from './qa';
 export * from './git';
 export type { AppSettings, Theme, MtSettings, MtProvider, DeepLSettings, OpenAISettings, OllamaSettings, KeyboardShortcuts } from './settings';
 export type { TranslationRequest, GlossaryHint, TranslationResponse, MtUsageStats } from './mt';
+export type { SegmentRevision, RevisionDiff, RevisionSourceType } from './revision';
+export type { ChatMessage, ChatSession, ChatContext, ChatRole, QuickActionType, QuickAction, ChatModel } from './chat';
+export type { TranslationPrompt, ModelTarget, CreatePromptInput, UpdatePromptInput } from './prompt';
+export { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from './prompt';
+export type { CharacterCard, CharacterCardGroup, VoiceProfile, CreateCharacterCardInput, UpdateCharacterCardInput } from './characterCard';

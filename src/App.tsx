@@ -17,6 +17,8 @@ import { ProjectSettingsView } from './components/views/ProjectSettingsView';
 import { TMView } from './components/views/TMView';
 import { GlossaryView } from './components/views/GlossaryView';
 import { GitView } from './components/views/GitView';
+import { PromptsView } from './components/prompts';
+import { CharacterCardsView } from './components/character';
 
 // Auth
 import { AuthModal } from './components/auth/AuthModal';
@@ -26,6 +28,7 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { NewProjectModal } from './components/modals/NewProjectModal';
 import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
+import { BatchTranslationDialog } from './components/translation/BatchTranslationDialog';
 
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
@@ -39,6 +42,9 @@ function App() {
     exportFileModalOpen,
     exportFileContext,
     closeExportFileModal,
+    batchTranslationModalOpen,
+    batchTranslationSelectedIds,
+    closeBatchTranslationModal,
     theme
   } = useUIStore();
   const { loadSettings } = useSettingsStore();
@@ -113,6 +119,10 @@ function App() {
         return <TMView />;
       case 'glossary':
         return <GlossaryView />;
+      case 'prompts':
+        return <PromptsView />;
+      case 'characters':
+        return <CharacterCardsView />;
       case 'git':
         return <GitView />;
       default:
@@ -175,6 +185,13 @@ function App() {
           fileId={exportFileContext.fileId}
           filename={exportFileContext.filename}
           onClose={closeExportFileModal}
+        />
+      )}
+      {batchTranslationModalOpen && (
+        <BatchTranslationDialog
+          isOpen={batchTranslationModalOpen}
+          onClose={closeBatchTranslationModal}
+          selectedSegmentIds={batchTranslationSelectedIds}
         />
       )}
 

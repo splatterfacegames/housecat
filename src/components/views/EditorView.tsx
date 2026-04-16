@@ -28,6 +28,9 @@ import { FindReplaceDialog } from '../editor/FindReplaceDialog';
 import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
+import { SegmentHistoryPanel } from '../editor/SegmentHistoryPanel';
+import { LLMChatPanel } from '../chat/LLMChatPanel';
+import { RightPanelToolbar } from '../editor/RightPanelToolbar';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -97,6 +100,7 @@ export function EditorView() {
       case 'glossary': return <GlossaryPanel />;
       case 'mt': return <MTPanel />;
       case 'notes': return <NotesPanel />;
+      case 'chat': return <LLMChatPanel />;
       default: return <TMPanel />;
     }
   };
@@ -207,24 +211,32 @@ export function EditorView() {
       </div>
 
       {/* Right Sidebar (Tools) */}
-      {rightPanelOpen && (
-        <div
-          style={{
-            backgroundColor: 'var(--hc-bg-surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            zIndex: 20,
-            boxShadow: '-4px 0 6px -1px rgba(0, 0, 0, 0.1)',
-            margin: '16px 16px 16px 0',
-            borderRadius: '12px',
-            border: '1px solid var(--hc-border)',
-            overflow: 'hidden',
-            width: rightPanelWidth,
-          }}
-        >
-          {renderRightPanel()}
-        </div>
-      )}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'row',
+          zIndex: 20,
+        }}
+      >
+        {rightPanelOpen && (
+          <div
+            style={{
+              backgroundColor: 'var(--hc-bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '-4px 0 6px -1px rgba(0, 0, 0, 0.1)',
+              margin: '16px 0 16px 0',
+              borderRadius: '12px',
+              border: '1px solid var(--hc-border)',
+              overflow: 'hidden',
+              width: rightPanelWidth,
+            }}
+          >
+            {renderRightPanel()}
+          </div>
+        )}
+        <RightPanelToolbar />
+      </div>
 
       {/* Propagation Dialog */}
       <PropagationDialog
@@ -281,6 +293,9 @@ export function EditorView() {
         isOpen={addGlossaryTermModalOpen}
         onClose={closeAddGlossaryTermModal}
       />
+
+      {/* Segment History Panel */}
+      <SegmentHistoryPanel />
     </div>
   );
 }

@@ -24,6 +24,9 @@ import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
 import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
+import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
+
+import { useUIStore } from '../../stores/uiStore';
 
 import { toast } from '../ui/Toast';
 
@@ -185,6 +188,7 @@ export function SegmentGrid() {
   };
 
   const { currentProject } = useProjectStore();
+  const { openBatchTranslationModal } = useUIStore();
 
   // Get the current segment for glossary lookup
   const currentSegment = currentSegmentIndex >= 0 ? filteredSegments[currentSegmentIndex] : null;
@@ -434,6 +438,27 @@ export function SegmentGrid() {
               paddingLeft: '16px',
             }}
           >
+            <button
+              onClick={() => openBatchTranslationModal()}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#8b5cf6',
+                backgroundColor: 'rgba(139, 92, 246, 0.1)',
+                border: 'none',
+                borderRadius: '9999px',
+                transition: 'all 0.15s',
+                cursor: 'pointer',
+              }}
+              title="Batch translate with MT"
+            >
+              <TranslateOutlinedIcon sx={{ fontSize: 16 }} />
+              Batch MT
+            </button>
             <button
               onClick={handleBatchPropagate}
               disabled={isPropagating}

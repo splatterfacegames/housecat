@@ -14,6 +14,7 @@ import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
 
 export interface ContextMenuPosition {
   x: number;
@@ -41,6 +42,8 @@ interface SegmentContextMenuProps {
   onConfirm: () => void;
   /** Clear target translation */
   onClearTarget: () => void;
+  /** Batch translate with MT */
+  onBatchTranslate: () => void;
 }
 
 interface MenuItemProps {
@@ -160,6 +163,7 @@ export function SegmentContextMenu({
   onToggleLock,
   onConfirm,
   onClearTarget,
+  onBatchTranslate,
 }: SegmentContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -218,6 +222,12 @@ export function SegmentContextMenu({
         onClick={() => { onPropagate(); onClose(); }}
         disabled={!hasTranslation || identicalCount === 0}
         shortcut="Ctrl+Shift+P"
+      />
+
+      <MenuItem
+        icon={<TranslateOutlinedIcon sx={{ fontSize: 18 }} />}
+        label="Batch Translate (MT)"
+        onClick={() => { onBatchTranslate(); onClose(); }}
       />
 
       <MenuDivider />

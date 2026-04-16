@@ -540,7 +540,7 @@ function MTSettings() {
     running: boolean;
     endpoint: string;
     models: { name: string; model: string }[];
-    version?: string;
+    version?: string | undefined;
     translationModel: string;
     commitModel: string;
   }>({
@@ -570,7 +570,7 @@ function MTSettings() {
           const found = result.models.find(m =>
             preferred.some(p => m.name.toLowerCase().includes(p.toLowerCase()))
           );
-          return found?.name || (result.models.length > 0 ? result.models[0].name : fallback);
+          return found?.name || result.models[0]?.name || fallback;
         };
 
         setOllamaStatus({
