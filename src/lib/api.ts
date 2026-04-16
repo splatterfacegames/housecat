@@ -1231,6 +1231,27 @@ export const watcherApi = {
     }
     return false;
   },
+
+  // Git directory watcher (for external git changes)
+  startWatchingGit: async (projectId: string, projectPath: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('start_watching_git', { projectId, projectPath });
+    }
+    // Browser mode: no-op
+  },
+
+  stopWatchingGit: async (projectId: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('stop_watching_git', { projectId });
+    }
+  },
+
+  isWatchingGit: async (projectId: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('is_watching_git', { projectId });
+    }
+    return false;
+  },
 };
 
 // =============================================================================

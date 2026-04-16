@@ -131,6 +131,10 @@ fn main() {
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,
             housecat_lib::commands::is_watching_project,
+            // Git watcher commands
+            housecat_lib::commands::start_watching_git,
+            housecat_lib::commands::stop_watching_git,
+            housecat_lib::commands::is_watching_git,
             // Character card commands
             housecat_lib::commands::create_character_card_group,
             housecat_lib::commands::update_character_card_group,

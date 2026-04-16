@@ -5,10 +5,11 @@
  * staging checkboxes, and commit functionality.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
-import { gitApi, mtApi } from '../../lib/api';
+import { gitApi, mtApi, watcherApi } from '../../lib/api';
 import type { GitFileChange, TranslationFileDiff, SegmentDiff } from '../../types';
+import { listen } from '@tauri-apps/api/event';
 import {
   ArrowPathIcon,
   CheckCircleIcon,
@@ -75,6 +76,62 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       loadChanges();
     }
   }, [currentProject?.id]);
+
+  // Memoize refresh function to avoid recreating it
+  const refreshChanges = useCallback(() => {
+    if (currentProject) {
+      loadChanges();
+      setSelectedFile(null);
+      setFileDiff(null);
+    }
+  }, [currentProject?.id]);
+
+  // Refresh when window regains focus (detects external git changes)
+  useEffect(() => {
+    const handleFocus = () => refreshChanges();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshChanges();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [refreshChanges]);
+
+  // Start git directory watcher and listen for git-status-changed events
+  useEffect(() => {
+    if (!currentProject) return;
+
+    // Start watching the .git directory
+    watcherApi.startWatchingGit(currentProject.id, currentProject.path).catch(err => {
+      // Not critical if it fails (e.g., not a git repo)
+      console.debug('Git watcher not started:', err);
+    });
+
+    // Listen for git status changes from the backend
+    let unlisten: (() => void) | undefined;
+
+    listen<{ project_id: string; change_type: string }>('git-status-changed', (event) => {
+      if (event.payload.project_id === currentProject.id) {
+        console.log('[ChangesPanel] Git status changed:', event.payload.change_type);
+        refreshChanges();
+      }
+    }).then(fn => {
+      unlisten = fn;
+    });
+
+    return () => {
+      // Stop watching when component unmounts or project changes
+      if (currentProject) {
+        watcherApi.stopWatchingGit(currentProject.id).catch(() => {});
+      }
+      if (unlisten) unlisten();
+    };
+  }, [currentProject?.id, refreshChanges]);
 
   const loadChanges = async () => {
     if (!currentProject) return;

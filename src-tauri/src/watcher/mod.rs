@@ -1,6 +1,7 @@
 //! File system watcher for detecting new files in project directories
 //!
 //! Watches project folders and emits events when new importable files are detected.
+//! Also watches .git directories for external git changes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,15 @@ pub struct NewFilesDetected {
     pub project_id: String,
     /// List of new file paths detected
     pub files: Vec<DetectedFile>,
+}
+
+/// Event emitted when git status changes
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GitStatusChanged {
+    /// Project ID whose git status changed
+    pub project_id: String,
+    /// Type of change (commit, index, refs, etc.)
+    pub change_type: String,
 }
 
 /// Information about a detected file
@@ -305,5 +315,164 @@ fn format_to_string(format: FileFormat) -> String {
         FileFormat::Idml => "idml".to_string(),
         FileFormat::Mif => "mif".to_string(),
         FileFormat::Unknown => "unknown".to_string(),
+    }
+}
+
+// =============================================================================
+// Git Directory Watcher
+// =============================================================================
+
+/// Manages git directory watchers for detecting external git changes
+pub struct GitWatcher {
+    /// Active watchers by project ID
+    watchers: Arc<Mutex<HashMap<String, WatcherHandle>>>,
+    /// Debounce tracking per project
+    last_event: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+}
+
+impl GitWatcher {
+    pub fn new() -> Self {
+        Self {
+            watchers: Arc::new(Mutex::new(HashMap::new())),
+            last_event: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Start watching a project's .git directory
+    pub fn start_watching(
+        &self,
+        app_handle: AppHandle,
+        project_id: String,
+        project_path: PathBuf,
+    ) -> Result<(), String> {
+        let git_dir = project_path.join(".git");
+        if !git_dir.exists() {
+            return Err("Not a git repository".to_string());
+        }
+
+        // Canonicalize for Windows
+        let canonical_git_dir = git_dir.canonicalize()
+            .unwrap_or_else(|_| git_dir.clone());
+
+        log::info!("[GitWatcher] Starting to watch: {} at {:?}", project_id, canonical_git_dir);
+
+        // Stop any existing watcher
+        self.stop_watching(&project_id)?;
+
+        let project_id_clone = project_id.clone();
+        let last_event = Arc::clone(&self.last_event);
+
+        // Create watcher
+        let mut watcher = RecommendedWatcher::new(
+            move |res: Result<Event, notify::Error>| {
+                match res {
+                    Ok(event) => {
+                        // Only care about modifications
+                        if !matches!(
+                            event.kind,
+                            notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Remove(_)
+                        ) {
+                            return;
+                        }
+
+                        // Check if this is a relevant git file
+                        let is_relevant = event.paths.iter().any(|p| {
+                            let path_str = p.to_string_lossy();
+                            // Watch for: HEAD, index, refs/*, COMMIT_EDITMSG, logs/*
+                            path_str.contains("HEAD") ||
+                            path_str.contains("index") ||
+                            path_str.contains("refs") ||
+                            path_str.contains("COMMIT_EDITMSG") ||
+                            path_str.contains("logs")
+                        });
+
+                        if !is_relevant {
+                            return;
+                        }
+
+                        // Debounce: only emit every 500ms per project
+                        let now = std::time::Instant::now();
+                        {
+                            let mut last = last_event.lock().unwrap();
+                            if let Some(last_time) = last.get(&project_id_clone) {
+                                if now.duration_since(*last_time) < Duration::from_millis(500) {
+                                    return;
+                                }
+                            }
+                            last.insert(project_id_clone.clone(), now);
+                        }
+
+                        // Determine change type
+                        let change_type = event.paths.iter()
+                            .find_map(|p| {
+                                let s = p.to_string_lossy();
+                                if s.contains("refs") { Some("refs") }
+                                else if s.contains("HEAD") { Some("head") }
+                                else if s.contains("index") { Some("index") }
+                                else if s.contains("COMMIT_EDITMSG") { Some("commit") }
+                                else { Some("other") }
+                            })
+                            .unwrap_or("other")
+                            .to_string();
+
+                        log::info!("[GitWatcher] Git change detected: {} ({})", project_id_clone, change_type);
+
+                        // Emit event
+                        if let Err(e) = app_handle.emit(
+                            "git-status-changed",
+                            GitStatusChanged {
+                                project_id: project_id_clone.clone(),
+                                change_type,
+                            },
+                        ) {
+                            log::error!("[GitWatcher] Failed to emit event: {:?}", e);
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("[GitWatcher] Watch error: {:?}", e);
+                    }
+                }
+            },
+            Config::default(),
+        )
+        .map_err(|e| format!("Failed to create git watcher: {}", e))?;
+
+        // Watch the .git directory
+        watcher
+            .watch(&canonical_git_dir, RecursiveMode::Recursive)
+            .map_err(|e| format!("Failed to watch .git directory: {}", e))?;
+
+        // Store watcher
+        {
+            let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
+            watchers.insert(project_id.clone(), WatcherHandle { _watcher: watcher });
+        }
+
+        log::info!("[GitWatcher] Successfully started watching: {:?}", canonical_git_dir);
+        Ok(())
+    }
+
+    /// Stop watching a project's .git directory
+    pub fn stop_watching(&self, project_id: &str) -> Result<(), String> {
+        let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
+        if watchers.remove(project_id).is_some() {
+            log::info!("[GitWatcher] Stopped watching project: {}", project_id);
+        }
+        Ok(())
+    }
+
+    /// Check if a project's git is being watched
+    pub fn is_watching(&self, project_id: &str) -> bool {
+        self.watchers
+            .lock()
+            .ok()
+            .map(|w| w.contains_key(project_id))
+            .unwrap_or(false)
+    }
+}
+
+impl Default for GitWatcher {
+    fn default() -> Self {
+        Self::new()
     }
 }
