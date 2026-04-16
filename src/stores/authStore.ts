@@ -7,7 +7,7 @@
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import { authApi, getAuthToken, type AuthUser } from '../lib/authApi';
+import { authApi, type AuthUser } from '../lib/authApi';
 
 interface AuthState {
   // State

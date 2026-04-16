@@ -222,6 +222,7 @@ impl XliffParser {
         
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;
+        let mut current_unit_id: Option<String> = None;
         let mut in_source = false;
         let mut in_target = false;
         let mut current_text = String::new();
@@ -243,17 +244,26 @@ impl XliffParser {
                                 }
                             }
                         }
-                        b"unit" | b"segment" => {
-                            let mut id = None;
+                        b"unit" => {
+                            // Store the unit ID for use in child segments
                             for attr in e.attributes().flatten() {
                                 if attr.key.as_ref() == b"id" {
-                                    id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    current_unit_id = Some(String::from_utf8_lossy(&attr.value).to_string());
                                 }
                             }
-                            
-                            if e.name().as_ref() == b"segment" && current_segment.is_none() {
+                        }
+                        b"segment" => {
+                            // Get segment ID, falling back to unit ID
+                            let mut segment_id = current_unit_id.clone();
+                            for attr in e.attributes().flatten() {
+                                if attr.key.as_ref() == b"id" {
+                                    segment_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                            }
+
+                            if current_segment.is_none() {
                                 current_segment = Some(ParsedSegment {
-                                    id,
+                                    id: segment_id,
                                     source: String::new(),
                                     target: String::new(),
                                     state: None,
@@ -277,6 +287,9 @@ impl XliffParser {
                 }
                 Ok(Event::End(ref e)) => {
                     match e.name().as_ref() {
+                        b"unit" => {
+                            current_unit_id = None;
+                        }
                         b"segment" => {
                             if let Some(seg) = current_segment.take() {
                                 if !seg.source.is_empty() {

@@ -39,6 +39,7 @@ export interface TuMetadata {
   subject?: string;
   client?: string;
   project?: string;
+  filename?: string;
   properties: Record<string, string>;
 }
 

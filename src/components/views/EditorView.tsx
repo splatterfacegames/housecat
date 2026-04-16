@@ -183,84 +183,24 @@ export function EditorView() {
               style={{
                 flex: 1,
                 overflow: 'hidden',
+                minHeight: 0,
                 width: splitViewHorizontal ? '50%' : undefined,
-                height: splitViewHorizontal ? undefined : '50%',
                 borderRight: splitViewHorizontal ? '1px solid var(--hc-border)' : undefined,
                 borderBottom: splitViewHorizontal ? undefined : '1px solid var(--hc-border)',
               }}
             >
-               <div
-                 style={{
-                   height: '36px',
-                   padding: '0 16px',
-                   backgroundColor: 'var(--hc-bg-subtle)',
-                   borderBottom: '1px solid var(--hc-border)',
-                   display: 'flex',
-                   alignItems: 'center',
-                   fontSize: '14px',
-                   fontWeight: 500,
-                   color: 'var(--hc-text)',
-                 }}
-               >
-                 Source
-               </div>
-               <div
-                 style={{
-                   height: 'calc(100% - 36px)',
-                   overflow: 'auto',
-                   padding: '16px',
-                 }}
-               >
-                 <SourcePanel segment={currentSegment} context={segmentContext} />
-               </div>
+              <SourcePanel segment={currentSegment} />
             </div>
 
             <div
               style={{
                 flex: 1,
                 overflow: 'hidden',
+                minHeight: 0,
                 width: splitViewHorizontal ? '50%' : undefined,
-                height: splitViewHorizontal ? undefined : '50%',
               }}
             >
-               <div
-                 style={{
-                   height: '36px',
-                   padding: '0 16px',
-                   backgroundColor: 'var(--hc-bg-subtle)',
-                   borderBottom: '1px solid var(--hc-border)',
-                   display: 'flex',
-                   alignItems: 'center',
-                   justifyContent: 'space-between',
-                   fontSize: '14px',
-                   fontWeight: 500,
-                   color: 'var(--hc-text)',
-                 }}
-               >
-                 <span>Target</span>
-                 <span
-                   style={{
-                     color: 'var(--hc-primary)',
-                     fontSize: '12px',
-                     backgroundColor: 'var(--hc-primary-subtle)',
-                     padding: '2px 10px',
-                     borderRadius: '9999px',
-                     fontWeight: 600,
-                   }}
-                 >
-                   Editing
-                 </span>
-               </div>
-               <div
-                 style={{
-                   height: 'calc(100% - 36px)',
-                   overflow: 'auto',
-                   padding: '16px',
-                   backgroundColor: 'var(--hc-bg-surface)',
-                 }}
-               >
-                 <TargetEditor segment={currentSegment} />
-               </div>
+              <TargetEditor segment={currentSegment} />
             </div>
           </div>
         )}

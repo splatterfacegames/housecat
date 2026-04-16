@@ -597,8 +597,8 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
                     }}
                   >
                     <div style={matchHeaderStyle}>
-                      <span style={matchSegmentStyle}>
-                        #{match.segment_number + 1}
+                      <span style={{...matchSegmentStyle, fontFamily: 'monospace', fontSize: '11px'}}>
+                        {Number.isFinite(match.segment_number) ? `#${match.segment_number + 1}` : match.segment_id.slice(0, 8)}
                       </span>
                       <span style={matchFieldBadgeStyle}>
                         {match.field}

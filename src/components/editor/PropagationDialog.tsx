@@ -380,7 +380,7 @@ export function PropagationDialog({
         {/* Source segment preview */}
         <div style={sourcePreviewStyle}>
           <div style={sourceHeaderStyle}>
-            Source Segment #{sourceSegment.segment_number + 1}
+            Source Segment {sourceSegment.metadata?.original_id || sourceSegment.metadata?.resname || (Number.isFinite(sourceSegment.segment_number) ? `#${sourceSegment.segment_number + 1}` : '')}
           </div>
           <div style={sourceTextStyle}>
             <span style={{ fontWeight: 500 }}>Source:</span> {sourceSegment.source}
@@ -441,8 +441,8 @@ export function PropagationDialog({
                 {/* Segment info */}
                 <div style={segmentInfoStyle}>
                   <div style={segmentHeaderStyle}>
-                    <span style={segmentNumberStyle}>
-                      #{segment.segment_number + 1}
+                    <span style={{...segmentNumberStyle, fontFamily: 'monospace', fontSize: '11px'}}>
+                      {segment.metadata?.original_id || segment.metadata?.resname || (Number.isFinite(segment.segment_number) ? `#${segment.segment_number + 1}` : '')}
                     </span>
                     {hasExistingTranslation && (
                       <span style={warningBadgeStyle}>

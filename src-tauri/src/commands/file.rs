@@ -9,11 +9,12 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
 use crate::parser::{
     BilingualParser, TmParser, detect_format,
-    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser, 
+    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser,
     ParsedFile,
 };
+use crate::git::GitRepo;
 
 use super::AppState;
 
@@ -38,25 +39,46 @@ pub async fn import_file(
 ) -> Result<ImportResult, String> {
     let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
-    
+
     // Detect format
     let format = detect_format(&path);
-    
+
     // Parse file
     let parsed = parse_file_by_format(&path, format)?;
-    
+
     // Create project file entry
     let filename = path.file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
-    
+
+    // Get project to determine relative path
+    let project_repo = ProjectRepository::new(&state.db);
+    let project = project_repo.get_project(&project_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("Project not found")?;
+
+    // Calculate relative path from project directory
+    // If file is inside project dir, store relative path. Otherwise store absolute path.
+    // PathBuf::join will correctly handle both - joining with absolute path returns that path.
+    let project_path = PathBuf::from(&project.path);
+    let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
+
+    let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
+        // File is inside project directory - store relative path
+        rel.to_path_buf()
+    } else {
+        // File is outside project directory - store absolute path
+        canonical_file
+    };
+
     let project_file = ProjectFile {
         id: Uuid::new_v4(),
         project_id: project_uuid,
         filename: filename.clone(),
         format,
-        relative_path: PathBuf::from(&filename),
+        relative_path: stored_path,
         imported_at: chrono::Utc::now(),
         modified_at: chrono::Utc::now(),
         stats: FileStats {
@@ -89,7 +111,19 @@ pub async fn import_file(
     // Save segments
     let segment_repo = SegmentRepository::new(&state.db);
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
-    
+
+    // Stage the file in git so it's no longer shown as untracked
+    // Get project to find its path
+    if let Some(project) = project_repo.get_project(&project_uuid).ok().flatten() {
+        if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
+            // Stage the imported file
+            if let Err(e) = repo.stage_file(&path) {
+                // Log but don't fail - staging is nice-to-have
+                eprintln!("Warning: Failed to stage imported file in git: {}", e);
+            }
+        }
+    }
+
     Ok(ImportResult {
         file_id: project_file.id.to_string(),
         filename,
@@ -156,6 +190,88 @@ pub struct ImportResult {
     pub segment_count: usize,
     pub source_lang: Option<String>,
     pub target_lang: Option<String>,
+}
+
+/// Reimport a file, refreshing all segments from disk
+#[tauri::command]
+pub async fn reimport_file(
+    state: State<'_, AppState>,
+    file_id: String,
+) -> Result<ImportResult, String> {
+    let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
+    println!("[reimport] Starting reimport for file: {}", file_id);
+
+    // Get file info
+    let project_repo = ProjectRepository::new(&state.db);
+    let file_info = project_repo.get_file(&file_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("File not found")?;
+    println!("[reimport] File info: {} (format: {:?})", file_info.filename, file_info.format);
+    println!("[reimport] Stored relative_path: {:?}", file_info.relative_path);
+
+    // Get project to find absolute path
+    let project = project_repo.get_project(&file_info.project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Project not found")?;
+    println!("[reimport] Project path: {:?}", project.path);
+
+    // Construct absolute path - join handles both relative and absolute paths
+    // If relative_path is absolute, join returns it as-is
+    let project_path = PathBuf::from(&project.path);
+    let file_path = project_path.join(&file_info.relative_path);
+    println!("[reimport] Resolved file path: {:?}", file_path);
+
+    if !file_path.exists() {
+        return Err(format!("File not found at: {:?}. The file may have been moved or the stored path is incorrect.", file_path));
+    }
+
+    // Parse file
+    println!("[reimport] Parsing file...");
+    let parsed = parse_file_by_format(&file_path, file_info.format)?;
+    println!("[reimport] Parsed {} segments", parsed.segments.len());
+
+    // Log first few segment IDs for debugging
+    for (i, seg) in parsed.segments.iter().take(3).enumerate() {
+        println!("[reimport] Segment {}: id={:?}, source={:.30}...", i, seg.id, seg.source);
+    }
+
+    // Delete existing segments for this file
+    let segment_repo = SegmentRepository::new(&state.db);
+    let deleted_count = segment_repo.delete_segments_by_file(&file_uuid)
+        .map_err(|e| e.to_string())?;
+    println!("[reimport] Deleted {} existing segments", deleted_count);
+
+    // Create new segments
+    let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
+        let mut segment = Segment::new(file_uuid, file_info.project_id, i as u32, s.source.clone());
+        segment.target = s.target.clone();
+        if !s.target.is_empty() {
+            segment.status = crate::models::SegmentStatus::Translated;
+        }
+        if let Some(ref ctx) = s.context {
+            segment.metadata.resname = Some(ctx.clone());
+        }
+        segment.metadata.original_id = s.id.clone();
+        segment.metadata.max_length = s.max_length;
+        segment
+    }).collect();
+
+    // Log first few created segments for debugging
+    for (i, seg) in segments.iter().take(3).enumerate() {
+        println!("[reimport] Created segment {}: original_id={:?}", i, seg.metadata.original_id);
+    }
+
+    // Save segments
+    segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
+    println!("[reimport] Inserted {} new segments", segments.len());
+
+    Ok(ImportResult {
+        file_id: file_uuid.to_string(),
+        filename: file_info.filename,
+        segment_count: segments.len(),
+        source_lang: parsed.source_lang,
+        target_lang: parsed.target_lang,
+    })
 }
 
 #[tauri::command]

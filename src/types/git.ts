@@ -1,14 +1,20 @@
 // Git/Version Control types
 
+/**
+ * Information about a single commit
+ */
 export interface CommitInfo {
   id: string;
   short_id: string;
   message: string;
   author: string;
-  timestamp: string;
+  timestamp: string; // RFC3339 format
   parent_ids: string[];
 }
 
+/**
+ * Branch information for visualization
+ */
 export interface BranchInfo {
   name: string;
   is_current: boolean;
@@ -18,12 +24,18 @@ export interface BranchInfo {
   behind: number;
 }
 
+/**
+ * Commit graph for GitKraken-style visualization
+ */
 export interface CommitGraph {
   commits: GraphNode[];
   branches: BranchInfo[];
   current_branch: string;
 }
 
+/**
+ * Node in commit graph with visualization data
+ */
 export interface GraphNode {
   commit: CommitInfo;
   column: number;
@@ -33,6 +45,9 @@ export interface GraphNode {
   connections: Connection[];
 }
 
+/**
+ * Connection between commits for drawing lines in the graph
+ */
 export interface Connection {
   from_column: number;
   to_column: number;
@@ -79,8 +94,76 @@ export interface DiffStats {
   deletions: number;
 }
 
-export type MergeResult = 
+export type MergeResult =
   | 'up_to_date'
   | 'fast_forward'
   | 'merged'
   | 'conflict';
+
+/**
+ * Analysis of an untracked file extension
+ */
+export interface ExtensionAnalysis {
+  extension: string;
+  file_count: number;
+  total_size: number;
+  avg_size: number;
+  recommend_lfs: boolean;
+  reason: string;
+}
+
+/**
+ * An untracked file detected in the git repository
+ */
+export interface UntrackedFile {
+  /** Full absolute path */
+  path: string;
+  /** Path relative to repo root */
+  relative_path: string;
+  /** Filename only */
+  filename: string;
+  /** Detected file format */
+  format: string;
+  /** File size in bytes */
+  size: number;
+}
+
+// =============================================================================
+// Translation Commit Flow Types
+// =============================================================================
+
+/**
+ * A segment change with diff information (for commit flow)
+ */
+export interface SegmentChange {
+  /** Segment UUID */
+  segment_id: string;
+  /** File UUID */
+  file_id: string;
+  /** Filename for display */
+  filename: string;
+  /** Segment index within file */
+  segment_index: number;
+  /** Original ID from source file (e.g., XLIFF unit id) */
+  original_id?: string;
+  /** Source text */
+  source: string;
+  /** Target text in the file (before change) */
+  old_target: string;
+  /** Target text in the DB (after change) */
+  new_target: string;
+  /** Whether this change is staged for commit */
+  staged: boolean;
+}
+
+/**
+ * Summary of uncommitted translation changes
+ */
+export interface ChangeSummary {
+  /** List of all changes */
+  changes: SegmentChange[];
+  /** Number of files with changes */
+  files_changed: number;
+  /** Number of segments with changes */
+  segments_changed: number;
+}

@@ -9,6 +9,7 @@ export interface Segment {
   target: string;
   status: SegmentStatus;
   locked: boolean;
+  staged: boolean;
   match_info?: MatchInfo;
   metadata: SegmentMetadata;
   notes: SegmentNote[];

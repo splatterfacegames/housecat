@@ -287,15 +287,18 @@ export function SegmentGrid() {
           justifyContent: 'space-between',
           padding: '14px 20px',
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '9999px',
+          borderRadius: '16px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           marginBottom: '20px',
+          flexWrap: 'wrap',
+          gap: '12px',
+          minWidth: 0,
         }}
       >
 
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
           <FilterListOutlinedIcon sx={{ fontSize: 22 }} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
@@ -567,7 +570,7 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '64px', textAlign: 'center', flexShrink: 0 }}>#</div>
+          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left' }}>ID</div>
           <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
           <div style={{ flex: 1, padding: '0 24px' }}>Source</div>
           <div style={{ flex: 1, padding: '0 24px' }}>Target</div>

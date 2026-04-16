@@ -319,6 +319,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       {/* Header */}
       <div
         style={{
+          flexShrink: 0,
           padding: '8px 16px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
@@ -420,6 +421,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
           padding: '16px',
           backgroundColor: isOverLimit ? 'rgba(254, 202, 202, 0.2)' : undefined,
         }}
@@ -480,6 +483,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       {/* Toolbar */}
       <div
         style={{
+          flexShrink: 0,
           padding: '8px 16px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderTop: '1px solid var(--hc-border)',

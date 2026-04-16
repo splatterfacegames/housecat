@@ -65,7 +65,8 @@ interface TmState {
     sourceLang: string,
     targetLang: string,
     contextPrev?: string,
-    contextNext?: string
+    contextNext?: string,
+    sourceFile?: string
   ) => Promise<TranslationUnit>;
   
   // Navigation
@@ -262,7 +263,8 @@ export const useTmStore = create<TmState>()(
         sourceLang,
         targetLang,
         contextPrev,
-        contextNext
+        contextNext,
+        sourceFile
       ) => {
         try {
           const tu = await tmApi.addTu(
@@ -272,7 +274,8 @@ export const useTmStore = create<TmState>()(
             sourceLang,
             targetLang,
             contextPrev,
-            contextNext
+            contextNext,
+            sourceFile
           );
           // Update TM entry count
           set((state) => ({

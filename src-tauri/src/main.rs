@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use housecat_lib::{
-    commands::AppState,
+    commands::{AppState, WatcherState},
     db::{Database, run_migrations},
 };
 
@@ -25,12 +25,14 @@ fn main() {
     };
 
     let app_state = AppState { db: Arc::new(db) };
+    let watcher_state = WatcherState::new();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .manage(app_state)
+        .manage(watcher_state)
         .invoke_handler(tauri::generate_handler![
             // Project commands
             housecat_lib::commands::create_project,
@@ -38,6 +40,7 @@ fn main() {
             housecat_lib::commands::list_projects,
             housecat_lib::commands::update_project,
             housecat_lib::commands::delete_project,
+            housecat_lib::commands::list_project_files,
             housecat_lib::commands::get_project_stats,
             housecat_lib::commands::calculate_project_stats,
             housecat_lib::commands::pretranslate_project,
@@ -86,8 +89,19 @@ fn main() {
             housecat_lib::commands::git_rollback_to,
             housecat_lib::commands::git_compare,
             housecat_lib::commands::git_has_changes,
+            housecat_lib::commands::git_analyze_extensions,
+            housecat_lib::commands::git_track_extension_lfs,
+            housecat_lib::commands::git_track_extension_text,
+            housecat_lib::commands::git_is_lfs_available,
+            housecat_lib::commands::git_get_untracked_files,
+            housecat_lib::commands::git_get_uncommitted_changes,
+            housecat_lib::commands::git_stage_segments,
+            housecat_lib::commands::git_unstage_segments,
+            housecat_lib::commands::git_get_staged_segments,
+            housecat_lib::commands::git_commit_translation_changes,
             // File commands
             housecat_lib::commands::import_file,
+            housecat_lib::commands::reimport_file,
             housecat_lib::commands::export_file,
             housecat_lib::commands::import_tmx,
             housecat_lib::commands::export_tmx,
@@ -106,6 +120,10 @@ fn main() {
             housecat_lib::commands::get_settings,
             housecat_lib::commands::save_settings,
             housecat_lib::commands::get_data_directory,
+            // File watcher commands
+            housecat_lib::commands::start_watching_project,
+            housecat_lib::commands::stop_watching_project,
+            housecat_lib::commands::is_watching_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS segments (
     target TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'translated', 'reviewed', 'approved', 'rejected')),
     locked INTEGER NOT NULL DEFAULT 0,
+    staged INTEGER NOT NULL DEFAULT 0,
     match_info TEXT, -- JSON
     notes TEXT, -- JSON array
     metadata TEXT, -- JSON
@@ -310,4 +311,4 @@ INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;

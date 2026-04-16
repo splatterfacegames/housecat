@@ -155,6 +155,97 @@ impl<'a> ProjectRepository<'a> {
         let files = stmt
             .query_map([project_id.to_string()], |row| Self::row_to_file(row))?
             .collect::<Result<Vec<_>, _>>()?;
+
+        // If no files found, try to reconstruct from segments
+        if files.is_empty() {
+            drop(stmt);
+            return self.reconstruct_files_from_segments(project_id);
+        }
+
+        Ok(files)
+    }
+
+    /// Reconstruct project files from segments (for legacy projects)
+    fn reconstruct_files_from_segments(&self, project_id: &Uuid) -> DbResult<Vec<ProjectFile>> {
+        let conn = self.db.get()?;
+
+        // Get distinct file_ids from segments for this project
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT DISTINCT file_id,
+                   COUNT(*) as total_segments,
+                   SUM(CASE WHEN target != '' THEN 1 ELSE 0 END) as translated_segments,
+                   MIN(created_at) as imported_at
+            FROM segments
+            WHERE project_id = ?
+            GROUP BY file_id
+            "#
+        )?;
+
+        let file_infos: Vec<(String, u32, u32, String)> = stmt
+            .query_map([project_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut files = Vec::new();
+
+        for (file_id, total_segments, translated_segments, imported_at) in file_infos {
+            let file_uuid = match Uuid::parse_str(&file_id) {
+                Ok(u) => u,
+                Err(_) => continue,
+            };
+
+            // Check if file already exists in project_files
+            let exists: bool = conn.query_row(
+                "SELECT 1 FROM project_files WHERE id = ?",
+                [&file_id],
+                |_| Ok(true),
+            ).unwrap_or(false);
+
+            if exists {
+                // File exists, fetch and return it
+                if let Ok(file) = conn.query_row(
+                    "SELECT * FROM project_files WHERE id = ?",
+                    [&file_id],
+                    |row| Self::row_to_file(row),
+                ) {
+                    files.push(file);
+                }
+            } else {
+                // Create a new project file entry
+                let imported_at_dt = chrono::DateTime::parse_from_rfc3339(&imported_at)
+                    .unwrap_or_else(|_| chrono::Utc::now().into())
+                    .with_timezone(&chrono::Utc);
+
+                let file = ProjectFile {
+                    id: file_uuid,
+                    project_id: *project_id,
+                    filename: format!("imported_file_{}.xliff", &file_id[..8]),
+                    format: FileFormat::Xliff,
+                    relative_path: std::path::PathBuf::from(format!("imported_file_{}.xliff", &file_id[..8])),
+                    imported_at: imported_at_dt,
+                    modified_at: chrono::Utc::now(),
+                    stats: FileStats {
+                        total_segments,
+                        translated_segments,
+                        total_words: 0,
+                        translated_words: 0,
+                    },
+                };
+
+                // Save to database
+                if self.add_file(&file).is_ok() {
+                    files.push(file);
+                }
+            }
+        }
+
         Ok(files)
     }
 

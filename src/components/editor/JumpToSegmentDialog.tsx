@@ -94,24 +94,27 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
 
   // Handle jump
   const handleJump = () => {
-    const num = parseInt(segmentNumber, 10);
-
-    if (isNaN(num) || num < 1) {
-      setError('Please enter a valid segment number');
+    const input = segmentNumber.trim();
+    if (!input) {
+      setError('Please enter a segment number or ID');
       return;
     }
 
-    // Find segment index by segment_number
-    const index = filteredSegments.findIndex(s => s.segment_number + 1 === num);
+    // First try to find by original_id or resname (string ID)
+    let index = filteredSegments.findIndex(s =>
+      s.metadata?.original_id === input || s.metadata?.resname === input
+    );
+
+    // If not found by resname, try numeric segment_number
+    if (index === -1) {
+      const num = parseInt(input, 10);
+      if (!isNaN(num) && num >= 1) {
+        index = filteredSegments.findIndex(s => s.segment_number + 1 === num);
+      }
+    }
 
     if (index === -1) {
-      // Check if it's in the unfiltered list
-      const maxNum = Math.max(...filteredSegments.map(s => s.segment_number + 1));
-      if (num > maxNum) {
-        setError(`Segment ${num} does not exist (max: ${maxNum})`);
-      } else {
-        setError(`Segment ${num} is hidden by current filter`);
-      }
+      setError(`Segment "${input}" not found or hidden by filter`);
       return;
     }
 
@@ -167,21 +170,20 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
       <div style={containerStyle}>
         <div>
           <label htmlFor="segment-number" style={labelStyle}>
-            Segment Number
+            Segment Number or ID
           </label>
           <input
             ref={inputRef}
             id="segment-number"
-            type="number"
-            min="1"
+            type="text"
             value={segmentNumber}
             onChange={(e) => {
               setSegmentNumber(e.target.value);
               setError(null);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Enter segment number..."
-            style={inputStyle}
+            placeholder="Enter number or ID..."
+            style={{...inputStyle, fontFamily: 'monospace'}}
           />
         </div>
 
@@ -190,10 +192,7 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
         )}
 
         <p style={helpTextStyle}>
-          Currently showing {filteredSegments.length} segments
-          {filteredSegments.length > 0 && (
-            <> (#{(filteredSegments[0]?.segment_number ?? 0) + 1} to #{(filteredSegments[filteredSegments.length - 1]?.segment_number ?? 0) + 1})</>
-          )}
+          Currently showing {filteredSegments.length} segments. Enter segment number or ID.
         </p>
       </div>
     </Modal>

@@ -4,8 +4,11 @@
  * Clean Atlassian-style left navigation panel.
  */
 
+import { useState, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
+import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import type { ProjectFile } from '../../types';
 
 // MUI Icons
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
@@ -16,11 +19,19 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+
+interface FileContextMenuPosition {
+  x: number;
+  y: number;
+  file: ProjectFile;
+}
 
 export function Sidebar() {
-  const { currentProject, files, currentFile, selectFile } = useProjectStore();
+  const { currentProject, files, currentFile, selectFile, reimportFile } = useProjectStore();
+  const { loadSegments } = useEditorStore();
   const {
     currentView,
     setCurrentView,
@@ -29,6 +40,43 @@ export function Sidebar() {
     openImportFileModal,
     openExportFileModal,
   } = useUIStore();
+
+  const [contextMenu, setContextMenu] = useState<FileContextMenuPosition | null>(null);
+  const [isReimporting, setIsReimporting] = useState(false);
+
+  const handleContextMenu = useCallback((e: React.MouseEvent, file: ProjectFile) => {
+    e.preventDefault();
+    setContextMenu({ x: e.clientX, y: e.clientY, file });
+  }, []);
+
+  const closeContextMenu = useCallback(() => {
+    setContextMenu(null);
+  }, []);
+
+  const handleReimport = useCallback(async () => {
+    if (!contextMenu) return;
+
+    const fileId = contextMenu.file.id;
+    const wasCurrentFile = currentFile?.id === fileId;
+
+    setIsReimporting(true);
+    closeContextMenu();
+
+    try {
+      const result = await reimportFile(fileId);
+      console.log(`Reimported ${result.filename}: ${result.segment_count} segments`);
+
+      // Reload segments if this was the current file
+      if (wasCurrentFile) {
+        await loadSegments(fileId);
+      }
+    } catch (error) {
+      console.error('Failed to reimport file:', error);
+      alert(`Failed to reimport: ${error}`);
+    } finally {
+      setIsReimporting(false);
+    }
+  }, [contextMenu, currentFile, reimportFile, loadSegments, closeContextMenu]);
 
   if (!currentProject || !leftPanelOpen) return null;
 
@@ -104,9 +152,6 @@ export function Sidebar() {
               {currentProject.source_lang.toUpperCase()} → {currentProject.target_lang.toUpperCase()}
             </div>
           </div>
-          <button className="icon-btn" style={{ width: '28px', height: '28px' }}>
-            <MoreHorizIcon sx={{ fontSize: 18 }} />
-          </button>
         </div>
       </div>
 
@@ -208,23 +253,14 @@ export function Sidebar() {
             <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />
             <span>Files</span>
           </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <button
-              onClick={openImportFileModal}
-              className="icon-btn"
-              style={{ width: '24px', height: '24px' }}
-              title="Import file"
-            >
-              <AddIcon sx={{ fontSize: 16 }} />
-            </button>
-            <button
-              className="icon-btn"
-              style={{ width: '24px', height: '24px' }}
-              title="More options"
-            >
-              <MoreHorizIcon sx={{ fontSize: 16 }} />
-            </button>
-          </div>
+          <button
+            onClick={openImportFileModal}
+            className="icon-btn"
+            style={{ width: '24px', height: '24px' }}
+            title="Import file"
+          >
+            <AddIcon sx={{ fontSize: 16 }} />
+          </button>
         </div>
 
         {/* File List */}
@@ -279,6 +315,7 @@ export function Sidebar() {
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <button
                         onClick={() => selectFile(file)}
+                        onContextMenu={(e) => handleContextMenu(e, file)}
                         style={{
                           flex: 1,
                           display: 'flex',
@@ -403,6 +440,85 @@ export function Sidebar() {
           <span>{currentProject.stats.total_segments} total</span>
         </div>
       </div>
+
+      {/* File Context Menu */}
+      {contextMenu && (
+        <>
+          {/* Backdrop */}
+          <div
+            onClick={closeContextMenu}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 100,
+            }}
+          />
+          {/* Menu */}
+          <div
+            style={{
+              position: 'fixed',
+              left: contextMenu.x,
+              top: contextMenu.y,
+              minWidth: '160px',
+              backgroundColor: 'var(--hc-bg-card)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '6px',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+              zIndex: 101,
+              overflow: 'hidden',
+              padding: '4px 0',
+            }}
+          >
+            <button
+              onClick={handleReimport}
+              disabled={isReimporting}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 12px',
+                fontSize: '14px',
+                color: 'var(--hc-text)',
+                backgroundColor: 'transparent',
+                border: 'none',
+                cursor: isReimporting ? 'wait' : 'pointer',
+                textAlign: 'left',
+                opacity: isReimporting ? 0.5 : 1,
+              }}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+            >
+              <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+              {isReimporting ? 'Reimporting...' : 'Reimport'}
+            </button>
+            <button
+              onClick={() => {
+                openExportFileModal(contextMenu.file.id, contextMenu.file.filename);
+                closeContextMenu();
+              }}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 12px',
+                fontSize: '14px',
+                color: 'var(--hc-text)',
+                backgroundColor: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+            >
+              <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
+              Export
+            </button>
+          </div>
+        </>
+      )}
     </aside>
   );
 }

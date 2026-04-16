@@ -6,7 +6,7 @@
  */
 
 import { useMemo, useRef, useCallback, useEffect } from 'react';
-import type { Segment, SegmentWithContext } from '../../types';
+import type { Segment } from '../../types';
 import { TagRenderer } from './TagRenderer';
 import { useEditorStore } from '../../stores/editorStore';
 
@@ -15,7 +15,6 @@ import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 
 interface SourcePanelProps {
   segment: Segment;
-  context: SegmentWithContext | null;
 }
 
 /** Count words in text (handles CJK characters) */
@@ -42,7 +41,7 @@ function countChars(text: string): number {
   return text.replace(/<[^>]+>/g, '').length;
 }
 
-export function SourcePanel({ segment, context }: SourcePanelProps) {
+export function SourcePanel({ segment }: SourcePanelProps) {
   const { copySourceToTarget } = useEditorStore();
   const sourceTextRef = useRef<HTMLDivElement>(null);
 
@@ -92,6 +91,7 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
       {/* Header */}
       <div
         style={{
+          flexShrink: 0,
           padding: '8px 16px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
@@ -138,11 +138,17 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
           </button>
           <span
             style={{
-              fontSize: '12px',
+              fontSize: '11px',
               color: 'var(--hc-text-subtle)',
+              fontFamily: 'monospace',
+              maxWidth: '120px',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
             }}
+            title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}
           >
-            #{segment.segment_number + 1}
+            {segment.metadata?.original_id || segment.metadata?.resname || (Number.isFinite(segment.segment_number) ? `#${segment.segment_number + 1}` : '')}
           </span>
         </div>
       </div>
@@ -151,40 +157,11 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: 'auto',
           padding: '16px',
         }}
       >
-        {/* Previous segment context */}
-        {context?.previous && (
-          <div
-            style={{
-              marginBottom: '16px',
-              paddingBottom: '16px',
-              borderBottom: '1px solid var(--hc-border)',
-            }}
-          >
-            <div
-              style={{
-                fontSize: '12px',
-                color: 'var(--hc-text-subtle)',
-                marginBottom: '4px',
-              }}
-            >
-              Previous segment
-            </div>
-            <div
-              style={{
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                opacity: 0.6,
-              }}
-            >
-              <TagRenderer text={context.previous.source} />
-            </div>
-          </div>
-        )}
-
         {/* Current segment */}
         <div
           ref={sourceTextRef}
@@ -222,35 +199,6 @@ export function SourcePanel({ segment, context }: SourcePanelProps) {
           </div>
         )}
 
-        {/* Next segment context */}
-        {context?.next && (
-          <div
-            style={{
-              marginTop: '16px',
-              paddingTop: '16px',
-              borderTop: '1px solid var(--hc-border)',
-            }}
-          >
-            <div
-              style={{
-                fontSize: '12px',
-                color: 'var(--hc-text-subtle)',
-                marginBottom: '4px',
-              }}
-            >
-              Next segment
-            </div>
-            <div
-              style={{
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                opacity: 0.6,
-              }}
-            >
-              <TagRenderer text={context.next.source} />
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

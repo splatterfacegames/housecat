@@ -14,6 +14,7 @@ pub struct Segment {
     /// Project ID
     pub project_id: Uuid,
     /// Sequential index within file (for ordering)
+    #[serde(rename = "segment_number")]
     pub index: u32,
     /// Source text
     pub source: String,
@@ -23,6 +24,9 @@ pub struct Segment {
     pub status: SegmentStatus,
     /// Whether the segment is locked
     pub locked: bool,
+    /// Whether the segment is staged for commit
+    #[serde(default)]
+    pub staged: bool,
     /// TM match that was applied (if any)
     pub match_info: Option<MatchInfo>,
     /// Segment-level notes
@@ -50,6 +54,7 @@ impl Segment {
             target: String::new(),
             status: SegmentStatus::Draft,
             locked: false,
+            staged: false,
             match_info: None,
             notes: Vec::new(),
             metadata: SegmentMetadata::default(),

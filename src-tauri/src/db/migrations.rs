@@ -33,16 +33,20 @@ pub fn get_version(conn: &Connection) -> MigrationResult<i32> {
 /// Run all pending migrations
 pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
-    
+
+    println!("Database schema version: current={}, target={}", current, SCHEMA_VERSION);
+
     if current > SCHEMA_VERSION {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
     }
-    
+
     if current == SCHEMA_VERSION {
+        println!("Database is up to date, no migrations needed");
         return Ok(());
     }
 
     // Run migrations sequentially
+    println!("Running migrations from {} to {}", current + 1, SCHEMA_VERSION);
     for version in (current + 1)..=SCHEMA_VERSION {
         run_migration(conn, version)?;
     }
@@ -57,14 +61,16 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
     match version {
         // Version 1 is the initial schema, handled by schema.rs
         1 => {},
-        
-        // Future migrations go here
-        // 2 => {
-        //     tx.execute_batch(r#"
-        //         ALTER TABLE ...;
-        //     "#)?;
-        // },
-        
+
+        // Version 2: Add staged column to segments for commit flow
+        2 => {
+            println!("Migration 2: Adding staged column to segments table");
+            tx.execute_batch(r#"
+                ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
+            "#)?;
+            println!("Migration 2: Successfully added staged column");
+        },
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -100,15 +106,11 @@ pub const MIGRATIONS: &[Migration] = &[
         description: "Initial schema",
         sql: "", // Handled by schema.rs
     },
-    // Future migrations:
-    // Migration {
-    //     version: 2,
-    //     description: "Add delivery scheduling",
-    //     sql: r#"
-    //         ALTER TABLE projects ADD COLUMN scheduled_delivery TEXT;
-    //         ALTER TABLE projects ADD COLUMN actual_completion TEXT;
-    //     "#,
-    // },
+    Migration {
+        version: 2,
+        description: "Add staged column for commit flow",
+        sql: "ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;",
+    },
 ];
 
 #[cfg(test)]

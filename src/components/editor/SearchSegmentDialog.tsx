@@ -33,6 +33,7 @@ interface SearchMatch {
   segmentIndex: number;
   segmentId: string;
   segmentNumber: number;
+  resname?: string;
   matchInSource: boolean;
   matchInTarget: boolean;
   sourceText: string;
@@ -348,6 +349,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             segmentIndex: index,
             segmentId: segment.id,
             segmentNumber: segment.segment_number + 1,
+            resname: segment.metadata?.original_id || segment.metadata?.resname,
             matchInSource,
             matchInTarget,
             sourceText: segment.source,
@@ -651,8 +653,8 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                 }}
               >
                 <div style={resultHeaderStyle}>
-                  <span style={segmentBadgeStyle}>
-                    #{match.segmentNumber}
+                  <span style={{...segmentBadgeStyle, fontFamily: 'monospace', fontSize: '11px'}}>
+                    {match.resname || (Number.isFinite(match.segmentNumber) ? `#${match.segmentNumber}` : '')}
                   </span>
                   {match.matchInSource && (
                     <span style={sourceBadgeStyle}>

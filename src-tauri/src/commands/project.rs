@@ -7,10 +7,11 @@ use uuid::Uuid;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Database, ProjectRepository, SegmentRepository};
-use crate::models::{LanguageCode, MatchInfo, MatchType, Project, ProjectStats, SegmentStatus};
+use crate::models::{LanguageCode, MatchInfo, MatchType, Project, ProjectFile, ProjectStats, SegmentStatus};
 use crate::models::translation_unit::TmMatchType;
 use crate::core::segmentation::word_count;
 use crate::core::{TmContext, TmEngine, TmEngineConfig};
+use crate::git::GitRepo;
 
 /// Application state
 pub struct AppState {
@@ -27,12 +28,26 @@ pub async fn create_project(
 ) -> Result<Project, String> {
     let source = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
     let target = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
-    
-    let project = Project::new(name, source, target, PathBuf::from(path));
-    
+
+    let project_path = PathBuf::from(&path);
+
+    // Create project directory if it doesn't exist
+    if !project_path.exists() {
+        std::fs::create_dir_all(&project_path)
+            .map_err(|e| format!("Failed to create project directory: {}", e))?;
+    }
+
+    // Initialize git repository if not already a repo
+    if !GitRepo::is_repo(&project_path) {
+        GitRepo::init(&project_path)
+            .map_err(|e| format!("Failed to initialize git repository: {}", e))?;
+    }
+
+    let project = Project::new(name, source, target, project_path);
+
     let repo = ProjectRepository::new(&state.db);
     repo.create_project(&project).map_err(|e| e.to_string())?;
-    
+
     Ok(project)
 }
 
@@ -71,6 +86,16 @@ pub async fn delete_project(
     let uuid = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
     let repo = ProjectRepository::new(&state.db);
     repo.delete_project(&uuid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_project_files(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectFile>, String> {
+    let uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+    let repo = ProjectRepository::new(&state.db);
+    repo.list_files(&uuid).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

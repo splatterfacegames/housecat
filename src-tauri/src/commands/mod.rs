@@ -11,6 +11,7 @@ pub mod file;
 pub mod mt;
 pub mod qa;
 pub mod settings;
+pub mod watcher;
 
 pub use project::*;
 pub use segment::*;
@@ -21,3 +22,4 @@ pub use file::*;
 pub use mt::*;
 pub use qa::*;
 pub use settings::*;
+pub use watcher::*;

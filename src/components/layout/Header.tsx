@@ -69,11 +69,16 @@ export function Header() {
 
         {/* Current project breadcrumb (when in a project) */}
         {currentProject && (
-          <div className="flex items-center gap-1 ml-2">
-            <span style={{ color: 'var(--hc-text-subtle)' }}>/</span>
+          <div className="flex items-center gap-1 ml-2" style={{ minWidth: 0, maxWidth: '200px' }}>
+            <span style={{ color: 'var(--hc-text-subtle)', flexShrink: 0 }}>/</span>
             <span
               className="text-sm font-medium"
-              style={{ color: 'var(--hc-text)' }}
+              style={{
+                color: 'var(--hc-text)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
             >
               {currentProject.name}
             </span>

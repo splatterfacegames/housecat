@@ -118,18 +118,24 @@ pub async fn add_tu_to_tm(
     target_lang: String,
     context_prev: Option<String>,
     context_next: Option<String>,
+    source_file: Option<String>,
 ) -> Result<TranslationUnit, String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let src_lang = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
     let tgt_lang = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
-    
-    let tu = TranslationUnit::with_context(
+
+    let mut tu = TranslationUnit::with_context(
         tm_uuid, src_lang, tgt_lang, source, target, context_prev, context_next
     );
-    
+
+    // Set the source filename in metadata
+    if source_file.is_some() {
+        tu.metadata.filename = source_file;
+    }
+
     let repo = TmRepository::new(&state.db);
     repo.add_tu(&tu).map_err(|e| e.to_string())?;
-    
+
     Ok(tu)
 }
 

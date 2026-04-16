@@ -34,6 +34,7 @@ interface ProjectState {
   
   // File actions
   importFile: (filePath: string) => Promise<ImportResult>;
+  reimportFile: (fileId: string) => Promise<ImportResult>;
   selectFile: (file: ProjectFile | null) => void;
   
   // Utility
@@ -73,6 +74,8 @@ export const useProjectStore = create<ProjectState>()(
           set((state) => ({
             projects: [...state.projects, project],
             currentProject: project,
+            currentFile: null,
+            files: [], // New project has no files
             isLoading: false,
           }));
           return project;
@@ -91,10 +94,12 @@ export const useProjectStore = create<ProjectState>()(
         try {
           const project = await projectApi.get(id);
           if (project) {
+            // Load project files
+            const files = await fileApi.list(id);
             set({
               currentProject: project,
               currentFile: null,
-              files: [], // TODO: Load files from backend
+              files,
               isLoading: false,
             });
           } else {
@@ -172,12 +177,47 @@ export const useProjectStore = create<ProjectState>()(
         set({ isLoading: true, error: null });
         try {
           const result = await fileApi.import(currentProject.id, filePath);
-          // TODO: Refresh files list
-          set({ isLoading: false });
+          // Refresh files list
+          const files = await fileApi.list(currentProject.id);
+          set({ files, isLoading: false });
           return result;
         } catch (error) {
           set({
             error: error instanceof Error ? error.message : 'Failed to import file',
+            isLoading: false,
+          });
+          throw error;
+        }
+      },
+
+      // Reimport a file (refresh from disk)
+      reimportFile: async (fileId: string) => {
+        const { currentProject, currentFile } = get();
+        if (!currentProject) {
+          throw new Error('No project open');
+        }
+
+        set({ isLoading: true, error: null });
+        try {
+          const result = await fileApi.reimport(fileId);
+          // Refresh files list
+          const files = await fileApi.list(currentProject.id);
+          set({ files, isLoading: false });
+
+          // If this is the currently selected file, we need to trigger a segment reload
+          // This is done by the editorStore listening to file changes
+          if (currentFile?.id === fileId) {
+            // Re-select the file to trigger segment reload
+            const updatedFile = files.find(f => f.id === fileId);
+            if (updatedFile) {
+              set({ currentFile: updatedFile });
+            }
+          }
+
+          return result;
+        } catch (error) {
+          set({
+            error: error instanceof Error ? error.message : 'Failed to reimport file',
             isLoading: false,
           });
           throw error;

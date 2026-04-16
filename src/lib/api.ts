@@ -9,6 +9,7 @@
 
 import type {
   Project,
+  ProjectFile,
   ProjectStats,
   DetailedProjectStats,
   PreTranslationSettings,
@@ -30,6 +31,10 @@ import type {
   CommitGraph,
   BranchInfo,
   VersionDiff,
+  ExtensionAnalysis,
+  UntrackedFile,
+  SegmentChange,
+  ChangeSummary,
   QaProfile,
   QaResult,
   BatchQaResult,
@@ -410,7 +415,8 @@ export const tmApi = {
     sourceLang: string,
     targetLang: string,
     contextPrev?: string,
-    contextNext?: string
+    contextNext?: string,
+    sourceFile?: string
   ): Promise<TranslationUnit> => {
     if (isTauri()) {
       return invoke('add_tu_to_tm', {
@@ -421,6 +427,7 @@ export const tmApi = {
         targetLang,
         contextPrev,
         contextNext,
+        sourceFile,
       });
     }
     await delay();
@@ -433,7 +440,7 @@ export const tmApi = {
       target_lang: targetLang,
       source_normalized: source.toLowerCase(),
       source_hash: Math.random().toString(36).substring(2, 10),
-      metadata: { properties: {} },
+      metadata: { properties: {}, ...(sourceFile ? { filename: sourceFile } : {}) },
       created_at: new Date().toISOString(),
       modified_at: new Date().toISOString(),
       use_count: 0,
@@ -722,6 +729,154 @@ export const gitApi = {
     await delay();
     return true;
   },
+
+  analyzeExtensions: async (path: string): Promise<ExtensionAnalysis[]> => {
+    if (isTauri()) {
+      return invoke('git_analyze_extensions', { path });
+    }
+    await delay(200);
+    // Mock data for browser mode
+    return [
+      {
+        extension: 'docx',
+        file_count: 3,
+        total_size: 1500000,
+        avg_size: 500000,
+        recommend_lfs: true,
+        reason: 'Binary file format',
+      },
+      {
+        extension: 'png',
+        file_count: 5,
+        total_size: 2000000,
+        avg_size: 400000,
+        recommend_lfs: true,
+        reason: 'Binary file format',
+      },
+    ];
+  },
+
+  trackExtensionLfs: async (path: string, extension: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_track_extension_lfs', { path, extension });
+    }
+    await delay();
+  },
+
+  trackExtensionText: async (path: string, extension: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('git_track_extension_text', { path, extension });
+    }
+    await delay();
+  },
+
+  isLfsAvailable: async (): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('git_is_lfs_available');
+    }
+    await delay();
+    return true;
+  },
+
+  getUntrackedFiles: async (path: string): Promise<UntrackedFile[]> => {
+    if (isTauri()) {
+      return invoke('git_get_untracked_files', { path });
+    }
+    await delay();
+    return [];
+  },
+
+  // =========================================================================
+  // Translation Commit Flow
+  // =========================================================================
+
+  /**
+   * Get all uncommitted translation changes for a project
+   * Compares DB state vs file state
+   */
+  getUncommittedChanges: async (projectId: string): Promise<ChangeSummary> => {
+    if (isTauri()) {
+      return invoke('git_get_uncommitted_changes', { projectId });
+    }
+    await delay(200);
+    // Mock data
+    return {
+      changes: [
+        {
+          segment_id: 'mock-seg-1',
+          file_id: 'mock-file-1',
+          filename: 'messages.xliff',
+          segment_index: 1,
+          original_id: 'welcome_msg',
+          source: 'Welcome to our application',
+          old_target: '',
+          new_target: 'Bienvenue dans notre application',
+          staged: false,
+        },
+        {
+          segment_id: 'mock-seg-2',
+          file_id: 'mock-file-1',
+          filename: 'messages.xliff',
+          segment_index: 2,
+          original_id: 'goodbye_msg',
+          source: 'Goodbye!',
+          old_target: 'Au revoir',
+          new_target: 'Au revoir et à bientôt!',
+          staged: true,
+        },
+      ],
+      files_changed: 1,
+      segments_changed: 2,
+    };
+  },
+
+  /**
+   * Stage segments for commit
+   */
+  stageSegments: async (segmentIds: string[]): Promise<number> => {
+    if (isTauri()) {
+      return invoke('git_stage_segments', { segmentIds });
+    }
+    await delay();
+    return segmentIds.length;
+  },
+
+  /**
+   * Unstage segments
+   */
+  unstageSegments: async (segmentIds: string[]): Promise<number> => {
+    if (isTauri()) {
+      return invoke('git_unstage_segments', { segmentIds });
+    }
+    await delay();
+    return segmentIds.length;
+  },
+
+  /**
+   * Get staged segments for a project
+   */
+  getStagedSegments: async (projectId: string): Promise<SegmentChange[]> => {
+    if (isTauri()) {
+      return invoke('git_get_staged_segments', { projectId });
+    }
+    await delay();
+    return [];
+  },
+
+  /**
+   * Commit staged translation changes
+   * Exports staged segments to their files and creates a git commit
+   */
+  commitTranslationChanges: async (
+    projectId: string,
+    message: string
+  ): Promise<string> => {
+    if (isTauri()) {
+      return invoke('git_commit_translation_changes', { projectId, message });
+    }
+    await delay(500);
+    return 'mock-commit-' + Math.random().toString(36).substring(2, 10);
+  },
 };
 
 // =============================================================================
@@ -738,6 +893,18 @@ export const fileApi = {
     return {
       file_id: Math.random().toString(36).substring(2),
       filename,
+      segment_count: 25,
+    };
+  },
+
+  reimport: async (fileId: string): Promise<ImportResult> => {
+    if (isTauri()) {
+      return invoke('reimport_file', { fileId });
+    }
+    await delay(500);
+    return {
+      file_id: fileId,
+      filename: 'reimported.xml',
       segment_count: 25,
     };
   },
@@ -764,7 +931,10 @@ export const fileApi = {
     await delay(500);
   },
 
-  list: async (projectId: string): Promise<typeof mockFiles> => {
+  list: async (projectId: string): Promise<ProjectFile[]> => {
+    if (isTauri()) {
+      return invoke('list_project_files', { projectId });
+    }
     await delay();
     return mockFiles.filter(f => f.project_id === projectId);
   },
@@ -941,6 +1111,32 @@ export const settingsApi = {
 };
 
 // =============================================================================
+// File Watcher Commands
+// =============================================================================
+
+export const watcherApi = {
+  startWatching: async (projectId: string, projectPath: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('start_watching_project', { projectId, projectPath });
+    }
+    // Browser mode: no-op
+  },
+
+  stopWatching: async (projectId: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('stop_watching_project', { projectId });
+    }
+  },
+
+  isWatching: async (projectId: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('is_watching_project', { projectId });
+    }
+    return false;
+  },
+};
+
+// =============================================================================
 // Unified API Export
 // =============================================================================
 
@@ -954,6 +1150,7 @@ export const api = {
   mt: mtApi,
   qa: qaApi,
   settings: settingsApi,
+  watcher: watcherApi,
 };
 
 export default api;

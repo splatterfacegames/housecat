@@ -27,6 +27,9 @@ import { NewProjectModal } from './components/modals/NewProjectModal';
 import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
 
+// Notifications
+import { NewFilesNotification } from './components/notifications/NewFilesNotification';
+
 function App() {
   const {
     currentView,
@@ -168,12 +171,15 @@ function App() {
       {newProjectModalOpen && <NewProjectModal />}
       {importFileModalOpen && <ImportFileModal />}
       {exportFileModalOpen && exportFileContext && (
-        <ExportFileModal 
+        <ExportFileModal
           fileId={exportFileContext.fileId}
           filename={exportFileContext.filename}
           onClose={closeExportFileModal}
         />
       )}
+
+      {/* File watcher notifications */}
+      {currentProject && <NewFilesNotification />}
     </div>
   );
 }

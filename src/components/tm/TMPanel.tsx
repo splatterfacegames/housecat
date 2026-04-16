@@ -246,16 +246,17 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
             originalPercentage={match.original_percentage}
             penalty={match.penalty_applied}
           />
-          {match.tu.metadata.project && (
+          {match.tu.metadata.filename && (
             <span style={{
               fontSize: '10px',
               color: 'var(--hc-text-subtle)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              maxWidth: '100px',
-            }} title={match.tu.metadata.project}>
-              {match.tu.metadata.project}
+              maxWidth: '120px',
+              fontFamily: 'monospace',
+            }} title={`from: ${match.tu.metadata.filename}`}>
+              {match.tu.metadata.filename}
             </span>
           )}
         </div>
@@ -551,6 +552,16 @@ function ConcordancePanel({
               fontSize: '14px',
               transition: 'box-shadow 0.15s ease',
             }}>
+              {tu.metadata.filename && (
+                <div style={{
+                  fontSize: '10px',
+                  color: 'var(--hc-text-subtle)',
+                  marginBottom: '8px',
+                  fontFamily: 'monospace',
+                }}>
+                  from: {tu.metadata.filename}
+                </div>
+              )}
               <div style={{ color: 'var(--hc-text-subtle)', marginBottom: '8px' }}>
                 {highlightQuery(tu.source, query)}
               </div>

@@ -69,9 +69,22 @@ impl<'a> SegmentRepository<'a> {
         let mut stmt = conn.prepare(
             "SELECT * FROM segments WHERE file_id = ? ORDER BY idx",
         )?;
+
+        log::info!("Loading segments for file_id: {}", file_id);
+
         let segments = stmt
-            .query_map([file_id.to_string()], |row| Self::row_to_segment(row))?
+            .query_map([file_id.to_string()], |row| {
+                match Self::row_to_segment(row) {
+                    Ok(seg) => Ok(seg),
+                    Err(e) => {
+                        log::error!("Failed to parse segment row: {:?}", e);
+                        Err(e)
+                    }
+                }
+            })?
             .collect::<Result<Vec<_>, _>>()?;
+
+        log::info!("Loaded {} segments", segments.len());
         Ok(segments)
     }
 
@@ -250,9 +263,9 @@ impl<'a> SegmentRepository<'a> {
         {
             let mut stmt = tx.prepare(
                 r#"
-                INSERT INTO segments 
-                (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO segments
+                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
@@ -260,7 +273,7 @@ impl<'a> SegmentRepository<'a> {
                 let match_info_json = segment.match_info.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default());
                 let notes_json = serde_json::to_string(&segment.notes).unwrap_or_default();
                 let metadata_json = serde_json::to_string(&segment.metadata).unwrap_or_default();
-                
+
                 stmt.execute(params![
                     segment.id.to_string(),
                     segment.file_id.to_string(),
@@ -270,6 +283,7 @@ impl<'a> SegmentRepository<'a> {
                     segment.target,
                     status_to_str(&segment.status),
                     segment.locked,
+                    segment.staged,
                     match_info_json,
                     notes_json,
                     metadata_json,
@@ -340,43 +354,134 @@ impl<'a> SegmentRepository<'a> {
     }
 
     // =========================================================
+    // Staging operations
+    // =========================================================
+
+    /// Stage segments for commit
+    pub fn stage_segments(&self, segment_ids: &[Uuid]) -> DbResult<usize> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let conn = self.db.get()?;
+        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE segments SET staged = 1 WHERE id IN ({})",
+            placeholders
+        );
+
+        let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+
+        let count = conn.execute(&sql, param_refs.as_slice())?;
+        Ok(count)
+    }
+
+    /// Unstage segments
+    pub fn unstage_segments(&self, segment_ids: &[Uuid]) -> DbResult<usize> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let conn = self.db.get()?;
+        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE segments SET staged = 0 WHERE id IN ({})",
+            placeholders
+        );
+
+        let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+
+        let count = conn.execute(&sql, param_refs.as_slice())?;
+        Ok(count)
+    }
+
+    /// Get all staged segments for a project
+    pub fn get_staged_segments(&self, project_id: &Uuid) -> DbResult<Vec<Segment>> {
+        let conn = self.db.get()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM segments WHERE project_id = ? AND staged = 1 ORDER BY file_id, idx",
+        )?;
+        let segments = stmt
+            .query_map([project_id.to_string()], |row| Self::row_to_segment(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(segments)
+    }
+
+    /// Clear all staged flags for a project (after commit)
+    pub fn clear_staged(&self, project_id: &Uuid) -> DbResult<usize> {
+        let conn = self.db.get()?;
+        let count = conn.execute(
+            "UPDATE segments SET staged = 0 WHERE project_id = ? AND staged = 1",
+            [project_id.to_string()],
+        )?;
+        Ok(count)
+    }
+
+    // =========================================================
     // Helper functions
     // =========================================================
 
     fn row_to_segment(row: &Row) -> rusqlite::Result<Segment> {
+        // Use named column access for robustness (handles both fresh DBs and migrated DBs)
         let match_info: Option<MatchInfo> = row
-            .get::<_, Option<String>>(8)?
+            .get::<_, Option<String>>("match_info")?
             .and_then(|s| serde_json::from_str(&s).ok());
-        
+
         let notes: Vec<SegmentNote> = row
-            .get::<_, Option<String>>(9)?
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        
-        let metadata: SegmentMetadata = row
-            .get::<_, Option<String>>(10)?
+            .get::<_, Option<String>>("notes")?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
+        let metadata: SegmentMetadata = row
+            .get::<_, Option<String>>("metadata")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        // Parse datetimes with fallback for SQLite's datetime format
+        let created_at_str: String = row.get("created_at")?;
+        let created_at = chrono::DateTime::parse_from_rfc3339(&created_at_str)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .or_else(|_| {
+                // Try SQLite datetime format: "YYYY-MM-DD HH:MM:SS"
+                chrono::NaiveDateTime::parse_from_str(&created_at_str, "%Y-%m-%d %H:%M:%S")
+                    .map(|dt| dt.and_utc())
+            })
+            .unwrap_or_else(|_| chrono::Utc::now());
+
+        let modified_at_str: String = row.get("modified_at")?;
+        let modified_at = chrono::DateTime::parse_from_rfc3339(&modified_at_str)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .or_else(|_| {
+                // Try SQLite datetime format: "YYYY-MM-DD HH:MM:SS"
+                chrono::NaiveDateTime::parse_from_str(&modified_at_str, "%Y-%m-%d %H:%M:%S")
+                    .map(|dt| dt.and_utc())
+            })
+            .unwrap_or_else(|_| chrono::Utc::now());
+
         Ok(Segment {
-            id: Uuid::parse_str(&row.get::<_, String>(0)?).unwrap(),
-            file_id: Uuid::parse_str(&row.get::<_, String>(1)?).unwrap(),
-            project_id: Uuid::parse_str(&row.get::<_, String>(2)?).unwrap(),
-            index: row.get::<_, i64>(3)? as u32,
-            source: row.get(4)?,
-            target: row.get(5)?,
-            status: str_to_status(&row.get::<_, String>(6)?),
-            locked: row.get(7)?,
+            id: Uuid::parse_str(&row.get::<_, String>("id")?).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+            })?,
+            file_id: Uuid::parse_str(&row.get::<_, String>("file_id")?).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+            })?,
+            project_id: Uuid::parse_str(&row.get::<_, String>("project_id")?).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+            })?,
+            index: row.get::<_, i64>("idx")? as u32,
+            source: row.get("source")?,
+            target: row.get("target")?,
+            status: str_to_status(&row.get::<_, String>("status")?),
+            locked: row.get("locked")?,
+            staged: row.get("staged")?,
             match_info,
             notes,
             metadata,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(11)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(12)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_by: row.get(13)?,
+            created_at,
+            modified_at,
+            modified_by: row.get("modified_by")?,
         })
     }
 }

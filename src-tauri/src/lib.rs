@@ -25,6 +25,9 @@ pub mod mt;
 // Encryption for secure sync
 pub mod crypto;
 
+// File system watcher
+pub mod watcher;
+
 // Tauri IPC commands
 pub mod commands;
 

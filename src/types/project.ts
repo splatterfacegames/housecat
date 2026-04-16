@@ -127,7 +127,26 @@ export interface ImportResult {
   filename: string;
   segment_count: number;
   source_lang?: string;
-  target_lang?: string;
+}
+
+/** Event emitted when new files are detected in project folder */
+export interface NewFilesDetected {
+  /** Project ID being watched */
+  project_id: string;
+  /** List of detected files */
+  files: DetectedFile[];
+}
+
+/** Information about a detected file */
+export interface DetectedFile {
+  /** Full path to the file */
+  path: string;
+  /** Filename only */
+  filename: string;
+  /** Detected format */
+  format: string;
+  /** File size in bytes */
+  size: number;
 }
 
 // Pre-translation types

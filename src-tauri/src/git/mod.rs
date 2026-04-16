@@ -8,7 +8,7 @@ pub mod branch;
 pub mod commit;
 pub mod diff;
 
-pub use repo::*;
-pub use branch::*;
-pub use commit::*;
-pub use diff::*;
+pub use repo::{GitRepo, GitError, GitResult, BranchInfo, ExtensionAnalysis, UntrackedFile};
+pub use branch::MergeResult;
+pub use commit::{CommitInfo, CommitGraph, VisualGraphNode, VisualBranchInfo, Connection};
+pub use diff::VersionDiff;

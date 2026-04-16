@@ -168,18 +168,23 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 1. ID Column with Lock and Bookmark Buttons */}
       <div
         style={{
-          width: '64px',
+          width: '120px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: '14px',
+          justifyContent: 'flex-start',
+          fontSize: '11px',
           color: 'var(--hc-text-subtle)',
           fontFamily: 'monospace',
           position: 'relative',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          padding: '0 8px 0 20px',
         }}
+        title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}
       >
-        {segment.segment_number + 1}
+        {segment.metadata?.original_id || segment.metadata?.resname || (Number.isFinite(segment.segment_number) ? segment.segment_number + 1 : '—')}
         {/* Bookmark button - visible on hover or when bookmarked */}
         <button
           onClick={handleToggleBookmark}
@@ -285,14 +290,18 @@ export const SegmentRow = memo(function SegmentRow({
       <div
         style={{
           flex: 1,
+          minWidth: 0,
           padding: '16px 24px',
           position: 'relative',
+          overflow: 'hidden',
         }}
       >
         <div
           style={{
             color: 'var(--hc-text)',
             lineHeight: 1.625,
+            wordBreak: 'break-word',
+            overflowWrap: 'break-word',
           }}
         >
           <SourceText
@@ -306,8 +315,10 @@ export const SegmentRow = memo(function SegmentRow({
       <div
         style={{
           flex: 1,
+          minWidth: 0,
           padding: '16px 24px',
           position: 'relative',
+          overflow: 'hidden',
         }}
       >
         {segment.target ? (
@@ -315,6 +326,8 @@ export const SegmentRow = memo(function SegmentRow({
             style={{
               color: 'var(--hc-text)',
               lineHeight: 1.625,
+              wordBreak: 'break-word',
+              overflowWrap: 'break-word',
             }}
           >
             {highlightTags(segment.target)}
