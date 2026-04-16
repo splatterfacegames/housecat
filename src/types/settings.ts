@@ -9,7 +9,7 @@ export interface AppSettings {
   show_target_preview: boolean;
   font_size: number;
   editor_font_family: string;
-  
+
   // Display options (OmegaT-style)
   show_whitespace: boolean;
   show_non_breaking_spaces: boolean;
@@ -19,12 +19,61 @@ export interface AppSettings {
   target_font_size: number;
   source_font_family: string;
   target_font_family: string;
-  
+
   // Editor behavior
   go_to_next_untranslated_after_confirm: boolean;
   insert_source_on_empty: boolean;
   allow_translation_equal_source: boolean;
+
+  // Language preferences
+  setup_completed: boolean;
+  preferred_languages: string[];  // Language codes the user works with
 }
+
+// All available languages for selection
+export interface LanguageOption {
+  code: string;
+  name: string;
+  native?: string;  // Native name (e.g., "日本語" for Japanese)
+}
+
+export const ALL_LANGUAGES: LanguageOption[] = [
+  { code: 'en', name: 'English' },
+  { code: 'en-US', name: 'English (US)' },
+  { code: 'en-GB', name: 'English (UK)' },
+  { code: 'de', name: 'German', native: 'Deutsch' },
+  { code: 'fr', name: 'French', native: 'Français' },
+  { code: 'es', name: 'Spanish', native: 'Español' },
+  { code: 'it', name: 'Italian', native: 'Italiano' },
+  { code: 'pt', name: 'Portuguese', native: 'Português' },
+  { code: 'pt-BR', name: 'Portuguese (Brazil)', native: 'Português (Brasil)' },
+  { code: 'nl', name: 'Dutch', native: 'Nederlands' },
+  { code: 'pl', name: 'Polish', native: 'Polski' },
+  { code: 'ru', name: 'Russian', native: 'Русский' },
+  { code: 'uk', name: 'Ukrainian', native: 'Українська' },
+  { code: 'ja', name: 'Japanese', native: '日本語' },
+  { code: 'zh', name: 'Chinese (Simplified)', native: '简体中文' },
+  { code: 'zh-TW', name: 'Chinese (Traditional)', native: '繁體中文' },
+  { code: 'ko', name: 'Korean', native: '한국어' },
+  { code: 'ar', name: 'Arabic', native: 'العربية' },
+  { code: 'he', name: 'Hebrew', native: 'עברית' },
+  { code: 'hi', name: 'Hindi', native: 'हिन्दी' },
+  { code: 'th', name: 'Thai', native: 'ไทย' },
+  { code: 'vi', name: 'Vietnamese', native: 'Tiếng Việt' },
+  { code: 'id', name: 'Indonesian', native: 'Bahasa Indonesia' },
+  { code: 'ms', name: 'Malay', native: 'Bahasa Melayu' },
+  { code: 'tr', name: 'Turkish', native: 'Türkçe' },
+  { code: 'cs', name: 'Czech', native: 'Čeština' },
+  { code: 'sk', name: 'Slovak', native: 'Slovenčina' },
+  { code: 'hu', name: 'Hungarian', native: 'Magyar' },
+  { code: 'ro', name: 'Romanian', native: 'Română' },
+  { code: 'bg', name: 'Bulgarian', native: 'Български' },
+  { code: 'el', name: 'Greek', native: 'Ελληνικά' },
+  { code: 'da', name: 'Danish', native: 'Dansk' },
+  { code: 'fi', name: 'Finnish', native: 'Suomi' },
+  { code: 'sv', name: 'Swedish', native: 'Svenska' },
+  { code: 'nb', name: 'Norwegian', native: 'Norsk' },
+];
 
 export type Theme = 'dark' | 'light' | 'system';
 

@@ -4,29 +4,14 @@
  * Clean Atlassian-style dialog for creating a new translation project.
  */
 
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { ALL_LANGUAGES } from '../../types/settings';
 import CloseIcon from '@mui/icons-material/Close';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import { openDialog } from '../../lib/tauri';
-
-// Common language codes
-const LANGUAGES = [
-  { code: 'en', name: 'English' },
-  { code: 'de', name: 'German' },
-  { code: 'fr', name: 'French' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'it', name: 'Italian' },
-  { code: 'pt', name: 'Portuguese' },
-  { code: 'nl', name: 'Dutch' },
-  { code: 'pl', name: 'Polish' },
-  { code: 'ru', name: 'Russian' },
-  { code: 'ja', name: 'Japanese' },
-  { code: 'zh', name: 'Chinese' },
-  { code: 'ko', name: 'Korean' },
-  { code: 'ar', name: 'Arabic' },
-];
 
 // Shared styles
 const labelStyle: React.CSSProperties = {
@@ -58,10 +43,22 @@ const selectStyle: React.CSSProperties = {
 export function NewProjectModal() {
   const { createProject, isLoading, error } = useProjectStore();
   const { closeNewProjectModal } = useUIStore();
+  const { settings } = useSettingsStore();
+
+  // Get preferred languages, sorted by the order user selected them
+  const preferredLanguages = useMemo(() => {
+    const preferred = settings.preferred_languages || [];
+    return ALL_LANGUAGES.filter((lang) => preferred.includes(lang.code))
+      .sort((a, b) => preferred.indexOf(a.code) - preferred.indexOf(b.code));
+  }, [settings.preferred_languages]);
+
+  // Default to first two preferred languages, or fallback to en/de
+  const defaultSource = preferredLanguages[0]?.code || 'en';
+  const defaultTarget = preferredLanguages[1]?.code || preferredLanguages[0]?.code || 'de';
 
   const [name, setName] = useState('');
-  const [sourceLang, setSourceLang] = useState('en');
-  const [targetLang, setTargetLang] = useState('de');
+  const [sourceLang, setSourceLang] = useState(defaultSource);
+  const [targetLang, setTargetLang] = useState(defaultTarget !== defaultSource ? defaultTarget : 'en');
   const [path, setPath] = useState('');
 
   const handleSelectPath = async () => {
@@ -203,7 +200,7 @@ export function NewProjectModal() {
                 onChange={(e) => setSourceLang(e.target.value)}
                 style={selectStyle}
               >
-                {LANGUAGES.map((lang) => (
+                {preferredLanguages.map((lang) => (
                   <option key={lang.code} value={lang.code}>
                     {lang.name} ({lang.code})
                   </option>
@@ -217,7 +214,7 @@ export function NewProjectModal() {
                 onChange={(e) => setTargetLang(e.target.value)}
                 style={selectStyle}
               >
-                {LANGUAGES.map((lang) => (
+                {preferredLanguages.map((lang) => (
                   <option key={lang.code} value={lang.code}>
                     {lang.name} ({lang.code})
                   </option>

@@ -15,7 +15,43 @@ pub struct AppSettings {
     pub show_target_preview: bool,
     pub font_size: u32,
     pub editor_font_family: String,
+
+    // Display options
+    #[serde(default)]
+    pub show_whitespace: bool,
+    #[serde(default)]
+    pub show_non_breaking_spaces: bool,
+    #[serde(default)]
+    pub show_bidi_chars: bool,
+    #[serde(default)]
+    pub show_paragraph_markers: bool,
+    #[serde(default = "default_font_size")]
+    pub source_font_size: u32,
+    #[serde(default = "default_font_size")]
+    pub target_font_size: u32,
+    #[serde(default = "default_font_family")]
+    pub source_font_family: String,
+    #[serde(default = "default_font_family")]
+    pub target_font_family: String,
+
+    // Editor behavior
+    #[serde(default = "default_true")]
+    pub go_to_next_untranslated_after_confirm: bool,
+    #[serde(default)]
+    pub insert_source_on_empty: bool,
+    #[serde(default = "default_true")]
+    pub allow_translation_equal_source: bool,
+
+    // Language preferences
+    #[serde(default)]
+    pub setup_completed: bool,
+    #[serde(default)]
+    pub preferred_languages: Vec<String>,
 }
+
+fn default_font_size() -> u32 { 14 }
+fn default_font_family() -> String { "system-ui".to_string() }
+fn default_true() -> bool { true }
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -28,6 +64,19 @@ impl Default for AppSettings {
             show_target_preview: true,
             font_size: 14,
             editor_font_family: "JetBrains Mono".to_string(),
+            show_whitespace: false,
+            show_non_breaking_spaces: false,
+            show_bidi_chars: false,
+            show_paragraph_markers: false,
+            source_font_size: 14,
+            target_font_size: 14,
+            source_font_family: "system-ui".to_string(),
+            target_font_family: "system-ui".to_string(),
+            go_to_next_untranslated_after_confirm: true,
+            insert_source_on_empty: false,
+            allow_translation_equal_source: true,
+            setup_completed: false,
+            preferred_languages: vec![],
         }
     }
 }

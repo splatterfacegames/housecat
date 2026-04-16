@@ -57,7 +57,7 @@ const defaultSettings: AppSettings = {
   show_target_preview: true,
   font_size: 14,
   editor_font_family: 'JetBrains Mono',
-  
+
   // Display options (OmegaT-style)
   show_whitespace: false,
   show_non_breaking_spaces: false,
@@ -67,11 +67,15 @@ const defaultSettings: AppSettings = {
   target_font_size: 14,
   source_font_family: 'system-ui',
   target_font_family: 'system-ui',
-  
+
   // Editor behavior
   go_to_next_untranslated_after_confirm: true,
   insert_source_on_empty: false,
   allow_translation_equal_source: true,
+
+  // Language preferences (empty until setup wizard)
+  setup_completed: false,
+  preferred_languages: [],
 };
 
 export const useSettingsStore = create<SettingsState>()(

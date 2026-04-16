@@ -29,6 +29,7 @@ import { NewProjectModal } from './components/modals/NewProjectModal';
 import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
 import { BatchTranslationDialog } from './components/translation/BatchTranslationDialog';
+import { SetupWizard } from './components/modals/SetupWizard';
 
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
@@ -47,7 +48,7 @@ function App() {
     closeBatchTranslationModal,
     theme
   } = useUIStore();
-  const { loadSettings } = useSettingsStore();
+  const { settings, loadSettings, isLoading: settingsLoading } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 
@@ -155,6 +156,11 @@ function App() {
   // Show auth modal if not authenticated
   if (!isAuthenticated) {
     return <AuthModal />;
+  }
+
+  // Show setup wizard if not completed (but only after settings are loaded)
+  if (!settingsLoading && !settings.setup_completed) {
+    return <SetupWizard />;
   }
 
   return (

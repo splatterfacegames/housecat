@@ -572,6 +572,8 @@ export const mockSettings: AppSettings = {
   go_to_next_untranslated_after_confirm: true,
   insert_source_on_empty: false,
   allow_translation_equal_source: true,
+  setup_completed: true,
+  preferred_languages: ['en', 'ja', 'de', 'fr'],
 };
 
 // =============================================================================

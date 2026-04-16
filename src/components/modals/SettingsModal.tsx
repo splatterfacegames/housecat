@@ -8,13 +8,15 @@ import { useState, useEffect } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
+import CheckIcon from '@mui/icons-material/Check';
 import type { AppSettings, Theme } from '../../types';
+import { ALL_LANGUAGES } from '../../types/settings';
 
 export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
   const { closeSettingsModal, setTheme } = useUIStore();
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
-  const [activeTab, setActiveTab] = useState<'general' | 'editor' | 'display' | 'mt'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'languages' | 'editor' | 'display' | 'mt'>('general');
 
   const handleSave = async () => {
     await saveSettings(localSettings);
@@ -31,6 +33,7 @@ export function SettingsModal() {
 
   const tabs = [
     { id: 'general', label: 'General' },
+    { id: 'languages', label: 'Languages' },
     { id: 'editor', label: 'Editor' },
     { id: 'display', label: 'Display' },
     { id: 'mt', label: 'Machine Translation' },
@@ -146,6 +149,9 @@ export function SettingsModal() {
         >
           {activeTab === 'general' && (
             <GeneralSettings settings={localSettings} updateSetting={updateSetting} />
+          )}
+          {activeTab === 'languages' && (
+            <LanguageSettings settings={localSettings} updateSetting={updateSetting} />
           )}
           {activeTab === 'editor' && (
             <EditorSettings settings={localSettings} updateSetting={updateSetting} />
@@ -529,6 +535,145 @@ function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
             <span>Allow translation equal to source</span>
           </label>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function LanguageSettings({ settings, updateSetting }: SettingsTabProps) {
+  const selectedLanguages = settings.preferred_languages || [];
+
+  const toggleLanguage = (code: string) => {
+    const newLanguages = selectedLanguages.includes(code)
+      ? selectedLanguages.filter((c) => c !== code)
+      : [...selectedLanguages, code];
+    updateSetting('preferred_languages', newLanguages);
+  };
+
+  return (
+    <div>
+      <div style={sectionStyle}>
+        <label style={labelStyle}>Preferred Languages</label>
+        <p
+          style={{
+            fontSize: '14px',
+            color: 'var(--hc-text-subtle)',
+            marginBottom: '16px',
+          }}
+        >
+          Select the languages you work with. Only these will appear in project creation dropdowns.
+        </p>
+
+        <div
+          style={{
+            backgroundColor: 'var(--hc-bg)',
+            borderRadius: '6px',
+            border: '1px solid var(--hc-border)',
+            padding: '8px',
+            maxHeight: '320px',
+            overflowY: 'auto',
+          }}
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
+              gap: '4px',
+            }}
+          >
+            {ALL_LANGUAGES.map((lang) => {
+              const isSelected = selectedLanguages.includes(lang.code);
+              return (
+                <button
+                  key={lang.code}
+                  onClick={() => toggleLanguage(lang.code)}
+                  type="button"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 10px',
+                    borderRadius: '4px',
+                    border: isSelected
+                      ? '2px solid var(--hc-primary)'
+                      : '2px solid transparent',
+                    backgroundColor: isSelected
+                      ? 'var(--hc-primary-subtle)'
+                      : 'transparent',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    transition: 'all 0.15s',
+                  }}
+                  onMouseEnter={(e) => {
+                    if (!isSelected) {
+                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                    }
+                  }}
+                  onMouseLeave={(e) => {
+                    if (!isSelected) {
+                      e.currentTarget.style.backgroundColor = 'transparent';
+                    }
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '18px',
+                      height: '18px',
+                      borderRadius: '3px',
+                      border: isSelected ? 'none' : '2px solid var(--hc-border)',
+                      backgroundColor: isSelected ? 'var(--hc-primary)' : 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {isSelected && (
+                      <CheckIcon sx={{ fontSize: 12 }} style={{ color: 'white' }} />
+                    )}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 500,
+                        color: 'var(--hc-text)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {lang.name}
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      color: 'var(--hc-text-subtlest)',
+                      fontFamily: 'monospace',
+                    }}
+                  >
+                    {lang.code}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <p
+          style={{
+            fontSize: '13px',
+            color: selectedLanguages.length < 2 ? 'var(--hc-warning)' : 'var(--hc-text-subtle)',
+            marginTop: '12px',
+          }}
+        >
+          {selectedLanguages.length === 0
+            ? 'Select at least 2 languages'
+            : selectedLanguages.length === 1
+              ? 'Select at least 1 more language'
+              : `${selectedLanguages.length} languages selected`}
+        </p>
       </div>
     </div>
   );
