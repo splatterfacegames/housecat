@@ -209,7 +209,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
   return (
     <div
       style={{
-        borderRadius: '12px',
+        borderRadius: '16px',
         border: `1px solid ${isHovered ? 'var(--hc-primary)' : 'var(--hc-border)'}`,
         backgroundColor: 'var(--hc-bg-card)',
         boxShadow: isHovered ? '0 4px 12px rgba(0,0,0,0.1)' : 'none',
@@ -546,7 +546,7 @@ function ConcordancePanel({
           results.map((tu) => (
             <div key={tu.id} style={{
               padding: '16px',
-              borderRadius: '12px',
+              borderRadius: '16px',
               border: '1px solid var(--hc-border)',
               backgroundColor: 'var(--hc-bg-card)',
               fontSize: '14px',

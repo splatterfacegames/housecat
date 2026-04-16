@@ -71,7 +71,7 @@ const menuItemStyle: CSSProperties = {
   width: '100%',
   padding: '8px 12px',
   fontSize: '14px',
-  borderRadius: '12px',
+  borderRadius: '8px',
   transition: 'background-color 150ms',
   border: 'none',
   backgroundColor: 'transparent',

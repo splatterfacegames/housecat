@@ -53,23 +53,6 @@ export function Sidebar() {
     setContextMenu(null);
   }, []);
 
-  // Handle file selection - acts as a narrowing filter for the editor
-  const handleFileSelect = useCallback(async (file: ProjectFile) => {
-    // No-op if already viewing this file
-    if (currentFile?.id === file.id) {
-      // Just ensure we're in editor view
-      if (currentView !== 'editor') {
-        setCurrentView('editor');
-      }
-      return;
-    }
-
-    // Select the file, switch to editor, and load its segments
-    selectFile(file);
-    setCurrentView('editor');
-    await loadSegments(file.id);
-  }, [currentFile?.id, currentView, selectFile, setCurrentView, loadSegments]);
-
   const handleReimport = useCallback(async () => {
     if (!contextMenu) return;
 
@@ -134,7 +117,7 @@ export function Sidebar() {
             style={{
               width: '32px',
               height: '32px',
-              borderRadius: '4px',
+              borderRadius: '3px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -331,7 +314,7 @@ export function Sidebar() {
                   >
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <button
-                        onClick={() => handleFileSelect(file)}
+                        onClick={() => selectFile(file)}
                         onContextMenu={(e) => handleContextMenu(e, file)}
                         style={{
                           flex: 1,
@@ -339,7 +322,7 @@ export function Sidebar() {
                           alignItems: 'center',
                           gap: '8px',
                           padding: '8px 12px',
-                          borderRadius: '4px',
+                          borderRadius: '3px',
                           fontSize: '14px',
                           backgroundColor: isSelected ? 'var(--hc-bg-selected)' : 'transparent',
                           color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',

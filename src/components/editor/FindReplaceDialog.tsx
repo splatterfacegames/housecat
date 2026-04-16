@@ -61,7 +61,7 @@ const modeButtonStyle: CSSProperties = {
   gap: '8px',
   padding: '8px 16px',
   fontSize: '14px',
-  borderRadius: '12px',
+  borderRadius: '8px',
   border: 'none',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
@@ -83,7 +83,7 @@ const errorContainerStyle: CSSProperties = {
   padding: '12px',
   backgroundColor: 'var(--hc-error-bg)',
   color: 'var(--hc-error)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   fontSize: '14px',
   display: 'flex',
   alignItems: 'center',
@@ -109,7 +109,7 @@ const inputStyle: CSSProperties = {
   padding: '8px 12px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   fontSize: '14px',
   color: 'var(--hc-text)',
   outline: 'none',
@@ -147,7 +147,7 @@ const checkboxLabelFullStyle: CSSProperties = {
 
 const resultsContainerStyle: CSSProperties = {
   border: '1px solid var(--hc-border)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   overflow: 'hidden',
 };
 
@@ -284,7 +284,7 @@ const cancelButtonStyle: CSSProperties = {
   color: 'var(--hc-text)',
   backgroundColor: 'transparent',
   border: 'none',
-  borderRadius: '12px',
+  borderRadius: '8px',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
 };
@@ -298,7 +298,7 @@ const findButtonStyle: CSSProperties = {
   backgroundColor: 'var(--hc-bg-secondary)',
   color: 'var(--hc-text)',
   border: 'none',
-  borderRadius: '12px',
+  borderRadius: '8px',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
 };
@@ -312,7 +312,7 @@ const replaceButtonStyle: CSSProperties = {
   backgroundColor: 'var(--hc-primary)',
   color: 'white',
   border: 'none',
-  borderRadius: '12px',
+  borderRadius: '8px',
   cursor: 'pointer',
   transition: 'opacity 0.15s',
 };

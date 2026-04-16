@@ -32,7 +32,7 @@ const containerStyle: CSSProperties = {
 const sourcePreviewStyle: CSSProperties = {
   padding: '16px',
   backgroundColor: 'var(--hc-bg-secondary)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   border: '1px solid var(--hc-border)',
 };
 
@@ -80,7 +80,7 @@ const segmentListStyle: CSSProperties = {
   maxHeight: '256px',
   overflowY: 'auto',
   border: '1px solid var(--hc-border)',
-  borderRadius: '12px',
+  borderRadius: '8px',
 };
 
 const segmentItemStyle: CSSProperties = {
@@ -152,7 +152,7 @@ const warningBoxStyle: CSSProperties = {
   gap: '8px',
   padding: '12px',
   backgroundColor: 'rgba(245, 158, 11, 0.1)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   fontSize: '14px',
   color: '#92400e',
 };
@@ -168,7 +168,7 @@ const cancelButtonStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '12px',
+  borderRadius: '8px',
   backgroundColor: 'var(--hc-bg-secondary)',
   color: 'var(--hc-text)',
   border: 'none',
@@ -183,7 +183,7 @@ const propagateButtonStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '12px',
+  borderRadius: '8px',
   backgroundColor: 'var(--hc-primary)',
   color: 'white',
   border: 'none',

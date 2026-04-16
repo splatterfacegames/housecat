@@ -45,7 +45,7 @@ const inputStyle: React.CSSProperties = {
   fontSize: '14px',
   backgroundColor: 'var(--hc-n0)',
   border: '1px solid var(--hc-n40)',
-  borderRadius: '4px',
+  borderRadius: '3px',
   color: 'var(--hc-text)',
   outline: 'none',
 };
@@ -114,7 +114,7 @@ export function NewProjectModal() {
           width: '100%',
           maxWidth: '448px',
           backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '4px',
+          borderRadius: '3px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
           zIndex: 101,
           display: 'flex',
@@ -164,7 +164,7 @@ export function NewProjectModal() {
             <div
               style={{
                 padding: '12px',
-                borderRadius: '4px',
+                borderRadius: '3px',
                 fontSize: '14px',
                 backgroundColor: 'var(--hc-danger-subtle)',
                 color: 'var(--hc-red-700)',

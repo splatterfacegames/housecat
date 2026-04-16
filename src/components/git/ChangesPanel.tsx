@@ -610,7 +610,7 @@ function FileChangeGroup({ filename, changes, selectedIds, onToggleSelect }: Fil
     <div style={{
       marginBottom: '16px',
       border: '1px solid var(--hc-border)',
-      borderRadius: '12px',
+      borderRadius: '8px',
       overflow: 'hidden',
     }}>
       {/* File Header */}
@@ -640,7 +640,7 @@ function FileChangeGroup({ filename, changes, selectedIds, onToggleSelect }: Fil
           color: 'var(--hc-text-subtle)',
           backgroundColor: 'var(--hc-bg)',
           padding: '2px 8px',
-          borderRadius: '12px',
+          borderRadius: '10px',
         }}>
           {changes.length} change{changes.length !== 1 ? 's' : ''}
         </span>

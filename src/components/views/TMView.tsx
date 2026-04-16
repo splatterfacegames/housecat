@@ -373,7 +373,7 @@ export function TMView() {
                 style={{
                   padding: '16px',
                   backgroundColor: 'var(--hc-bg-card)',
-                  borderRadius: '12px',
+                  borderRadius: '8px',
                 }}
               >
                 <div
@@ -398,7 +398,7 @@ export function TMView() {
                 style={{
                   padding: '16px',
                   backgroundColor: 'var(--hc-bg-card)',
-                  borderRadius: '12px',
+                  borderRadius: '8px',
                 }}
               >
                 <div
@@ -424,7 +424,7 @@ export function TMView() {
                 style={{
                   padding: '16px',
                   backgroundColor: 'var(--hc-bg-card)',
-                  borderRadius: '12px',
+                  borderRadius: '8px',
                 }}
               >
                 <div
@@ -451,7 +451,7 @@ export function TMView() {
             <div
               style={{
                 backgroundColor: 'var(--hc-bg-card)',
-                borderRadius: '12px',
+                borderRadius: '8px',
                 padding: '16px',
               }}
             >

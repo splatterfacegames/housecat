@@ -100,7 +100,7 @@ const filterContainerStyle: CSSProperties = {
 const selectStyle: CSSProperties = {
   padding: '6px 12px',
   fontSize: '14px',
-  borderRadius: '12px',
+  borderRadius: '8px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
   color: 'var(--hc-text)',
@@ -116,7 +116,7 @@ const refreshButtonStyle: CSSProperties = {
   fontSize: '14px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   color: 'var(--hc-text)',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
@@ -170,7 +170,7 @@ const emptyStyle: CSSProperties = {
 
 const tableContainerStyle: CSSProperties = {
   border: '1px solid var(--hc-border)',
-  borderRadius: '12px',
+  borderRadius: '8px',
   overflow: 'hidden',
 };
 

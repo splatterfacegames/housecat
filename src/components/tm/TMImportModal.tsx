@@ -155,7 +155,7 @@ const errorContainerStyle: CSSProperties = {
   padding: '16px',
   backgroundColor: 'rgba(239, 68, 68, 0.1)',
   border: '1px solid var(--hc-error)',
-  borderRadius: '12px',
+  borderRadius: '8px',
 };
 
 const errorTitleStyle: CSSProperties = {
@@ -174,7 +174,7 @@ const cancelButtonStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '12px',
+  borderRadius: '8px',
   backgroundColor: 'var(--hc-bg-secondary)',
   color: 'var(--hc-text)',
   border: 'none',
@@ -186,7 +186,7 @@ const primaryButtonStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '12px',
+  borderRadius: '8px',
   backgroundColor: 'var(--hc-primary)',
   color: 'white',
   border: 'none',

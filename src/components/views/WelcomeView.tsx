@@ -60,7 +60,7 @@ const buttonBaseStyle: CSSProperties = {
   padding: '8px 12px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '4px',
+  borderRadius: '3px',
   border: 'none',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
@@ -82,7 +82,7 @@ const secondaryButtonStyle: CSSProperties = {
 const cardStyle: CSSProperties = {
   backgroundColor: 'var(--hc-bg-card)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '4px',
+  borderRadius: '3px',
   overflow: 'hidden',
 };
 
@@ -145,7 +145,7 @@ const iconButtonStyle: CSSProperties = {
   justifyContent: 'center',
   background: 'none',
   border: 'none',
-  borderRadius: '4px',
+  borderRadius: '3px',
   cursor: 'pointer',
   color: 'var(--hc-text-subtle)',
   transition: 'background-color 0.1s, color 0.1s',
@@ -166,7 +166,7 @@ const nameCellStyle: CSSProperties = {
 const avatarStyle: CSSProperties = {
   width: '32px',
   height: '32px',
-  borderRadius: '4px',
+  borderRadius: '3px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -222,14 +222,14 @@ const progressBarContainerStyle: CSSProperties = {
   flex: 1,
   height: '6px',
   backgroundColor: 'var(--hc-bg-secondary)',
-  borderRadius: '4px',
+  borderRadius: '3px',
   overflow: 'hidden',
 };
 
 const progressBarFillStyle: CSSProperties = {
   height: '100%',
   backgroundColor: 'var(--hc-primary)',
-  borderRadius: '4px',
+  borderRadius: '3px',
   transition: 'width 0.3s ease',
 };
 

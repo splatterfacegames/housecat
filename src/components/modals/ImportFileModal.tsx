@@ -184,7 +184,7 @@ export function ImportFileModal() {
           width: '100%',
           maxWidth: '520px',
           backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '4px',
+          borderRadius: '3px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
           zIndex: 101,
         }}
@@ -204,7 +204,7 @@ export function ImportFileModal() {
               style={{
                 padding: '8px',
                 backgroundColor: 'var(--hc-primary-subtle)',
-                borderRadius: '4px',
+                borderRadius: '3px',
               }}
             >
               <FileUploadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
@@ -249,7 +249,7 @@ export function ImportFileModal() {
                 padding: '12px',
                 backgroundColor: 'var(--hc-error-subtle)',
                 border: '1px solid var(--hc-error)',
-                borderRadius: '4px',
+                borderRadius: '3px',
                 fontSize: '14px',
                 color: 'var(--hc-error)',
                 marginBottom: '24px',
@@ -269,7 +269,7 @@ export function ImportFileModal() {
               position: 'relative',
               padding: '32px',
               border: `2px dashed ${isDragging ? 'var(--hc-primary)' : selectedFile ? 'var(--hc-success)' : 'var(--hc-n40)'}`,
-              borderRadius: '4px',
+              borderRadius: '3px',
               cursor: 'pointer',
               transition: 'all 0.2s',
               backgroundColor: isDragging
@@ -285,7 +285,7 @@ export function ImportFileModal() {
                 <div
                   style={{
                     padding: '12px',
-                    borderRadius: '4px',
+                    borderRadius: '3px',
                     backgroundColor: detectedFormat?.color || 'var(--hc-n400)',
                   }}
                 >
@@ -382,7 +382,7 @@ export function ImportFileModal() {
                     alignItems: 'center',
                     gap: '12px',
                     padding: '12px',
-                    borderRadius: '4px',
+                    borderRadius: '3px',
                     border: detectedFormat?.id === format.id
                       ? '2px solid var(--hc-primary)'
                       : '1px solid var(--hc-n40)',
@@ -394,7 +394,7 @@ export function ImportFileModal() {
                   <div
                     style={{
                       padding: '6px',
-                      borderRadius: '4px',
+                      borderRadius: '3px',
                       backgroundColor: format.color,
                     }}
                   >

@@ -331,7 +331,7 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
     <div
       style={{
         padding: '16px',
-        borderRadius: '12px',
+        borderRadius: '16px',
         border: '1px solid var(--hc-border)',
         borderLeft: `4px solid ${getBorderColor()}`,
         backgroundColor: getBgColor(),

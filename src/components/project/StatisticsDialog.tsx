@@ -67,7 +67,7 @@ const refreshButtonStyle: CSSProperties = {
   fontSize: '14px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: 'none',
-  borderRadius: '12px',
+  borderRadius: '8px',
   color: 'var(--hc-text)',
   cursor: 'pointer',
   transition: 'background-color 0.15s',

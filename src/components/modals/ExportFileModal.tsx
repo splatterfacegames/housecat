@@ -169,7 +169,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
           width: '100%',
           maxWidth: '520px',
           backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '4px',
+          borderRadius: '3px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
           zIndex: 101,
         }}
@@ -189,7 +189,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
               style={{
                 padding: '8px',
                 backgroundColor: 'var(--hc-success-subtle)',
-                borderRadius: '4px',
+                borderRadius: '3px',
               }}
             >
               <FileDownloadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-success)' }} />
@@ -235,7 +235,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
               gap: '12px',
               padding: '16px',
               backgroundColor: 'var(--hc-n10)',
-              borderRadius: '4px',
+              borderRadius: '3px',
               border: '1px solid var(--hc-border)',
               marginBottom: '24px',
             }}
@@ -290,7 +290,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                     alignItems: 'center',
                     gap: '16px',
                     padding: '16px',
-                    borderRadius: '4px',
+                    borderRadius: '3px',
                     border: selectedFormat.id === format.id
                       ? '2px solid var(--hc-primary)'
                       : '1px solid var(--hc-n40)',
@@ -312,7 +312,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                   <div
                     style={{
                       padding: '8px',
-                      borderRadius: '4px',
+                      borderRadius: '3px',
                       backgroundColor: format.color,
                     }}
                   >
@@ -373,7 +373,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                 gap: '12px',
                 padding: '16px',
                 border: '2px dashed var(--hc-n40)',
-                borderRadius: '4px',
+                borderRadius: '3px',
                 backgroundColor: 'transparent',
                 cursor: 'pointer',
                 textAlign: 'left',
