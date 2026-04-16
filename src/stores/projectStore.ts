@@ -36,7 +36,8 @@ interface ProjectState {
   importFile: (filePath: string) => Promise<ImportResult>;
   reimportFile: (fileId: string) => Promise<ImportResult>;
   selectFile: (file: ProjectFile | null) => void;
-  
+  saveProjectFiles: () => Promise<number>;
+
   // Utility
   clearError: () => void;
 }
@@ -227,6 +228,24 @@ export const useProjectStore = create<ProjectState>()(
       // Select a file
       selectFile: (file) => {
         set({ currentFile: file });
+      },
+
+      // Save all project files to disk
+      saveProjectFiles: async () => {
+        const { currentProject } = get();
+        if (!currentProject) {
+          return 0;
+        }
+
+        try {
+          const count = await fileApi.saveProjectFiles(currentProject.id);
+          return count;
+        } catch (error) {
+          set({
+            error: error instanceof Error ? error.message : 'Failed to save project files',
+          });
+          return 0;
+        }
       },
 
       // Clear error

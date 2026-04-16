@@ -8,7 +8,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::db::{ProjectRepository, SegmentRepository};
-use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, MergeResult, UntrackedFile, VersionDiff};
+use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, GitFileChange, MergeResult, UntrackedFile, VersionDiff};
 use crate::models::FileFormat;
 use crate::parser::{BilingualParser, ParsedSegment, XliffParser, SdlXliffParser};
 
@@ -28,6 +28,26 @@ pub struct SegmentChange {
     pub staged: bool,
 }
 
+/// A segment-level diff entry for file comparison
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentDiff {
+    pub index: usize,
+    pub original_id: Option<String>,
+    pub source: String,
+    pub old_target: String,
+    pub new_target: String,
+    pub change_type: String, // "modified", "added", "deleted"
+}
+
+/// File diff result with segment-level changes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub path: String,
+    pub filename: String,
+    pub segments: Vec<SegmentDiff>,
+    pub total_changes: usize,
+}
+
 /// Summary of uncommitted changes
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeSummary {
@@ -45,6 +65,115 @@ pub async fn git_init(path: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn git_is_repo(path: String) -> Result<bool, String> {
     Ok(GitRepo::is_repo(&PathBuf::from(&path)))
+}
+
+/// Get working tree changes (uncommitted file changes from git's perspective)
+#[tauri::command]
+pub async fn git_get_working_changes(path: String) -> Result<Vec<GitFileChange>, String> {
+    let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    repo.get_changed_files().map_err(|e| e.to_string())
+}
+
+/// Get segment-level diff for a specific file (comparing HEAD to working tree)
+#[tauri::command]
+pub async fn git_get_file_diff(repo_path: String, file_path: String) -> Result<FileDiff, String> {
+    let repo_path = PathBuf::from(&repo_path);
+    let file_rel_path = file_path.clone();
+    let full_path = repo_path.join(&file_path);
+
+    // Determine file format
+    let format = FileFormat::from_path(&full_path);
+
+    // Get current working tree content
+    let current_content = std::fs::read_to_string(&full_path)
+        .map_err(|e| format!("Failed to read current file: {}", e))?;
+
+    // Get HEAD content from git
+    let repo = GitRepo::open(&repo_path).map_err(|e| e.to_string())?;
+    let head_content = repo.get_file_at_head(&file_rel_path)
+        .map_err(|e| e.to_string())?;
+
+    // Parse both versions
+    let current_segments = parse_content_segments(&current_content, &format)?;
+    let head_segments = if let Some(content) = head_content {
+        parse_content_segments(&content, &format)?
+    } else {
+        // File is new (not in HEAD)
+        Vec::new()
+    };
+
+    // Build maps for comparison
+    let mut head_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
+    for (idx, seg) in head_segments.iter().enumerate() {
+        let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
+        head_map.insert(key, (idx, seg));
+    }
+
+    let mut current_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
+    for (idx, seg) in current_segments.iter().enumerate() {
+        let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
+        current_map.insert(key, (idx, seg));
+    }
+
+    // Find differences
+    let mut diffs = Vec::new();
+
+    // Check current segments against HEAD
+    for (key, (idx, current_seg)) in &current_map {
+        if let Some((_, head_seg)) = head_map.get(key) {
+            // Segment exists in both - check if modified
+            if current_seg.target != head_seg.target {
+                diffs.push(SegmentDiff {
+                    index: *idx,
+                    original_id: current_seg.id.clone(),
+                    source: current_seg.source.clone(),
+                    old_target: head_seg.target.clone(),
+                    new_target: current_seg.target.clone(),
+                    change_type: "modified".to_string(),
+                });
+            }
+        } else {
+            // Segment only in current (added)
+            diffs.push(SegmentDiff {
+                index: *idx,
+                original_id: current_seg.id.clone(),
+                source: current_seg.source.clone(),
+                old_target: String::new(),
+                new_target: current_seg.target.clone(),
+                change_type: "added".to_string(),
+            });
+        }
+    }
+
+    // Check for deleted segments (in HEAD but not in current)
+    for (key, (idx, head_seg)) in &head_map {
+        if !current_map.contains_key(key) {
+            diffs.push(SegmentDiff {
+                index: *idx,
+                original_id: head_seg.id.clone(),
+                source: head_seg.source.clone(),
+                old_target: head_seg.target.clone(),
+                new_target: String::new(),
+                change_type: "deleted".to_string(),
+            });
+        }
+    }
+
+    // Sort by index
+    diffs.sort_by_key(|d| d.index);
+
+    let total_changes = diffs.len();
+    let filename = full_path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&file_path)
+        .to_string();
+
+    Ok(FileDiff {
+        path: file_path,
+        filename,
+        segments: diffs,
+        total_changes,
+    })
 }
 
 #[tauri::command]
@@ -427,6 +556,24 @@ pub async fn git_commit_translation_changes(
 // =========================================================
 // Helper Functions
 // =========================================================
+
+/// Parse content string into segments based on format
+fn parse_content_segments(content: &str, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
+    let data = content.as_bytes();
+    match format {
+        FileFormat::Xliff | FileFormat::Xliff2 => {
+            let parser = XliffParser::new();
+            let parsed = parser.parse_bytes(data).map_err(|e| e.to_string())?;
+            Ok(parsed.segments)
+        }
+        FileFormat::SdlXliff => {
+            let parser = SdlXliffParser::new();
+            let parsed = parser.parse_bytes(data).map_err(|e| e.to_string())?;
+            Ok(parsed.segments)
+        }
+        _ => Err(format!("Unsupported format for diff: {:?}", format)),
+    }
+}
 
 /// Parse file segments based on format
 fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {

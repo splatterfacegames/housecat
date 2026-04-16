@@ -9,6 +9,7 @@ import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { useTmStore } from '../stores/tmStore';
 import { useMtStore } from '../stores/mtStore';
+import { useProjectStore } from '../stores/projectStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -65,6 +66,7 @@ export function useKeyboardShortcuts() {
   const { currentMatches, goToMatchSource } = useTmStore();
   const { currentResult: mtResult } = useMtStore();
   const { selectSegmentById } = useEditorStore();
+  const { saveProjectFiles } = useProjectStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
@@ -77,6 +79,8 @@ export function useKeyboardShortcuts() {
     if (isMod && e.key === 's') {
       e.preventDefault();
       saveSegment();
+      // Also save project files to disk
+      saveProjectFiles();
       return;
     }
 
@@ -582,6 +586,7 @@ export function useKeyboardShortcuts() {
     mtResult,
     goToMatchSource,
     selectSegmentById,
+    saveProjectFiles,
   ]);
 
   useEffect(() => {
@@ -593,7 +598,7 @@ export function useKeyboardShortcuts() {
 // Export keyboard shortcut reference for help dialog
 export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Enter', action: 'Confirm segment and move to next' },
-  { keys: 'Ctrl/Cmd + S', action: 'Save current segment' },
+  { keys: 'Ctrl/Cmd + S', action: 'Save segment and write files to disk' },
   { keys: 'Ctrl/Cmd + Shift + C', action: 'Copy source to target' },
   { keys: 'Ctrl/Cmd + Shift + R', action: 'Replace with source (copy + save)' },
   { keys: 'Ctrl/Cmd + ↓', action: 'Next segment' },

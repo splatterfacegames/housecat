@@ -489,13 +489,17 @@ export function BatchTranslationDialog({
     // Apply status filter
     switch (statusFilter) {
       case 'untranslated':
-        targetSegments = targetSegments.filter(s => s.status === 'initial');
+        // Check for empty target, not just 'initial' status
+        targetSegments = targetSegments.filter(s => !s.target || s.target.trim() === '');
         break;
       case 'draft':
         targetSegments = targetSegments.filter(s => s.status === 'draft');
         break;
       case 'needs_review':
-        targetSegments = targetSegments.filter(s => s.status === 'initial' || s.status === 'draft');
+        // Segments that need work: no translation OR draft status
+        targetSegments = targetSegments.filter(s =>
+          !s.target || s.target.trim() === '' || s.status === 'draft'
+        );
         break;
       case 'all':
       default:

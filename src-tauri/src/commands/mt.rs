@@ -66,7 +66,7 @@ pub async fn translate_with_ollama(
     model: Option<String>,
 ) -> Result<TranslationResponse, String> {
     let provider = OllamaProvider::new(endpoint, model);
-    
+
     let request = TranslationRequest {
         text,
         source_lang,
@@ -75,8 +75,58 @@ pub async fn translate_with_ollama(
         context: None,
         glossary_hints: vec![],
     };
-    
+
     provider.translate(&request).await.map_err(|e| e.to_string())
+}
+
+/// Translate text using Ollama with a custom prompt
+#[tauri::command]
+pub async fn translate_with_ollama_prompt(
+    _text: String,
+    _source_lang: String,
+    _target_lang: String,
+    endpoint: String,
+    model: String,
+    prompt: String,
+) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let body = serde_json::json!({
+        "model": model,
+        "prompt": prompt,
+        "stream": false,
+        "options": {
+            "temperature": 0.3,
+            "num_predict": 2048
+        }
+    });
+
+    let response = client
+        .post(format!("{}/api/generate", endpoint))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to connect to Ollama: {}", e))?;
+
+    if !response.status().is_success() {
+        let error_text = response.text().await.unwrap_or_default();
+        return Err(format!("Ollama error: {}", error_text));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OllamaResponse {
+        response: String,
+    }
+
+    let result: OllamaResponse = response.json().await.map_err(|e| e.to_string())?;
+
+    // Return the translated text
+    Ok(serde_json::json!({
+        "translated_text": result.response.trim()
+    }))
 }
 
 #[tauri::command]

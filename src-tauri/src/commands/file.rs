@@ -332,6 +332,86 @@ pub async fn export_file(
     }
 }
 
+/// Save all project files back to disk
+#[tauri::command]
+pub async fn save_project_files(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<usize, String> {
+    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+
+    // Get project
+    let project_repo = ProjectRepository::new(&state.db);
+    let project = project_repo.get_project(&project_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("Project not found")?;
+
+    // Get all files in project
+    let files = project_repo.list_files(&project_uuid)
+        .map_err(|e| e.to_string())?;
+
+    let segment_repo = SegmentRepository::new(&state.db);
+    let mut saved_count = 0;
+
+    for file_info in files {
+        // Get segments for this file
+        let segments = segment_repo.list_segments_by_file(&file_info.id)
+            .map_err(|e| e.to_string())?;
+
+        // Build full path
+        let full_path = project.path.join(&file_info.relative_path);
+
+        // Convert to ParsedFile
+        let parsed = ParsedFile {
+            segments: segments.iter().map(|s| crate::parser::ParsedSegment {
+                id: s.metadata.original_id.clone(),
+                source: s.source.clone(),
+                target: s.target.clone(),
+                state: None,
+                notes: Vec::new(),
+                context: s.metadata.resname.clone(),
+                max_length: s.metadata.max_length,
+                properties: std::collections::HashMap::new(),
+            }).collect(),
+            source_lang: None,
+            target_lang: None,
+            format: file_info.format,
+            metadata: crate::parser::FileMetadata {
+                original_file: Some(file_info.filename.clone()),
+                ..Default::default()
+            },
+        };
+
+        // Get format string
+        let format_str = format!("{:?}", file_info.format).to_lowercase();
+
+        // Write file based on format
+        let result = match format_str.as_str() {
+            "xliff" | "xliff2" => XliffParser::new().write_file(&full_path, &parsed),
+            "sdlxliff" => SdlXliffParser::new().write_file(&full_path, &parsed),
+            "json" => JsonI18nParser::new().write_file(&full_path, &parsed),
+            "srt" => SrtParser::new().write_file(&full_path, &parsed),
+            "vtt" => VttParser::new().write_file(&full_path, &parsed),
+            "markdown" => MarkdownParser::new().write_file(&full_path, &parsed),
+            "yaml" => YamlParser::new().write_file(&full_path, &parsed),
+            "xml" => AndroidXmlParser::new().write_file(&full_path, &parsed),
+            "po" => PoParser::new().write_file(&full_path, &parsed),
+            "resx" => ResxParser::new().write_file(&full_path, &parsed),
+            "properties" => PropertiesParser::new().write_file(&full_path, &parsed),
+            _ => {
+                // Skip unsupported formats
+                continue;
+            }
+        };
+
+        if result.is_ok() {
+            saved_count += 1;
+        }
+    }
+
+    Ok(saved_count)
+}
+
 #[tauri::command]
 pub async fn import_tmx(
     state: State<'_, AppState>,

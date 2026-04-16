@@ -35,6 +35,8 @@ import type {
   UntrackedFile,
   SegmentChange,
   ChangeSummary,
+  GitFileChange,
+  TranslationFileDiff,
   QaProfile,
   QaResult,
   BatchQaResult,
@@ -623,6 +625,28 @@ export const gitApi = {
     return true;
   },
 
+  getWorkingChanges: async (path: string): Promise<GitFileChange[]> => {
+    if (isTauri()) {
+      return invoke('git_get_working_changes', { path });
+    }
+    await delay(200);
+    return [];
+  },
+
+  getFileDiff: async (repoPath: string, filePath: string): Promise<TranslationFileDiff> => {
+    if (isTauri()) {
+      return invoke('git_get_file_diff', { repoPath, filePath });
+    }
+    await delay(200);
+    // Mock response for browser mode
+    return {
+      path: filePath,
+      filename: filePath.split('/').pop() || filePath,
+      segments: [],
+      total_changes: 0,
+    };
+  },
+
   createCheckpoint: async (path: string, message: string): Promise<string> => {
     if (isTauri()) {
       return invoke('git_create_checkpoint', { path, message });
@@ -914,6 +938,14 @@ export const fileApi = {
       return invoke('export_file', { fileId, outputPath, format });
     }
     await delay(500);
+  },
+
+  saveProjectFiles: async (projectId: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke('save_project_files', { projectId });
+    }
+    await delay(500);
+    return 1;
   },
 
   importTmx: async (tmId: string, filePath: string): Promise<number> => {

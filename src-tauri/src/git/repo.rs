@@ -443,6 +443,101 @@ impl GitRepo {
         Ok(diff.deltas().count() > 0)
     }
 
+    /// Get list of changed files in working tree compared to HEAD
+    pub fn get_changed_files(&self) -> GitResult<Vec<GitFileChange>> {
+        let head_result = self.repo.head();
+
+        // Handle case where there's no HEAD (new repo with no commits)
+        let diff = if let Ok(head) = head_result {
+            let tree = head.peel_to_tree()?;
+            self.repo.diff_tree_to_workdir_with_index(Some(&tree), None)?
+        } else {
+            // No commits yet, diff against empty tree
+            self.repo.diff_tree_to_workdir_with_index(None, None)?
+        };
+
+        let mut changes = Vec::new();
+
+        for delta in diff.deltas() {
+            let status = match delta.status() {
+                git2::Delta::Added => "added",
+                git2::Delta::Deleted => "deleted",
+                git2::Delta::Modified => "modified",
+                git2::Delta::Renamed => "renamed",
+                git2::Delta::Copied => "copied",
+                git2::Delta::Untracked => "untracked",
+                _ => "unknown",
+            };
+
+            let path = delta.new_file().path()
+                .or_else(|| delta.old_file().path())
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+
+            let filename = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&path)
+                .to_string();
+
+            changes.push(GitFileChange {
+                path: path.clone(),
+                filename,
+                status: status.to_string(),
+                staged: false, // Will be determined separately
+            });
+        }
+
+        // Also check the index for staged changes
+        let index = self.repo.index()?;
+        let mut staged_paths = std::collections::HashSet::new();
+
+        // Get staged (index) changes
+        if let Ok(head) = self.repo.head() {
+            if let Ok(tree) = head.peel_to_tree() {
+                if let Ok(index_diff) = self.repo.diff_tree_to_index(Some(&tree), Some(&index), None) {
+                    for delta in index_diff.deltas() {
+                        if let Some(p) = delta.new_file().path() {
+                            staged_paths.insert(p.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mark staged files
+        for change in &mut changes {
+            if staged_paths.contains(&change.path) {
+                change.staged = true;
+            }
+        }
+
+        Ok(changes)
+    }
+
+    /// Get file content at HEAD commit
+    pub fn get_file_at_head(&self, path: &str) -> GitResult<Option<String>> {
+        let head = match self.repo.head() {
+            Ok(h) => h,
+            Err(_) => return Ok(None), // No HEAD (new repo)
+        };
+
+        let tree = head.peel_to_tree()?;
+        let entry = match tree.get_path(std::path::Path::new(path)) {
+            Ok(e) => e,
+            Err(_) => return Ok(None), // File not in HEAD
+        };
+
+        let object = entry.to_object(&self.repo)?;
+        let blob = object.as_blob()
+            .ok_or_else(|| GitError::InvalidOperation("Not a blob".to_string()))?;
+
+        let content = std::str::from_utf8(blob.content())
+            .map_err(|e| GitError::InvalidOperation(format!("Invalid UTF-8: {}", e)))?;
+
+        Ok(Some(content.to_string()))
+    }
+
     /// Get list of untracked files (new files not yet added to git)
     /// Only returns files in formats that can actually be imported
     pub fn get_untracked_files(&self) -> GitResult<Vec<UntrackedFile>> {
@@ -541,6 +636,19 @@ pub struct ExtensionAnalysis {
     pub avg_size: u64,
     pub recommend_lfs: bool,
     pub reason: String,
+}
+
+/// A file change in the git working tree
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitFileChange {
+    /// Path relative to repo root
+    pub path: String,
+    /// Filename only
+    pub filename: String,
+    /// Change status: added, modified, deleted, renamed, untracked
+    pub status: String,
+    /// Whether this change is staged
+    pub staged: bool,
 }
 
 /// An untracked file detected in the repository

@@ -77,6 +77,8 @@ fn main() {
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,
+            housecat_lib::commands::git_get_working_changes,
+            housecat_lib::commands::git_get_file_diff,
             housecat_lib::commands::git_create_checkpoint,
             housecat_lib::commands::git_get_history,
             housecat_lib::commands::git_get_commit_graph,
@@ -103,12 +105,14 @@ fn main() {
             housecat_lib::commands::import_file,
             housecat_lib::commands::reimport_file,
             housecat_lib::commands::export_file,
+            housecat_lib::commands::save_project_files,
             housecat_lib::commands::import_tmx,
             housecat_lib::commands::export_tmx,
             // MT commands
             housecat_lib::commands::translate_with_deepl,
             housecat_lib::commands::translate_with_openai,
             housecat_lib::commands::translate_with_ollama,
+            housecat_lib::commands::translate_with_ollama_prompt,
             housecat_lib::commands::test_deepl_connection,
             housecat_lib::commands::test_openai_connection,
             housecat_lib::commands::test_ollama_connection,

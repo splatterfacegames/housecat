@@ -5,10 +5,10 @@
  * staging checkboxes, and commit functionality.
  */
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
-import type { SegmentChange, ChangeSummary } from '../../types';
+import type { GitFileChange, TranslationFileDiff, SegmentDiff } from '../../types';
 import {
   ArrowPathIcon,
   CheckCircleIcon,
@@ -16,6 +16,10 @@ import {
   PlusCircleIcon,
   DocumentTextIcon,
   SparklesIcon,
+  DocumentPlusIcon,
+  DocumentMinusIcon,
+  PencilIcon,
+  XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { CheckIcon } from '@heroicons/react/24/solid';
 
@@ -25,16 +29,19 @@ interface ChangesPanelProps {
 
 export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const { currentProject } = useProjectStore();
-  const [changeSummary, setChangeSummary] = useState<ChangeSummary | null>(null);
+  const [changes, setChanges] = useState<GitFileChange[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [showCommitDialog, setShowCommitDialog] = useState(false);
   const [isGeneratingMessage, setIsGeneratingMessage] = useState(false);
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [ollamaModel, setOllamaModel] = useState<string>('');
+  const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
+  const [fileDiff, setFileDiff] = useState<TranslationFileDiff | null>(null);
+  const [isLoadingDiff, setIsLoadingDiff] = useState(false);
 
   // Check if Ollama is available for commit message generation
   useEffect(() => {
@@ -75,13 +82,13 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     setIsLoading(true);
     setError(null);
     try {
-      const summary = await gitApi.getUncommittedChanges(currentProject.id);
-      setChangeSummary(summary);
-      // Pre-select any already staged segments
+      const gitChanges = await gitApi.getWorkingChanges(currentProject.path);
+      setChanges(gitChanges);
+      // Pre-select any already staged files
       const staged = new Set(
-        summary.changes.filter(c => c.staged).map(c => c.segment_id)
+        gitChanges.filter(c => c.staged).map(c => c.path)
       );
-      setSelectedIds(staged);
+      setSelectedPaths(staged);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load changes');
     } finally {
@@ -89,91 +96,66 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     }
   };
 
-  // Group changes by file
-  const changesByFile = useMemo(() => {
-    if (!changeSummary) return new Map<string, SegmentChange[]>();
-
-    const grouped = new Map<string, SegmentChange[]>();
-    for (const change of changeSummary.changes) {
-      const existing = grouped.get(change.file_id) || [];
-      existing.push(change);
-      grouped.set(change.file_id, existing);
-    }
-    return grouped;
-  }, [changeSummary]);
-
-  const handleToggleSelect = (segmentId: string) => {
-    setSelectedIds(prev => {
+  const handleToggleSelect = (path: string) => {
+    setSelectedPaths(prev => {
       const next = new Set(prev);
-      if (next.has(segmentId)) {
-        next.delete(segmentId);
+      if (next.has(path)) {
+        next.delete(path);
       } else {
-        next.add(segmentId);
+        next.add(path);
       }
       return next;
     });
   };
 
   const handleSelectAll = () => {
-    if (!changeSummary) return;
-    if (selectedIds.size === changeSummary.changes.length) {
-      setSelectedIds(new Set());
+    if (selectedPaths.size === changes.length) {
+      setSelectedPaths(new Set());
     } else {
-      setSelectedIds(new Set(changeSummary.changes.map(c => c.segment_id)));
+      setSelectedPaths(new Set(changes.map(c => c.path)));
     }
   };
 
-  // Stage/unstage handlers for future toolbar buttons
-  const _handleStage = async () => {
-    if (selectedIds.size === 0) return;
+  const handleFileClick = async (change: GitFileChange) => {
+    // Toggle off if clicking same file
+    if (selectedFile?.path === change.path) {
+      setSelectedFile(null);
+      setFileDiff(null);
+      return;
+    }
 
+    setSelectedFile(change);
+    setFileDiff(null);
+
+    // Only load diff for translation files
+    const ext = change.path.split('.').pop()?.toLowerCase();
+    const isTranslationFile = ['xliff', 'xlf', 'sdlxliff', 'mqxliff'].includes(ext || '');
+
+    if (!isTranslationFile || !currentProject) {
+      return;
+    }
+
+    setIsLoadingDiff(true);
     try {
-      await gitApi.stageSegments(Array.from(selectedIds));
-      await loadChanges();
+      const diff = await gitApi.getFileDiff(currentProject.path, change.path);
+      setFileDiff(diff);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to stage changes');
+      console.error('Failed to load file diff:', err);
+    } finally {
+      setIsLoadingDiff(false);
     }
   };
-
-  const _handleUnstage = async () => {
-    if (!changeSummary) return;
-    const stagedIds = changeSummary.changes
-      .filter(c => c.staged)
-      .map(c => c.segment_id);
-
-    if (stagedIds.length === 0) return;
-
-    try {
-      await gitApi.unstageSegments(stagedIds);
-      await loadChanges();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to unstage changes');
-    }
-  };
-
-  // Keep reference to suppress unused warnings (used in future UI)
-  void _handleStage;
-  void _handleUnstage;
 
   const handleCommit = async () => {
     if (!currentProject || !commitMessage.trim()) return;
 
-    // Stage selected segments first
-    if (selectedIds.size > 0) {
-      try {
-        await gitApi.stageSegments(Array.from(selectedIds));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to stage changes');
-        return;
-      }
-    }
-
     setIsCommitting(true);
     try {
-      await gitApi.commitTranslationChanges(currentProject.id, commitMessage.trim());
+      // Create a checkpoint (stages all and commits)
+      await gitApi.createCheckpoint(currentProject.path, commitMessage.trim());
       setCommitMessage('');
       setShowCommitDialog(false);
-      setSelectedIds(new Set());
+      setSelectedPaths(new Set());
       await loadChanges();
       onCommitComplete?.();
     } catch (err) {
@@ -197,11 +179,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     );
   }
 
-  const _stagedCount = changeSummary?.changes.filter(c => c.staged).length || 0;
-  const _unstagedCount = (changeSummary?.changes.length || 0) - _stagedCount;
-  // Suppress unused warnings - these counts are for future status indicators
-  void _stagedCount;
-  void _unstagedCount;
+  const stagedCount = changes.filter(c => c.staged).length;
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -220,16 +198,16 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
             color: 'var(--hc-text)',
             margin: 0,
           }}>
-            Translation Changes
+            Uncommitted Changes
           </h2>
-          {changeSummary && changeSummary.changes.length > 0 && (
+          {changes.length > 0 && (
             <div style={{
               fontSize: '12px',
               color: 'var(--hc-text-subtle)',
               marginTop: '4px',
             }}>
-              {changeSummary.segments_changed} segment{changeSummary.segments_changed !== 1 ? 's' : ''} changed
-              in {changeSummary.files_changed} file{changeSummary.files_changed !== 1 ? 's' : ''}
+              {changes.length} file{changes.length !== 1 ? 's' : ''} changed
+              {stagedCount > 0 && ` (${stagedCount} staged)`}
             </div>
           )}
         </div>
@@ -256,7 +234,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       </div>
 
       {/* Toolbar */}
-      {changeSummary && changeSummary.changes.length > 0 && (
+      {changes.length > 0 && (
         <div style={{
           padding: '12px 16px',
           borderBottom: '1px solid var(--hc-border)',
@@ -281,7 +259,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               cursor: 'pointer',
             }}
           >
-            {selectedIds.size === changeSummary.changes.length ? (
+            {selectedPaths.size === changes.length ? (
               <>
                 <MinusCircleIcon style={{ width: '16px', height: '16px' }} />
                 Deselect All
@@ -297,12 +275,12 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           <div style={{ flex: 1 }} />
 
           <span style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
-            {selectedIds.size} selected
+            {selectedPaths.size} selected
           </span>
 
           <button
             onClick={() => setShowCommitDialog(true)}
-            disabled={selectedIds.size === 0}
+            disabled={changes.length === 0}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -310,82 +288,186 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               padding: '8px 16px',
               fontSize: '13px',
               fontWeight: 500,
-              backgroundColor: selectedIds.size > 0 ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
-              color: selectedIds.size > 0 ? 'white' : 'var(--hc-text-subtle)',
+              backgroundColor: changes.length > 0 ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
+              color: changes.length > 0 ? 'white' : 'var(--hc-text-subtle)',
               border: 'none',
               borderRadius: '6px',
-              cursor: selectedIds.size > 0 ? 'pointer' : 'not-allowed',
+              cursor: changes.length > 0 ? 'pointer' : 'not-allowed',
             }}
           >
             <PlusCircleIcon style={{ width: '16px', height: '16px' }} />
-            Commit Selected
+            Commit All
           </button>
         </div>
       )}
 
-      {/* Changes List */}
-      <div style={{ flex: 1, overflowY: 'auto' }}>
-        {isLoading ? (
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '128px',
-            color: 'var(--hc-text-subtle)',
-          }}>
-            Loading changes...
-          </div>
-        ) : error ? (
-          <div style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '128px',
-            color: 'var(--hc-text-subtle)',
-          }}>
-            <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
-            <button
-              onClick={loadChanges}
-              style={{
-                marginTop: '8px',
-                color: 'var(--hc-primary)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                fontSize: '14px',
-                textDecoration: 'underline',
-              }}
-            >
-              Try again
-            </button>
-          </div>
-        ) : !changeSummary || changeSummary.changes.length === 0 ? (
-          <div style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            height: '200px',
-            color: 'var(--hc-text-subtle)',
-          }}>
-            <CheckCircleIcon style={{ width: '48px', height: '48px', opacity: 0.5 }} />
-            <p style={{ marginTop: '16px' }}>No uncommitted changes</p>
-            <p style={{ fontSize: '12px', marginTop: '8px' }}>
-              All translations are in sync with the files
-            </p>
-          </div>
-        ) : (
-          <div style={{ padding: '16px' }}>
-            {Array.from(changesByFile.entries()).map(([fileId, changes]) => (
-              <FileChangeGroup
-                key={fileId}
-                filename={changes[0]?.filename || 'Unknown file'}
-                changes={changes}
-                selectedIds={selectedIds}
-                onToggleSelect={handleToggleSelect}
-              />
-            ))}
+      {/* Changes List and Diff Panel */}
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        {/* File List */}
+        <div style={{
+          width: selectedFile ? '320px' : '100%',
+          minWidth: selectedFile ? '280px' : undefined,
+          overflowY: 'auto',
+          borderRight: selectedFile ? '1px solid var(--hc-border)' : 'none',
+          transition: 'width 0.2s',
+        }}>
+          {isLoading ? (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              height: '128px',
+              color: 'var(--hc-text-subtle)',
+            }}>
+              Loading changes...
+            </div>
+          ) : error ? (
+            <div style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              height: '128px',
+              color: 'var(--hc-text-subtle)',
+            }}>
+              <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
+              <button
+                onClick={loadChanges}
+                style={{
+                  marginTop: '8px',
+                  color: 'var(--hc-primary)',
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  textDecoration: 'underline',
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          ) : changes.length === 0 ? (
+            <div style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              height: '200px',
+              color: 'var(--hc-text-subtle)',
+            }}>
+              <CheckCircleIcon style={{ width: '48px', height: '48px', opacity: 0.5 }} />
+              <p style={{ marginTop: '16px' }}>No uncommitted changes</p>
+              <p style={{ fontSize: '12px', marginTop: '8px' }}>
+                All files are committed. Press Ctrl+S to save changes to disk.
+              </p>
+            </div>
+          ) : (
+            <div style={{ padding: '12px' }}>
+              {changes.map((change) => (
+                <FileChangeRow
+                  key={change.path}
+                  change={change}
+                  isSelected={selectedPaths.has(change.path)}
+                  isExpanded={selectedFile?.path === change.path}
+                  onToggle={() => handleToggleSelect(change.path)}
+                  onClick={() => handleFileClick(change)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Diff Panel */}
+        {selectedFile && (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            {/* Diff Header */}
+            <div style={{
+              padding: '12px 16px',
+              borderBottom: '1px solid var(--hc-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: 'var(--hc-bg-subtle)',
+            }}>
+              <div>
+                <div style={{
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--hc-text)',
+                }}>
+                  {selectedFile.filename}
+                </div>
+                <div style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtle)',
+                  marginTop: '2px',
+                }}>
+                  {fileDiff ? `${fileDiff.total_changes} segment change${fileDiff.total_changes !== 1 ? 's' : ''}` : 'Loading...'}
+                </div>
+              </div>
+              <button
+                onClick={() => { setSelectedFile(null); setFileDiff(null); }}
+                style={{
+                  padding: '4px',
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: 'var(--hc-text-subtle)',
+                  borderRadius: '4px',
+                }}
+              >
+                <XMarkIcon style={{ width: '20px', height: '20px' }} />
+              </button>
+            </div>
+
+            {/* Diff Content */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
+              {isLoadingDiff ? (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100px',
+                  color: 'var(--hc-text-subtle)',
+                }}>
+                  Loading diff...
+                </div>
+              ) : fileDiff && fileDiff.segments.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {fileDiff.segments.map((segment, idx) => (
+                    <SegmentDiffRow key={idx} segment={segment} />
+                  ))}
+                </div>
+              ) : fileDiff && fileDiff.segments.length === 0 ? (
+                <div style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100px',
+                  color: 'var(--hc-text-subtle)',
+                }}>
+                  <CheckCircleIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
+                  <p style={{ marginTop: '8px', fontSize: '13px' }}>No segment changes detected</p>
+                </div>
+              ) : (
+                <div style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  height: '100px',
+                  color: 'var(--hc-text-subtle)',
+                }}>
+                  <DocumentTextIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
+                  <p style={{ marginTop: '8px', fontSize: '13px' }}>
+                    {['xliff', 'xlf', 'sdlxliff', 'mqxliff'].includes(selectedFile.path.split('.').pop()?.toLowerCase() || '')
+                      ? 'Select a translation file to view changes'
+                      : 'Segment diff not available for this file type'}
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -438,7 +520,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 fontSize: '13px',
                 color: '#6b7280',
               }}>
-                {selectedIds.size} segment{selectedIds.size !== 1 ? 's' : ''} will be committed
+                {changes.length} file{changes.length !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 
@@ -459,30 +541,13 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 {ollamaAvailable && (
                   <button
                     onClick={async () => {
-                      if (!changeSummary) return;
+                      if (changes.length === 0) return;
                       setIsGeneratingMessage(true);
                       try {
                         // Build a summary of changes for the LLM
-                        const selectedChanges = changeSummary.changes.filter(c =>
-                          selectedIds.has(c.segment_id)
-                        );
-                        const fileGroups = new Map<string, typeof selectedChanges>();
-                        for (const change of selectedChanges) {
-                          const existing = fileGroups.get(change.filename) || [];
-                          existing.push(change);
-                          fileGroups.set(change.filename, existing);
-                        }
-
-                        let summary = `${selectedChanges.length} translation segments changed across ${fileGroups.size} file(s):\n\n`;
-                        for (const [filename, changes] of fileGroups) {
-                          summary += `File: ${filename}\n`;
-                          for (const change of changes.slice(0, 5)) {
-                            summary += `- "${change.source.slice(0, 50)}${change.source.length > 50 ? '...' : ''}" → "${change.new_target.slice(0, 50)}${change.new_target.length > 50 ? '...' : ''}"\n`;
-                          }
-                          if (changes.length > 5) {
-                            summary += `- ... and ${changes.length - 5} more\n`;
-                          }
-                          summary += '\n';
+                        let summary = `${changes.length} file(s) changed:\n\n`;
+                        for (const change of changes) {
+                          summary += `- ${change.filename} (${change.status})\n`;
                         }
 
                         const message = await mtApi.generateCommitMessage(
@@ -497,7 +562,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                         setIsGeneratingMessage(false);
                       }
                     }}
-                    disabled={isGeneratingMessage || selectedIds.size === 0}
+                    disabled={isGeneratingMessage || changes.length === 0}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -509,7 +574,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                       color: isGeneratingMessage ? '#9ca3af' : '#4b5563',
                       border: '1px solid #d1d5db',
                       borderRadius: '6px',
-                      cursor: isGeneratingMessage || selectedIds.size === 0 ? 'not-allowed' : 'pointer',
+                      cursor: isGeneratingMessage || changes.length === 0 ? 'not-allowed' : 'pointer',
                     }}
                   >
                     <SparklesIcon style={{
@@ -596,221 +661,278 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   );
 }
 
-interface FileChangeGroupProps {
-  filename: string;
-  changes: SegmentChange[];
-  selectedIds: Set<string>;
-  onToggleSelect: (id: string) => void;
+interface FileChangeRowProps {
+  change: GitFileChange;
+  isSelected: boolean;
+  isExpanded: boolean;
+  onToggle: () => void;
+  onClick: () => void;
 }
 
-function FileChangeGroup({ filename, changes, selectedIds, onToggleSelect }: FileChangeGroupProps) {
-  const [isExpanded, setIsExpanded] = useState(true);
+function FileChangeRow({ change, isSelected, isExpanded, onToggle, onClick }: FileChangeRowProps) {
+  const getStatusIcon = () => {
+    switch (change.status) {
+      case 'added':
+      case 'untracked':
+        return <DocumentPlusIcon style={{ width: '18px', height: '18px', color: '#10B981' }} />;
+      case 'deleted':
+        return <DocumentMinusIcon style={{ width: '18px', height: '18px', color: '#EF4444' }} />;
+      case 'modified':
+        return <PencilIcon style={{ width: '18px', height: '18px', color: '#F59E0B' }} />;
+      default:
+        return <DocumentTextIcon style={{ width: '18px', height: '18px', color: 'var(--hc-text-subtle)' }} />;
+    }
+  };
+
+  const getStatusColor = () => {
+    switch (change.status) {
+      case 'added':
+      case 'untracked':
+        return { bg: '#D1FAE5', text: '#065F46' };
+      case 'deleted':
+        return { bg: '#FEE2E2', text: '#991B1B' };
+      case 'modified':
+        return { bg: '#FEF3C7', text: '#92400E' };
+      default:
+        return { bg: 'var(--hc-bg-subtle)', text: 'var(--hc-text-subtle)' };
+    }
+  };
+
+  const statusColors = getStatusColor();
 
   return (
-    <div style={{
-      marginBottom: '16px',
-      border: '1px solid var(--hc-border)',
-      borderRadius: '8px',
-      overflow: 'hidden',
-    }}>
-      {/* File Header */}
+    <div
+      onClick={onClick}
+      style={{
+        padding: '10px 12px',
+        marginBottom: '6px',
+        border: isExpanded ? '2px solid var(--hc-primary)' : '1px solid var(--hc-border)',
+        borderRadius: '8px',
+        backgroundColor: isExpanded ? 'var(--hc-primary-subtle)' : isSelected ? 'rgba(26, 115, 232, 0.08)' : 'var(--hc-bg)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        cursor: 'pointer',
+        transition: 'all 0.15s',
+      }}
+    >
+      {/* Checkbox */}
       <div
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={(e) => { e.stopPropagation(); onToggle(); }}
         style={{
-          padding: '12px 16px',
-          backgroundColor: 'var(--hc-bg-subtle)',
+          width: '18px',
+          height: '18px',
+          borderRadius: '4px',
+          border: isSelected ? 'none' : '2px solid var(--hc-border)',
+          backgroundColor: isSelected ? 'var(--hc-primary)' : 'var(--hc-bg)',
           display: 'flex',
           alignItems: 'center',
-          gap: '12px',
+          justifyContent: 'center',
+          flexShrink: 0,
           cursor: 'pointer',
-          borderBottom: isExpanded ? '1px solid var(--hc-border)' : 'none',
         }}
       >
-        <DocumentTextIcon style={{ width: '18px', height: '18px', color: 'var(--hc-text-subtle)' }} />
-        <span style={{
-          flex: 1,
+        {isSelected && (
+          <CheckIcon style={{ width: '12px', height: '12px', color: 'white' }} />
+        )}
+      </div>
+
+      {/* Status Icon */}
+      {getStatusIcon()}
+
+      {/* File Info */}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{
           fontSize: '14px',
           fontWeight: 500,
           color: 'var(--hc-text)',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         }}>
-          {filename}
-        </span>
-        <span style={{
+          {change.filename}
+        </div>
+        <div style={{
           fontSize: '12px',
           color: 'var(--hc-text-subtle)',
-          backgroundColor: 'var(--hc-bg)',
-          padding: '2px 8px',
-          borderRadius: '10px',
+          fontFamily: 'monospace',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         }}>
-          {changes.length} change{changes.length !== 1 ? 's' : ''}
-        </span>
-        <span style={{
-          fontSize: '18px',
-          color: 'var(--hc-text-subtle)',
-          transition: 'transform 0.2s',
-          transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
-        }}>
-          ▼
-        </span>
+          {change.path}
+        </div>
       </div>
 
-      {/* Changes */}
-      {isExpanded && (
-        <div>
-          {changes.map(change => (
-            <SegmentChangeRow
-              key={change.segment_id}
-              change={change}
-              isSelected={selectedIds.has(change.segment_id)}
-              onToggle={() => onToggleSelect(change.segment_id)}
-            />
-          ))}
-        </div>
+      {/* Status Badge */}
+      <span style={{
+        fontSize: '11px',
+        fontWeight: 500,
+        padding: '4px 8px',
+        borderRadius: '4px',
+        backgroundColor: statusColors.bg,
+        color: statusColors.text,
+        textTransform: 'capitalize',
+      }}>
+        {change.status}
+      </span>
+
+      {/* Staged Badge */}
+      {change.staged && (
+        <span style={{
+          fontSize: '11px',
+          fontWeight: 500,
+          color: 'var(--hc-success)',
+          backgroundColor: 'var(--hc-success-subtle, #D1FAE5)',
+          padding: '4px 8px',
+          borderRadius: '4px',
+        }}>
+          Staged
+        </span>
       )}
     </div>
   );
 }
 
-interface SegmentChangeRowProps {
-  change: SegmentChange;
-  isSelected: boolean;
-  onToggle: () => void;
+interface SegmentDiffRowProps {
+  segment: SegmentDiff;
 }
 
-function SegmentChangeRow({ change, isSelected, onToggle }: SegmentChangeRowProps) {
+function SegmentDiffRow({ segment }: SegmentDiffRowProps) {
+  const getChangeTypeStyle = () => {
+    switch (segment.change_type) {
+      case 'added':
+        return { borderColor: '#10B981', bgColor: 'rgba(16, 185, 129, 0.05)' };
+      case 'deleted':
+        return { borderColor: '#EF4444', bgColor: 'rgba(239, 68, 68, 0.05)' };
+      case 'modified':
+      default:
+        return { borderColor: '#F59E0B', bgColor: 'rgba(245, 158, 11, 0.05)' };
+    }
+  };
+
+  const style = getChangeTypeStyle();
+
   return (
-    <div
-      style={{
-        padding: '12px 16px',
-        borderBottom: '1px solid var(--hc-border)',
-        backgroundColor: isSelected ? 'var(--hc-primary-subtle)' : 'var(--hc-bg)',
-      }}
-    >
-      {/* Header row with checkbox */}
+    <div style={{
+      border: `1px solid ${style.borderColor}`,
+      borderLeft: `4px solid ${style.borderColor}`,
+      borderRadius: '6px',
+      backgroundColor: style.bgColor,
+      overflow: 'hidden',
+    }}>
+      {/* Segment Header */}
       <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '12px',
-        marginBottom: '8px',
-      }}>
-        <div
-          onClick={onToggle}
-          style={{
-            width: '20px',
-            height: '20px',
-            borderRadius: '4px',
-            border: isSelected ? 'none' : '2px solid var(--hc-border)',
-            backgroundColor: isSelected ? 'var(--hc-primary)' : 'var(--hc-bg)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          {isSelected && (
-            <CheckIcon style={{ width: '14px', height: '14px', color: 'white' }} />
-          )}
-        </div>
-
-        <span style={{
-          fontSize: '12px',
-          fontFamily: 'monospace',
-          color: 'var(--hc-primary)',
-          backgroundColor: 'var(--hc-primary-subtle)',
-          padding: '2px 6px',
-          borderRadius: '4px',
-        }}>
-          #{change.segment_index + 1}
-        </span>
-
-        {change.original_id && (
-          <span style={{
-            fontSize: '11px',
-            fontFamily: 'monospace',
-            color: 'var(--hc-text-subtle)',
-          }}>
-            {change.original_id}
-          </span>
-        )}
-
-        {change.staged && (
-          <span style={{
-            fontSize: '11px',
-            fontWeight: 500,
-            color: 'var(--hc-success)',
-            backgroundColor: 'var(--hc-success-subtle, #D1FAE5)',
-            padding: '2px 6px',
-            borderRadius: '4px',
-          }}>
-            Staged
-          </span>
-        )}
-      </div>
-
-      {/* Source text */}
-      <div style={{
-        fontSize: '13px',
-        color: 'var(--hc-text-subtle)',
-        marginBottom: '8px',
         padding: '8px 12px',
         backgroundColor: 'var(--hc-bg-subtle)',
-        borderRadius: '4px',
-        borderLeft: '3px solid var(--hc-border)',
+        borderBottom: '1px solid var(--hc-border)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
       }}>
-        {change.source}
+        <span style={{
+          fontSize: '11px',
+          fontWeight: 600,
+          color: 'var(--hc-text-subtle)',
+          fontFamily: 'monospace',
+        }}>
+          #{segment.index + 1}
+        </span>
+        {segment.original_id && (
+          <span style={{
+            fontSize: '11px',
+            color: 'var(--hc-text-subtle)',
+            fontFamily: 'monospace',
+          }}>
+            ({segment.original_id})
+          </span>
+        )}
+        <span style={{
+          marginLeft: 'auto',
+          fontSize: '10px',
+          fontWeight: 600,
+          textTransform: 'uppercase',
+          color: style.borderColor,
+        }}>
+          {segment.change_type}
+        </span>
       </div>
 
-      {/* Side-by-side diff visualization */}
-      <div style={{ display: 'flex', gap: '8px' }}>
-        {/* Old target (left) */}
+      {/* Source */}
+      <div style={{
+        padding: '8px 12px',
+        borderBottom: '1px solid var(--hc-border)',
+      }}>
         <div style={{
-          flex: 1,
+          fontSize: '10px',
+          fontWeight: 600,
+          color: 'var(--hc-text-subtle)',
+          marginBottom: '4px',
+          textTransform: 'uppercase',
+        }}>
+          Source
+        </div>
+        <div style={{
           fontSize: '13px',
+          color: 'var(--hc-text)',
+          lineHeight: 1.5,
+        }}>
+          {segment.source || <em style={{ color: 'var(--hc-text-subtle)' }}>Empty</em>}
+        </div>
+      </div>
+
+      {/* Old Target (if different from new) */}
+      {segment.change_type !== 'added' && (
+        <div style={{
           padding: '8px 12px',
-          backgroundColor: '#FEE2E2',
-          borderRadius: '4px',
-          borderLeft: '3px solid #EF4444',
-          color: '#991B1B',
-          minHeight: '40px',
+          backgroundColor: 'rgba(239, 68, 68, 0.08)',
+          borderBottom: '1px solid var(--hc-border)',
         }}>
           <div style={{
             fontSize: '10px',
             fontWeight: 600,
-            textTransform: 'uppercase',
-            letterSpacing: '0.5px',
+            color: '#B91C1C',
             marginBottom: '4px',
-            opacity: 0.7,
+            textTransform: 'uppercase',
           }}>
-            Previous
+            − Previous
           </div>
-          {change.old_target || <span style={{ fontStyle: 'italic', opacity: 0.6 }}>(empty)</span>}
+          <div style={{
+            fontSize: '13px',
+            color: '#991B1B',
+            lineHeight: 1.5,
+            textDecoration: segment.change_type === 'deleted' ? 'none' : 'line-through',
+            opacity: segment.change_type === 'deleted' ? 1 : 0.8,
+          }}>
+            {segment.old_target || <em style={{ color: 'var(--hc-text-subtle)' }}>Empty</em>}
+          </div>
         </div>
+      )}
 
-        {/* New target (right) */}
+      {/* New Target (if different from old) */}
+      {segment.change_type !== 'deleted' && (
         <div style={{
-          flex: 1,
-          fontSize: '13px',
           padding: '8px 12px',
-          backgroundColor: '#D1FAE5',
-          borderRadius: '4px',
-          borderLeft: '3px solid #10B981',
-          color: '#065F46',
-          minHeight: '40px',
+          backgroundColor: 'rgba(16, 185, 129, 0.08)',
         }}>
           <div style={{
             fontSize: '10px',
             fontWeight: 600,
-            textTransform: 'uppercase',
-            letterSpacing: '0.5px',
+            color: '#047857',
             marginBottom: '4px',
-            opacity: 0.7,
+            textTransform: 'uppercase',
           }}>
-            Current
+            + Current
           </div>
-          {change.new_target || <span style={{ fontStyle: 'italic', opacity: 0.6 }}>(empty)</span>}
+          <div style={{
+            fontSize: '13px',
+            color: '#065F46',
+            lineHeight: 1.5,
+          }}>
+            {segment.new_target || <em style={{ color: 'var(--hc-text-subtle)' }}>Empty</em>}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

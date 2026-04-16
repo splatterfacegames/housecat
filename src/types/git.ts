@@ -167,3 +167,49 @@ export interface ChangeSummary {
   /** Number of segments with changes */
   segments_changed: number;
 }
+
+/**
+ * A file change from git's working tree (git status/diff)
+ */
+export interface GitFileChange {
+  /** Path relative to repo root */
+  path: string;
+  /** Filename only */
+  filename: string;
+  /** Change status: added, modified, deleted, renamed, untracked */
+  status: string;
+  /** Whether this change is staged */
+  staged: boolean;
+}
+
+/**
+ * A segment-level diff entry comparing HEAD to working tree
+ */
+export interface SegmentDiff {
+  /** Segment index in file */
+  index: number;
+  /** Original segment ID (e.g., XLIFF unit id) */
+  original_id?: string;
+  /** Source text */
+  source: string;
+  /** Target text in HEAD version */
+  old_target: string;
+  /** Target text in working tree */
+  new_target: string;
+  /** Type of change: modified, added, deleted */
+  change_type: string;
+}
+
+/**
+ * File diff with segment-level changes
+ */
+export interface TranslationFileDiff {
+  /** Path relative to repo root */
+  path: string;
+  /** Filename only */
+  filename: string;
+  /** Segment-level changes */
+  segments: SegmentDiff[];
+  /** Total number of changed segments */
+  total_changes: number;
+}
