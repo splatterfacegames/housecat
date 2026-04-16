@@ -53,6 +53,23 @@ export function Sidebar() {
     setContextMenu(null);
   }, []);
 
+  // Handle file selection - acts as a narrowing filter for the editor
+  const handleFileSelect = useCallback(async (file: ProjectFile) => {
+    // No-op if already viewing this file
+    if (currentFile?.id === file.id) {
+      // Just ensure we're in editor view
+      if (currentView !== 'editor') {
+        setCurrentView('editor');
+      }
+      return;
+    }
+
+    // Select the file, switch to editor, and load its segments
+    selectFile(file);
+    setCurrentView('editor');
+    await loadSegments(file.id);
+  }, [currentFile?.id, currentView, selectFile, setCurrentView, loadSegments]);
+
   const handleReimport = useCallback(async () => {
     if (!contextMenu) return;
 
@@ -314,7 +331,7 @@ export function Sidebar() {
                   >
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <button
-                        onClick={() => selectFile(file)}
+                        onClick={() => handleFileSelect(file)}
                         onContextMenu={(e) => handleContextMenu(e, file)}
                         style={{
                           flex: 1,
