@@ -583,7 +583,9 @@ export function SegmentGrid() {
           style={{
             display: 'flex',
             alignItems: 'center',
-            padding: '14px 24px',
+            padding: '14px 0',
+            paddingLeft: '4px', // Match row's 4px border-left
+            paddingRight: '8px', // Account for scrollbar width
             backgroundColor: 'var(--hc-bg-subtle)',
             borderBottom: '1px solid var(--hc-border)',
             fontSize: '11px',
@@ -595,11 +597,12 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left' }}>ID</div>
-          <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Source</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Target</div>
-          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0 }}>Match</div>
+          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left', padding: '0 8px 0 20px', borderRight: '1px solid var(--hc-border)' }}>ID</div>
+          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Status</div>
+          <div style={{ flex: 1, padding: '0 24px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Source</div>
+          <div style={{ flex: 1, padding: '0 24px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Target</div>
+          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Match</div>
+          <div style={{ width: '40px', flexShrink: 0 }}></div>
         </div>
 
         {/* Virtualized Segment List */}

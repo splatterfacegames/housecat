@@ -255,7 +255,7 @@ function StatusOptionButton({
           ? 'rgba(66, 133, 244, 0.1)'
           : isHovered
             ? 'var(--hc-bg-hover)'
-            : 'transparent',
+            : 'var(--hc-bg-surface)',
         color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
       }}
     >

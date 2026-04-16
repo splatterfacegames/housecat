@@ -194,6 +194,7 @@ export const SegmentRow = memo(function SegmentRow({
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
           padding: '0 8px 0 20px',
+          borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
         title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}
       >
@@ -256,12 +257,13 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 2. Status Column - with click-to-change functionality and QA/Notes indicators */}
       <div
         style={{
-          width: '48px',
+          width: '80px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           position: 'relative',
+          borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
       >
         <StatusIndicator
@@ -307,6 +309,8 @@ export const SegmentRow = memo(function SegmentRow({
           padding: '16px 24px',
           position: 'relative',
           overflow: 'hidden',
+          textAlign: 'left',
+          borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
       >
         <div
@@ -332,6 +336,8 @@ export const SegmentRow = memo(function SegmentRow({
           padding: '16px 24px',
           position: 'relative',
           overflow: 'hidden',
+          textAlign: 'left',
+          borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
       >
         {segment.target ? (
@@ -365,6 +371,7 @@ export const SegmentRow = memo(function SegmentRow({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
       >
         {segment.match_info && (

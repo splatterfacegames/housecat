@@ -14,13 +14,32 @@ import { ALL_LANGUAGES } from '../../types/settings';
 
 export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
-  const { closeSettingsModal, setTheme } = useUIStore();
+  const { closeSettingsModal } = useUIStore();
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [activeTab, setActiveTab] = useState<'general' | 'languages' | 'editor' | 'display' | 'mt'>('general');
+  const [originalTheme] = useState(settings.theme); // Store original theme for cancel
+
+  // Revert theme preview on cancel
+  const revertThemePreview = () => {
+    const root = document.documentElement;
+    const effectiveTheme = originalTheme === 'system'
+      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : originalTheme;
+    root.setAttribute('data-theme', effectiveTheme);
+    if (effectiveTheme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  };
 
   const handleSave = async () => {
     await saveSettings(localSettings);
-    setTheme(localSettings.theme);
+    closeSettingsModal();
+  };
+
+  const handleCancel = () => {
+    revertThemePreview();
     closeSettingsModal();
   };
 
@@ -43,7 +62,7 @@ export function SettingsModal() {
     <>
       {/* Backdrop */}
       <div
-        onClick={closeSettingsModal}
+        onClick={handleCancel}
         style={{
           position: 'fixed',
           inset: 0,
@@ -91,7 +110,7 @@ export function SettingsModal() {
             Settings
           </h2>
           <button
-            onClick={closeSettingsModal}
+            onClick={handleCancel}
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
@@ -175,7 +194,7 @@ export function SettingsModal() {
           }}
         >
           <button
-            onClick={closeSettingsModal}
+            onClick={handleCancel}
             className="btn btn-secondary"
           >
             Cancel
@@ -243,6 +262,25 @@ const rangeContainerStyle: React.CSSProperties = {
 };
 
 function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
+  // Apply theme immediately for preview
+  const applyThemePreview = (theme: Theme) => {
+    const root = document.documentElement;
+    const effectiveTheme = theme === 'system'
+      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : theme;
+    root.setAttribute('data-theme', effectiveTheme);
+    if (effectiveTheme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  };
+
+  const handleThemeChange = (theme: Theme) => {
+    updateSetting('theme', theme);
+    applyThemePreview(theme);
+  };
+
   return (
     <div>
       {/* Theme */}
@@ -252,7 +290,7 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
           {(['light', 'dark', 'system'] as Theme[]).map((theme) => (
             <button
               key={theme}
-              onClick={() => updateSetting('theme', theme)}
+              onClick={() => handleThemeChange(theme)}
               style={{
                 padding: '8px 16px',
                 fontSize: '14px',

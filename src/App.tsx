@@ -46,9 +46,11 @@ function App() {
     batchTranslationModalOpen,
     batchTranslationSelectedIds,
     closeBatchTranslationModal,
-    theme
   } = useUIStore();
   const { settings, loadSettings, isLoading: settingsLoading } = useSettingsStore();
+
+  // Use theme from persisted settings
+  const theme = settings.theme;
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 

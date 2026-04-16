@@ -142,6 +142,118 @@
   /* Header height */
   --hc-header-height: 56px;
   --hc-sidebar-width: 240px;
+
+  /* Additional colors for dark theme */
+  --hc-amber-500: #F59E0B;
+  --hc-red-50: #FEF2F2;
+  --hc-red-200: #FECACA;
+  --hc-red-300: #FCA5A5;
+  --hc-red-600: #DC2626;
+}
+
+/* Dark theme overrides */
+[data-theme="dark"] {
+  /* Dark neutral backgrounds */
+  --hc-n900: #E5E7EB;
+  --hc-n800: #D1D5DB;
+  --hc-n700: #9CA3AF;
+  --hc-n600: #6B7280;
+  --hc-n500: #4B5563;
+  --hc-n400: #374151;
+  --hc-n300: #374151;
+  --hc-n200: #9CA3AF;
+  --hc-n100: #6B7280;
+  --hc-n90: #4B5563;
+  --hc-n80: #374151;
+  --hc-n70: #374151;
+  --hc-n60: #1F2937;
+  --hc-n50: #374151;
+  --hc-n40: #374151;
+  --hc-n30: #1F2937;
+  --hc-n20: #111827;
+  --hc-n10: #0D1117;
+  --hc-n0: #161B22;
+
+  /* Background colors - dark */
+  --hc-bg-page: #0D1117;
+  --hc-bg-card: #161B22;
+  --hc-bg-sidebar: #161B22;
+  --hc-bg-header: #161B22;
+  --hc-bg-input: #0D1117;
+  --hc-bg-input-hover: #1F2937;
+  --hc-bg-hover: rgba(255, 255, 255, 0.05);
+  --hc-bg-selected: rgba(56, 139, 253, 0.15);
+
+  /* Text colors - light on dark */
+  --hc-text: #E6EDF3;
+  --hc-text-subtle: #8B949E;
+  --hc-text-subtlest: #6E7681;
+  --hc-text-inverse: #0D1117;
+  --hc-text-link: #58A6FF;
+  --hc-text-link-hover: #79C0FF;
+
+  /* Border colors - subtle for dark */
+  --hc-border: #30363D;
+  --hc-border-bold: #6E7681;
+  --hc-border-focused: #58A6FF;
+
+  /* Primary - brighter blue for dark mode */
+  --hc-primary: #58A6FF;
+  --hc-primary-hover: #79C0FF;
+  --hc-primary-subtle: rgba(56, 139, 253, 0.15);
+
+  /* Success - brighter for dark */
+  --hc-success: #3FB950;
+  --hc-success-subtle: rgba(46, 160, 67, 0.15);
+
+  /* Warning */
+  --hc-warning: #D29922;
+  --hc-warning-subtle: rgba(187, 128, 9, 0.15);
+
+  /* Danger */
+  --hc-danger: #F85149;
+  --hc-danger-subtle: rgba(248, 81, 73, 0.15);
+
+  /* Shadows - darker for dark theme */
+  --hc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --hc-shadow-md: 0 4px 8px rgba(0, 0, 0, 0.3), 0 0 1px rgba(0, 0, 0, 0.4);
+  --hc-shadow-lg: 0 8px 16px rgba(0, 0, 0, 0.3), 0 0 1px rgba(0, 0, 0, 0.4);
+  --hc-shadow-xl: 0 12px 24px rgba(0, 0, 0, 0.4), 0 0 1px rgba(0, 0, 0, 0.4);
+
+  /* Dark theme specific colors */
+  --hc-red-50: rgba(248, 81, 73, 0.1);
+  --hc-red-200: rgba(248, 81, 73, 0.3);
+  --hc-red-300: #F85149;
+  --hc-red-600: #F85149;
+  --hc-red-700: #F85149;
+
+  --hc-green-100: rgba(46, 160, 67, 0.15);
+  --hc-green-700: #3FB950;
+
+  --hc-blue-100: rgba(56, 139, 253, 0.15);
+  --hc-blue-200: rgba(56, 139, 253, 0.3);
+  --hc-blue-900: #79C0FF;
+
+  --hc-yellow-100: rgba(187, 128, 9, 0.15);
+  --hc-yellow-700: #D29922;
+
+  --hc-purple-100: rgba(163, 113, 247, 0.15);
+  --hc-purple-700: #A371F7;
+}
+
+/* Scrollbar for dark theme */
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #30363D;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: #484F58;
+}
+
+/* Selection for dark theme */
+[data-theme="dark"] ::selection {
+  background-color: rgba(56, 139, 253, 0.4);
+  color: #E6EDF3;
 }
 
 /* Base reset and defaults */
