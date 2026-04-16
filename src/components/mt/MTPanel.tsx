@@ -226,7 +226,7 @@ export function MTPanel() {
                 fontSize: '14px',
                 backgroundColor: 'var(--hc-bg-card)',
                 border: '1px solid var(--hc-border)',
-                borderRadius: '8px',
+                borderRadius: '12px',
                 color: 'var(--hc-text)',
                 outline: 'none',
               }}
@@ -249,7 +249,7 @@ export function MTPanel() {
                 fontSize: '14px',
                 backgroundColor: 'var(--hc-bg-card)',
                 border: '1px solid var(--hc-border)',
-                borderRadius: '8px',
+                borderRadius: '12px',
                 color: 'var(--hc-text)',
                 outline: 'none',
               }}
@@ -273,7 +273,7 @@ export function MTPanel() {
                   fontSize: '14px',
                   backgroundColor: 'var(--hc-bg-card)',
                   border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
+                  borderRadius: '12px',
                   color: 'var(--hc-text)',
                   outline: 'none',
                 }}
@@ -294,7 +294,7 @@ export function MTPanel() {
                   fontSize: '14px',
                   backgroundColor: 'var(--hc-bg-card)',
                   border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
+                  borderRadius: '12px',
                   color: 'var(--hc-text)',
                   outline: 'none',
                 }}
@@ -380,7 +380,7 @@ export function MTPanel() {
             alignItems: 'flex-start',
             gap: '8px',
             padding: '16px',
-            borderRadius: '16px',
+            borderRadius: '12px',
             backgroundColor: 'var(--hc-error-container)',
             border: '1px solid var(--hc-error)',
             color: 'var(--hc-error)',
@@ -418,7 +418,7 @@ export function MTPanel() {
         {currentResult && (
           <div
             style={{
-              borderRadius: '16px',
+              borderRadius: '12px',
               border: `1px solid ${resultHovered && !isStale ? 'var(--hc-primary)' : 'var(--hc-border)'}`,
               overflow: 'hidden',
               transition: 'all 0.15s ease',
@@ -576,7 +576,7 @@ export function MTPanel() {
                           fontSize: '12px',
                           color: 'var(--hc-text-subtle)',
                           padding: '6px 8px',
-                          borderRadius: '8px',
+                          borderRadius: '12px',
                           backgroundColor: 'transparent',
                           border: 'none',
                           cursor: 'pointer',

@@ -61,7 +61,7 @@ const errorContainerStyle: CSSProperties = {
   padding: '12px',
   backgroundColor: 'rgba(239, 68, 68, 0.1)',
   color: 'var(--hc-error)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   fontSize: '14px',
   display: 'flex',
   alignItems: 'center',
@@ -81,7 +81,7 @@ const emptyTmStyle: CSSProperties = {
   color: 'var(--hc-text-muted)',
   padding: '12px',
   backgroundColor: 'var(--hc-bg-secondary)',
-  borderRadius: '8px',
+  borderRadius: '12px',
 };
 
 const tmListStyle: CSSProperties = {
@@ -97,7 +97,7 @@ const tmItemStyle: CSSProperties = {
   alignItems: 'center',
   gap: '12px',
   padding: '8px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
 };
@@ -161,7 +161,7 @@ const selectStyle: CSSProperties = {
   padding: '8px 12px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   fontSize: '14px',
   color: 'var(--hc-text)',
   cursor: 'pointer',
@@ -182,7 +182,7 @@ const cancelButtonStyle: CSSProperties = {
   color: 'var(--hc-text)',
   backgroundColor: 'transparent',
   border: 'none',
-  borderRadius: '8px',
+  borderRadius: '12px',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
 };
@@ -196,7 +196,7 @@ const primaryButtonStyle: CSSProperties = {
   backgroundColor: 'var(--hc-primary)',
   color: 'white',
   border: 'none',
-  borderRadius: '8px',
+  borderRadius: '12px',
   cursor: 'pointer',
   transition: 'background-color 0.15s',
 };
@@ -258,7 +258,7 @@ const resultsGridStyle: CSSProperties = {
 
 const resultCardStyle: CSSProperties = {
   backgroundColor: 'var(--hc-bg-secondary)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   padding: '16px',
 };
 
@@ -274,7 +274,7 @@ const resultLabelStyle: CSSProperties = {
 
 const errorsContainerStyle: CSSProperties = {
   backgroundColor: 'rgba(239, 68, 68, 0.1)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   padding: '12px',
   maxHeight: '96px',
   overflowY: 'auto',

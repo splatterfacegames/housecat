@@ -210,7 +210,7 @@ const toastItemBaseStyle: CSSProperties = {
   alignItems: 'flex-start',
   gap: '12px',
   padding: '16px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   borderWidth: '1px',
   borderStyle: 'solid',
   boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',

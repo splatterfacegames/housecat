@@ -68,7 +68,7 @@ const containerStyle: CSSProperties = {
   zIndex: 50,
   backgroundColor: 'var(--hc-bg-card)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
   overflow: 'hidden',
   minWidth: '280px',
@@ -110,7 +110,7 @@ const footerStyle: CSSProperties = {
 const kbdStyle: CSSProperties = {
   padding: '2px 4px',
   backgroundColor: 'var(--hc-bg-tertiary)',
-  borderRadius: '3px',
+  borderRadius: '4px',
   fontSize: '9px',
   fontFamily: 'monospace',
 };

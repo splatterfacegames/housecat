@@ -116,7 +116,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
       return {
         display: 'block',
         width: '100%',
-        borderRadius: '8px',
+        borderRadius: '12px',
         border: `1px solid ${borderColor}`,
         backgroundColor: disabled ? 'var(--hc-bg-tertiary)' : backgroundColor,
         color: disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)',
@@ -281,7 +281,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
       return {
         display: 'block',
         width: '100%',
-        borderRadius: '8px',
+        borderRadius: '12px',
         border: `1px solid ${borderColor}`,
         backgroundColor: disabled ? 'var(--hc-bg-tertiary)' : backgroundColor,
         color: disabled ? 'var(--hc-text-muted)' : 'var(--hc-text)',

@@ -105,7 +105,7 @@ const titleStyle: CSSProperties = {
 
 const closeButtonStyle: CSSProperties = {
   padding: '6px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   color: 'var(--hc-text-muted)',
   backgroundColor: 'transparent',
   border: 'none',
@@ -289,7 +289,7 @@ const cancelButtonStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '8px',
+  borderRadius: '12px',
   color: 'var(--hc-text)',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: 'none',
@@ -301,7 +301,7 @@ const confirmButtonBaseStyle: CSSProperties = {
   padding: '8px 16px',
   fontSize: '14px',
   fontWeight: 500,
-  borderRadius: '8px',
+  borderRadius: '12px',
   color: 'white',
   border: 'none',
   cursor: 'pointer',

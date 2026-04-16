@@ -59,7 +59,7 @@ export function SettingsModal() {
           width: '100%',
           maxWidth: '640px',
           backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '3px',
+          borderRadius: '4px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
           zIndex: 101,
           display: 'flex',
@@ -224,7 +224,7 @@ const selectStyle: React.CSSProperties = {
   fontSize: '14px',
   backgroundColor: 'var(--hc-n0)',
   border: '1px solid var(--hc-n40)',
-  borderRadius: '3px',
+  borderRadius: '4px',
   color: 'var(--hc-text)',
   cursor: 'pointer',
   outline: 'none',
@@ -251,7 +251,7 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
                 padding: '8px 16px',
                 fontSize: '14px',
                 fontWeight: 500,
-                borderRadius: '3px',
+                borderRadius: '4px',
                 border: settings.theme === theme
                   ? '2px solid var(--hc-primary)'
                   : '1px solid var(--hc-n40)',
@@ -595,7 +595,7 @@ function MTSettings() {
     fontSize: '14px',
     backgroundColor: '#ffffff',
     border: '1px solid #d1d5db',
-    borderRadius: '3px',
+    borderRadius: '4px',
     color: '#111827',
     outline: 'none',
   };
@@ -635,7 +635,7 @@ function MTSettings() {
               <span style={{
                 fontSize: '11px',
                 padding: '2px 8px',
-                borderRadius: '10px',
+                borderRadius: '12px',
                 backgroundColor: '#fef3c7',
                 color: '#92400e',
               }}>
@@ -645,7 +645,7 @@ function MTSettings() {
               <span style={{
                 fontSize: '11px',
                 padding: '2px 8px',
-                borderRadius: '10px',
+                borderRadius: '12px',
                 backgroundColor: '#d1fae5',
                 color: '#065f46',
                 fontWeight: 500,
@@ -656,7 +656,7 @@ function MTSettings() {
               <span style={{
                 fontSize: '11px',
                 padding: '2px 8px',
-                borderRadius: '10px',
+                borderRadius: '12px',
                 backgroundColor: '#fee2e2',
                 color: '#991b1b',
               }}>
@@ -730,7 +730,7 @@ function MTSettings() {
           </div>
         ) : ollamaStatus.running ? (
           <p style={{ fontSize: '13px', color: '#6b7280' }}>
-            No models found. Run <code style={{ backgroundColor: '#e5e7eb', padding: '2px 6px', borderRadius: '3px' }}>ollama pull llama3.1</code> to download a model.
+            No models found. Run <code style={{ backgroundColor: '#e5e7eb', padding: '2px 6px', borderRadius: '4px' }}>ollama pull llama3.1</code> to download a model.
           </p>
         ) : (
           <p style={{ fontSize: '13px', color: '#6b7280' }}>

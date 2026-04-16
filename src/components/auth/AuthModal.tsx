@@ -24,7 +24,7 @@ const inputStyle: React.CSSProperties = {
   fontSize: '14px',
   backgroundColor: 'var(--hc-n0)',
   border: '1px solid var(--hc-n40)',
-  borderRadius: '3px',
+  borderRadius: '4px',
   color: 'var(--hc-text)',
   outline: 'none',
 };
@@ -77,7 +77,7 @@ export function AuthModal() {
             width: '100%',
             maxWidth: '384px',
             backgroundColor: 'var(--hc-bg-card)',
-            borderRadius: '3px',
+            borderRadius: '4px',
             boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
           }}
         >
@@ -133,7 +133,7 @@ export function AuthModal() {
                 style={{
                   marginBottom: '16px',
                   padding: '12px',
-                  borderRadius: '3px',
+                  borderRadius: '4px',
                   fontSize: '14px',
                   backgroundColor: 'var(--hc-danger-subtle)',
                   color: 'var(--hc-red-700)',

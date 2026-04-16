@@ -68,7 +68,7 @@ const inputStyle: CSSProperties = {
   fontSize: '16px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
+  borderRadius: '12px',
   color: 'var(--hc-text)',
   outline: 'none',
   boxSizing: 'border-box',
@@ -132,7 +132,7 @@ const labelStyle: CSSProperties = {
 const selectStyle: CSSProperties = {
   padding: '6px 12px',
   fontSize: '14px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   backgroundColor: 'var(--hc-bg-secondary)',
   border: '1px solid var(--hc-border)',
   color: 'var(--hc-text)',
@@ -193,7 +193,7 @@ const resultsListStyle: CSSProperties = {
   maxHeight: '256px',
   overflowY: 'auto',
   border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
+  borderRadius: '12px',
 };
 
 const resultItemStyle: CSSProperties = {

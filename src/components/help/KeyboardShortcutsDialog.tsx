@@ -112,7 +112,7 @@ const shortcutRowStyle: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   padding: '8px 12px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   transition: 'background-color 0.15s',
 };
 

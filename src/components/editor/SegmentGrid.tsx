@@ -287,7 +287,7 @@ export function SegmentGrid() {
           justifyContent: 'space-between',
           padding: '14px 20px',
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '16px',
+          borderRadius: '12px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           marginBottom: '20px',

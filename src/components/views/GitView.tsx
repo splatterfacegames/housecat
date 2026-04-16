@@ -818,7 +818,7 @@ export function GitView() {
                             fontSize: '11px',
                             fontWeight: 500,
                             backgroundColor: node.colors[0] || 'var(--hc-primary)',
-                            borderRadius: '10px',
+                            borderRadius: '12px',
                             color: 'white',
                           }}
                         >

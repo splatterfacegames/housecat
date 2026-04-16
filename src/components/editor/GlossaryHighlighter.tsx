@@ -53,7 +53,7 @@ const tooltipStyle: CSSProperties = {
   backgroundColor: '#111827', // gray-900
   color: 'white',
   fontSize: '12px',
-  borderRadius: '8px',
+  borderRadius: '12px',
   boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
   padding: '8px 12px',
   minWidth: '150px',

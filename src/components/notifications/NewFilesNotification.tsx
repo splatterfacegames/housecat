@@ -194,7 +194,7 @@ export function NewFilesNotification() {
               : toast.success
                 ? 'var(--hc-success-subtle, #dcfce7)'
                 : 'var(--hc-error-subtle, #fee2e2)',
-            borderRadius: '8px',
+            borderRadius: '12px',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.1)',
             border: `1px solid ${
               toast.isCommit

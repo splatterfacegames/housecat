@@ -78,7 +78,7 @@ export function StatusBar() {
               padding: '2px 8px',
               fontSize: '11px',
               fontWeight: 600,
-              borderRadius: '3px',
+              borderRadius: '4px',
               textTransform: 'uppercase',
               backgroundColor: getStatusColor(currentSegment.status).bg,
               color: getStatusColor(currentSegment.status).text,
