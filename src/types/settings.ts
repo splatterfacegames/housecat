@@ -54,7 +54,8 @@ export interface OpenAISettings {
 
 export interface OllamaSettings {
   endpoint: string;
-  model: string;
+  translation_model: string;  // Model for translation (default: translategemma:12b)
+  commit_model: string;       // Model for commit messages (default: gemma4:e4b)
 }
 
 export interface KeyboardShortcuts {

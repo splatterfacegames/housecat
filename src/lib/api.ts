@@ -1042,7 +1042,72 @@ export const mtApi = {
     await delay(300);
     return true;
   },
+
+  detectOllama: async (): Promise<OllamaDetectionResult> => {
+    if (isTauri()) {
+      return invoke('detect_ollama_server');
+    }
+    // Mock: simulate Ollama running locally
+    await delay(200);
+    return {
+      running: true,
+      endpoint: 'http://localhost:11434',
+      models: [
+        { name: 'llama3.1:latest', model: 'llama3.1:latest', modified_at: '', size: 0, digest: '' },
+        { name: 'mistral:latest', model: 'mistral:latest', modified_at: '', size: 0, digest: '' },
+      ],
+      version: '0.1.0',
+    };
+  },
+
+  listOllamaModels: async (endpoint: string): Promise<OllamaModel[]> => {
+    if (isTauri()) {
+      return invoke('list_ollama_server_models', { endpoint });
+    }
+    await delay(200);
+    return [
+      { name: 'llama3.1:latest', model: 'llama3.1:latest', modified_at: '', size: 0, digest: '' },
+    ];
+  },
+
+  generateCommitMessage: async (
+    changesSummary: string,
+    endpoint?: string,
+    model?: string
+  ): Promise<string> => {
+    if (isTauri()) {
+      return invoke('generate_commit_message', {
+        changesSummary,
+        endpoint,
+        model,
+      });
+    }
+    await delay(500);
+    return 'Translate segments in project files';
+  },
 };
+
+// Ollama detection types
+export interface OllamaModel {
+  name: string;
+  model: string;
+  modified_at: string;
+  size: number;
+  digest: string;
+  details?: {
+    format?: string;
+    family?: string;
+    parameter_size?: string;
+    quantization_level?: string;
+  };
+}
+
+export interface OllamaDetectionResult {
+  running: boolean;
+  endpoint: string;
+  models: OllamaModel[];
+  version?: string;
+}
 
 // =============================================================================
 // QA Commands

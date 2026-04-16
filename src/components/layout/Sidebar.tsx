@@ -84,7 +84,7 @@ export function Sidebar() {
     { id: 'editor', label: 'Editor', Icon: DescriptionOutlinedIcon },
     { id: 'tm', label: 'Translation Memory', Icon: TranslateOutlinedIcon },
     { id: 'glossary', label: 'Glossary', Icon: MenuBookOutlinedIcon },
-    { id: 'git', label: 'History', Icon: HistoryOutlinedIcon },
+    { id: 'git', label: 'Version Control', Icon: HistoryOutlinedIcon },
     { id: 'project-settings', label: 'Project settings', Icon: SettingsOutlinedIcon },
   ] as const;
 

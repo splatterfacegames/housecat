@@ -7,7 +7,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
-import { gitApi } from '../../lib/api';
+import { gitApi, mtApi } from '../../lib/api';
 import type { SegmentChange, ChangeSummary } from '../../types';
 import {
   ArrowPathIcon,
@@ -15,6 +15,7 @@ import {
   MinusCircleIcon,
   PlusCircleIcon,
   DocumentTextIcon,
+  SparklesIcon,
 } from '@heroicons/react/24/outline';
 import { CheckIcon } from '@heroicons/react/24/solid';
 
@@ -31,6 +32,36 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [showCommitDialog, setShowCommitDialog] = useState(false);
+  const [isGeneratingMessage, setIsGeneratingMessage] = useState(false);
+  const [ollamaAvailable, setOllamaAvailable] = useState(false);
+  const [ollamaModel, setOllamaModel] = useState<string>('');
+
+  // Check if Ollama is available for commit message generation
+  useEffect(() => {
+    const checkOllama = async () => {
+      try {
+        const result = await mtApi.detectOllama();
+        setOllamaAvailable(result.running);
+        if (result.models.length > 0) {
+          // Check localStorage for saved preference, otherwise use defaults
+          const savedModel = localStorage.getItem('housecat_ollama_commit_model');
+          if (savedModel && result.models.some(m => m.name === savedModel)) {
+            setOllamaModel(savedModel);
+          } else {
+            // Prefer gemma4:e4b for commit message generation
+            const preferredModels = ['gemma4:e4b', 'gemma4', 'gemma3:12b', 'llama3.1'];
+            const found = result.models.find(m =>
+              preferredModels.some(p => m.name.toLowerCase().includes(p.toLowerCase()))
+            );
+            setOllamaModel(found?.name || result.models[0]?.name || '');
+          }
+        }
+      } catch {
+        setOllamaAvailable(false);
+      }
+    };
+    checkOllama();
+  }, []);
 
   useEffect(() => {
     if (currentProject) {
@@ -368,78 +399,159 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
             left: 0,
             right: 0,
             bottom: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.5)',
+            backgroundColor: 'rgba(0, 0, 0, 0.6)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             zIndex: 1000,
+            backdropFilter: 'blur(4px)',
           }}
           onClick={() => !isCommitting && setShowCommitDialog(false)}
         >
           <div
             style={{
-              backgroundColor: 'var(--hc-bg)',
-              borderRadius: '8px',
+              backgroundColor: '#ffffff',
+              borderRadius: '12px',
               width: '480px',
               maxWidth: '90vw',
-              boxShadow: '0 4px 24px rgba(0, 0, 0, 0.2)',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid #e5e7eb',
             }}
             onClick={e => e.stopPropagation()}
           >
             <div style={{
               padding: '20px',
-              borderBottom: '1px solid var(--hc-border)',
+              borderBottom: '1px solid #e5e7eb',
+              backgroundColor: '#f9fafb',
+              borderRadius: '12px 12px 0 0',
             }}>
               <h3 style={{
                 margin: 0,
                 fontSize: '18px',
-                fontWeight: 500,
-                color: 'var(--hc-text)',
+                fontWeight: 600,
+                color: '#111827',
               }}>
                 Commit Translation Changes
               </h3>
               <p style={{
                 margin: '8px 0 0',
                 fontSize: '13px',
-                color: 'var(--hc-text-subtle)',
+                color: '#6b7280',
               }}>
                 {selectedIds.size} segment{selectedIds.size !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 
-            <div style={{ padding: '20px' }}>
-              <label style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 500,
-                color: 'var(--hc-text)',
+            <div style={{ padding: '20px', backgroundColor: '#ffffff' }}>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
                 marginBottom: '8px',
               }}>
-                Commit Message
-              </label>
+                <label style={{
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  color: '#374151',
+                }}>
+                  Commit Message
+                </label>
+                {ollamaAvailable && (
+                  <button
+                    onClick={async () => {
+                      if (!changeSummary) return;
+                      setIsGeneratingMessage(true);
+                      try {
+                        // Build a summary of changes for the LLM
+                        const selectedChanges = changeSummary.changes.filter(c =>
+                          selectedIds.has(c.segment_id)
+                        );
+                        const fileGroups = new Map<string, typeof selectedChanges>();
+                        for (const change of selectedChanges) {
+                          const existing = fileGroups.get(change.filename) || [];
+                          existing.push(change);
+                          fileGroups.set(change.filename, existing);
+                        }
+
+                        let summary = `${selectedChanges.length} translation segments changed across ${fileGroups.size} file(s):\n\n`;
+                        for (const [filename, changes] of fileGroups) {
+                          summary += `File: ${filename}\n`;
+                          for (const change of changes.slice(0, 5)) {
+                            summary += `- "${change.source.slice(0, 50)}${change.source.length > 50 ? '...' : ''}" → "${change.new_target.slice(0, 50)}${change.new_target.length > 50 ? '...' : ''}"\n`;
+                          }
+                          if (changes.length > 5) {
+                            summary += `- ... and ${changes.length - 5} more\n`;
+                          }
+                          summary += '\n';
+                        }
+
+                        const message = await mtApi.generateCommitMessage(
+                          summary,
+                          undefined,
+                          ollamaModel || undefined
+                        );
+                        setCommitMessage(message);
+                      } catch (err) {
+                        console.error('Failed to generate message:', err);
+                      } finally {
+                        setIsGeneratingMessage(false);
+                      }
+                    }}
+                    disabled={isGeneratingMessage || selectedIds.size === 0}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '6px 12px',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      backgroundColor: isGeneratingMessage ? '#e5e7eb' : '#f3f4f6',
+                      color: isGeneratingMessage ? '#9ca3af' : '#4b5563',
+                      border: '1px solid #d1d5db',
+                      borderRadius: '6px',
+                      cursor: isGeneratingMessage || selectedIds.size === 0 ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <SparklesIcon style={{
+                      width: '14px',
+                      height: '14px',
+                      animation: isGeneratingMessage ? 'pulse 1s ease-in-out infinite' : 'none',
+                    }} />
+                    {isGeneratingMessage ? 'Generating...' : 'Generate'}
+                  </button>
+                )}
+              </div>
               <textarea
                 value={commitMessage}
                 onChange={e => setCommitMessage(e.target.value)}
-                placeholder="Describe the changes..."
+                placeholder={ollamaAvailable ? "Describe the changes or click Generate..." : "Describe the changes..."}
                 style={{
                   width: '100%',
                   height: '100px',
                   padding: '12px',
                   fontSize: '14px',
-                  border: '1px solid var(--hc-border)',
+                  border: '1px solid #d1d5db',
                   borderRadius: '6px',
                   resize: 'vertical',
                   fontFamily: 'inherit',
-                  backgroundColor: 'var(--hc-bg)',
-                  color: 'var(--hc-text)',
+                  backgroundColor: '#ffffff',
+                  color: '#111827',
+                  boxSizing: 'border-box',
                 }}
                 autoFocus
               />
+              {ollamaAvailable && ollamaModel && (
+                <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '6px' }}>
+                  Using {ollamaModel} for suggestions
+                </p>
+              )}
             </div>
 
             <div style={{
               padding: '16px 20px',
-              borderTop: '1px solid var(--hc-border)',
+              borderTop: '1px solid #e5e7eb',
+              backgroundColor: '#f9fafb',
+              borderRadius: '0 0 12px 12px',
               display: 'flex',
               justifyContent: 'flex-end',
               gap: '12px',
@@ -451,9 +563,9 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   padding: '10px 20px',
                   fontSize: '14px',
                   fontWeight: 500,
-                  backgroundColor: 'var(--hc-bg-subtle)',
-                  color: 'var(--hc-text)',
-                  border: '1px solid var(--hc-border)',
+                  backgroundColor: '#ffffff',
+                  color: '#374151',
+                  border: '1px solid #d1d5db',
                   borderRadius: '6px',
                   cursor: isCommitting ? 'not-allowed' : 'pointer',
                 }}
@@ -467,12 +579,11 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   padding: '10px 20px',
                   fontSize: '14px',
                   fontWeight: 500,
-                  backgroundColor: 'var(--hc-primary)',
+                  backgroundColor: isCommitting || !commitMessage.trim() ? '#9ca3af' : '#1a73e8',
                   color: 'white',
                   border: 'none',
                   borderRadius: '6px',
                   cursor: isCommitting || !commitMessage.trim() ? 'not-allowed' : 'pointer',
-                  opacity: isCommitting || !commitMessage.trim() ? 0.7 : 1,
                 }}
               >
                 {isCommitting ? 'Committing...' : 'Commit'}
@@ -650,29 +761,53 @@ function SegmentChangeRow({ change, isSelected, onToggle }: SegmentChangeRowProp
         {change.source}
       </div>
 
-      {/* Diff visualization */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        {change.old_target && (
-          <div style={{
-            fontSize: '13px',
-            padding: '8px 12px',
-            backgroundColor: '#FEE2E2',
-            borderRadius: '4px',
-            borderLeft: '3px solid #EF4444',
-            color: '#991B1B',
-            textDecoration: 'line-through',
-          }}>
-            {change.old_target}
-          </div>
-        )}
+      {/* Side-by-side diff visualization */}
+      <div style={{ display: 'flex', gap: '8px' }}>
+        {/* Old target (left) */}
         <div style={{
+          flex: 1,
+          fontSize: '13px',
+          padding: '8px 12px',
+          backgroundColor: '#FEE2E2',
+          borderRadius: '4px',
+          borderLeft: '3px solid #EF4444',
+          color: '#991B1B',
+          minHeight: '40px',
+        }}>
+          <div style={{
+            fontSize: '10px',
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.5px',
+            marginBottom: '4px',
+            opacity: 0.7,
+          }}>
+            Previous
+          </div>
+          {change.old_target || <span style={{ fontStyle: 'italic', opacity: 0.6 }}>(empty)</span>}
+        </div>
+
+        {/* New target (right) */}
+        <div style={{
+          flex: 1,
           fontSize: '13px',
           padding: '8px 12px',
           backgroundColor: '#D1FAE5',
           borderRadius: '4px',
           borderLeft: '3px solid #10B981',
           color: '#065F46',
+          minHeight: '40px',
         }}>
+          <div style={{
+            fontSize: '10px',
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.5px',
+            marginBottom: '4px',
+            opacity: 0.7,
+          }}>
+            Current
+          </div>
           {change.new_target || <span style={{ fontStyle: 'italic', opacity: 0.6 }}>(empty)</span>}
         </div>
       </div>

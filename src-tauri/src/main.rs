@@ -112,6 +112,9 @@ fn main() {
             housecat_lib::commands::test_deepl_connection,
             housecat_lib::commands::test_openai_connection,
             housecat_lib::commands::test_ollama_connection,
+            housecat_lib::commands::detect_ollama_server,
+            housecat_lib::commands::list_ollama_server_models,
+            housecat_lib::commands::generate_commit_message,
             // QA commands
             housecat_lib::commands::run_qa_check,
             housecat_lib::commands::run_batch_qa,

@@ -4,7 +4,7 @@
  * Application-wide settings dialog with Atlassian styling.
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
@@ -535,22 +535,76 @@ function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
 }
 
 function MTSettings() {
+  const [ollamaStatus, setOllamaStatus] = useState<{
+    checking: boolean;
+    running: boolean;
+    endpoint: string;
+    models: { name: string; model: string }[];
+    version?: string;
+    translationModel: string;
+    commitModel: string;
+  }>({
+    checking: true,
+    running: false,
+    endpoint: 'http://localhost:11434',
+    models: [],
+    translationModel: 'translategemma:12b',
+    commitModel: 'gemma4:e4b',
+  });
+
+  // Auto-detect Ollama on mount
+  useEffect(() => {
+    const detectOllama = async () => {
+      try {
+        const { mtApi } = await import('../../lib/api');
+        const result = await mtApi.detectOllama();
+
+        // Load saved preferences or find best defaults
+        const savedTranslationModel = localStorage.getItem('housecat_ollama_translation_model');
+        const savedCommitModel = localStorage.getItem('housecat_ollama_commit_model');
+
+        const findModel = (saved: string | null, preferred: string[], fallback: string) => {
+          if (saved && result.models.some(m => m.name === saved)) {
+            return saved;
+          }
+          const found = result.models.find(m =>
+            preferred.some(p => m.name.toLowerCase().includes(p.toLowerCase()))
+          );
+          return found?.name || (result.models.length > 0 ? result.models[0].name : fallback);
+        };
+
+        setOllamaStatus({
+          checking: false,
+          running: result.running,
+          endpoint: result.endpoint,
+          models: result.models,
+          version: result.version,
+          translationModel: findModel(savedTranslationModel, ['translategemma', 'gemma'], 'translategemma:12b'),
+          commitModel: findModel(savedCommitModel, ['gemma4:e4b', 'gemma4', 'gemma3'], 'gemma4:e4b'),
+        });
+      } catch {
+        setOllamaStatus(prev => ({ ...prev, checking: false, running: false }));
+      }
+    };
+    detectOllama();
+  }, []);
+
   const inputStyle: React.CSSProperties = {
     width: '100%',
     padding: '8px 12px',
     fontSize: '14px',
-    backgroundColor: 'var(--hc-n0)',
-    border: '1px solid var(--hc-n40)',
+    backgroundColor: '#ffffff',
+    border: '1px solid #d1d5db',
     borderRadius: '3px',
-    color: 'var(--hc-text)',
+    color: '#111827',
     outline: 'none',
   };
 
   const cardStyle: React.CSSProperties = {
     padding: '16px',
-    backgroundColor: 'var(--hc-n10)',
-    borderRadius: '3px',
-    border: '1px solid var(--hc-border)',
+    backgroundColor: '#f9fafb',
+    borderRadius: '6px',
+    border: '1px solid #e5e7eb',
     marginBottom: '12px',
   };
 
@@ -559,19 +613,141 @@ function MTSettings() {
       <p
         style={{
           fontSize: '14px',
-          color: 'var(--hc-text-subtle)',
+          color: '#6b7280',
           marginBottom: '20px',
         }}
       >
         Configure machine translation providers for automatic translation suggestions.
       </p>
 
+      {/* Ollama - prioritized since it's local */}
+      <div style={{
+        ...cardStyle,
+        border: ollamaStatus.running ? '2px solid #10b981' : '1px solid #e5e7eb',
+        backgroundColor: ollamaStatus.running ? '#ecfdf5' : '#f9fafb',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#111827', margin: 0 }}>
+              Ollama (Local)
+            </h4>
+            {ollamaStatus.checking ? (
+              <span style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '10px',
+                backgroundColor: '#fef3c7',
+                color: '#92400e',
+              }}>
+                Detecting...
+              </span>
+            ) : ollamaStatus.running ? (
+              <span style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '10px',
+                backgroundColor: '#d1fae5',
+                color: '#065f46',
+                fontWeight: 500,
+              }}>
+                Connected {ollamaStatus.version && `v${ollamaStatus.version}`}
+              </span>
+            ) : (
+              <span style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '10px',
+                backgroundColor: '#fee2e2',
+                color: '#991b1b',
+              }}>
+                Not running
+              </span>
+            )}
+          </div>
+        </div>
+
+        {ollamaStatus.running && ollamaStatus.models.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {/* Translation Model */}
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', color: '#6b7280', marginBottom: '6px' }}>
+                Translation Model
+              </label>
+              <select
+                value={ollamaStatus.translationModel}
+                onChange={(e) => {
+                  const model = e.target.value;
+                  setOllamaStatus(prev => ({ ...prev, translationModel: model }));
+                  localStorage.setItem('housecat_ollama_translation_model', model);
+                }}
+                style={{
+                  ...inputStyle,
+                  cursor: 'pointer',
+                }}
+              >
+                {ollamaStatus.models.map((model) => (
+                  <option key={model.name} value={model.name}>
+                    {model.name}
+                  </option>
+                ))}
+              </select>
+              <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+                Used for auto-translation (recommended: translategemma:12b)
+              </p>
+            </div>
+
+            {/* Commit Message Model */}
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', color: '#6b7280', marginBottom: '6px' }}>
+                Commit Message Model
+              </label>
+              <select
+                value={ollamaStatus.commitModel}
+                onChange={(e) => {
+                  const model = e.target.value;
+                  setOllamaStatus(prev => ({ ...prev, commitModel: model }));
+                  localStorage.setItem('housecat_ollama_commit_model', model);
+                }}
+                style={{
+                  ...inputStyle,
+                  cursor: 'pointer',
+                }}
+              >
+                {ollamaStatus.models.map((model) => (
+                  <option key={model.name} value={model.name}>
+                    {model.name}
+                  </option>
+                ))}
+              </select>
+              <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+                Used for generating commit messages (recommended: gemma4:e4b)
+              </p>
+            </div>
+
+            <p style={{ fontSize: '12px', color: '#6b7280' }}>
+              Endpoint: {ollamaStatus.endpoint} • {ollamaStatus.models.length} models available
+            </p>
+          </div>
+        ) : ollamaStatus.running ? (
+          <p style={{ fontSize: '13px', color: '#6b7280' }}>
+            No models found. Run <code style={{ backgroundColor: '#e5e7eb', padding: '2px 6px', borderRadius: '3px' }}>ollama pull llama3.1</code> to download a model.
+          </p>
+        ) : (
+          <p style={{ fontSize: '13px', color: '#6b7280' }}>
+            Start Ollama to enable local machine translation. Visit{' '}
+            <a href="https://ollama.ai" target="_blank" rel="noopener noreferrer" style={{ color: '#1a73e8' }}>
+              ollama.ai
+            </a>
+          </p>
+        )}
+      </div>
+
       <div style={cardStyle}>
         <h4
           style={{
             fontSize: '14px',
             fontWeight: 600,
-            color: 'var(--hc-text)',
+            color: '#111827',
             marginBottom: '12px',
           }}
         >
@@ -589,7 +765,7 @@ function MTSettings() {
           style={{
             fontSize: '14px',
             fontWeight: 600,
-            color: 'var(--hc-text)',
+            color: '#111827',
             marginBottom: '12px',
           }}
         >
@@ -598,24 +774,6 @@ function MTSettings() {
         <input
           type="password"
           placeholder="API Key"
-          style={inputStyle}
-        />
-      </div>
-
-      <div style={cardStyle}>
-        <h4
-          style={{
-            fontSize: '14px',
-            fontWeight: 600,
-            color: 'var(--hc-text)',
-            marginBottom: '12px',
-          }}
-        >
-          Ollama (Local)
-        </h4>
-        <input
-          type="text"
-          placeholder="Endpoint (default: http://localhost:11434)"
           style={inputStyle}
         />
       </div>

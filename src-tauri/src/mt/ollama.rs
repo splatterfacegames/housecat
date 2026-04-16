@@ -18,7 +18,7 @@ impl OllamaProvider {
     pub fn new(endpoint: Option<String>, model: Option<String>) -> Self {
         Self {
             endpoint: endpoint.unwrap_or_else(|| "http://localhost:11434".to_string()),
-            model: model.unwrap_or_else(|| "llama3.1".to_string()),
+            model: model.unwrap_or_else(|| "translategemma:12b".to_string()),
             client: Client::new(),
             system_prompt: None,
         }
@@ -149,6 +149,128 @@ struct OllamaOptions {
 #[derive(Debug, Deserialize)]
 struct OllamaResponse {
     response: String,
+}
+
+/// Response from /api/tags endpoint
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaTagsResponse {
+    pub models: Vec<OllamaModel>,
+}
+
+/// Model info from Ollama
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaModel {
+    pub name: String,
+    pub model: String,
+    pub modified_at: String,
+    pub size: u64,
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub details: Option<OllamaModelDetails>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaModelDetails {
+    pub format: Option<String>,
+    pub family: Option<String>,
+    pub parameter_size: Option<String>,
+    pub quantization_level: Option<String>,
+}
+
+/// Detection result for Ollama
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaDetectionResult {
+    pub running: bool,
+    pub endpoint: String,
+    pub models: Vec<OllamaModel>,
+    pub version: Option<String>,
+}
+
+/// Detect Ollama running on localhost
+pub async fn detect_ollama() -> OllamaDetectionResult {
+    let endpoints = [
+        "http://localhost:11434",
+        "http://127.0.0.1:11434",
+    ];
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap_or_default();
+
+    for endpoint in endpoints {
+        if let Some(result) = try_detect_at_endpoint(&client, endpoint).await {
+            return result;
+        }
+    }
+
+    OllamaDetectionResult {
+        running: false,
+        endpoint: "http://localhost:11434".to_string(),
+        models: Vec::new(),
+        version: None,
+    }
+}
+
+async fn try_detect_at_endpoint(client: &Client, endpoint: &str) -> Option<OllamaDetectionResult> {
+    // Try /api/tags to get models list
+    let tags_url = format!("{}/api/tags", endpoint);
+
+    let response = client.get(&tags_url).send().await.ok()?;
+
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let tags: OllamaTagsResponse = response.json().await.ok()?;
+
+    // Try to get version from /api/version (optional)
+    let version = get_ollama_version(client, endpoint).await;
+
+    Some(OllamaDetectionResult {
+        running: true,
+        endpoint: endpoint.to_string(),
+        models: tags.models,
+        version,
+    })
+}
+
+async fn get_ollama_version(client: &Client, endpoint: &str) -> Option<String> {
+    let url = format!("{}/api/version", endpoint);
+    let response = client.get(&url).send().await.ok()?;
+
+    if response.status().is_success() {
+        #[derive(Deserialize)]
+        struct VersionResponse {
+            version: String,
+        }
+        let ver: VersionResponse = response.json().await.ok()?;
+        Some(ver.version)
+    } else {
+        None
+    }
+}
+
+/// List models from a specific Ollama endpoint
+pub async fn list_ollama_models(endpoint: &str) -> MtResult<Vec<OllamaModel>> {
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| MtError::Network(e))?;
+
+    let url = format!("{}/api/tags", endpoint);
+    let response = client.get(&url).send().await?;
+
+    if !response.status().is_success() {
+        return Err(MtError::Api(format!(
+            "Failed to list models: {}",
+            response.status()
+        )));
+    }
+
+    let tags: OllamaTagsResponse = response.json().await?;
+    Ok(tags.models)
 }
 
 #[cfg(test)]
