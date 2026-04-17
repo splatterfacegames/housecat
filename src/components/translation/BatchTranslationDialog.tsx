@@ -430,16 +430,18 @@ export function BatchTranslationDialog({
     setPrompts(savedPrompts);
 
     // Load character cards from database
-    try {
-      const cards = await getCharacterCards();
-      setCharacterCards(cards);
-    } catch (err) {
-      console.error('Failed to load character cards:', err);
+    if (currentProject?.id) {
+      try {
+        const cards = await getCharacterCards(currentProject.id);
+        setCharacterCards(cards);
+      } catch (err) {
+        console.error('Failed to load character cards:', err);
+      }
     }
 
     // Check Ollama status and load models
     await refreshOllamaModels();
-  }, []);
+  }, [currentProject?.id]);
 
   const refreshOllamaModels = useCallback(async () => {
     setLoadingModels(true);
@@ -543,6 +545,7 @@ export function BatchTranslationDialog({
 
     const options: BatchTranslationOptions = {
       segmentIds: targetSegments.map(s => s.id),
+      projectId: currentProject.id,
       modelId: selectedModel,
       endpoint: ollamaEndpoint,
       sourceLang: currentProject.source_lang,

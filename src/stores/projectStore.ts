@@ -35,6 +35,7 @@ interface ProjectState {
   // File actions
   importFile: (filePath: string) => Promise<ImportResult>;
   reimportFile: (fileId: string) => Promise<ImportResult>;
+  refreshFiles: () => Promise<void>;
   selectFile: (file: ProjectFile | null) => void;
   saveProjectFiles: () => Promise<number>;
 
@@ -222,6 +223,23 @@ export const useProjectStore = create<ProjectState>()(
             isLoading: false,
           });
           throw error;
+        }
+      },
+
+      // Refresh files list from backend
+      refreshFiles: async () => {
+        const { currentProject } = get();
+        if (!currentProject) {
+          return;
+        }
+
+        try {
+          const files = await fileApi.list(currentProject.id);
+          set({ files });
+        } catch (error) {
+          set({
+            error: error instanceof Error ? error.message : 'Failed to refresh files',
+          });
         }
       },
 

@@ -80,6 +80,7 @@ fn main() {
             housecat_lib::commands::git_get_working_changes,
             housecat_lib::commands::git_get_file_diff,
             housecat_lib::commands::git_create_checkpoint,
+            housecat_lib::commands::git_create_checkpoint_selected,
             housecat_lib::commands::git_get_history,
             housecat_lib::commands::git_get_commit_graph,
             housecat_lib::commands::git_list_branches,
@@ -104,6 +105,7 @@ fn main() {
             // File commands
             housecat_lib::commands::import_file,
             housecat_lib::commands::reimport_file,
+            housecat_lib::commands::batch_reimport_files,
             housecat_lib::commands::export_file,
             housecat_lib::commands::save_project_files,
             housecat_lib::commands::import_tmx,
@@ -135,20 +137,18 @@ fn main() {
             housecat_lib::commands::start_watching_git,
             housecat_lib::commands::stop_watching_git,
             housecat_lib::commands::is_watching_git,
-            // Character card commands
+            // Character card commands (file-based storage)
             housecat_lib::commands::create_character_card_group,
             housecat_lib::commands::update_character_card_group,
             housecat_lib::commands::delete_character_card_group,
-            housecat_lib::commands::get_character_card_group,
             housecat_lib::commands::list_character_card_groups,
             housecat_lib::commands::create_character_card,
             housecat_lib::commands::update_character_card,
             housecat_lib::commands::delete_character_card,
             housecat_lib::commands::get_character_card,
             housecat_lib::commands::list_character_cards,
-            housecat_lib::commands::list_character_cards_for_project,
-            housecat_lib::commands::assign_character_card_to_project,
-            housecat_lib::commands::unassign_character_card_from_project,
+            housecat_lib::commands::import_character_card,
+            housecat_lib::commands::list_importable_character_cards,
             // Text analysis commands
             housecat_lib::commands::analyze_phrases,
             housecat_lib::commands::extract_project_ngrams,
@@ -173,6 +173,10 @@ fn main() {
             housecat_lib::commands::duplicate_prompt,
             housecat_lib::commands::get_latest_prompt_by_name,
             housecat_lib::commands::render_prompt,
+            // Project context commands
+            housecat_lib::commands::get_project_context,
+            housecat_lib::commands::save_project_context,
+            housecat_lib::commands::get_project_context_for_prompt,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

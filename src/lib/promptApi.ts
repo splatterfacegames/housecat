@@ -31,70 +31,119 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
 
 // =============================================================================
-// Mock Data
+// Built-in Prompts (always available, can be duplicated but not edited/deleted)
 // =============================================================================
 
-const mockPrompts: TranslationPrompt[] = [
+export const BUILTIN_PROMPTS: TranslationPrompt[] = [
   {
-    id: 'prompt-1',
-    name: 'Default Translation',
+    id: 'builtin-default',
+    name: '[Built-in] Default Translation',
     version: 1,
     model_target: 'any',
     system_prompt: 'You are a professional translator. Translate the following text accurately while preserving the original meaning, tone, and style.',
-    user_template: 'Translate the following text from {source_lang} to {target_lang}:\n\n{source}',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate the following text from {source_lang} to {target_lang}:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.',
     character_card_ids: [],
     parent_id: null,
-    created_at: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
-    updated_at: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
   },
   {
-    id: 'prompt-2',
-    name: 'TranslateGemma Optimized',
-    version: 2,
+    id: 'builtin-translategemma',
+    name: '[Built-in] TranslateGemma',
+    version: 1,
     model_target: 'translategemma',
     system_prompt: '',
     user_template: '<2{target_lang}>{source}',
     character_card_ids: [],
-    parent_id: 'prompt-2-v1',
-    created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-    updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'prompt-2-v1',
-    name: 'TranslateGemma Optimized',
-    version: 1,
-    model_target: 'translategemma',
-    system_prompt: '',
-    user_template: '<2{target_lang}> {source}',
-    character_card_ids: [],
     parent_id: null,
-    created_at: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
-    updated_at: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
   },
   {
-    id: 'prompt-3',
-    name: 'Creative Writing',
-    version: 1,
-    model_target: 'gemma4',
-    system_prompt: 'You are a creative translator specializing in literary and creative content. Preserve the artistic intent while adapting cultural references for the target audience.',
-    user_template: 'Context before:\n{context_before}\n\nTranslate this from {source_lang} to {target_lang}, maintaining the creative style:\n\n{source}\n\nContext after:\n{context_after}',
-    character_card_ids: ['char-1'],
-    parent_id: null,
-    created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-    updated_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 'prompt-4',
-    name: 'Technical Documentation',
+    id: 'builtin-formal',
+    name: '[Built-in] Formal Translation',
     version: 1,
     model_target: 'any',
-    system_prompt: 'You are a technical translator. Translate technical documentation accurately, preserving code snippets, variable names, and technical terminology. Use the provided glossary for consistency.',
-    user_template: 'Glossary terms:\n{glossary}\n\nTranslate this technical content from {source_lang} to {target_lang}:\n\n{source}',
+    system_prompt: 'You are a professional translator specializing in formal and business communications. Use formal language and maintain a professional tone throughout.',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate the following text from {source_lang} to {target_lang} using formal language:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations.',
     character_card_ids: [],
     parent_id: null,
-    created_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    updated_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
   },
+  {
+    id: 'builtin-casual',
+    name: '[Built-in] Casual Translation',
+    version: 1,
+    model_target: 'any',
+    system_prompt: 'You are a translator who specializes in casual, conversational content. Use natural, everyday language.',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate the following text from {source_lang} to {target_lang} using casual, conversational language:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text.',
+    character_card_ids: [],
+    parent_id: null,
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-literary',
+    name: '[Built-in] Literary Translation',
+    version: 1,
+    model_target: 'any',
+    system_prompt: 'You are a literary translator. Preserve the artistic style, metaphors, cultural nuances, and emotional impact of the original text.',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate the following literary text from {source_lang} to {target_lang}, preserving the artistic style and emotional impact:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text.',
+    character_card_ids: [],
+    parent_id: null,
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-technical',
+    name: '[Built-in] Technical Documentation',
+    version: 1,
+    model_target: 'any',
+    system_prompt: 'You are a technical translator. Translate documentation accurately, preserving code snippets, variable names, and technical terminology.',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate this technical content from {source_lang} to {target_lang}:\n\n{source}\n\nIMPORTANT: Preserve all code, variable names, and technical terms. Return ONLY the translated text.',
+    character_card_ids: [],
+    parent_id: null,
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-game',
+    name: '[Built-in] Game Localization',
+    version: 1,
+    model_target: 'any',
+    system_prompt: 'You are a game localization specialist. Translate game content while considering character voice, context, and player experience. Adapt cultural references appropriately.',
+    user_template: 'Project Context:\n{project_context}\n\nTranslate the following game text from {source_lang} to {target_lang}. Consider character voice and player experience:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text.',
+    character_card_ids: [],
+    parent_id: null,
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'builtin-character',
+    name: '[Built-in] Character + Context',
+    version: 1,
+    model_target: 'any',
+    system_prompt: 'You are a translator who pays careful attention to character voice and personality. Translate text while maintaining the character\'s unique speech patterns and personality.',
+    user_template: 'Project Context:\n{project_context}\n\nCharacter:\n{character_card}\n\nTranslate the following from {source_lang} to {target_lang}, matching the character\'s voice:\n\n{source}\n\nIMPORTANT: Return ONLY the translated text.',
+    character_card_ids: [],
+    parent_id: null,
+    is_builtin: true,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  },
+];
+
+// Mock data for browser mode (includes built-in + some custom examples)
+const mockPrompts: TranslationPrompt[] = [
+  ...BUILTIN_PROMPTS,
 ];
 
 // =============================================================================
@@ -104,10 +153,18 @@ const mockPrompts: TranslationPrompt[] = [
 export const promptApi = {
   /**
    * List all prompts (latest versions only by default)
+   * Includes built-in prompts merged with user-created prompts from database
    */
   listPrompts: async (): Promise<TranslationPrompt[]> => {
     if (isTauri()) {
-      return invoke('list_prompts');
+      try {
+        const dbPrompts = await invoke<TranslationPrompt[]>('list_prompts');
+        // Merge built-in prompts with database prompts (built-in first)
+        return [...BUILTIN_PROMPTS, ...dbPrompts];
+      } catch {
+        // If database fails, still show built-in prompts
+        return BUILTIN_PROMPTS;
+      }
     }
     await delay(150);
     // Return only latest versions (those not referenced as parent_id by others)

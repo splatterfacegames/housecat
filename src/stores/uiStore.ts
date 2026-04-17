@@ -10,6 +10,7 @@ import { devtools, persist } from 'zustand/middleware';
 import type { Theme } from '../types';
 
 type ViewType =
+  | 'context'
   | 'editor'
   | 'project-settings'
   | 'tm'

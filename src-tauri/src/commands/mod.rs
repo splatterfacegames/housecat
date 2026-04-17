@@ -16,6 +16,7 @@ pub mod character_card;
 pub mod analysis;
 pub mod prompt;
 pub mod revision;
+pub mod project_context;
 
 pub use project::*;
 pub use segment::*;
@@ -31,3 +32,4 @@ pub use character_card::*;
 pub use analysis::*;
 pub use prompt::*;
 pub use revision::*;
+pub use project_context::*;

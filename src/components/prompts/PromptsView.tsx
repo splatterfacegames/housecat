@@ -393,6 +393,7 @@ function PromptListItem({
   onDelete,
 }: PromptListItemProps) {
   const [showActions, setShowActions] = useState(false);
+  const isBuiltin = prompt.is_builtin === true;
 
   return (
     <div
@@ -467,54 +468,79 @@ function PromptListItem({
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            onClick={onEdit}
-            style={{
-              padding: '4px 8px',
-              fontSize: '12px',
-              backgroundColor: 'var(--hc-primary)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '3px',
-              cursor: 'pointer',
-            }}
-          >
-            Edit
-          </button>
-          <button
-            onClick={onDuplicate}
-            style={{
-              padding: '4px 8px',
-              fontSize: '12px',
-              backgroundColor: 'var(--hc-n30)',
-              color: 'var(--hc-text)',
-              border: 'none',
-              borderRadius: '3px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-            }}
-          >
-            <DocumentDuplicateIcon style={{ width: '12px', height: '12px' }} />
-          </button>
-          <button
-            onClick={onDelete}
-            style={{
-              padding: '4px 8px',
-              fontSize: '12px',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-danger)',
-              border: '1px solid var(--hc-danger)',
-              borderRadius: '3px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-            }}
-          >
-            <TrashIcon style={{ width: '12px', height: '12px' }} />
-          </button>
+          {isBuiltin ? (
+            // Built-in prompts: Only show Duplicate button
+            <button
+              onClick={onDuplicate}
+              style={{
+                padding: '4px 8px',
+                fontSize: '12px',
+                backgroundColor: 'var(--hc-primary)',
+                color: 'white',
+                border: 'none',
+                borderRadius: '3px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <DocumentDuplicateIcon style={{ width: '12px', height: '12px' }} />
+              Duplicate to Edit
+            </button>
+          ) : (
+            // User prompts: Show Edit, Duplicate, Delete
+            <>
+              <button
+                onClick={onEdit}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: '12px',
+                  backgroundColor: 'var(--hc-primary)',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '3px',
+                  cursor: 'pointer',
+                }}
+              >
+                Edit
+              </button>
+              <button
+                onClick={onDuplicate}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: '12px',
+                  backgroundColor: 'var(--hc-n30)',
+                  color: 'var(--hc-text)',
+                  border: 'none',
+                  borderRadius: '3px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <DocumentDuplicateIcon style={{ width: '12px', height: '12px' }} />
+              </button>
+              <button
+                onClick={onDelete}
+                style={{
+                  padding: '4px 8px',
+                  fontSize: '12px',
+                  backgroundColor: 'transparent',
+                  color: 'var(--hc-danger)',
+                  border: '1px solid var(--hc-danger)',
+                  borderRadius: '3px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <TrashIcon style={{ width: '12px', height: '12px' }} />
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -542,6 +568,8 @@ function PromptDetails({
   onDelete,
   onSelectVersion,
 }: PromptDetailsProps) {
+  const isBuiltin = prompt.is_builtin === true;
+
   return (
     <div style={{ maxWidth: '800px' }}>
       {/* Header */}
@@ -579,52 +607,90 @@ function PromptDetails({
             <span style={{ color: 'var(--hc-text-subtle)', fontSize: '14px' }}>
               Version {prompt.version}
             </span>
+            {isBuiltin && (
+              <span
+                style={{
+                  fontSize: '11px',
+                  padding: '2px 8px',
+                  borderRadius: '4px',
+                  backgroundColor: 'var(--hc-n100)',
+                  color: 'var(--hc-n600)',
+                }}
+              >
+                Built-in
+              </span>
+            )}
           </div>
         </div>
 
         <div style={{ display: 'flex', gap: '8px' }}>
-          <button
-            onClick={onEdit}
-            className="btn btn-primary"
-          >
-            Edit
-          </button>
-          <button
-            onClick={onDuplicate}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '14px',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '4px',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-text)',
-              cursor: 'pointer',
-            }}
-          >
-            <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
-            Duplicate
-          </button>
-          <button
-            onClick={onDelete}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '14px',
-              border: '1px solid var(--hc-danger)',
-              borderRadius: '4px',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-danger)',
-              cursor: 'pointer',
-            }}
-          >
-            <TrashIcon style={{ width: '16px', height: '16px' }} />
-            Delete
-          </button>
+          {isBuiltin ? (
+            // Built-in prompts: Only show Duplicate button
+            <button
+              onClick={onDuplicate}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                fontSize: '14px',
+                backgroundColor: 'var(--hc-primary)',
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                cursor: 'pointer',
+              }}
+            >
+              <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+              Duplicate to Edit
+            </button>
+          ) : (
+            // User prompts: Show Edit, Duplicate, Delete
+            <>
+              <button
+                onClick={onEdit}
+                className="btn btn-primary"
+              >
+                Edit
+              </button>
+              <button
+                onClick={onDuplicate}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 12px',
+                  fontSize: '14px',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '4px',
+                  backgroundColor: 'transparent',
+                  color: 'var(--hc-text)',
+                  cursor: 'pointer',
+                }}
+              >
+                <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+                Duplicate
+              </button>
+              <button
+                onClick={onDelete}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 12px',
+                  fontSize: '14px',
+                  border: '1px solid var(--hc-danger)',
+                  borderRadius: '4px',
+                  backgroundColor: 'transparent',
+                  color: 'var(--hc-danger)',
+                  cursor: 'pointer',
+                }}
+              >
+                <TrashIcon style={{ width: '16px', height: '16px' }} />
+                Delete
+              </button>
+            </>
+          )}
         </div>
       </div>
 

@@ -655,6 +655,14 @@ export const gitApi = {
     return Math.random().toString(36).substring(2, 10);
   },
 
+  createCheckpointSelected: async (path: string, message: string, filePaths: string[]): Promise<string> => {
+    if (isTauri()) {
+      return invoke('git_create_checkpoint_selected', { path, message, filePaths });
+    }
+    await delay(300);
+    return Math.random().toString(36).substring(2, 10);
+  },
+
   getHistory: async (path: string, maxCount?: number): Promise<CommitInfo[]> => {
     if (isTauri()) {
       return invoke('git_get_history', { path, maxCount });
@@ -930,6 +938,22 @@ export const fileApi = {
       file_id: fileId,
       filename: 'reimported.xml',
       segment_count: 25,
+    };
+  },
+
+  batchReimport: async (fileIds: string[]): Promise<BatchReimportResult> => {
+    if (isTauri()) {
+      return invoke('batch_reimport_files', { fileIds });
+    }
+    await delay(500);
+    return {
+      successful: fileIds.map(id => ({
+        file_id: id,
+        filename: 'file.xml',
+        segment_count: 25,
+      })),
+      failed: [],
+      total: fileIds.length,
     };
   },
 

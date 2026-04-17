@@ -11,10 +11,13 @@
  * - Version history sidebar when editing
  */
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { usePromptStore } from '../../stores/promptStore';
+import { useProjectStore } from '../../stores/projectStore';
 import type { TranslationPrompt, ModelTarget } from '../../types/prompt';
 import { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from '../../types/prompt';
+import { characterCardApi } from '../../lib/characterCardApi';
+import type { CharacterCard } from '../../types/characterCard';
 import CloseIcon from '@mui/icons-material/Close';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import HistoryIcon from '@mui/icons-material/History';
@@ -39,6 +42,7 @@ const SAMPLE_DATA = {
 
 export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
   const { createPrompt, updatePrompt, promptVersions, isSaving } = usePromptStore();
+  const { currentProject } = useProjectStore();
 
   // Form state
   const [name, setName] = useState(prompt?.name || '');
@@ -53,6 +57,38 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
   const [activeTab, setActiveTab] = useState<'edit' | 'preview'>('edit');
   const [showPlaceholders, setShowPlaceholders] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
+
+  // Character cards from database
+  const [availableCharacterCards, setAvailableCharacterCards] = useState<CharacterCard[]>([]);
+  const [loadingCards, setLoadingCards] = useState(true);
+
+  // Load character cards from database
+  useEffect(() => {
+    if (!currentProject?.id) {
+      setLoadingCards(false);
+      return;
+    }
+
+    let mounted = true;
+
+    const loadCards = async () => {
+      try {
+        const cards = await characterCardApi.listCards(currentProject.id);
+        if (mounted) {
+          setAvailableCharacterCards(cards);
+        }
+      } catch (error) {
+        console.error('Failed to load character cards:', error);
+      } finally {
+        if (mounted) {
+          setLoadingCards(false);
+        }
+      }
+    };
+
+    loadCards();
+    return () => { mounted = false; };
+  }, [currentProject?.id]);
 
   // Validation
   const isValid = useMemo(() => {
@@ -112,13 +148,6 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
       setUserTemplate((prev) => prev + placeholder);
     }
   }, []);
-
-  // Mock character cards for demo
-  const availableCharacterCards = [
-    { id: 'char-1', name: 'Marie (Friendly)' },
-    { id: 'char-2', name: 'Professor Chen (Formal)' },
-    { id: 'char-3', name: 'Alex (Casual)' },
-  ];
 
   const toggleCharacterCard = (cardId: string) => {
     setCharacterCardIds((prev) =>
@@ -417,33 +446,43 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                   {/* Character Cards */}
                   <div>
                     <label style={labelStyle}>Character Cards (Optional)</label>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                      {availableCharacterCards.map((card) => {
-                        const isSelected = characterCardIds.includes(card.id);
-                        return (
-                          <button
-                            key={card.id}
-                            onClick={() => toggleCharacterCard(card.id)}
-                            style={{
-                              padding: '8px 16px',
-                              fontSize: '14px',
-                              backgroundColor: isSelected
-                                ? 'var(--hc-purple-100)'
-                                : 'var(--hc-n20)',
-                              color: isSelected ? 'var(--hc-purple-700)' : 'var(--hc-text)',
-                              border: isSelected
-                                ? '2px solid var(--hc-purple-400)'
-                                : '1px solid var(--hc-border)',
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              fontWeight: isSelected ? 500 : 400,
-                            }}
-                          >
-                            {card.name}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {loadingCards ? (
+                      <p style={{ fontSize: '14px', color: 'var(--hc-text-subtle)' }}>
+                        Loading character cards...
+                      </p>
+                    ) : availableCharacterCards.length === 0 ? (
+                      <p style={{ fontSize: '14px', color: 'var(--hc-text-subtle)' }}>
+                        No character cards found. Create cards in the Character Cards section.
+                      </p>
+                    ) : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        {availableCharacterCards.map((card) => {
+                          const isSelected = characterCardIds.includes(card.id);
+                          return (
+                            <button
+                              key={card.id}
+                              onClick={() => toggleCharacterCard(card.id)}
+                              style={{
+                                padding: '8px 16px',
+                                fontSize: '14px',
+                                backgroundColor: isSelected
+                                  ? 'var(--hc-purple-100)'
+                                  : 'var(--hc-n20)',
+                                color: isSelected ? 'var(--hc-purple-700)' : 'var(--hc-text)',
+                                border: isSelected
+                                  ? '2px solid var(--hc-purple-400)'
+                                  : '1px solid var(--hc-border)',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                                fontWeight: isSelected ? 500 : 400,
+                              }}
+                            >
+                              {card.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <p
                       style={{
                         marginTop: '8px',

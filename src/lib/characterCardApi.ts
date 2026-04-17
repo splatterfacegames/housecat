@@ -2,7 +2,7 @@
  * Character Card API
  *
  * API bindings for character card management.
- * Provides type-safe wrappers around Tauri IPC commands.
+ * Character cards are stored as JSON files in the project's `.housecat/characters/` directory.
  */
 
 import type {
@@ -29,82 +29,67 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return tauriInvoke<T>(cmd, args);
 }
 
-const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
-
 // =============================================================================
-// Mock Data
+// Backend Response Types (camelCase - Tauri auto-converts from Rust snake_case)
 // =============================================================================
 
-const mockGroups: CharacterCardGroup[] = [
-  {
-    id: 'group-1',
-    name: 'Fantasy RPG Project',
-    description: 'Character voices for the fantasy RPG localization',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'group-2',
-    name: 'Visual Novel Series',
-    description: 'Characters from the romance visual novel',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-];
+interface BackendCharacterGroup {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
-const mockCards: CharacterCard[] = [
-  {
-    id: 'card-1',
-    groupId: 'group-1',
-    name: 'Sir Reginald',
-    voiceProfile: {
-      formality: 'formal',
-      speechPatterns: 'Uses archaic language, speaks in third person occasionally',
-      pronouns: 'he/him',
-      sentenceEndings: 'Often ends with "indeed" or "verily"',
-      notes: 'Noble knight, very proper and traditional',
-    },
-    vocabularyNotes: 'Avoid modern slang. Use "thou/thee" sparingly for emphasis.',
-    exampleSegmentIds: ['seg-1', 'seg-5'],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'card-2',
-    groupId: 'group-1',
-    name: 'Spark the Goblin',
-    voiceProfile: {
-      formality: 'very_informal',
-      speechPatterns: 'Short sentences, drops articles, excited tone',
-      pronouns: 'they/them',
-      sentenceEndings: 'Often ends with exclamations',
-      notes: 'Hyperactive goblin merchant, always enthusiastic',
-    },
-    vocabularyNotes: 'Use broken grammar intentionally. Lots of energy!',
-    exampleSegmentIds: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: 'card-3',
-    groupId: 'group-2',
-    name: 'Sakura Tanaka',
-    voiceProfile: {
-      formality: 'neutral',
-      speechPatterns: 'Thoughtful pauses, gentle tone',
-      pronouns: 'she/her',
-      sentenceEndings: 'Soft endings, occasional trailing off...',
-      notes: 'Shy librarian, becomes more confident as story progresses',
-    },
-    vocabularyNotes: 'Use softer vocabulary. Avoid aggressive language.',
-    exampleSegmentIds: ['seg-10'],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-];
+interface BackendCharacterCard {
+  id: string;
+  name: string;
+  group: string | null;
+  voiceProfile: {
+    formality: string;
+    speechPatterns: string;
+    pronouns: string;
+    sentenceEndings: string;
+    notes: string;
+  };
+  vocabularyNotes: string;
+  exampleSegmentIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
 
-// Track project assignments
-const mockProjectAssignments: Map<string, string[]> = new Map();
+// =============================================================================
+// Mapping Functions
+// =============================================================================
+
+function mapGroupFromBackend(g: BackendCharacterGroup): CharacterCardGroup {
+  return {
+    id: g.id,
+    name: g.name,
+    description: g.description,
+    createdAt: g.createdAt,
+    updatedAt: g.updatedAt,
+  };
+}
+
+function mapCardFromBackend(c: BackendCharacterCard): CharacterCard {
+  return {
+    id: c.id,
+    groupId: c.group || '',
+    name: c.name,
+    voiceProfile: {
+      formality: c.voiceProfile.formality as VoiceProfile['formality'],
+      speechPatterns: c.voiceProfile.speechPatterns,
+      pronouns: c.voiceProfile.pronouns,
+      sentenceEndings: c.voiceProfile.sentenceEndings,
+      notes: c.voiceProfile.notes,
+    },
+    vocabularyNotes: c.vocabularyNotes,
+    exampleSegmentIds: c.exampleSegmentIds,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+  };
+}
 
 // =============================================================================
 // Character Card Group API
@@ -116,79 +101,65 @@ export const characterCardApi = {
   // ===========================================================================
 
   /**
-   * List all character card groups
+   * List all character card groups for a project
    */
-  listGroups: async (): Promise<CharacterCardGroup[]> => {
+  listGroups: async (projectId: string): Promise<CharacterCardGroup[]> => {
     if (isTauri()) {
-      return invoke('list_character_card_groups');
+      const results = await invoke<BackendCharacterGroup[]>('list_character_card_groups', {
+        projectId,
+      });
+      return results.map(mapGroupFromBackend);
     }
-    await delay();
-    return [...mockGroups];
+    return [];
   },
 
   /**
    * Create a new character card group
    */
   createGroup: async (
+    projectId: string,
     name: string,
     description: string
   ): Promise<CharacterCardGroup> => {
     if (isTauri()) {
-      return invoke('create_character_card_group', { name, description });
+      const result = await invoke<BackendCharacterGroup>('create_character_card_group', {
+        projectId,
+        name,
+        description: description || null,
+      });
+      return mapGroupFromBackend(result);
     }
-    await delay(200);
-    const group: CharacterCardGroup = {
-      id: `group-${Date.now()}`,
-      name,
-      description,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    mockGroups.push(group);
-    return group;
+    throw new Error('Character card groups require Tauri runtime');
   },
 
   /**
    * Update an existing character card group
    */
   updateGroup: async (
+    projectId: string,
     id: string,
     name: string,
     description: string
   ): Promise<void> => {
     if (isTauri()) {
-      return invoke('update_character_card_group', { id, name, description });
-    }
-    await delay();
-    const idx = mockGroups.findIndex(g => g.id === id);
-    if (idx >= 0) {
-      mockGroups[idx] = {
-        ...mockGroups[idx]!,
+      return invoke('update_character_card_group', {
+        projectId,
+        id,
         name,
         description,
-        updatedAt: new Date().toISOString(),
-      };
+      });
     }
+    throw new Error('Character card groups require Tauri runtime');
   },
 
   /**
    * Delete a character card group and all its cards
    */
-  deleteGroup: async (id: string): Promise<void> => {
+  deleteGroup: async (projectId: string, id: string): Promise<void> => {
     if (isTauri()) {
-      return invoke('delete_character_card_group', { id });
+      return invoke('delete_character_card_group', { projectId, id });
     }
-    await delay();
-    const idx = mockGroups.findIndex(g => g.id === id);
-    if (idx >= 0) {
-      mockGroups.splice(idx, 1);
-      // Remove all cards in this group
-      const cardsToRemove = mockCards.filter(c => c.groupId === id);
-      cardsToRemove.forEach(card => {
-        const cardIdx = mockCards.findIndex(c => c.id === card.id);
-        if (cardIdx >= 0) mockCards.splice(cardIdx, 1);
-      });
-    }
+    throw new Error('Character card groups require Tauri runtime');
   },
 
   // ===========================================================================
@@ -198,153 +169,128 @@ export const characterCardApi = {
   /**
    * List character cards, optionally filtered by group
    */
-  listCards: async (groupId?: string): Promise<CharacterCard[]> => {
+  listCards: async (projectId: string, groupId?: string): Promise<CharacterCard[]> => {
     if (isTauri()) {
-      return invoke('list_character_cards', { groupId });
+      const results = await invoke<BackendCharacterCard[]>('list_character_cards', {
+        projectId,
+        groupId: groupId || null,
+      });
+      return results.map(mapCardFromBackend);
     }
-    await delay();
-    if (groupId) {
-      return mockCards.filter(c => c.groupId === groupId);
-    }
-    return [...mockCards];
+    return [];
   },
 
   /**
    * Get a single character card by ID
    */
-  getCard: async (id: string): Promise<CharacterCard | null> => {
+  getCard: async (projectId: string, id: string): Promise<CharacterCard | null> => {
     if (isTauri()) {
-      return invoke('get_character_card', { id });
+      const result = await invoke<BackendCharacterCard | null>('get_character_card', {
+        projectId,
+        id,
+      });
+      return result ? mapCardFromBackend(result) : null;
     }
-    await delay();
-    return mockCards.find(c => c.id === id) || null;
+    return null;
   },
 
   /**
    * Create a new character card
    */
   createCard: async (
-    groupId: string,
+    projectId: string,
+    groupId: string | null,
     name: string,
     voiceProfile: VoiceProfile,
     vocabularyNotes: string,
     exampleSegmentIds: string[]
   ): Promise<CharacterCard> => {
     if (isTauri()) {
-      return invoke('create_character_card', {
-        groupId,
+      const result = await invoke<BackendCharacterCard>('create_character_card', {
+        projectId,
+        groupId: groupId || null,
         name,
         voiceProfile,
-        vocabularyNotes,
-        exampleSegmentIds,
+        vocabularyNotes: vocabularyNotes || null,
+        exampleSegmentIds: exampleSegmentIds || [],
       });
+      return mapCardFromBackend(result);
     }
-    await delay(200);
-    const card: CharacterCard = {
-      id: `card-${Date.now()}`,
-      groupId,
-      name,
-      voiceProfile,
-      vocabularyNotes,
-      exampleSegmentIds,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    mockCards.push(card);
-    return card;
+    throw new Error('Character cards require Tauri runtime');
   },
 
   /**
    * Update an existing character card
    */
   updateCard: async (
+    projectId: string,
     id: string,
-    groupId?: string,
-    name?: string,
-    voiceProfile?: VoiceProfile,
-    vocabularyNotes?: string,
-    exampleSegmentIds?: string[]
+    groupId: string | null,
+    name: string,
+    voiceProfile: VoiceProfile,
+    vocabularyNotes: string,
+    exampleSegmentIds: string[]
   ): Promise<void> => {
     if (isTauri()) {
       return invoke('update_character_card', {
+        projectId,
         id,
-        groupId,
+        groupId: groupId || null,
         name,
         voiceProfile,
         vocabularyNotes,
         exampleSegmentIds,
       });
     }
-    await delay();
-    const idx = mockCards.findIndex(c => c.id === id);
-    if (idx >= 0) {
-      const current = mockCards[idx]!;
-      mockCards[idx] = {
-        ...current,
-        groupId: groupId ?? current.groupId,
-        name: name ?? current.name,
-        voiceProfile: voiceProfile ?? current.voiceProfile,
-        vocabularyNotes: vocabularyNotes ?? current.vocabularyNotes,
-        exampleSegmentIds: exampleSegmentIds ?? current.exampleSegmentIds,
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    throw new Error('Character cards require Tauri runtime');
   },
 
   /**
    * Delete a character card
    */
-  deleteCard: async (id: string): Promise<void> => {
+  deleteCard: async (projectId: string, id: string): Promise<void> => {
     if (isTauri()) {
-      return invoke('delete_character_card', { id });
+      return invoke('delete_character_card', { projectId, id });
     }
-    await delay();
-    const idx = mockCards.findIndex(c => c.id === id);
-    if (idx >= 0) {
-      mockCards.splice(idx, 1);
-    }
+    throw new Error('Character cards require Tauri runtime');
   },
 
   // ===========================================================================
-  // Project Assignment Operations
+  // Import Operations
   // ===========================================================================
 
   /**
-   * Assign a character card to a project
+   * List character cards from another project (for import picker)
    */
-  assignToProject: async (projectId: string, cardId: string): Promise<void> => {
+  listImportableCards: async (sourceProjectId: string): Promise<CharacterCard[]> => {
     if (isTauri()) {
-      return invoke('assign_character_card_to_project', { projectId, cardId });
+      const results = await invoke<BackendCharacterCard[]>('list_importable_character_cards', {
+        sourceProjectId,
+      });
+      return results.map(mapCardFromBackend);
     }
-    await delay();
-    const existing = mockProjectAssignments.get(projectId) || [];
-    if (!existing.includes(cardId)) {
-      mockProjectAssignments.set(projectId, [...existing, cardId]);
-    }
+    return [];
   },
 
   /**
-   * Unassign a character card from a project
+   * Import a character card from another project
    */
-  unassignFromProject: async (projectId: string, cardId: string): Promise<void> => {
+  importCard: async (
+    sourceProjectId: string,
+    targetProjectId: string,
+    cardId: string,
+    targetGroupId?: string
+  ): Promise<CharacterCard> => {
     if (isTauri()) {
-      return invoke('unassign_character_card_from_project', { projectId, cardId });
+      const result = await invoke<BackendCharacterCard>('import_character_card', {
+        sourceProjectId,
+        targetProjectId,
+        cardId,
+        targetGroupId: targetGroupId || null,
+      });
+      return mapCardFromBackend(result);
     }
-    await delay();
-    const existing = mockProjectAssignments.get(projectId) || [];
-    mockProjectAssignments.set(projectId, existing.filter(id => id !== cardId));
-  },
-
-  /**
-   * Get all character cards assigned to a project
-   */
-  getProjectCards: async (projectId: string): Promise<CharacterCard[]> => {
-    if (isTauri()) {
-      return invoke('get_project_character_cards', { projectId });
-    }
-    await delay();
-    const cardIds = mockProjectAssignments.get(projectId) || [];
-    return mockCards.filter(c => cardIds.includes(c.id));
+    throw new Error('Character card import requires Tauri runtime');
   },
 };
 

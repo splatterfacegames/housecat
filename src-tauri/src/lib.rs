@@ -28,6 +28,12 @@ pub mod crypto;
 // File system watcher
 pub mod watcher;
 
+// File-based character cards
+pub mod character;
+
+// Project context (metadata, guidelines)
+pub mod project_context;
+
 // Tauri IPC commands
 pub mod commands;
 

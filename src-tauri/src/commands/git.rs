@@ -46,6 +46,8 @@ pub struct FileDiff {
     pub filename: String,
     pub segments: Vec<SegmentDiff>,
     pub total_changes: usize,
+    /// Raw text diff for files that don't support segment-level diffs
+    pub raw_diff: Option<String>,
 }
 
 /// Summary of uncommitted changes
@@ -75,6 +77,7 @@ pub async fn git_get_working_changes(path: String) -> Result<Vec<GitFileChange>,
 }
 
 /// Get segment-level diff for a specific file (comparing HEAD to working tree)
+/// Falls back to raw text diff for unsupported file types
 #[tauri::command]
 pub async fn git_get_file_diff(repo_path: String, file_path: String) -> Result<FileDiff, String> {
     let repo_path = PathBuf::from(&repo_path);
@@ -93,93 +96,117 @@ pub async fn git_get_file_diff(repo_path: String, file_path: String) -> Result<F
     let head_content = repo.get_file_at_head(&file_rel_path)
         .map_err(|e| e.to_string())?;
 
-    // Parse both versions
-    let current_segments = parse_content_segments(&current_content, &format)?;
-    let head_segments = if let Some(content) = head_content {
-        parse_content_segments(&content, &format)?
-    } else {
-        // File is new (not in HEAD)
-        Vec::new()
-    };
-
-    // Build maps for comparison
-    let mut head_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
-    for (idx, seg) in head_segments.iter().enumerate() {
-        let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
-        head_map.insert(key, (idx, seg));
-    }
-
-    let mut current_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
-    for (idx, seg) in current_segments.iter().enumerate() {
-        let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
-        current_map.insert(key, (idx, seg));
-    }
-
-    // Find differences
-    let mut diffs = Vec::new();
-
-    // Check current segments against HEAD
-    for (key, (idx, current_seg)) in &current_map {
-        if let Some((_, head_seg)) = head_map.get(key) {
-            // Segment exists in both - check if modified
-            if current_seg.target != head_seg.target {
-                diffs.push(SegmentDiff {
-                    index: *idx,
-                    original_id: current_seg.id.clone(),
-                    source: current_seg.source.clone(),
-                    old_target: head_seg.target.clone(),
-                    new_target: current_seg.target.clone(),
-                    change_type: "modified".to_string(),
-                });
-            }
-        } else {
-            // Segment only in current (added)
-            diffs.push(SegmentDiff {
-                index: *idx,
-                original_id: current_seg.id.clone(),
-                source: current_seg.source.clone(),
-                old_target: String::new(),
-                new_target: current_seg.target.clone(),
-                change_type: "added".to_string(),
-            });
-        }
-    }
-
-    // Check for deleted segments (in HEAD but not in current)
-    for (key, (idx, head_seg)) in &head_map {
-        if !current_map.contains_key(key) {
-            diffs.push(SegmentDiff {
-                index: *idx,
-                original_id: head_seg.id.clone(),
-                source: head_seg.source.clone(),
-                old_target: head_seg.target.clone(),
-                new_target: String::new(),
-                change_type: "deleted".to_string(),
-            });
-        }
-    }
-
-    // Sort by index
-    diffs.sort_by_key(|d| d.index);
-
-    let total_changes = diffs.len();
     let filename = full_path.file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&file_path)
         .to_string();
 
-    Ok(FileDiff {
-        path: file_path,
-        filename,
-        segments: diffs,
-        total_changes,
-    })
+    // Try to parse as segments first
+    let current_segments_result = parse_content_segments(&current_content, &format);
+    let head_segments_result = if let Some(ref content) = head_content {
+        parse_content_segments(content, &format)
+    } else {
+        Ok(Vec::new())
+    };
+
+    // If both parse successfully, do segment-level diff
+    if let (Ok(current_segments), Ok(head_segments)) = (current_segments_result, head_segments_result) {
+        // Build maps for comparison
+        let mut head_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
+        for (idx, seg) in head_segments.iter().enumerate() {
+            let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
+            head_map.insert(key, (idx, seg));
+        }
+
+        let mut current_map: HashMap<String, (usize, &ParsedSegment)> = HashMap::new();
+        for (idx, seg) in current_segments.iter().enumerate() {
+            let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
+            current_map.insert(key, (idx, seg));
+        }
+
+        // Find differences
+        let mut diffs = Vec::new();
+
+        // Check current segments against HEAD
+        for (key, (idx, current_seg)) in &current_map {
+            if let Some((_, head_seg)) = head_map.get(key) {
+                // Segment exists in both - check if modified
+                if current_seg.target != head_seg.target {
+                    diffs.push(SegmentDiff {
+                        index: *idx,
+                        original_id: current_seg.id.clone(),
+                        source: current_seg.source.clone(),
+                        old_target: head_seg.target.clone(),
+                        new_target: current_seg.target.clone(),
+                        change_type: "modified".to_string(),
+                    });
+                }
+            } else {
+                // Segment only in current (added)
+                diffs.push(SegmentDiff {
+                    index: *idx,
+                    original_id: current_seg.id.clone(),
+                    source: current_seg.source.clone(),
+                    old_target: String::new(),
+                    new_target: current_seg.target.clone(),
+                    change_type: "added".to_string(),
+                });
+            }
+        }
+
+        // Check for deleted segments (in HEAD but not in current)
+        for (key, (idx, head_seg)) in &head_map {
+            if !current_map.contains_key(key) {
+                diffs.push(SegmentDiff {
+                    index: *idx,
+                    original_id: head_seg.id.clone(),
+                    source: head_seg.source.clone(),
+                    old_target: head_seg.target.clone(),
+                    new_target: String::new(),
+                    change_type: "deleted".to_string(),
+                });
+            }
+        }
+
+        // Sort by index
+        diffs.sort_by_key(|d| d.index);
+
+        let total_changes = diffs.len();
+
+        Ok(FileDiff {
+            path: file_path,
+            filename,
+            segments: diffs,
+            total_changes,
+            raw_diff: None,
+        })
+    } else {
+        // Fall back to raw text diff for unsupported formats
+        let raw_diff = generate_raw_diff(head_content.as_deref(), &current_content);
+        let line_changes = raw_diff.lines().filter(|l| l.starts_with('+') || l.starts_with('-')).count();
+
+        Ok(FileDiff {
+            path: file_path,
+            filename,
+            segments: Vec::new(),
+            total_changes: line_changes,
+            raw_diff: Some(raw_diff),
+        })
+    }
 }
 
 #[tauri::command]
 pub async fn git_create_checkpoint(path: String, message: String) -> Result<String, String> {
     let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
     repo.create_checkpoint(&message).map_err(|e| e.to_string())
+}
+
+/// Create a checkpoint with only selected files
+#[tauri::command]
+pub async fn git_create_checkpoint_selected(path: String, message: String, file_paths: Vec<String>) -> Result<String, String> {
+    let repo = GitRepo::open(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    let paths: Vec<&str> = file_paths.iter().map(|s| s.as_str()).collect();
+    repo.create_checkpoint_selected(&message, &paths).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -556,6 +583,116 @@ pub async fn git_commit_translation_changes(
 // =========================================================
 // Helper Functions
 // =========================================================
+
+/// Generate a unified diff between two text contents
+fn generate_raw_diff(old_content: Option<&str>, new_content: &str) -> String {
+    use std::fmt::Write;
+
+    let old_lines: Vec<&str> = old_content.map(|c| c.lines().collect()).unwrap_or_default();
+    let new_lines: Vec<&str> = new_content.lines().collect();
+
+    // Simple line-by-line diff using longest common subsequence approach
+    let mut result = String::new();
+
+    // For new files (no HEAD content)
+    if old_content.is_none() {
+        writeln!(result, "@@ -0,0 +1,{} @@ (new file)", new_lines.len()).ok();
+        for line in &new_lines {
+            writeln!(result, "+{}", line).ok();
+        }
+        return result;
+    }
+
+    // Use a simple diff algorithm
+    let old_len = old_lines.len();
+    let new_len = new_lines.len();
+
+    // Build LCS table
+    let mut lcs = vec![vec![0usize; new_len + 1]; old_len + 1];
+    for i in 1..=old_len {
+        for j in 1..=new_len {
+            if old_lines[i - 1] == new_lines[j - 1] {
+                lcs[i][j] = lcs[i - 1][j - 1] + 1;
+            } else {
+                lcs[i][j] = lcs[i - 1][j].max(lcs[i][j - 1]);
+            }
+        }
+    }
+
+    // Backtrack to generate diff
+    let mut diff_lines: Vec<(char, &str)> = Vec::new();
+    let mut i = old_len;
+    let mut j = new_len;
+
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && old_lines[i - 1] == new_lines[j - 1] {
+            diff_lines.push((' ', old_lines[i - 1]));
+            i -= 1;
+            j -= 1;
+        } else if j > 0 && (i == 0 || lcs[i][j - 1] >= lcs[i - 1][j]) {
+            diff_lines.push(('+', new_lines[j - 1]));
+            j -= 1;
+        } else if i > 0 {
+            diff_lines.push(('-', old_lines[i - 1]));
+            i -= 1;
+        }
+    }
+
+    diff_lines.reverse();
+
+    // Group into hunks with context
+    let context_lines = 3;
+    let mut hunk_start = 0;
+    let mut in_hunk = false;
+    let mut context_countdown = 0;
+    let mut hunks: Vec<(usize, usize, Vec<(char, &str)>)> = Vec::new();
+    let mut current_hunk: Vec<(char, &str)> = Vec::new();
+    let mut hunk_old_start = 0;
+    let mut hunk_new_start = 0;
+
+    for (idx, (op, line)) in diff_lines.iter().enumerate() {
+        if *op != ' ' {
+            // Start or continue hunk
+            if !in_hunk {
+                in_hunk = true;
+                hunk_start = idx.saturating_sub(context_lines);
+                hunk_old_start = diff_lines[..hunk_start].iter().filter(|(o, _)| *o != '+').count() + 1;
+                hunk_new_start = diff_lines[..hunk_start].iter().filter(|(o, _)| *o != '-').count() + 1;
+                // Add leading context
+                for i in hunk_start..idx {
+                    current_hunk.push(diff_lines[i]);
+                }
+            }
+            current_hunk.push((*op, line));
+            context_countdown = context_lines;
+        } else if in_hunk {
+            current_hunk.push((*op, line));
+            context_countdown -= 1;
+            if context_countdown == 0 {
+                // End hunk
+                hunks.push((hunk_old_start, hunk_new_start, std::mem::take(&mut current_hunk)));
+                in_hunk = false;
+            }
+        }
+    }
+
+    // Don't forget trailing hunk
+    if in_hunk && !current_hunk.is_empty() {
+        hunks.push((hunk_old_start, hunk_new_start, current_hunk));
+    }
+
+    // Format output
+    for (old_start, new_start, hunk) in hunks {
+        let old_count = hunk.iter().filter(|(o, _)| *o != '+').count();
+        let new_count = hunk.iter().filter(|(o, _)| *o != '-').count();
+        writeln!(result, "@@ -{},{} +{},{} @@", old_start, old_count, new_start, new_count).ok();
+        for (op, line) in hunk {
+            writeln!(result, "{}{}", op, line).ok();
+        }
+    }
+
+    result
+}
 
 /// Parse content string into segments based on format
 fn parse_content_segments(content: &str, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {

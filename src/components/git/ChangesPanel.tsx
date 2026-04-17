@@ -38,6 +38,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [showCommitDialog, setShowCommitDialog] = useState(false);
+  const [commitMode, setCommitMode] = useState<'all' | 'selected'>('all');
   const [isGeneratingMessage, setIsGeneratingMessage] = useState(false);
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [ollamaModel, setOllamaModel] = useState<string>('');
@@ -192,14 +193,11 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     setSelectedFile(change);
     setFileDiff(null);
 
-    // Only load diff for translation files
-    const ext = change.path.split('.').pop()?.toLowerCase();
-    const isTranslationFile = ['xliff', 'xlf', 'sdlxliff', 'mqxliff'].includes(ext || '');
-
-    if (!isTranslationFile || !currentProject) {
+    if (!currentProject) {
       return;
     }
 
+    // Load diff for all files (backend handles segment vs raw diff)
     setIsLoadingDiff(true);
     try {
       const diff = await gitApi.getFileDiff(currentProject.path, change.path);
@@ -216,8 +214,17 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
     setIsCommitting(true);
     try {
-      // Create a checkpoint (stages all and commits)
-      await gitApi.createCheckpoint(currentProject.path, commitMessage.trim());
+      if (commitMode === 'selected' && selectedPaths.size > 0) {
+        // Commit only selected files
+        await gitApi.createCheckpointSelected(
+          currentProject.path,
+          commitMessage.trim(),
+          Array.from(selectedPaths)
+        );
+      } else {
+        // Create a checkpoint (stages all and commits)
+        await gitApi.createCheckpoint(currentProject.path, commitMessage.trim());
+      }
       setCommitMessage('');
       setShowCommitDialog(false);
       setSelectedPaths(new Set());
@@ -346,7 +353,28 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           </span>
 
           <button
-            onClick={() => setShowCommitDialog(true)}
+            onClick={() => { setCommitMode('selected'); setShowCommitDialog(true); }}
+            disabled={selectedPaths.size === 0}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '8px 16px',
+              fontSize: '13px',
+              fontWeight: 500,
+              backgroundColor: selectedPaths.size > 0 ? 'var(--hc-bg)' : 'var(--hc-bg-subtle)',
+              color: selectedPaths.size > 0 ? 'var(--hc-text)' : 'var(--hc-text-subtle)',
+              border: selectedPaths.size > 0 ? '1px solid var(--hc-border)' : '1px solid transparent',
+              borderRadius: '6px',
+              cursor: selectedPaths.size > 0 ? 'pointer' : 'not-allowed',
+            }}
+          >
+            <CheckCircleIcon style={{ width: '16px', height: '16px' }} />
+            Commit Selected
+          </button>
+
+          <button
+            onClick={() => { setCommitMode('all'); setShowCommitDialog(true); }}
             disabled={changes.length === 0}
             style={{
               display: 'flex',
@@ -469,7 +497,11 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   color: 'var(--hc-text-subtle)',
                   marginTop: '2px',
                 }}>
-                  {fileDiff ? `${fileDiff.total_changes} segment change${fileDiff.total_changes !== 1 ? 's' : ''}` : 'Loading...'}
+                  {fileDiff
+                    ? fileDiff.raw_diff
+                      ? `${fileDiff.total_changes} line${fileDiff.total_changes !== 1 ? 's' : ''} changed`
+                      : `${fileDiff.total_changes} segment change${fileDiff.total_changes !== 1 ? 's' : ''}`
+                    : 'Loading...'}
                 </div>
               </div>
               <button
@@ -505,6 +537,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                     <SegmentDiffRow key={idx} segment={segment} />
                   ))}
                 </div>
+              ) : fileDiff && fileDiff.raw_diff ? (
+                <RawDiffView diff={fileDiff.raw_diff} />
               ) : fileDiff && fileDiff.segments.length === 0 ? (
                 <div style={{
                   display: 'flex',
@@ -515,7 +549,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   color: 'var(--hc-text-subtle)',
                 }}>
                   <CheckCircleIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
-                  <p style={{ marginTop: '8px', fontSize: '13px' }}>No segment changes detected</p>
+                  <p style={{ marginTop: '8px', fontSize: '13px' }}>No changes detected</p>
                 </div>
               ) : (
                 <div style={{
@@ -528,9 +562,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 }}>
                   <DocumentTextIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
                   <p style={{ marginTop: '8px', fontSize: '13px' }}>
-                    {['xliff', 'xlf', 'sdlxliff', 'mqxliff'].includes(selectedFile.path.split('.').pop()?.toLowerCase() || '')
-                      ? 'Select a translation file to view changes'
-                      : 'Segment diff not available for this file type'}
+                    Click a file to view changes
                   </p>
                 </div>
               )}
@@ -580,14 +612,14 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 fontWeight: 600,
                 color: '#111827',
               }}>
-                Commit Translation Changes
+                {commitMode === 'selected' ? 'Commit Selected Files' : 'Commit All Changes'}
               </h3>
               <p style={{
                 margin: '8px 0 0',
                 fontSize: '13px',
                 color: '#6b7280',
               }}>
-                {changes.length} file{changes.length !== 1 ? 's' : ''} will be committed
+                {commitMode === 'selected' ? selectedPaths.size : changes.length} file{(commitMode === 'selected' ? selectedPaths.size : changes.length) !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 
@@ -1000,6 +1032,65 @@ function SegmentDiffRow({ segment }: SegmentDiffRowProps) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+interface RawDiffViewProps {
+  diff: string;
+}
+
+function RawDiffView({ diff }: RawDiffViewProps) {
+  const lines = diff.split('\n');
+
+  return (
+    <div style={{
+      fontFamily: 'monospace',
+      fontSize: '12px',
+      lineHeight: '1.5',
+      backgroundColor: 'var(--hc-bg-subtle)',
+      borderRadius: '6px',
+      border: '1px solid var(--hc-border)',
+      overflow: 'hidden',
+    }}>
+      {lines.map((line, idx) => {
+        const isHunkHeader = line.startsWith('@@');
+        const isAddition = line.startsWith('+') && !isHunkHeader;
+        const isDeletion = line.startsWith('-') && !isHunkHeader;
+
+        let backgroundColor = 'transparent';
+        let color = 'var(--hc-text)';
+        let borderLeft = '3px solid transparent';
+
+        if (isHunkHeader) {
+          backgroundColor = 'var(--hc-bg)';
+          color = 'var(--hc-primary)';
+        } else if (isAddition) {
+          backgroundColor = 'rgba(16, 185, 129, 0.1)';
+          color = '#065F46';
+          borderLeft = '3px solid #10B981';
+        } else if (isDeletion) {
+          backgroundColor = 'rgba(239, 68, 68, 0.1)';
+          color = '#991B1B';
+          borderLeft = '3px solid #EF4444';
+        }
+
+        return (
+          <div
+            key={idx}
+            style={{
+              padding: '2px 12px',
+              backgroundColor,
+              color,
+              borderLeft,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-all',
+            }}
+          >
+            {line || '\u00A0'}
+          </div>
+        );
+      })}
     </div>
   );
 }

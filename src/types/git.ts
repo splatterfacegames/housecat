@@ -212,4 +212,6 @@ export interface TranslationFileDiff {
   segments: SegmentDiff[];
   /** Total number of changed segments */
   total_changes: number;
+  /** Raw text diff for files that don't support segment-level diffs */
+  raw_diff?: string;
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use uuid::Uuid;
 use tauri::{State, Window, Emitter};
-use serde::Serialize;
+use serde::{Serialize, Deserialize};
 
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
@@ -183,7 +183,7 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportResult {
     pub file_id: String,
     pub filename: String,
@@ -265,12 +265,196 @@ pub async fn reimport_file(
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
     println!("[reimport] Inserted {} new segments", segments.len());
 
+    // Update file stats and modified_at timestamp
+    let translated_count = segments.iter().filter(|s| !s.target.is_empty()).count() as u32;
+    let mut updated_file = file_info.clone();
+    updated_file.stats = FileStats {
+        total_segments: segments.len() as u32,
+        translated_segments: translated_count,
+        total_words: 0, // TODO: Calculate word count
+        translated_words: 0,
+    };
+    updated_file.modified_at = chrono::Utc::now();
+    project_repo.update_file(&updated_file).map_err(|e| e.to_string())?;
+    println!("[reimport] Updated file stats: {} total, {} translated", segments.len(), translated_count);
+
     Ok(ImportResult {
         file_id: file_uuid.to_string(),
-        filename: file_info.filename,
+        filename: updated_file.filename,
         segment_count: segments.len(),
         source_lang: parsed.source_lang,
         target_lang: parsed.target_lang,
+    })
+}
+
+/// Result of batch reimport operation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchReimportResult {
+    pub successful: Vec<ImportResult>,
+    pub failed: Vec<BatchReimportError>,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchReimportError {
+    pub file_id: String,
+    pub filename: String,
+    pub error: String,
+}
+
+/// Reimport multiple files at once - deletes all existing entries (including duplicates) and re-imports fresh
+#[tauri::command]
+pub async fn batch_reimport_files(
+    state: State<'_, AppState>,
+    file_ids: Vec<String>,
+) -> Result<BatchReimportResult, String> {
+    use std::collections::HashMap;
+
+    let mut successful = Vec::new();
+    let mut failed = Vec::new();
+
+    // Step 1: Collect unique file paths and their info, detecting duplicates
+    let project_repo = ProjectRepository::new(&state.db);
+    let segment_repo = SegmentRepository::new(&state.db);
+
+    // Map from relative_path -> (project_id, all file_ids with this path)
+    let mut path_to_files: HashMap<PathBuf, (Uuid, Vec<Uuid>)> = HashMap::new();
+    let mut project_path: Option<PathBuf> = None;
+
+    for file_id in &file_ids {
+        let file_uuid = match Uuid::parse_str(file_id) {
+            Ok(uuid) => uuid,
+            Err(_) => continue,
+        };
+
+        let file_info = match project_repo.get_file(&file_uuid) {
+            Ok(Some(info)) => info,
+            _ => continue,
+        };
+
+        // Get project path (should be same for all files)
+        if project_path.is_none() {
+            if let Ok(Some(project)) = project_repo.get_project(&file_info.project_id) {
+                project_path = Some(PathBuf::from(&project.path));
+            }
+        }
+
+        let rel_path = file_info.relative_path.clone();
+        path_to_files
+            .entry(rel_path)
+            .or_insert_with(|| (file_info.project_id, Vec::new()))
+            .1
+            .push(file_uuid);
+    }
+
+    let project_path = match project_path {
+        Some(p) => p,
+        None => return Err("No valid files found".to_string()),
+    };
+
+    let unique_file_count = path_to_files.len();
+
+    // Step 2: For each unique path, delete ALL file entries and re-import fresh
+    for (rel_path, (project_id, file_uuids)) in path_to_files {
+        let full_path = project_path.join(&rel_path);
+        let filename = rel_path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        // Delete segments and file entries for ALL duplicates
+        for file_uuid in &file_uuids {
+            let _ = segment_repo.delete_segments_by_file(file_uuid);
+            let _ = project_repo.delete_file(file_uuid);
+        }
+
+        // Check if file exists on disk
+        if !full_path.exists() {
+            failed.push(BatchReimportError {
+                file_id: file_uuids.first().map(|u| u.to_string()).unwrap_or_default(),
+                filename: filename.clone(),
+                error: format!("File not found at: {:?}", full_path),
+            });
+            continue;
+        }
+
+        // Detect format and parse
+        let format = detect_format(&full_path);
+        let parsed = match parse_file_by_format(&full_path, format) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(BatchReimportError {
+                    file_id: "".to_string(),
+                    filename: filename.clone(),
+                    error: e.to_string(),
+                });
+                continue;
+            }
+        };
+
+        // Create new file entry
+        let new_file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: filename.clone(),
+            format,
+            relative_path: rel_path.clone(),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats {
+                total_segments: parsed.segments.len() as u32,
+                translated_segments: parsed.segments.iter().filter(|s| !s.target.is_empty()).count() as u32,
+                total_words: 0,
+                translated_words: 0,
+            },
+        };
+
+        if let Err(e) = project_repo.add_file(&new_file) {
+            failed.push(BatchReimportError {
+                file_id: "".to_string(),
+                filename: filename.clone(),
+                error: format!("Failed to create file entry: {}", e),
+            });
+            continue;
+        }
+
+        // Create segments
+        let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
+            let mut segment = Segment::new(new_file.id, project_id, i as u32, s.source.clone());
+            segment.target = s.target.clone();
+            if !s.target.is_empty() {
+                segment.status = crate::models::SegmentStatus::Translated;
+            }
+            if let Some(ref ctx) = s.context {
+                segment.metadata.resname = Some(ctx.clone());
+            }
+            segment.metadata.original_id = s.id.clone();
+            segment.metadata.max_length = s.max_length;
+            segment
+        }).collect();
+
+        if let Err(e) = segment_repo.bulk_insert_segments(&segments) {
+            failed.push(BatchReimportError {
+                file_id: new_file.id.to_string(),
+                filename: filename.clone(),
+                error: format!("Failed to insert segments: {}", e),
+            });
+            continue;
+        }
+
+        successful.push(ImportResult {
+            file_id: new_file.id.to_string(),
+            filename,
+            segment_count: segments.len(),
+            source_lang: parsed.source_lang,
+            target_lang: parsed.target_lang,
+        });
+    }
+
+    Ok(BatchReimportResult {
+        successful,
+        failed,
+        total: unique_file_count,
     })
 }
 

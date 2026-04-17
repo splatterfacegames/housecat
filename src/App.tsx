@@ -19,6 +19,7 @@ import { GlossaryView } from './components/views/GlossaryView';
 import { GitView } from './components/views/GitView';
 import { PromptsView } from './components/prompts';
 import { CharacterCardsView } from './components/character';
+import { ProjectContextView } from './components/context';
 
 // Auth
 import { AuthModal } from './components/auth/AuthModal';
@@ -114,6 +115,8 @@ function App() {
     }
 
     switch (currentView) {
+      case 'context':
+        return <ProjectContextView />;
       case 'editor':
         return <EditorView />;
       case 'project-settings':

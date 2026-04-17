@@ -1,8 +1,8 @@
 /**
  * Character Card Store
  *
- * Manages character card state including groups, cards,
- * and project assignments.
+ * Manages character card state including groups and cards.
+ * Character cards are stored per-project in the file system.
  */
 
 import { create } from 'zustand';
@@ -15,6 +15,9 @@ import type {
 import { characterCardApi } from '../lib/characterCardApi';
 
 interface CharacterCardState {
+  // Current project context
+  projectId: string | null;
+
   // State
   groups: CharacterCardGroup[];
   cards: CharacterCard[];
@@ -27,6 +30,9 @@ interface CharacterCardState {
   editorOpen: boolean;
   editingCard: CharacterCard | null;
 
+  // Actions - Project context
+  setProjectId: (projectId: string | null) => void;
+
   // Actions - Groups
   loadGroups: () => Promise<void>;
   createGroup: (name: string, description: string) => Promise<CharacterCardGroup>;
@@ -37,7 +43,7 @@ interface CharacterCardState {
   // Actions - Cards
   loadCards: (groupId?: string) => Promise<void>;
   createCard: (
-    groupId: string,
+    groupId: string | null,
     name: string,
     voiceProfile: VoiceProfile,
     vocabularyNotes: string,
@@ -45,11 +51,11 @@ interface CharacterCardState {
   ) => Promise<CharacterCard>;
   updateCard: (
     id: string,
-    groupId?: string,
-    name?: string,
-    voiceProfile?: VoiceProfile,
-    vocabularyNotes?: string,
-    exampleSegmentIds?: string[]
+    groupId: string | null,
+    name: string,
+    voiceProfile: VoiceProfile,
+    vocabularyNotes: string,
+    exampleSegmentIds: string[]
   ) => Promise<void>;
   deleteCard: (id: string) => Promise<void>;
   selectCard: (card: CharacterCard | null) => void;
@@ -58,10 +64,12 @@ interface CharacterCardState {
   openEditor: (card?: CharacterCard) => void;
   closeEditor: () => void;
 
-  // Actions - Project assignments
-  assignToProject: (projectId: string, cardId: string) => Promise<void>;
-  unassignFromProject: (projectId: string, cardId: string) => Promise<void>;
-  loadProjectCards: (projectId: string) => Promise<CharacterCard[]>;
+  // Actions - Import
+  importCard: (
+    sourceProjectId: string,
+    cardId: string,
+    targetGroupId?: string
+  ) => Promise<CharacterCard>;
 
   // Utility
   clearError: () => void;
@@ -71,6 +79,7 @@ export const useCharacterCardStore = create<CharacterCardState>()(
   devtools(
     (set, get) => ({
       // Initial state
+      projectId: null,
       groups: [],
       cards: [],
       selectedGroupId: null,
@@ -81,13 +90,28 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       editingCard: null,
 
       // ===========================================================================
+      // Project Context
+      // ===========================================================================
+
+      setProjectId: (projectId) => {
+        set({ projectId, groups: [], cards: [], selectedGroupId: null, selectedCard: null });
+        if (projectId) {
+          get().loadGroups();
+          get().loadCards();
+        }
+      },
+
+      // ===========================================================================
       // Group Actions
       // ===========================================================================
 
       loadGroups: async () => {
+        const { projectId } = get();
+        if (!projectId) return;
+
         set({ isLoading: true, error: null });
         try {
-          const groups = await characterCardApi.listGroups();
+          const groups = await characterCardApi.listGroups(projectId);
           set({ groups, isLoading: false });
         } catch (error) {
           set({
@@ -98,9 +122,12 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       createGroup: async (name, description) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
-          const group = await characterCardApi.createGroup(name, description);
+          const group = await characterCardApi.createGroup(projectId, name, description);
           set((state) => ({
             groups: [...state.groups, group],
             isLoading: false,
@@ -116,9 +143,12 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       updateGroup: async (id, name, description) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
-          await characterCardApi.updateGroup(id, name, description);
+          await characterCardApi.updateGroup(projectId, id, name, description);
           set((state) => ({
             groups: state.groups.map((g) =>
               g.id === id
@@ -137,9 +167,12 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       deleteGroup: async (id) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
-          await characterCardApi.deleteGroup(id);
+          await characterCardApi.deleteGroup(projectId, id);
           set((state) => ({
             groups: state.groups.filter((g) => g.id !== id),
             cards: state.cards.filter((c) => c.groupId !== id),
@@ -157,12 +190,7 @@ export const useCharacterCardStore = create<CharacterCardState>()(
 
       selectGroup: (groupId) => {
         set({ selectedGroupId: groupId, selectedCard: null });
-        // Load cards for the selected group
-        if (groupId) {
-          get().loadCards(groupId);
-        } else {
-          get().loadCards();
-        }
+        get().loadCards(groupId || undefined);
       },
 
       // ===========================================================================
@@ -170,9 +198,12 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       // ===========================================================================
 
       loadCards: async (groupId) => {
+        const { projectId } = get();
+        if (!projectId) return;
+
         set({ isLoading: true, error: null });
         try {
-          const cards = await characterCardApi.listCards(groupId);
+          const cards = await characterCardApi.listCards(projectId, groupId);
           set({ cards, isLoading: false });
         } catch (error) {
           set({
@@ -183,9 +214,13 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       createCard: async (groupId, name, voiceProfile, vocabularyNotes, exampleSegmentIds) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
           const card = await characterCardApi.createCard(
+            projectId,
             groupId,
             name,
             voiceProfile,
@@ -207,9 +242,13 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       updateCard: async (id, groupId, name, voiceProfile, vocabularyNotes, exampleSegmentIds) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
           await characterCardApi.updateCard(
+            projectId,
             id,
             groupId,
             name,
@@ -222,11 +261,11 @@ export const useCharacterCardStore = create<CharacterCardState>()(
               c.id === id
                 ? {
                     ...c,
-                    ...(groupId !== undefined && { groupId }),
-                    ...(name !== undefined && { name }),
-                    ...(voiceProfile !== undefined && { voiceProfile }),
-                    ...(vocabularyNotes !== undefined && { vocabularyNotes }),
-                    ...(exampleSegmentIds !== undefined && { exampleSegmentIds }),
+                    groupId: groupId || '',
+                    name,
+                    voiceProfile,
+                    vocabularyNotes,
+                    exampleSegmentIds,
                     updatedAt: new Date().toISOString(),
                   }
                 : c
@@ -235,11 +274,11 @@ export const useCharacterCardStore = create<CharacterCardState>()(
               state.selectedCard?.id === id
                 ? {
                     ...state.selectedCard,
-                    ...(groupId !== undefined && { groupId }),
-                    ...(name !== undefined && { name }),
-                    ...(voiceProfile !== undefined && { voiceProfile }),
-                    ...(vocabularyNotes !== undefined && { vocabularyNotes }),
-                    ...(exampleSegmentIds !== undefined && { exampleSegmentIds }),
+                    groupId: groupId || '',
+                    name,
+                    voiceProfile,
+                    vocabularyNotes,
+                    exampleSegmentIds,
                     updatedAt: new Date().toISOString(),
                   }
                 : state.selectedCard,
@@ -255,9 +294,12 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       deleteCard: async (id) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
+
         set({ isLoading: true, error: null });
         try {
-          await characterCardApi.deleteCard(id);
+          await characterCardApi.deleteCard(projectId, id);
           set((state) => ({
             cards: state.cards.filter((c) => c.id !== id),
             selectedCard: state.selectedCard?.id === id ? null : state.selectedCard,
@@ -289,40 +331,30 @@ export const useCharacterCardStore = create<CharacterCardState>()(
       },
 
       // ===========================================================================
-      // Project Assignment Actions
+      // Import Actions
       // ===========================================================================
 
-      assignToProject: async (projectId, cardId) => {
-        set({ error: null });
-        try {
-          await characterCardApi.assignToProject(projectId, cardId);
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to assign card to project',
-          });
-          throw error;
-        }
-      },
+      importCard: async (sourceProjectId, cardId, targetGroupId) => {
+        const { projectId } = get();
+        if (!projectId) throw new Error('No project selected');
 
-      unassignFromProject: async (projectId, cardId) => {
-        set({ error: null });
+        set({ isLoading: true, error: null });
         try {
-          await characterCardApi.unassignFromProject(projectId, cardId);
+          const card = await characterCardApi.importCard(
+            sourceProjectId,
+            projectId,
+            cardId,
+            targetGroupId
+          );
+          set((state) => ({
+            cards: [...state.cards, card],
+            isLoading: false,
+          }));
+          return card;
         } catch (error) {
           set({
-            error:
-              error instanceof Error ? error.message : 'Failed to unassign card from project',
-          });
-          throw error;
-        }
-      },
-
-      loadProjectCards: async (projectId) => {
-        try {
-          return await characterCardApi.getProjectCards(projectId);
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to load project cards',
+            error: error instanceof Error ? error.message : 'Failed to import card',
+            isLoading: false,
           });
           throw error;
         }

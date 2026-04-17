@@ -6,6 +6,7 @@
  */
 
 import type { Segment, SegmentStatus } from '../types';
+import { BUILTIN_PROMPTS } from './promptApi';
 
 // =============================================================================
 // Types
@@ -53,6 +54,8 @@ export interface TranslationPrompt {
 export interface BatchTranslationOptions {
   /** Segment IDs to translate */
   segmentIds: string[];
+  /** Project ID for character card lookup */
+  projectId: string;
   /** Ollama model to use (e.g., "translategemma") */
   modelId: string;
   /** Ollama endpoint */
@@ -139,48 +142,28 @@ export type ProgressCallback = (progress: BatchTranslationProgress) => void;
 export type CancellationCallback = () => boolean;
 
 // =============================================================================
-// Default Prompts
+// Default Prompts - derived from BUILTIN_PROMPTS in promptApi
 // =============================================================================
 
-export const DEFAULT_PROMPTS: TranslationPrompt[] = [
-  {
-    id: 'default',
-    name: 'Default Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang}. Preserve formatting and maintain the original meaning.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'Simple, direct translation prompt',
-    isDefault: true,
-  },
-  {
-    id: 'formal',
-    name: 'Formal Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang} using formal language and professional tone.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'For business and official documents',
-  },
-  {
-    id: 'casual',
-    name: 'Casual Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang} using casual, conversational language.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'For informal content',
-  },
-  {
-    id: 'literary',
-    name: 'Literary Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang}, preserving literary style, metaphors, and cultural nuances.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'For novels, poetry, creative writing',
-  },
-  {
-    id: 'technical',
-    name: 'Technical Translation',
-    content: 'Translate the following technical text from {sourceLang} to {targetLang}. Maintain precise terminology and technical accuracy.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'For technical documentation',
-  },
-  {
-    id: 'game',
-    name: 'Game Localization',
-    content: 'Translate the following game text from {sourceLang} to {targetLang}. Consider character voice, context, and player experience.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
-    description: 'For video game localization',
-  },
-];
+/**
+ * Convert BUILTIN_PROMPTS to the batch translation format
+ * Maps user_template to content and normalizes placeholder names
+ */
+export const DEFAULT_PROMPTS: TranslationPrompt[] = BUILTIN_PROMPTS.map((p, index) => {
+  const prompt: TranslationPrompt = {
+    id: p.id,
+    name: p.name.replace('[Built-in] ', ''),
+    // Convert placeholder format: {source_lang} -> {sourceLang}, {target_lang} -> {targetLang}
+    content: p.user_template
+      .replace(/{source_lang}/g, '{sourceLang}')
+      .replace(/{target_lang}/g, '{targetLang}'),
+    isDefault: index === 0,
+  };
+  if (p.system_prompt) {
+    prompt.description = p.system_prompt;
+  }
+  return prompt;
+});
 
 
 // =============================================================================
@@ -195,6 +178,52 @@ function trimTrailingPunctuation(text: string): string {
   // Common trailing punctuation marks to remove
   // Includes standard and CJK punctuation
   return text.replace(/[.!?。！？…]+$/, '').trim();
+}
+
+/**
+ * Decode HTML entities that LLMs sometimes include in their output
+ */
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&'); // Must be last to avoid double-decoding
+}
+
+/**
+ * Strip surrounding quotes that LLMs sometimes add to translations
+ */
+function stripSurroundingQuotes(text: string): string {
+  const trimmed = text.trim();
+  // Check for matching quotes at start and end
+  // Includes straight quotes, CJK brackets, and curly quotes
+  const quotePairs = [
+    ['"', '"'],
+    ["'", "'"],
+    ['\u300C', '\u300D'], // 「  」
+    ['\u300E', '\u300F'], // 『  』
+    ['\u201C', '\u201D'], // "  "
+    ['\u2018', '\u2019'], // '  '
+  ];
+
+  for (const [open, close] of quotePairs) {
+    if (trimmed.startsWith(open) && trimmed.endsWith(close)) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Clean up LLM translation output
+ */
+function cleanTranslationOutput(text: string): string {
+  let cleaned = text.trim();
+  cleaned = decodeHtmlEntities(cleaned);
+  cleaned = stripSurroundingQuotes(cleaned);
+  return cleaned;
 }
 
 // =============================================================================
@@ -231,7 +260,8 @@ async function translateSegmentWithOllama(
   endpoint: string,
   model: string,
   prompt?: string,
-  characterCard?: CharacterCard
+  characterCard?: CharacterCard,
+  projectContext?: string
 ): Promise<string> {
   if (isTauri()) {
     // Build the full prompt with character context if provided
@@ -241,11 +271,13 @@ async function translateSegmentWithOllama(
     fullPrompt = fullPrompt
       .replace('{sourceLang}', sourceLang)
       .replace('{targetLang}', targetLang)
-      .replace('{source}', source);
+      .replace('{source}', source)
+      .replace('{project_context}', projectContext || '');
 
-    // Add character context if provided
+    // Build character context string for {character_card} placeholder
+    let characterContext = '';
     if (characterCard) {
-      let characterContext = `\n\nCharacter context:\nName: ${characterCard.name}`;
+      characterContext = `Name: ${characterCard.name}`;
 
       // Parse voice profile if available
       if (characterCard.voice_profile) {
@@ -254,6 +286,10 @@ async function translateSegmentWithOllama(
           if (profile.tone) characterContext += `\nTone: ${profile.tone}`;
           if (profile.formality) characterContext += `\nFormality: ${profile.formality}`;
           if (profile.style) characterContext += `\nStyle: ${profile.style}`;
+          if (profile.speechPatterns) characterContext += `\nSpeech patterns: ${profile.speechPatterns}`;
+          if (profile.pronouns) characterContext += `\nPronouns: ${profile.pronouns}`;
+          if (profile.sentenceEndings) characterContext += `\nSentence endings: ${profile.sentenceEndings}`;
+          if (profile.notes) characterContext += `\nNotes: ${profile.notes}`;
           if (profile.traits) characterContext += `\nTraits: ${Array.isArray(profile.traits) ? profile.traits.join(', ') : profile.traits}`;
         } catch {
           // If not valid JSON, use as-is
@@ -265,9 +301,19 @@ async function translateSegmentWithOllama(
         characterContext += `\nVocabulary notes: ${characterCard.vocabulary_notes}`;
       }
 
-      fullPrompt = characterContext + '\n\n' + fullPrompt;
+      // Replace {character_card} placeholder if present
+      fullPrompt = fullPrompt.replace('{character_card}', characterContext);
+
+      // Also prepend character context for backward compatibility (if no placeholder used)
+      if (!prompt?.includes('{character_card}')) {
+        fullPrompt = `Character context:\n${characterContext}\n\n${fullPrompt}`;
+      }
+    } else {
+      // Remove the placeholder if no character card
+      fullPrompt = fullPrompt.replace('{character_card}', '');
     }
 
+    console.log('[Ollama] Sending request:', { model, sourceLang, targetLang, prompt: fullPrompt });
     const response = await invoke<{ translated_text: string }>('translate_with_ollama_prompt', {
       text: source,
       sourceLang,
@@ -276,7 +322,8 @@ async function translateSegmentWithOllama(
       model,
       prompt: fullPrompt,
     });
-    return response.translated_text;
+    console.log('[Ollama] Response:', response);
+    return cleanTranslationOutput(response.translated_text);
   }
 
   // Mock response for browser mode
@@ -334,9 +381,20 @@ export async function translateBatch(
   // Get character card
   let characterCard = options.characterCard;
   if (!characterCard && options.characterCardId && isTauri()) {
-    const card = await invoke<CharacterCard | null>('get_character_card', { id: options.characterCardId });
+    const card = await invoke<CharacterCard | null>('get_character_card', { projectId: options.projectId, id: options.characterCardId });
     if (card) {
       characterCard = card;
+    }
+  }
+
+  // Get project context for prompt injection
+  let projectContext = '';
+  if (isTauri() && options.projectId) {
+    try {
+      projectContext = await invoke<string>('get_project_context_for_prompt', { projectId: options.projectId });
+    } catch {
+      // Project context is optional, continue without it
+      console.warn('[BatchMT] Could not load project context');
     }
   }
 
@@ -381,7 +439,8 @@ export async function translateBatch(
         options.endpoint,
         options.modelId,
         promptContent,
-        characterCard
+        characterCard,
+        projectContext
       );
 
       // Apply post-processing
@@ -391,11 +450,18 @@ export async function translateBatch(
 
       // Update segment in database
       if (isTauri()) {
-        await invoke('update_segment_target', {
-          id: segment.id,
-          target: translatedText,
-          status: options.targetStatus,
-        });
+        console.log('[BatchMT] Updating segment:', { id: segment.id, target: translatedText, status: options.targetStatus });
+        try {
+          const updateResult = await invoke('update_segment_target', {
+            id: segment.id,
+            target: translatedText,
+            status: options.targetStatus,
+          });
+          console.log('[BatchMT] Update result:', updateResult);
+        } catch (updateErr) {
+          console.error('[BatchMT] Update failed:', updateErr);
+          throw updateErr;
+        }
 
         // Create revision if enabled
         if (options.createRevisions) {
@@ -403,8 +469,8 @@ export async function translateBatch(
             segmentId: segment.id,
             target: translatedText,
             source: 'batch_mt',
-          }).catch(() => {
-            // Ignore revision errors
+          }).catch((revErr) => {
+            console.warn('[BatchMT] Revision creation failed:', revErr);
           });
         }
       }
@@ -568,9 +634,9 @@ export function saveCustomPrompt(prompt: Omit<TranslationPrompt, 'id'>): Transla
 /**
  * Get character cards from the database
  */
-export async function getCharacterCards(): Promise<CharacterCard[]> {
+export async function getCharacterCards(projectId: string): Promise<CharacterCard[]> {
   if (isTauri()) {
-    return invoke<CharacterCard[]>('list_character_cards', { groupId: null });
+    return invoke<CharacterCard[]>('list_character_cards', { projectId, groupId: null });
   }
   // Return empty array in browser mode
   return [];

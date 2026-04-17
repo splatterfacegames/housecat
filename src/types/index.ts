@@ -14,3 +14,5 @@ export type { ChatMessage, ChatSession, ChatContext, ChatRole, QuickActionType, 
 export type { TranslationPrompt, ModelTarget, CreatePromptInput, UpdatePromptInput } from './prompt';
 export { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from './prompt';
 export type { CharacterCard, CharacterCardGroup, VoiceProfile, CreateCharacterCardInput, UpdateCharacterCardInput } from './characterCard';
+export type { ProjectContext } from './projectContext';
+export { DEFAULT_PROJECT_CONTEXT, GENRE_SUGGESTIONS, AUDIENCE_SUGGESTIONS } from './projectContext';

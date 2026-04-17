@@ -8,6 +8,7 @@ import { useState, useCallback, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { fileApi } from '../../lib/api';
 import type { ProjectFile } from '../../types';
 
 // MUI Icons
@@ -18,6 +19,7 @@ import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import ChatOutlinedIcon from '@mui/icons-material/ChatOutlined';
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import AddIcon from '@mui/icons-material/Add';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
@@ -123,6 +125,13 @@ interface FileContextMenuPosition {
   file: ProjectFile;
 }
 
+interface FolderContextMenuPosition {
+  x: number;
+  y: number;
+  folderPath: string;
+  files: ProjectFile[];
+}
+
 interface FileTreeItemProps {
   node: TreeNode;
   depth: number;
@@ -131,6 +140,7 @@ interface FileTreeItemProps {
   onToggleFolder: (path: string) => void;
   onFileSelect: (file: ProjectFile) => void;
   onContextMenu: (e: React.MouseEvent, file: ProjectFile) => void;
+  onFolderContextMenu: (e: React.MouseEvent, folderPath: string) => void;
   onExport: (fileId: string, filename: string) => void;
 }
 
@@ -142,6 +152,7 @@ function FileTreeItem({
   onToggleFolder,
   onFileSelect,
   onContextMenu,
+  onFolderContextMenu,
   onExport,
 }: FileTreeItemProps) {
   const indent = depth * 12;
@@ -153,6 +164,7 @@ function FileTreeItem({
         <li style={{ marginBottom: '1px' }}>
           <button
             onClick={() => onToggleFolder(node.path)}
+            onContextMenu={(e) => onFolderContextMenu(e, node.path)}
             style={{
               width: '100%',
               display: 'flex',
@@ -207,6 +219,7 @@ function FileTreeItem({
             onToggleFolder={onToggleFolder}
             onFileSelect={onFileSelect}
             onContextMenu={onContextMenu}
+            onFolderContextMenu={onFolderContextMenu}
             onExport={onExport}
           />
         ))}
@@ -292,7 +305,7 @@ function FileTreeItem({
 }
 
 export function Sidebar() {
-  const { currentProject, files, currentFile, selectFile, reimportFile } = useProjectStore();
+  const { currentProject, files, currentFile, selectFile, reimportFile, refreshFiles } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const {
     currentView,
@@ -304,7 +317,9 @@ export function Sidebar() {
   } = useUIStore();
 
   const [contextMenu, setContextMenu] = useState<FileContextMenuPosition | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenuPosition | null>(null);
   const [isReimporting, setIsReimporting] = useState(false);
+  const [isBatchReimporting, setIsBatchReimporting] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
 
   // Build tree structure from flat file list
@@ -339,11 +354,32 @@ export function Sidebar() {
 
   const handleContextMenu = useCallback((e: React.MouseEvent, file: ProjectFile) => {
     e.preventDefault();
+    setFolderContextMenu(null);
     setContextMenu({ x: e.clientX, y: e.clientY, file });
   }, []);
 
   const closeContextMenu = useCallback(() => {
     setContextMenu(null);
+  }, []);
+
+  // Collect all files under a folder path
+  const getFilesInFolder = useCallback((folderPath: string): ProjectFile[] => {
+    return files.filter(f => {
+      const filePath = f.relative_path || f.filename;
+      return filePath.startsWith(folderPath + '/') || filePath.startsWith(folderPath + '\\');
+    });
+  }, [files]);
+
+  const handleFolderContextMenu = useCallback((e: React.MouseEvent, folderPath: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu(null);
+    const folderFiles = getFilesInFolder(folderPath);
+    setFolderContextMenu({ x: e.clientX, y: e.clientY, folderPath, files: folderFiles });
+  }, [getFilesInFolder]);
+
+  const closeFolderContextMenu = useCallback(() => {
+    setFolderContextMenu(null);
   }, []);
 
   // Handle file selection - acts as a narrowing filter for the editor
@@ -388,9 +424,48 @@ export function Sidebar() {
     }
   }, [contextMenu, currentFile, reimportFile, loadSegments, closeContextMenu]);
 
+  const handleBatchReimport = useCallback(async () => {
+    if (!folderContextMenu || folderContextMenu.files.length === 0) return;
+
+    const fileIds = folderContextMenu.files.map(f => f.id);
+    const wasCurrentFileInFolder = currentFile && fileIds.includes(currentFile.id);
+
+    setIsBatchReimporting(true);
+    closeFolderContextMenu();
+
+    try {
+      const result = await fileApi.batchReimport(fileIds);
+
+      // Show result summary
+      const successCount = result.successful.length;
+      const failCount = result.failed.length;
+
+      if (failCount > 0) {
+        const failedNames = result.failed.map(f => f.filename).join(', ');
+        alert(`Reimported ${successCount} files. Failed: ${failCount}\n\nFailed files: ${failedNames}`);
+      } else {
+        console.log(`Batch reimported ${successCount} files successfully`);
+      }
+
+      // Refresh files list in the store
+      await refreshFiles();
+
+      // Reload segments if current file was affected
+      if (wasCurrentFileInFolder && currentFile) {
+        await loadSegments(currentFile.id);
+      }
+    } catch (error) {
+      console.error('Failed to batch reimport files:', error);
+      alert(`Failed to batch reimport: ${error}`);
+    } finally {
+      setIsBatchReimporting(false);
+    }
+  }, [folderContextMenu, currentFile, refreshFiles, loadSegments, closeFolderContextMenu]);
+
   if (!currentProject || !leftPanelOpen) return null;
 
   const navItems = [
+    { id: 'context', label: 'Project Context', Icon: InfoOutlinedIcon },
     { id: 'editor', label: 'Editor', Icon: DescriptionOutlinedIcon },
     { id: 'tm', label: 'Translation Memory', Icon: TranslateOutlinedIcon },
     { id: 'glossary', label: 'Glossary', Icon: MenuBookOutlinedIcon },
@@ -626,6 +701,7 @@ export function Sidebar() {
                   onToggleFolder={toggleFolder}
                   onFileSelect={handleFileSelect}
                   onContextMenu={handleContextMenu}
+                  onFolderContextMenu={handleFolderContextMenu}
                   onExport={openExportFileModal}
                 />
               ))}
@@ -763,6 +839,63 @@ export function Sidebar() {
             >
               <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
               Export
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Folder Context Menu */}
+      {folderContextMenu && (
+        <>
+          {/* Backdrop */}
+          <div
+            onClick={closeFolderContextMenu}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 100,
+            }}
+          />
+          {/* Menu */}
+          <div
+            style={{
+              position: 'fixed',
+              left: folderContextMenu.x,
+              top: folderContextMenu.y,
+              minWidth: '180px',
+              backgroundColor: 'var(--hc-bg-card)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '6px',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+              zIndex: 101,
+              overflow: 'hidden',
+              padding: '4px 0',
+            }}
+          >
+            <button
+              onClick={handleBatchReimport}
+              disabled={isBatchReimporting || folderContextMenu.files.length === 0}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 12px',
+                fontSize: '14px',
+                color: 'var(--hc-text)',
+                backgroundColor: 'transparent',
+                border: 'none',
+                cursor: isBatchReimporting ? 'wait' : 'pointer',
+                textAlign: 'left',
+                opacity: isBatchReimporting || folderContextMenu.files.length === 0 ? 0.5 : 1,
+              }}
+              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
+              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+            >
+              <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+              {isBatchReimporting
+                ? 'Reimporting...'
+                : `Reimport All (${folderContextMenu.files.length})`}
             </button>
           </div>
         </>

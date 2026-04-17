@@ -221,7 +221,9 @@ export function CharacterCardEditor({
         <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--hc-border)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
             <div>
-              <label style={labelStyle}>Character Name</label>
+              <label style={labelStyle}>
+                Character Name <span style={{ color: 'var(--hc-red-500)' }}>*</span>
+              </label>
               <input
                 type="text"
                 value={name}
@@ -232,7 +234,9 @@ export function CharacterCardEditor({
               />
             </div>
             <div>
-              <label style={labelStyle}>Group</label>
+              <label style={labelStyle}>
+                Group <span style={{ color: 'var(--hc-red-500)' }}>*</span>
+              </label>
               <select
                 value={groupId}
                 onChange={(e) => setGroupId(e.target.value)}

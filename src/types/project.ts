@@ -129,6 +129,18 @@ export interface ImportResult {
   source_lang?: string;
 }
 
+export interface BatchReimportError {
+  file_id: string;
+  filename: string;
+  error: string;
+}
+
+export interface BatchReimportResult {
+  successful: ImportResult[];
+  failed: BatchReimportError[];
+  total: number;
+}
+
 /** Event emitted when new files are detected in project folder */
 export interface NewFilesDetected {
   /** Project ID being watched */

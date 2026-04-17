@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from 'react';
 import { useCharacterCardStore } from '../../stores/characterCardStore';
+import { useProjectStore } from '../../stores/projectStore';
 import type { CharacterCard, CharacterCardGroup } from '../../types/characterCard';
 import { CharacterCardEditor } from './CharacterCardEditor';
 
@@ -22,13 +23,13 @@ import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import SearchIcon from '@mui/icons-material/Search';
 
 export function CharacterCardsView() {
+  const { currentProject } = useProjectStore();
   const {
     groups,
     cards,
     selectedGroupId,
     isLoading,
-    loadGroups,
-    loadCards,
+    setProjectId,
     selectGroup,
     deleteGroup,
     deleteCard,
@@ -44,10 +45,10 @@ export function CharacterCardsView() {
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDescription, setNewGroupDescription] = useState('');
 
+  // Set project ID when project changes - this triggers loading groups and cards
   useEffect(() => {
-    loadGroups();
-    loadCards();
-  }, [loadGroups, loadCards]);
+    setProjectId(currentProject?.id || null);
+  }, [currentProject?.id, setProjectId]);
 
   const toggleGroupCollapse = (groupId: string) => {
     setCollapsedGroups((prev) => {

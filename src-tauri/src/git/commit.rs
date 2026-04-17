@@ -43,6 +43,33 @@ impl GitRepo {
         Ok(commit_id.to_string())
     }
 
+    /// Create a checkpoint with only specific files staged
+    pub fn create_checkpoint_selected(&self, message: &str, file_paths: &[&str]) -> GitResult<String> {
+        // Stage only the specified files
+        let mut index = self.repo.index()?;
+        for path in file_paths {
+            index.add_path(std::path::Path::new(path))?;
+        }
+        index.write()?;
+
+        let sig = Signature::now("HouseCat", "housecat@local")?;
+        let tree_id = index.write_tree()?;
+        let tree = self.repo.find_tree(tree_id)?;
+
+        let parent = self.repo.head()?.peel_to_commit()?;
+
+        let commit_id = self.repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            message,
+            &tree,
+            &[&parent],
+        )?;
+
+        Ok(commit_id.to_string())
+    }
+
     /// Get commit history
     pub fn get_history(&self, max_count: Option<usize>) -> GitResult<Vec<CommitInfo>> {
         let mut revwalk = self.repo.revwalk()?;

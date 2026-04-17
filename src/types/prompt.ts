@@ -32,6 +32,8 @@ export interface TranslationPrompt {
   character_card_ids: string[];
   /** Parent prompt ID (for version tracking) */
   parent_id: string | null;
+  /** Whether this is a built-in prompt (cannot be edited/deleted, only duplicated) */
+  is_builtin?: boolean;
   /** Creation timestamp */
   created_at: string;
   /** Last update timestamp */
@@ -67,7 +69,9 @@ export interface UpdatePromptInput {
 export const TEMPLATE_PLACEHOLDERS = [
   { key: '{source}', description: 'Source text to translate' },
   { key: '{target}', description: 'Target text (for revision prompts)' },
+  { key: '{project_context}', description: 'Project context (game info, style guidelines, etc.)' },
   { key: '{character}', description: 'Character persona from character card' },
+  { key: '{character_card}', description: 'Full character card details' },
   { key: '{context_before}', description: 'Preceding segment(s) for context' },
   { key: '{context_after}', description: 'Following segment(s) for context' },
   { key: '{source_lang}', description: 'Source language name' },
