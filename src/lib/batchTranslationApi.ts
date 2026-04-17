@@ -25,13 +25,19 @@ export type BatchStatusFilter =
   | 'draft'            // draft status only
   | 'needs_review';    // initial + draft
 
-/** Character card for context-aware translation */
+/** Character card for context-aware translation (matches backend structure) */
 export interface CharacterCard {
   id: string;
+  group_id?: string;
   name: string;
-  description: string;
-  traits: string[];
-  speakingStyle?: string;
+  /** JSON string containing voice profile data (tone, formality, style, etc.) */
+  voice_profile: string;
+  /** Free-form notes about vocabulary preferences */
+  vocabulary_notes?: string;
+  /** JSON array of segment IDs that serve as examples */
+  example_segment_ids: string;
+  created_at: string;
+  updated_at: string;
 }
 
 /** Saved prompt template */
@@ -176,33 +182,6 @@ export const DEFAULT_PROMPTS: TranslationPrompt[] = [
   },
 ];
 
-// =============================================================================
-// Mock Character Cards (for development)
-// =============================================================================
-
-export const MOCK_CHARACTER_CARDS: CharacterCard[] = [
-  {
-    id: 'protagonist',
-    name: 'Main Character',
-    description: 'The protagonist of the story',
-    traits: ['brave', 'determined', 'kind'],
-    speakingStyle: 'Direct and honest',
-  },
-  {
-    id: 'mentor',
-    name: 'Wise Mentor',
-    description: 'An elderly mentor figure',
-    traits: ['wise', 'patient', 'mysterious'],
-    speakingStyle: 'Formal, often speaks in riddles',
-  },
-  {
-    id: 'villain',
-    name: 'Antagonist',
-    description: 'The main villain',
-    traits: ['cunning', 'ambitious', 'ruthless'],
-    speakingStyle: 'Eloquent but threatening',
-  },
-];
 
 // =============================================================================
 // Helper Functions
@@ -266,7 +245,26 @@ async function translateSegmentWithOllama(
 
     // Add character context if provided
     if (characterCard) {
-      const characterContext = `\n\nCharacter context:\nName: ${characterCard.name}\nDescription: ${characterCard.description}\nTraits: ${characterCard.traits.join(', ')}\nSpeaking style: ${characterCard.speakingStyle || 'Natural'}`;
+      let characterContext = `\n\nCharacter context:\nName: ${characterCard.name}`;
+
+      // Parse voice profile if available
+      if (characterCard.voice_profile) {
+        try {
+          const profile = JSON.parse(characterCard.voice_profile);
+          if (profile.tone) characterContext += `\nTone: ${profile.tone}`;
+          if (profile.formality) characterContext += `\nFormality: ${profile.formality}`;
+          if (profile.style) characterContext += `\nStyle: ${profile.style}`;
+          if (profile.traits) characterContext += `\nTraits: ${Array.isArray(profile.traits) ? profile.traits.join(', ') : profile.traits}`;
+        } catch {
+          // If not valid JSON, use as-is
+          characterContext += `\nVoice profile: ${characterCard.voice_profile}`;
+        }
+      }
+
+      if (characterCard.vocabulary_notes) {
+        characterContext += `\nVocabulary notes: ${characterCard.vocabulary_notes}`;
+      }
+
       fullPrompt = characterContext + '\n\n' + fullPrompt;
     }
 
@@ -335,8 +333,11 @@ export async function translateBatch(
 
   // Get character card
   let characterCard = options.characterCard;
-  if (!characterCard && options.characterCardId) {
-    characterCard = MOCK_CHARACTER_CARDS.find(c => c.id === options.characterCardId);
+  if (!characterCard && options.characterCardId && isTauri()) {
+    const card = await invoke<CharacterCard | null>('get_character_card', { id: options.characterCardId });
+    if (card) {
+      characterCard = card;
+    }
   }
 
   // Process in batches with concurrency control
@@ -565,11 +566,14 @@ export function saveCustomPrompt(prompt: Omit<TranslationPrompt, 'id'>): Transla
 }
 
 /**
- * Get character cards (mock implementation)
+ * Get character cards from the database
  */
-export function getCharacterCards(): CharacterCard[] {
-  // In a real implementation, this would load from project settings or database
-  return MOCK_CHARACTER_CARDS;
+export async function getCharacterCards(): Promise<CharacterCard[]> {
+  if (isTauri()) {
+    return invoke<CharacterCard[]>('list_character_cards', { groupId: null });
+  }
+  // Return empty array in browser mode
+  return [];
 }
 
 export const batchTranslationApi = {

@@ -429,9 +429,13 @@ export function BatchTranslationDialog({
     const savedPrompts = getSavedPrompts();
     setPrompts(savedPrompts);
 
-    // Load character cards
-    const cards = getCharacterCards();
-    setCharacterCards(cards);
+    // Load character cards from database
+    try {
+      const cards = await getCharacterCards();
+      setCharacterCards(cards);
+    } catch (err) {
+      console.error('Failed to load character cards:', err);
+    }
 
     // Check Ollama status and load models
     await refreshOllamaModels();
@@ -800,7 +804,7 @@ export function BatchTranslationDialog({
                   <option value="">No character card</option>
                   {characterCards.map((card) => (
                     <option key={card.id} value={card.id}>
-                      {card.name} - {card.description}
+                      {card.name}
                     </option>
                   ))}
                 </select>
