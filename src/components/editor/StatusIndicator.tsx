@@ -136,7 +136,7 @@ export function StatusIndicator({
             position: 'absolute',
             bottom: '-2px',
             right: '-2px',
-            backgroundColor: 'var(--hc-bg-surface)',
+            backgroundColor: 'var(--hc-bg-card)',
             borderRadius: '9999px',
             padding: '2px',
           }}
@@ -199,7 +199,7 @@ export function StatusIndicator({
             top: '100%',
             marginTop: '4px',
             zIndex: 50,
-            backgroundColor: 'var(--hc-bg-surface)',
+            backgroundColor: 'var(--hc-bg-card)',
             borderRadius: '12px',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
             border: '1px solid var(--hc-border)',
@@ -255,7 +255,7 @@ function StatusOptionButton({
           ? 'rgba(66, 133, 244, 0.1)'
           : isHovered
             ? 'var(--hc-bg-hover)'
-            : 'var(--hc-bg-surface)',
+            : 'var(--hc-bg-card)',
         color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
       }}
     >
