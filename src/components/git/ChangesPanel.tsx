@@ -10,6 +10,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi, watcherApi } from '../../lib/api';
 import type { GitFileChange, TranslationFileDiff, SegmentDiff } from '../../types';
 import { listen } from '@tauri-apps/api/event';
+import { onGitChanged, notifyGitChanged } from '../../lib/gitEvents';
 import {
   ArrowPathIcon,
   CheckCircleIcon,
@@ -112,7 +113,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       console.debug('Git watcher not started:', err);
     });
 
-    // Listen for git status changes from the backend
+    // Listen for git status changes from the backend (external changes)
     let unlisten: (() => void) | undefined;
 
     listen<{ project_id: string; change_type: string }>('git-status-changed', (event) => {
@@ -124,12 +125,19 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       unlisten = fn;
     });
 
+    // Listen for internal git changes (from other components)
+    const unsubscribeInternal = onGitChanged(() => {
+      console.log('[ChangesPanel] Internal git change detected');
+      refreshChanges();
+    });
+
     return () => {
       // Stop watching when component unmounts or project changes
       if (currentProject) {
         watcherApi.stopWatchingGit(currentProject.id).catch(() => {});
       }
       if (unlisten) unlisten();
+      unsubscribeInternal();
     };
   }, [currentProject?.id, refreshChanges]);
 
@@ -214,6 +222,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       setShowCommitDialog(false);
       setSelectedPaths(new Set());
       await loadChanges();
+      // Notify other components that git state changed
+      notifyGitChanged();
       onCommitComplete?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to commit changes');

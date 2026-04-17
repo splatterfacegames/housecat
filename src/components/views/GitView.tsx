@@ -8,6 +8,7 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi } from '../../lib/api';
+import { notifyGitChanged } from '../../lib/gitEvents';
 import type { CommitGraph, CommitInfo, GraphNode, ExtensionAnalysis } from '../../types';
 import {
   ArrowPathIcon,
@@ -165,6 +166,8 @@ export function GitView() {
     try {
       await gitApi.init(currentProject.path);
       setIsRepo(true);
+      // Notify other components that git state changed
+      notifyGitChanged();
       // Load the commit graph and check for extensions after initialization
       const [graph, lfsCheck, extensions] = await Promise.all([
         gitApi.getCommitGraph(currentProject.path, 100),
@@ -207,6 +210,8 @@ export function GitView() {
     try {
       await gitApi.rollbackTo(currentProject.path, commitId);
       await loadCommitGraph();
+      // Notify other components that git state changed
+      notifyGitChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to rollback');
     } finally {
@@ -230,6 +235,8 @@ export function GitView() {
       }
       // Remove the processed extension from the list
       setUntrackedExtensions((prev) => prev.filter((e) => e.extension !== extension));
+      // Notify other components that git state changed
+      notifyGitChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to track extension: ${extension}`);
     } finally {
