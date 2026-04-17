@@ -6,6 +6,7 @@
  */
 
 import { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import type { SegmentStatus } from '../../types';
 
 // MUI Icons
@@ -72,6 +73,7 @@ export function StatusIndicator({
 }: StatusIndicatorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -107,6 +109,13 @@ export function StatusIndicator({
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!locked && !disabled && onStatusChange) {
+      if (!isOpen && buttonRef.current) {
+        const rect = buttonRef.current.getBoundingClientRect();
+        setMenuPosition({
+          top: rect.bottom + 4,
+          left: rect.left + rect.width / 2,
+        });
+      }
       setIsOpen(!isOpen);
     }
   };
@@ -188,17 +197,16 @@ export function StatusIndicator({
         {renderStatusIcon(status)}
       </button>
 
-      {/* Dropdown menu */}
-      {isOpen && (
+      {/* Dropdown menu - rendered in portal to escape overflow containers */}
+      {isOpen && menuPosition && createPortal(
         <div
           ref={menuRef}
           style={{
-            position: 'absolute',
-            left: '50%',
+            position: 'fixed',
+            top: menuPosition.top,
+            left: menuPosition.left,
             transform: 'translateX(-50%)',
-            top: '100%',
-            marginTop: '4px',
-            zIndex: 50,
+            zIndex: 9999,
             backgroundColor: 'var(--hc-bg-card)',
             borderRadius: '12px',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
@@ -215,7 +223,8 @@ export function StatusIndicator({
               onClick={() => handleStatusSelect(option.value)}
             />
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
