@@ -73,6 +73,8 @@ export interface BatchTranslationOptions {
   concurrency: number;
   /** Status to set after translation */
   targetStatus: SegmentStatus;
+  /** Trim trailing punctuation from translations */
+  trimTrailingPunctuation?: boolean;
 }
 
 /** Progress update during batch translation */
@@ -138,38 +140,38 @@ export const DEFAULT_PROMPTS: TranslationPrompt[] = [
   {
     id: 'default',
     name: 'Default Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang}. Preserve formatting and maintain the original meaning.\n\nText: {source}',
+    content: 'Translate the following text from {sourceLang} to {targetLang}. Preserve formatting and maintain the original meaning.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'Simple, direct translation prompt',
     isDefault: true,
   },
   {
     id: 'formal',
     name: 'Formal Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang} using formal language and professional tone.\n\nText: {source}',
+    content: 'Translate the following text from {sourceLang} to {targetLang} using formal language and professional tone.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'For business and official documents',
   },
   {
     id: 'casual',
     name: 'Casual Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang} using casual, conversational language.\n\nText: {source}',
+    content: 'Translate the following text from {sourceLang} to {targetLang} using casual, conversational language.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'For informal content',
   },
   {
     id: 'literary',
     name: 'Literary Translation',
-    content: 'Translate the following text from {sourceLang} to {targetLang}, preserving literary style, metaphors, and cultural nuances.\n\nText: {source}',
+    content: 'Translate the following text from {sourceLang} to {targetLang}, preserving literary style, metaphors, and cultural nuances.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'For novels, poetry, creative writing',
   },
   {
     id: 'technical',
     name: 'Technical Translation',
-    content: 'Translate the following technical text from {sourceLang} to {targetLang}. Maintain precise terminology and technical accuracy.\n\nText: {source}',
+    content: 'Translate the following technical text from {sourceLang} to {targetLang}. Maintain precise terminology and technical accuracy.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'For technical documentation',
   },
   {
     id: 'game',
     name: 'Game Localization',
-    content: 'Translate the following game text from {sourceLang} to {targetLang}. Consider character voice, context, and player experience.\n\nText: {source}',
+    content: 'Translate the following game text from {sourceLang} to {targetLang}. Consider character voice, context, and player experience.\n\nIMPORTANT: Return ONLY the translated text. Do not include any explanations, notes, or the original text.\n\nText: {source}\n\nTranslation:',
     description: 'For video game localization',
   },
 ];
@@ -201,6 +203,20 @@ export const MOCK_CHARACTER_CARDS: CharacterCard[] = [
     speakingStyle: 'Eloquent but threatening',
   },
 ];
+
+// =============================================================================
+// Helper Functions
+// =============================================================================
+
+/**
+ * Trim trailing punctuation from translated text
+ * Removes common sentence-ending punctuation like . ! ? from the end
+ */
+function trimTrailingPunctuation(text: string): string {
+  // Common trailing punctuation marks to remove
+  // Includes standard and CJK punctuation
+  return text.replace(/[.!?。！？…]+$/, '').trim();
+}
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -357,7 +373,7 @@ export async function translateBatch(
     }
 
     try {
-      const translatedText = await translateSegmentWithOllama(
+      let translatedText = await translateSegmentWithOllama(
         segment.source,
         options.sourceLang,
         options.targetLang,
@@ -366,6 +382,11 @@ export async function translateBatch(
         promptContent,
         characterCard
       );
+
+      // Apply post-processing
+      if (options.trimTrailingPunctuation) {
+        translatedText = trimTrailingPunctuation(translatedText);
+      }
 
       // Update segment in database
       if (isTauri()) {

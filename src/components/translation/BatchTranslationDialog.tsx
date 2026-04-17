@@ -400,6 +400,7 @@ export function BatchTranslationDialog({
   // Options
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [createRevisions, setCreateRevisions] = useState(true);
+  const [trimPunctuation, setTrimPunctuation] = useState(false);
   const [batchSize, setBatchSize] = useState(5);
   const [concurrency, setConcurrency] = useState(1);
   const [targetStatus, setTargetStatus] = useState<SegmentStatus>('draft');
@@ -546,6 +547,7 @@ export function BatchTranslationDialog({
       ...(selectedCardId ? { characterCardId: selectedCardId } : {}),
       overwriteExisting,
       createRevisions,
+      trimTrailingPunctuation: trimPunctuation,
       batchSize,
       concurrency,
       targetStatus,
@@ -578,6 +580,7 @@ export function BatchTranslationDialog({
     selectedCardId,
     overwriteExisting,
     createRevisions,
+    trimPunctuation,
     batchSize,
     concurrency,
     targetStatus,
@@ -830,6 +833,16 @@ export function BatchTranslationDialog({
                     style={checkboxStyle}
                   />
                   <span>Create revision entries</span>
+                </label>
+
+                <label style={checkboxLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={trimPunctuation}
+                    onChange={(e) => setTrimPunctuation(e.target.checked)}
+                    style={checkboxStyle}
+                  />
+                  <span>Trim trailing punctuation (. ! ?)</span>
                 </label>
               </div>
 
