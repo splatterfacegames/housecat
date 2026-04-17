@@ -208,11 +208,11 @@ export function StatusIndicator({
             transform: 'translateX(-50%)',
             zIndex: 9999,
             backgroundColor: 'var(--hc-bg-card)',
-            borderRadius: '12px',
+            borderRadius: '8px',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
             border: '1px solid var(--hc-border)',
-            padding: '4px 0',
             minWidth: '150px',
+            overflow: 'hidden',
           }}
         >
           {STATUS_OPTIONS.map((option) => (
