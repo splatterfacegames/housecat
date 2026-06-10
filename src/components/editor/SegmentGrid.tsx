@@ -452,6 +452,7 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: '9999px',
                 transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
                 cursor: 'pointer',
               }}
               title="Batch translate with MT"
@@ -474,6 +475,7 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: '9999px',
                 transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
                 cursor: isPropagating ? 'not-allowed' : 'pointer',
                 opacity: isPropagating ? 0.5 : 1,
               }}
@@ -497,6 +499,7 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: '9999px',
                 transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
                 cursor: isConfirming ? 'not-allowed' : 'pointer',
                 opacity: isConfirming ? 0.5 : 1,
               }}
@@ -520,6 +523,7 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: '9999px',
                 transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
                 cursor: isClearing ? 'not-allowed' : 'pointer',
                 opacity: isClearing ? 0.5 : 1,
               }}
@@ -532,7 +536,7 @@ export function SegmentGrid() {
         </div>
 
         {/* Right: Search */}
-        <div style={{ position: 'relative', width: '288px' }}>
+        <div style={{ position: 'relative', flex: '0 1 288px', minWidth: '160px' }}>
           <SearchOutlinedIcon
             sx={{ fontSize: 20 }}
             style={{
@@ -597,11 +601,11 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left', padding: '0 8px 0 20px', borderRight: '1px solid var(--hc-border)' }}>ID</div>
-          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Status</div>
-          <div style={{ flex: 1, padding: '0 24px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Source</div>
-          <div style={{ flex: 1, padding: '0 24px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Target</div>
-          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Match</div>
+          <div style={{ width: '88px', flexShrink: 0, textAlign: 'left', padding: '0 8px 0 20px', borderRight: '1px solid var(--hc-border)' }}>ID</div>
+          <div style={{ width: '56px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Status</div>
+          <div style={{ flex: 1, padding: '0 16px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Source</div>
+          <div style={{ flex: 1, padding: '0 16px', textAlign: 'left', borderRight: '1px solid var(--hc-border)' }}>Target</div>
+          <div style={{ width: '64px', textAlign: 'center', flexShrink: 0, borderRight: '1px solid var(--hc-border)' }}>Match</div>
           <div style={{ width: '40px', flexShrink: 0 }}></div>
         </div>
 

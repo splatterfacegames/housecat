@@ -181,7 +181,7 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 1. ID Column with Lock and Bookmark Buttons */}
       <div
         style={{
-          width: '120px',
+          width: '88px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
@@ -257,7 +257,7 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 2. Status Column - with click-to-change functionality and QA/Notes indicators */}
       <div
         style={{
-          width: '80px',
+          width: '56px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
@@ -306,7 +306,7 @@ export const SegmentRow = memo(function SegmentRow({
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: '12px 16px',
           position: 'relative',
           overflow: 'hidden',
           textAlign: 'left',
@@ -333,7 +333,7 @@ export const SegmentRow = memo(function SegmentRow({
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: '12px 16px',
           position: 'relative',
           overflow: 'hidden',
           textAlign: 'left',
@@ -366,7 +366,7 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 5. Match Column */}
       <div
         style={{
-          width: '80px',
+          width: '64px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
