@@ -102,6 +102,9 @@ fn main() {
             housecat_lib::commands::git_unstage_segments,
             housecat_lib::commands::git_get_staged_segments,
             housecat_lib::commands::git_commit_translation_changes,
+            housecat_lib::commands::git_extract_translations,
+            housecat_lib::commands::git_apply_historical_translations,
+            housecat_lib::commands::git_revert_segment_translation,
             // File commands
             housecat_lib::commands::import_file,
             housecat_lib::commands::reimport_file,

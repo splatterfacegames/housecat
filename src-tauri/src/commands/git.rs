@@ -9,8 +9,12 @@ use uuid::Uuid;
 
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, GitFileChange, MergeResult, UntrackedFile, VersionDiff};
-use crate::models::FileFormat;
-use crate::parser::{BilingualParser, ParsedSegment, XliffParser, SdlXliffParser};
+use crate::models::{FileFormat, SegmentStatus};
+use crate::parser::{
+    BilingualParser, ParsedSegment, XliffParser, SdlXliffParser,
+    JsonI18nParser, SrtParser, VttParser, PoParser, YamlParser,
+    detect_format,
+};
 
 use super::AppState;
 
@@ -642,7 +646,6 @@ fn generate_raw_diff(old_content: Option<&str>, new_content: &str) -> String {
 
     // Group into hunks with context
     let context_lines = 3;
-    let mut hunk_start = 0;
     let mut in_hunk = false;
     let mut context_countdown = 0;
     let mut hunks: Vec<(usize, usize, Vec<(char, &str)>)> = Vec::new();
@@ -655,7 +658,7 @@ fn generate_raw_diff(old_content: Option<&str>, new_content: &str) -> String {
             // Start or continue hunk
             if !in_hunk {
                 in_hunk = true;
-                hunk_start = idx.saturating_sub(context_lines);
+                let hunk_start = idx.saturating_sub(context_lines);
                 hunk_old_start = diff_lines[..hunk_start].iter().filter(|(o, _)| *o != '+').count() + 1;
                 hunk_new_start = diff_lines[..hunk_start].iter().filter(|(o, _)| *o != '-').count() + 1;
                 // Add leading context
@@ -879,4 +882,287 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 
     let result = writer.into_inner().into_inner();
     String::from_utf8(result).map_err(|e| e.to_string())
+}
+
+/// A translation extracted from git history
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoricalTranslation {
+    /// Original segment ID if available
+    pub original_id: Option<String>,
+    /// Source text (used for matching)
+    pub source: String,
+    /// Target translation from history
+    pub target: String,
+    /// Index in the original file
+    pub index: usize,
+}
+
+/// Result of extracting translations from history
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractedTranslations {
+    /// Commit hash the translations were extracted from
+    pub commit_id: String,
+    /// File path
+    pub file_path: String,
+    /// Extracted translations
+    pub translations: Vec<HistoricalTranslation>,
+    /// Total segments in the historical file
+    pub total_segments: usize,
+    /// Segments with non-empty translations
+    pub translated_segments: usize,
+}
+
+/// Extract translations from a file at a specific commit
+#[tauri::command]
+pub async fn git_extract_translations(
+    state: State<'_, AppState>,
+    project_id: String,
+    commit_id: String,
+    file_path: String,
+) -> Result<ExtractedTranslations, String> {
+    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+
+    let project_repo = ProjectRepository::new(&state.db);
+    let project = project_repo.get_project(&project_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("Project not found")?;
+
+    let repo = GitRepo::open(&PathBuf::from(&project.path))
+        .map_err(|e| e.to_string())?;
+
+    // Get file content at the specified commit
+    let content = repo.get_file_at_commit(&commit_id, &file_path)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("File not found at commit {}", commit_id))?;
+
+    // Detect format and parse
+    let path = PathBuf::from(&file_path);
+    let format = detect_format(&path);
+
+    let segments = parse_content_by_format(&content, format)?;
+
+    let total_segments = segments.len();
+    let translated_segments = segments.iter().filter(|s| !s.target.is_empty()).count();
+
+    let translations: Vec<HistoricalTranslation> = segments
+        .into_iter()
+        .enumerate()
+        .filter(|(_, s)| !s.target.is_empty())
+        .map(|(i, s)| HistoricalTranslation {
+            original_id: s.id,
+            source: s.source,
+            target: s.target,
+            index: i,
+        })
+        .collect();
+
+    Ok(ExtractedTranslations {
+        commit_id,
+        file_path,
+        translations,
+        total_segments,
+        translated_segments,
+    })
+}
+
+/// Parse file content by format (from string, not file)
+fn parse_content_by_format(content: &str, format: FileFormat) -> Result<Vec<ParsedSegment>, String> {
+    // Write content to a temp file and parse
+    let temp_dir = std::env::temp_dir();
+    let temp_file = temp_dir.join(format!("housecat_parse_{}.tmp", uuid::Uuid::new_v4()));
+
+    std::fs::write(&temp_file, content).map_err(|e| e.to_string())?;
+
+    let result: Result<Vec<ParsedSegment>, String> = match format {
+        FileFormat::Xliff | FileFormat::Xliff2 => {
+            XliffParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::SdlXliff => {
+            SdlXliffParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::Json => {
+            JsonI18nParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::Srt => {
+            SrtParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::Vtt => {
+            VttParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::Po => {
+            PoParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        FileFormat::Yaml => {
+            YamlParser::new().parse_file(&temp_file)
+                .map(|p| p.segments)
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(format!("Unsupported format for translation extraction: {:?}", format)),
+    };
+
+    // Clean up temp file
+    let _ = std::fs::remove_file(&temp_file);
+
+    result
+}
+
+/// Result of applying historical translations
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyTranslationsResult {
+    /// Number of segments that were updated
+    pub updated_count: usize,
+    /// Number of translations that matched by source text
+    pub matched_count: usize,
+    /// Number of translations that couldn't be matched
+    pub unmatched_count: usize,
+    /// Details of what was updated
+    pub updates: Vec<TranslationUpdate>,
+}
+
+/// A single translation update
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslationUpdate {
+    pub segment_id: String,
+    pub source: String,
+    pub old_target: String,
+    pub new_target: String,
+}
+
+/// Apply historical translations to current segments
+#[tauri::command]
+pub async fn git_apply_historical_translations(
+    state: State<'_, AppState>,
+    file_id: String,
+    translations: Vec<HistoricalTranslation>,
+    overwrite_existing: bool,
+) -> Result<ApplyTranslationsResult, String> {
+    let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
+
+    let segment_repo = SegmentRepository::new(&state.db);
+    let current_segments = segment_repo.list_segments_by_file(&file_uuid)
+        .map_err(|e| e.to_string())?;
+
+    // Build lookup map: normalized source -> historical translation
+    // (duplicate sources collapse to the last occurrence in the file)
+    let mut source_to_translation: HashMap<String, &HistoricalTranslation> = HashMap::new();
+    for t in &translations {
+        let normalized = normalize_source(&t.source);
+        source_to_translation.insert(normalized, t);
+    }
+
+    let mut updates = Vec::new();
+    let mut matched_sources: HashSet<String> = HashSet::new();
+
+    for segment in &current_segments {
+        let normalized = normalize_source(&segment.source);
+
+        if let Some(historical) = source_to_translation.get(&normalized) {
+            matched_sources.insert(normalized);
+
+            // Skip if segment already has a translation and we're not overwriting
+            if !overwrite_existing && !segment.target.is_empty() {
+                continue;
+            }
+
+            // Skip if the translation is the same
+            if segment.target == historical.target {
+                continue;
+            }
+
+            // Update the segment - keep existing status or set to Translated
+            let old_target = segment.target.clone();
+            let status = if segment.status == SegmentStatus::Draft {
+                SegmentStatus::Translated
+            } else {
+                segment.status
+            };
+            segment_repo.update_segment_target(&segment.id, &historical.target, status)
+                .map_err(|e| e.to_string())?;
+
+            updates.push(TranslationUpdate {
+                segment_id: segment.id.to_string(),
+                source: segment.source.clone(),
+                old_target,
+                new_target: historical.target.clone(),
+            });
+        }
+    }
+
+    // Counts are over unique source texts: duplicates in the historical file
+    // collapse into one lookup entry, so they can't make matched > total
+    let matched_count = matched_sources.len();
+    let unmatched_count = source_to_translation.len().saturating_sub(matched_count);
+
+    Ok(ApplyTranslationsResult {
+        updated_count: updates.len(),
+        matched_count,
+        unmatched_count,
+        updates,
+    })
+}
+
+/// Normalize source text for matching
+fn normalize_source(source: &str) -> String {
+    source.trim().to_string()
+}
+
+/// Revert a single segment's translation to a previous value
+/// Used for right-click revert on translation diffs
+#[tauri::command]
+pub async fn git_revert_segment_translation(
+    state: State<'_, AppState>,
+    project_id: String,
+    file_path: String,
+    source: String,
+    old_target: String,
+    current_target: Option<String>,
+) -> Result<bool, String> {
+    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+
+    let project_repo = ProjectRepository::new(&state.db);
+    let segment_repo = SegmentRepository::new(&state.db);
+
+    // Get the file by path (git paths use '/', DB paths may use '\' on Windows)
+    let files = project_repo.list_files(&project_uuid)
+        .map_err(|e| e.to_string())?;
+
+    let normalized_path = file_path.replace('\\', "/");
+    let file = files.iter()
+        .find(|f| f.relative_path.to_string_lossy().replace('\\', "/") == normalized_path)
+        .ok_or_else(|| format!("File not found: {}", file_path))?;
+
+    // Get segments for this file
+    let segments = segment_repo.list_segments_by_file(&file.id)
+        .map_err(|e| e.to_string())?;
+
+    // Find segments matching the source; if several share it, prefer the one
+    // whose current target matches the diff's new value
+    let normalized_source = normalize_source(&source);
+    let matching: Vec<_> = segments.iter()
+        .filter(|s| normalize_source(&s.source) == normalized_source)
+        .collect();
+
+    let segment = current_target
+        .as_deref()
+        .and_then(|t| matching.iter().find(|s| s.target == t).copied())
+        .or_else(|| matching.first().copied())
+        .ok_or_else(|| format!("Segment not found with source: {}", source))?;
+
+    // Update the segment target to old_target
+    segment_repo.update_segment_target(&segment.id, &old_target, segment.status)
+        .map_err(|e| e.to_string())?;
+
+    Ok(true)
 }

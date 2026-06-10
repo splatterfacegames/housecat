@@ -22,6 +22,7 @@ import {
   DocumentMinusIcon,
   PencilIcon,
   XMarkIcon,
+  ArrowUturnLeftIcon,
 } from '@heroicons/react/24/outline';
 import { CheckIcon } from '@heroicons/react/24/solid';
 
@@ -45,6 +46,14 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
   const [fileDiff, setFileDiff] = useState<TranslationFileDiff | null>(null);
   const [isLoadingDiff, setIsLoadingDiff] = useState(false);
+
+  // Context menu state for segment revert
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    segment: SegmentDiff;
+  } | null>(null);
+  const [isReverting, setIsReverting] = useState(false);
 
   // Check if Ollama is available for commit message generation
   useEffect(() => {
@@ -236,6 +245,68 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       setError(err instanceof Error ? err.message : 'Failed to commit changes');
     } finally {
       setIsCommitting(false);
+    }
+  };
+
+  // Handle segment context menu
+  const handleSegmentContextMenu = (e: React.MouseEvent, segment: SegmentDiff) => {
+    e.preventDefault();
+    // Only show for modified segments (can't revert added or deleted)
+    if (segment.change_type === 'modified') {
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        segment,
+      });
+    }
+  };
+
+  // Close context menu when clicking outside
+  useEffect(() => {
+    const handleClick = () => setContextMenu(null);
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+
+    if (contextMenu) {
+      document.addEventListener('click', handleClick);
+      document.addEventListener('keydown', handleEscape);
+      return () => {
+        document.removeEventListener('click', handleClick);
+        document.removeEventListener('keydown', handleEscape);
+      };
+    }
+  }, [contextMenu]);
+
+  // Handle revert segment
+  const handleRevertSegment = async () => {
+    if (!contextMenu || !currentProject || !selectedFile) return;
+
+    const { segment } = contextMenu;
+    setContextMenu(null);
+    setIsReverting(true);
+
+    try {
+      await gitApi.revertSegmentTranslation(
+        currentProject.id,
+        selectedFile.path,
+        segment.source,
+        segment.old_target,
+        segment.new_target
+      );
+
+      // Refresh the diff to show the change
+      const diff = await gitApi.getFileDiff(currentProject.path, selectedFile.path);
+      setFileDiff(diff);
+
+      // Refresh the changes list
+      loadChanges();
+      notifyGitChanged();
+    } catch (err) {
+      console.error('Failed to revert segment:', err);
+      setError(err instanceof Error ? err.message : 'Failed to revert segment');
+    } finally {
+      setIsReverting(false);
     }
   };
 
@@ -534,7 +605,11 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               ) : fileDiff && fileDiff.segments.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   {fileDiff.segments.map((segment, idx) => (
-                    <SegmentDiffRow key={idx} segment={segment} />
+                    <SegmentDiffRow
+                      key={idx}
+                      segment={segment}
+                      onContextMenu={(e) => handleSegmentContextMenu(e, segment)}
+                    />
                   ))}
                 </div>
               ) : fileDiff && fileDiff.raw_diff ? (
@@ -570,6 +645,55 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           </div>
         )}
       </div>
+
+      {/* Segment Context Menu */}
+      {contextMenu && (
+        <div
+          style={{
+            position: 'fixed',
+            left: contextMenu.x,
+            top: contextMenu.y,
+            backgroundColor: '#ffffff',
+            border: '1px solid var(--hc-border)',
+            borderRadius: '6px',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
+            zIndex: 1001,
+            minWidth: '160px',
+            overflow: 'hidden',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={handleRevertSegment}
+            disabled={isReverting}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              width: '100%',
+              padding: '10px 14px',
+              fontSize: '13px',
+              fontWeight: 500,
+              backgroundColor: 'transparent',
+              color: isReverting ? 'var(--hc-text-subtle)' : 'var(--hc-text)',
+              border: 'none',
+              cursor: isReverting ? 'not-allowed' : 'pointer',
+              textAlign: 'left',
+            }}
+            onMouseEnter={(e) => {
+              if (!isReverting) {
+                e.currentTarget.style.backgroundColor = 'var(--hc-bg-subtle)';
+              }
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = 'transparent';
+            }}
+          >
+            <ArrowUturnLeftIcon style={{ width: '16px', height: '16px' }} />
+            {isReverting ? 'Reverting...' : 'Revert Translation'}
+          </button>
+        </div>
+      )}
 
       {/* Commit Dialog */}
       {showCommitDialog && (
@@ -895,9 +1019,10 @@ function FileChangeRow({ change, isSelected, isExpanded, onToggle, onClick }: Fi
 
 interface SegmentDiffRowProps {
   segment: SegmentDiff;
+  onContextMenu?: (e: React.MouseEvent) => void;
 }
 
-function SegmentDiffRow({ segment }: SegmentDiffRowProps) {
+function SegmentDiffRow({ segment, onContextMenu }: SegmentDiffRowProps) {
   const getChangeTypeStyle = () => {
     switch (segment.change_type) {
       case 'added':
@@ -911,15 +1036,21 @@ function SegmentDiffRow({ segment }: SegmentDiffRowProps) {
   };
 
   const style = getChangeTypeStyle();
+  const canRevert = segment.change_type === 'modified';
 
   return (
-    <div style={{
-      border: `1px solid ${style.borderColor}`,
-      borderLeft: `4px solid ${style.borderColor}`,
-      borderRadius: '6px',
-      backgroundColor: style.bgColor,
-      overflow: 'hidden',
-    }}>
+    <div
+      onContextMenu={canRevert ? onContextMenu : undefined}
+      style={{
+        border: `1px solid ${style.borderColor}`,
+        borderLeft: `4px solid ${style.borderColor}`,
+        borderRadius: '6px',
+        backgroundColor: style.bgColor,
+        overflow: 'hidden',
+        cursor: canRevert ? 'context-menu' : 'default',
+      }}
+      title={canRevert ? 'Right-click to revert' : undefined}
+    >
       {/* Segment Header */}
       <div style={{
         padding: '8px 12px',

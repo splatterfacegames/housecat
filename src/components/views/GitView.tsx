@@ -15,6 +15,7 @@ import {
   ArrowsRightLeftIcon,
   ArrowUturnLeftIcon,
   DocumentDuplicateIcon,
+  DocumentTextIcon,
   ExclamationTriangleIcon,
   CheckIcon,
   XMarkIcon,
@@ -22,6 +23,7 @@ import {
   PencilSquareIcon,
 } from '@heroicons/react/24/outline';
 import { ChangesPanel } from '../git/ChangesPanel';
+import { RestoreTranslationsDialog } from '../git/RestoreTranslationsDialog';
 
 // Row height for graph lines
 const ROW_HEIGHT = 72;
@@ -120,6 +122,7 @@ export function GitView() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isRollingBack, setIsRollingBack] = useState(false);
+  const [showRestoreDialog, setShowRestoreDialog] = useState(false);
   const [isRepo, setIsRepo] = useState<boolean | null>(null);
   const [isInitializing, setIsInitializing] = useState(false);
   const [untrackedExtensions, setUntrackedExtensions] = useState<ExtensionAnalysis[]>([]);
@@ -1114,6 +1117,27 @@ export function GitView() {
             }}
           >
             <button
+              onClick={() => setShowRestoreDialog(true)}
+              style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                padding: '10px 16px',
+                fontSize: '14px',
+                fontWeight: 500,
+                border: '1px solid var(--hc-border)',
+                borderRadius: '6px',
+                backgroundColor: 'var(--hc-bg-card)',
+                color: 'var(--hc-text)',
+                cursor: 'pointer',
+              }}
+            >
+              <DocumentTextIcon style={{ width: '16px', height: '16px' }} />
+              Restore Translations
+            </button>
+            <button
               onClick={() => handleRollback(selectedCommit.id)}
               disabled={isRollingBack}
               style={{
@@ -1138,6 +1162,17 @@ export function GitView() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Restore Translations Dialog */}
+      {showRestoreDialog && selectedCommit && (
+        <RestoreTranslationsDialog
+          commit={selectedCommit}
+          onClose={() => setShowRestoreDialog(false)}
+          onComplete={() => {
+            notifyGitChanged();
+          }}
+        />
       )}
         </div>
       )}

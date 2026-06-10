@@ -6,15 +6,20 @@ use serde::{Deserialize, Serialize};
 use super::{GitRepo, GitResult};
 
 impl GitRepo {
-    /// Compare two commits/refs
+    /// Compare two commits/refs. An empty `from_ref` compares against the
+    /// empty tree (used for root commits, which have no parent).
     pub fn compare(&self, from_ref: &str, to_ref: &str) -> GitResult<VersionDiff> {
-        let from_commit = self.repo.revparse_single(from_ref)?.peel_to_commit()?;
         let to_commit = self.repo.revparse_single(to_ref)?.peel_to_commit()?;
-
-        let from_tree = from_commit.tree()?;
         let to_tree = to_commit.tree()?;
 
-        let diff = self.repo.diff_tree_to_tree(Some(&from_tree), Some(&to_tree), None)?;
+        let from_tree = if from_ref.is_empty() {
+            None
+        } else {
+            let from_commit = self.repo.revparse_single(from_ref)?.peel_to_commit()?;
+            Some(from_commit.tree()?)
+        };
+
+        let diff = self.repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), None)?;
 
         let mut files = Vec::new();
 

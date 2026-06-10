@@ -215,3 +215,61 @@ export interface TranslationFileDiff {
   /** Raw text diff for files that don't support segment-level diffs */
   raw_diff?: string;
 }
+
+// =============================================================================
+// Translation Restore Types
+// =============================================================================
+
+/**
+ * A translation extracted from git history
+ */
+export interface HistoricalTranslation {
+  /** Original segment ID if available */
+  original_id?: string;
+  /** Source text (used for matching) */
+  source: string;
+  /** Target translation from history */
+  target: string;
+  /** Index in the original file */
+  index: number;
+}
+
+/**
+ * Result of extracting translations from history
+ */
+export interface ExtractedTranslations {
+  /** Commit hash the translations were extracted from */
+  commit_id: string;
+  /** File path */
+  file_path: string;
+  /** Extracted translations */
+  translations: HistoricalTranslation[];
+  /** Total segments in the historical file */
+  total_segments: number;
+  /** Segments with non-empty translations */
+  translated_segments: number;
+}
+
+/**
+ * A single translation update
+ */
+export interface TranslationUpdate {
+  segment_id: string;
+  source: string;
+  old_target: string;
+  new_target: string;
+}
+
+/**
+ * Result of applying historical translations
+ */
+export interface ApplyTranslationsResult {
+  /** Number of segments that were updated */
+  updated_count: number;
+  /** Number of translations that matched by source text */
+  matched_count: number;
+  /** Number of translations that couldn't be matched */
+  unmatched_count: number;
+  /** Details of what was updated */
+  updates: TranslationUpdate[];
+}

@@ -15,6 +15,7 @@ import type {
   PreTranslationSettings,
   PreTranslationResult,
   ImportResult,
+  BatchReimportResult,
   Segment,
   SegmentWithContext,
   SegmentStatus,
@@ -37,6 +38,9 @@ import type {
   ChangeSummary,
   GitFileChange,
   TranslationFileDiff,
+  HistoricalTranslation,
+  ExtractedTranslations,
+  ApplyTranslationsResult,
   QaProfile,
   QaResult,
   BatchQaResult,
@@ -908,6 +912,80 @@ export const gitApi = {
     }
     await delay(500);
     return 'mock-commit-' + Math.random().toString(36).substring(2, 10);
+  },
+
+  // =========================================================================
+  // Translation Restore (from history)
+  // =========================================================================
+
+  /**
+   * Extract translations from a file at a specific commit
+   * Used for restoring translations when file format changes
+   */
+  extractTranslations: async (
+    projectId: string,
+    commitId: string,
+    filePath: string
+  ): Promise<ExtractedTranslations> => {
+    if (isTauri()) {
+      return invoke('git_extract_translations', { projectId, commitId, filePath });
+    }
+    await delay(300);
+    return {
+      commit_id: commitId,
+      file_path: filePath,
+      translations: [],
+      total_segments: 0,
+      translated_segments: 0,
+    };
+  },
+
+  /**
+   * Apply historical translations to current segments
+   * Matches by source text to restore translations even when file format changed
+   */
+  applyHistoricalTranslations: async (
+    fileId: string,
+    translations: HistoricalTranslation[],
+    overwriteExisting: boolean
+  ): Promise<ApplyTranslationsResult> => {
+    if (isTauri()) {
+      return invoke('git_apply_historical_translations', {
+        fileId,
+        translations,
+        overwriteExisting
+      });
+    }
+    await delay(300);
+    return {
+      updated_count: 0,
+      matched_count: 0,
+      unmatched_count: translations.length,
+      updates: [],
+    };
+  },
+
+  /**
+   * Revert a single segment's translation to its previous value
+   */
+  revertSegmentTranslation: async (
+    projectId: string,
+    filePath: string,
+    source: string,
+    oldTarget: string,
+    currentTarget?: string
+  ): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('git_revert_segment_translation', {
+        projectId,
+        filePath,
+        source,
+        oldTarget,
+        currentTarget: currentTarget ?? null
+      });
+    }
+    await delay(100);
+    return true;
   },
 };
 
