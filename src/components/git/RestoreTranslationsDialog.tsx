@@ -42,7 +42,7 @@ export function RestoreTranslationsDialog({
   onClose,
   onComplete,
 }: RestoreTranslationsDialogProps) {
-  const { currentProject, files } = useProjectStore();
+  const { currentProject, currentFile, files } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const [changedFiles, setChangedFiles] = useState<FileWithTranslations[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(true);
@@ -142,8 +142,9 @@ export function RestoreTranslationsDialog({
 
       setResult(applyResult);
 
-      // Reload segments if we updated the current file
-      if (applyResult.updated_count > 0) {
+      // Reload segments only if we updated the file open in the editor —
+      // loadSegments swaps the editor contents without changing currentFile
+      if (applyResult.updated_count > 0 && currentFile?.id === selectedTargetFile.id) {
         await loadSegments(selectedTargetFile.id);
       }
     } catch (err) {
