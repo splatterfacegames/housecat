@@ -1,8 +1,13 @@
 # HouseCat CI
 #
 # Two jobs: frontend (typecheck + lint + build) and backend (cargo test).
-# Requires a docker-executor runner. The backend job installs the Tauri 2
-# Linux system deps; first run is slow, later runs hit the cargo cache.
+#
+# Runner expectations follow the splatterface/buildfarm policy ("use
+# explicit tags, do not rely on untagged runners"): both jobs target the
+# Linux docker-executor runner (jetha-linux-unity-01). The `unity-docker`
+# tag is the buildfarm's general Dockerized-Linux lane; if a non-Unity
+# docker tag (e.g. `docker-linux`) is added to that runner later, retag
+# here. Activation steps live in RELEASING.md.
 
 stages:
   - test
@@ -13,6 +18,8 @@ variables:
 frontend:
   stage: test
   image: node:22
+  tags:
+    - unity-docker
   cache:
     key:
       files:
@@ -30,6 +37,8 @@ frontend:
 backend:
   stage: test
   image: rust:1
+  tags:
+    - unity-docker
   cache:
     key:
       files:
@@ -45,6 +54,6 @@ backend:
       libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
   script:
     - cd src-tauri
-    - cargo test --locked || cargo test
+    - cargo test --locked
   rules:
     - if: $CI_PIPELINE_SOURCE == "push"
