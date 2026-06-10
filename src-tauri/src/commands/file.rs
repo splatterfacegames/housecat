@@ -545,50 +545,12 @@ pub async fn save_project_files(
         // Build full path
         let full_path = project.path.join(&file_info.relative_path);
 
-        // Convert to ParsedFile
-        let parsed = ParsedFile {
-            segments: segments.iter().map(|s| crate::parser::ParsedSegment {
-                id: s.metadata.original_id.clone(),
-                source: s.source.clone(),
-                target: s.target.clone(),
-                state: None,
-                notes: Vec::new(),
-                context: s.metadata.resname.clone(),
-                max_length: s.metadata.max_length,
-                properties: std::collections::HashMap::new(),
-            }).collect(),
-            source_lang: None,
-            target_lang: None,
-            format: file_info.format,
-            metadata: crate::parser::FileMetadata {
-                original_file: Some(file_info.filename.clone()),
-                ..Default::default()
-            },
-        };
+        // Convert to ParsedFile and write using the parser for its format
+        let parsed = crate::parser::segments_to_parsed_file(
+            &segments, file_info.format, &file_info.filename,
+        );
 
-        // Get format string
-        let format_str = format!("{:?}", file_info.format).to_lowercase();
-
-        // Write file based on format
-        let result = match format_str.as_str() {
-            "xliff" | "xliff2" => XliffParser::new().write_file(&full_path, &parsed),
-            "sdlxliff" => SdlXliffParser::new().write_file(&full_path, &parsed),
-            "json" => JsonI18nParser::new().write_file(&full_path, &parsed),
-            "srt" => SrtParser::new().write_file(&full_path, &parsed),
-            "vtt" => VttParser::new().write_file(&full_path, &parsed),
-            "markdown" => MarkdownParser::new().write_file(&full_path, &parsed),
-            "yaml" => YamlParser::new().write_file(&full_path, &parsed),
-            "xml" => AndroidXmlParser::new().write_file(&full_path, &parsed),
-            "po" => PoParser::new().write_file(&full_path, &parsed),
-            "resx" => ResxParser::new().write_file(&full_path, &parsed),
-            "properties" => PropertiesParser::new().write_file(&full_path, &parsed),
-            _ => {
-                // Skip unsupported formats
-                continue;
-            }
-        };
-
-        if result.is_ok() {
+        if crate::parser::write_file_by_format(&full_path, &parsed).is_ok() {
             saved_count += 1;
         }
     }

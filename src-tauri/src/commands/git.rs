@@ -560,8 +560,22 @@ pub async fn git_commit_translation_changes(
 
         let file_path = project_path.join(&file.relative_path);
 
-        // Export updated segments to file
-        export_segments_to_file(&file_path, &file.format, segments)?;
+        match file.format {
+            FileFormat::Xliff | FileFormat::Xliff2 | FileFormat::SdlXliff => {
+                // Targeted in-place update preserves the original XLIFF structure
+                export_segments_to_file(&file_path, &file.format, segments)?;
+            }
+            _ => {
+                // Other formats: rewrite the whole file from all DB segments
+                let all_segments = segment_repo.list_segments_by_file(file_id)
+                    .map_err(|e| e.to_string())?;
+                let parsed = crate::parser::segments_to_parsed_file(
+                    &all_segments, file.format, &file.filename,
+                );
+                crate::parser::write_file_by_format(&file_path, &parsed)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
 
     // Create git commit
