@@ -4,6 +4,10 @@ use crate::mt::{
     DeepLProvider, OllamaProvider, OpenAIProvider,
     Formality, GlossaryHint, MtProvider, TranslationRequest, TranslationResponse,
     ollama::{detect_ollama, list_ollama_models, OllamaDetectionResult, OllamaModel},
+    openai_compat::{
+        detect_lm_studio, list_openai_compat_models,
+        OpenAICompatDetectionResult, OpenAICompatModel,
+    },
 };
 
 #[tauri::command]
@@ -127,6 +131,124 @@ pub async fn translate_with_ollama_prompt(
     Ok(serde_json::json!({
         "translated_text": result.response.trim()
     }))
+}
+
+/// Translate using any OpenAI-compatible server (LM Studio, vLLM, ...)
+#[tauri::command]
+pub async fn translate_with_openai_compatible(
+    endpoint: String,
+    api_key: Option<String>,
+    model: String,
+    text: String,
+    source_lang: String,
+    target_lang: String,
+    glossary_hints: Option<Vec<GlossaryHint>>,
+) -> Result<TranslationResponse, String> {
+    let provider = OpenAIProvider::new(api_key.unwrap_or_default(), Some(model))
+        .with_base_url(endpoint);
+
+    let request = TranslationRequest {
+        text,
+        source_lang,
+        target_lang,
+        formality: None,
+        context: None,
+        glossary_hints: glossary_hints.unwrap_or_default(),
+    };
+
+    provider.translate(&request).await.map_err(|e| e.to_string())
+}
+
+/// Translate using an OpenAI-compatible server with a fully custom prompt.
+/// Mirror of translate_with_ollama_prompt for the batch translation flow.
+#[tauri::command]
+pub async fn translate_with_openai_compatible_prompt(
+    endpoint: String,
+    api_key: Option<String>,
+    model: String,
+    prompt: String,
+) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [
+            { "role": "user", "content": prompt }
+        ],
+        "temperature": 0.3,
+        "max_tokens": 2048
+    });
+
+    let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
+    let mut req = client.post(&url).json(&body);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", key));
+    }
+
+    let response = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to connect to server: {}", e))?;
+
+    if !response.status().is_success() {
+        let error_text = response.text().await.unwrap_or_default();
+        return Err(format!("Server error: {}", error_text));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ChatResponse {
+        choices: Vec<ChatChoice>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ChatChoice {
+        message: ChatMessage,
+    }
+    #[derive(serde::Deserialize)]
+    struct ChatMessage {
+        content: String,
+    }
+
+    let result: ChatResponse = response.json().await.map_err(|e| e.to_string())?;
+    let content = result
+        .choices
+        .first()
+        .map(|c| c.message.content.trim().to_string())
+        .ok_or_else(|| "No response from server".to_string())?;
+
+    Ok(serde_json::json!({
+        "translated_text": content
+    }))
+}
+
+/// Detect LM Studio running on localhost and list available models
+#[tauri::command]
+pub async fn detect_lm_studio_server() -> Result<OpenAICompatDetectionResult, String> {
+    Ok(detect_lm_studio().await)
+}
+
+/// List models from any OpenAI-compatible endpoint
+#[tauri::command]
+pub async fn list_openai_compatible_models(
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<Vec<OpenAICompatModel>, String> {
+    list_openai_compat_models(&endpoint, api_key.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Test connection to an OpenAI-compatible endpoint
+#[tauri::command]
+pub async fn test_openai_compatible_connection(
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<bool, String> {
+    Ok(list_openai_compat_models(&endpoint, api_key.as_deref())
+        .await
+        .is_ok())
 }
 
 #[tauri::command]

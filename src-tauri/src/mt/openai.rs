@@ -6,10 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse};
 
-/// OpenAI MT provider
+/// Default OpenAI API base URL
+pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+
+/// OpenAI MT provider. Also works against any OpenAI-compatible server
+/// (LM Studio, vLLM, llama.cpp, LiteLLM, ...) via `with_base_url`.
 pub struct OpenAIProvider {
     api_key: String,
     model: String,
+    base_url: String,
     client: Client,
     system_prompt: Option<String>,
 }
@@ -19,14 +24,31 @@ impl OpenAIProvider {
         Self {
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            base_url: OPENAI_BASE_URL.to_string(),
             client: Client::new(),
             system_prompt: None,
         }
     }
 
+    /// Point at an OpenAI-compatible server, e.g. "http://localhost:1234/v1"
+    pub fn with_base_url(mut self, base_url: String) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_string();
+        self
+    }
+
     pub fn with_system_prompt(mut self, prompt: String) -> Self {
         self.system_prompt = Some(prompt);
         self
+    }
+
+    /// Local servers usually don't require auth — only send the header
+    /// when a key is configured
+    fn maybe_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.api_key.is_empty() {
+            req
+        } else {
+            req.header("Authorization", format!("Bearer {}", self.api_key))
+        }
     }
 
     fn build_prompt(&self, request: &TranslationRequest) -> String {
@@ -62,7 +84,7 @@ impl MtProvider for OpenAIProvider {
     }
 
     async fn translate(&self, request: &TranslationRequest) -> MtResult<TranslationResponse> {
-        let url = "https://api.openai.com/v1/chat/completions";
+        let url = format!("{}/chat/completions", self.base_url);
 
         let system_message = self.system_prompt.clone().unwrap_or_else(|| {
             format!(
@@ -88,9 +110,8 @@ impl MtProvider for OpenAIProvider {
             max_tokens: 4096,
         };
 
-        let response = self.client
-            .post(url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
+        let response = self
+            .maybe_auth(self.client.post(&url))
             .header("Content-Type", "application/json")
             .json(&body)
             .send()
@@ -129,17 +150,14 @@ impl MtProvider for OpenAIProvider {
     }
 
     fn is_configured(&self) -> bool {
-        !self.api_key.is_empty()
+        // Local OpenAI-compatible servers don't need a key
+        !self.api_key.is_empty() || self.base_url != OPENAI_BASE_URL
     }
 
     async fn test_connection(&self) -> MtResult<bool> {
-        let url = "https://api.openai.com/v1/models";
-        
-        let response = self.client
-            .get(url)
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .send()
-            .await?;
+        let url = format!("{}/models", self.base_url);
+
+        let response = self.maybe_auth(self.client.get(&url)).send().await?;
 
         Ok(response.status().is_success())
     }

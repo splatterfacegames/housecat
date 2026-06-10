@@ -123,6 +123,11 @@ fn main() {
             housecat_lib::commands::test_ollama_connection,
             housecat_lib::commands::detect_ollama_server,
             housecat_lib::commands::list_ollama_server_models,
+            housecat_lib::commands::translate_with_openai_compatible,
+            housecat_lib::commands::translate_with_openai_compatible_prompt,
+            housecat_lib::commands::detect_lm_studio_server,
+            housecat_lib::commands::list_openai_compatible_models,
+            housecat_lib::commands::test_openai_compatible_connection,
             housecat_lib::commands::generate_commit_message,
             // QA commands
             housecat_lib::commands::run_qa_check,

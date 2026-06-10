@@ -735,6 +735,73 @@ function MTSettings() {
     commitModel: 'gemma4:e4b',
   });
 
+  const [lmStudioStatus, setLmStudioStatus] = useState<{
+    checking: boolean;
+    running: boolean;
+    endpoint: string;
+    models: { id: string }[];
+    model: string;
+  }>({
+    checking: true,
+    running: false,
+    endpoint: localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1',
+    models: [],
+    model: localStorage.getItem('housecat_lmstudio_model') || '',
+  });
+
+  const [customCompat, setCustomCompat] = useState({
+    endpoint: localStorage.getItem('housecat_compat_endpoint') || '',
+    apiKey: localStorage.getItem('housecat_compat_api_key') || '',
+    model: localStorage.getItem('housecat_compat_model') || '',
+    testing: false,
+    testResult: null as boolean | null,
+  });
+
+  const testCustomEndpoint = async () => {
+    setCustomCompat(prev => ({ ...prev, testing: true, testResult: null }));
+    try {
+      const { mtApi } = await import('../../lib/api');
+      const ok = await mtApi.testOpenAICompatibleConnection(
+        customCompat.endpoint,
+        customCompat.apiKey || undefined
+      );
+      setCustomCompat(prev => ({ ...prev, testing: false, testResult: ok }));
+    } catch {
+      setCustomCompat(prev => ({ ...prev, testing: false, testResult: false }));
+    }
+  };
+
+  // Auto-detect LM Studio on mount
+  useEffect(() => {
+    const detectLmStudio = async () => {
+      try {
+        const { mtApi } = await import('../../lib/api');
+        const result = await mtApi.detectLmStudio();
+
+        const savedModel = localStorage.getItem('housecat_lmstudio_model');
+        const model =
+          savedModel && result.models.some(m => m.id === savedModel)
+            ? savedModel
+            : result.models[0]?.id || '';
+        if (model) {
+          localStorage.setItem('housecat_lmstudio_model', model);
+        }
+
+        setLmStudioStatus(prev => ({
+          ...prev,
+          checking: false,
+          running: result.running,
+          endpoint: result.running ? result.endpoint : prev.endpoint,
+          models: result.models,
+          model,
+        }));
+      } catch {
+        setLmStudioStatus(prev => ({ ...prev, checking: false, running: false }));
+      }
+    };
+    detectLmStudio();
+  }, []);
+
   // Auto-detect Ollama on mount
   useEffect(() => {
     const detectOllama = async () => {
@@ -923,6 +990,176 @@ function MTSettings() {
             </a>
           </p>
         )}
+      </div>
+
+      {/* LM Studio - local OpenAI-compatible server */}
+      <div style={{
+        ...cardStyle,
+        border: lmStudioStatus.running ? '2px solid #10b981' : '1px solid var(--hc-border)',
+        backgroundColor: lmStudioStatus.running ? 'rgba(16, 185, 129, 0.08)' : 'var(--hc-bg-subtle)',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+          <h4 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--hc-text)', margin: 0 }}>
+            LM Studio (Local)
+          </h4>
+          {lmStudioStatus.checking ? (
+            <span style={{
+              fontSize: '11px',
+              padding: '2px 8px',
+              borderRadius: '10px',
+              backgroundColor: 'rgba(245, 158, 11, 0.15)',
+              color: '#d97706',
+            }}>
+              Detecting...
+            </span>
+          ) : lmStudioStatus.running ? (
+            <span style={{
+              fontSize: '11px',
+              padding: '2px 8px',
+              borderRadius: '10px',
+              backgroundColor: 'rgba(16, 185, 129, 0.15)',
+              color: '#10b981',
+              fontWeight: 500,
+            }}>
+              Connected
+            </span>
+          ) : (
+            <span style={{
+              fontSize: '11px',
+              padding: '2px 8px',
+              borderRadius: '10px',
+              backgroundColor: 'rgba(220, 38, 38, 0.15)',
+              color: '#ef4444',
+            }}>
+              Not running
+            </span>
+          )}
+        </div>
+
+        {lmStudioStatus.running && lmStudioStatus.models.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
+                Translation Model
+              </label>
+              <select
+                value={lmStudioStatus.model}
+                onChange={(e) => {
+                  const model = e.target.value;
+                  setLmStudioStatus(prev => ({ ...prev, model }));
+                  localStorage.setItem('housecat_lmstudio_model', model);
+                }}
+                style={{
+                  ...inputStyle,
+                  cursor: 'pointer',
+                }}
+              >
+                {lmStudioStatus.models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
+              Endpoint: {lmStudioStatus.endpoint} • {lmStudioStatus.models.length} models available
+            </p>
+          </div>
+        ) : lmStudioStatus.running ? (
+          <p style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
+            No models loaded. Load a model in LM Studio (Developer tab → Start Server).
+          </p>
+        ) : (
+          <p style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
+            Start the LM Studio server to enable local machine translation. Visit{' '}
+            <a href="https://lmstudio.ai" target="_blank" rel="noopener noreferrer" style={{ color: '#1a73e8' }}>
+              lmstudio.ai
+            </a>
+          </p>
+        )}
+      </div>
+
+      {/* Custom OpenAI-compatible endpoint */}
+      <div style={cardStyle}>
+        <h4
+          style={{
+            fontSize: '14px',
+            fontWeight: 600,
+            color: 'var(--hc-text)',
+            marginBottom: '4px',
+          }}
+        >
+          Custom Endpoint (OpenAI-compatible)
+        </h4>
+        <p style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '12px' }}>
+          vLLM, llama.cpp, LiteLLM, OpenRouter, or any server speaking the OpenAI API.
+        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <input
+            type="text"
+            placeholder="API root, e.g. https://openrouter.ai/api/v1"
+            value={customCompat.endpoint}
+            onChange={(e) => {
+              const v = e.target.value;
+              setCustomCompat(prev => ({ ...prev, endpoint: v, testResult: null }));
+              localStorage.setItem('housecat_compat_endpoint', v);
+            }}
+            style={inputStyle}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <input
+              type="password"
+              placeholder="API key (optional for local servers)"
+              value={customCompat.apiKey}
+              onChange={(e) => {
+                const v = e.target.value;
+                setCustomCompat(prev => ({ ...prev, apiKey: v, testResult: null }));
+                localStorage.setItem('housecat_compat_api_key', v);
+              }}
+              style={inputStyle}
+            />
+            <input
+              type="text"
+              placeholder="Model name"
+              value={customCompat.model}
+              onChange={(e) => {
+                const v = e.target.value;
+                setCustomCompat(prev => ({ ...prev, model: v }));
+                localStorage.setItem('housecat_compat_model', v);
+              }}
+              style={inputStyle}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <button
+              onClick={testCustomEndpoint}
+              disabled={customCompat.testing || !customCompat.endpoint.trim()}
+              style={{
+                padding: '8px 16px',
+                fontSize: '13px',
+                fontWeight: 500,
+                backgroundColor: 'var(--hc-bg-card)',
+                color: 'var(--hc-text)',
+                border: '1px solid var(--hc-border)',
+                borderRadius: '4px',
+                cursor: customCompat.testing || !customCompat.endpoint.trim() ? 'not-allowed' : 'pointer',
+                opacity: customCompat.testing || !customCompat.endpoint.trim() ? 0.5 : 1,
+              }}
+            >
+              {customCompat.testing ? 'Testing...' : 'Test Connection'}
+            </button>
+            {customCompat.testResult === true && (
+              <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 500 }}>
+                ✓ Connected
+              </span>
+            )}
+            {customCompat.testResult === false && (
+              <span style={{ fontSize: '12px', color: '#ef4444', fontWeight: 500 }}>
+                ✗ Connection failed
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       <div style={cardStyle}>

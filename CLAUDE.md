@@ -42,7 +42,7 @@ TAURI SHELL (Native Window)
     ├── db/          (SQLite repository pattern)
     ├── parser/      (XLIFF, TMX, DOCX, etc.)
     ├── git/         (Version control via libgit2)
-    ├── mt/          (DeepL, OpenAI, Ollama providers)
+    ├── mt/          (DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible providers)
     └── crypto/      (ChaCha20-Poly1305 encryption)
 ```
 

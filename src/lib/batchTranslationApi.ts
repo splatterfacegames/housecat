@@ -56,10 +56,14 @@ export interface BatchTranslationOptions {
   segmentIds: string[];
   /** Project ID for character card lookup */
   projectId: string;
-  /** Ollama model to use (e.g., "translategemma") */
+  /** Model to use (e.g., "translategemma") */
   modelId: string;
-  /** Ollama endpoint */
+  /** Server endpoint (Ollama root, or OpenAI-compatible API root incl. /v1) */
   endpoint: string;
+  /** LLM backend protocol; defaults to 'ollama' */
+  provider?: 'ollama' | 'openai_compatible';
+  /** API key for openai_compatible servers that require auth */
+  apiKey?: string;
   /** Source language */
   sourceLang: string;
   /** Target language */
@@ -251,9 +255,10 @@ const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, m
 // =============================================================================
 
 /**
- * Translate a single segment using Ollama
+ * Translate a single segment using a local/remote LLM
+ * (Ollama or any OpenAI-compatible server, e.g. LM Studio)
  */
-async function translateSegmentWithOllama(
+async function translateSegmentWithLlm(
   source: string,
   sourceLang: string,
   targetLang: string,
@@ -261,7 +266,9 @@ async function translateSegmentWithOllama(
   model: string,
   prompt?: string,
   characterCard?: CharacterCard,
-  projectContext?: string
+  projectContext?: string,
+  provider: 'ollama' | 'openai_compatible' = 'ollama',
+  apiKey?: string
 ): Promise<string> {
   if (isTauri()) {
     // Build the full prompt with character context if provided
@@ -311,6 +318,18 @@ async function translateSegmentWithOllama(
     } else {
       // Remove the placeholder if no character card
       fullPrompt = fullPrompt.replace('{character_card}', '');
+    }
+
+    if (provider === 'openai_compatible') {
+      console.log('[OpenAI-compat] Sending request:', { model, sourceLang, targetLang, prompt: fullPrompt });
+      const response = await invoke<{ translated_text: string }>('translate_with_openai_compatible_prompt', {
+        endpoint,
+        apiKey: apiKey ?? null,
+        model,
+        prompt: fullPrompt,
+      });
+      console.log('[OpenAI-compat] Response:', response);
+      return cleanTranslationOutput(response.translated_text);
     }
 
     console.log('[Ollama] Sending request:', { model, sourceLang, targetLang, prompt: fullPrompt });
@@ -432,7 +451,7 @@ export async function translateBatch(
     }
 
     try {
-      let translatedText = await translateSegmentWithOllama(
+      let translatedText = await translateSegmentWithLlm(
         segment.source,
         options.sourceLang,
         options.targetLang,
@@ -440,7 +459,9 @@ export async function translateBatch(
         options.modelId,
         promptContent,
         characterCard,
-        projectContext
+        projectContext,
+        options.provider ?? 'ollama',
+        options.apiKey
       );
 
       // Apply post-processing

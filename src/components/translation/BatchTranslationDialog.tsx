@@ -383,9 +383,13 @@ export function BatchTranslationDialog({
   const [statusFilter, setStatusFilter] = useState<BatchStatusFilter>('untranslated');
 
   // Model settings
+  const [backend, setBackend] = useState<'ollama' | 'lmstudio'>('ollama');
   const [models, setModels] = useState<OllamaModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [ollamaEndpoint] = useState<string>('http://localhost:11434');
+  const [lmStudioEndpoint, setLmStudioEndpoint] = useState<string>(
+    localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1'
+  );
   const [ollamaStatus, setOllamaStatus] = useState<{ running: boolean; version?: string } | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -443,11 +447,30 @@ export function BatchTranslationDialog({
     await refreshOllamaModels();
   }, [currentProject?.id]);
 
-  const refreshOllamaModels = useCallback(async () => {
+  const refreshOllamaModels = useCallback(async (which: 'ollama' | 'lmstudio' = backend) => {
     setLoadingModels(true);
     setError(null);
 
     try {
+      if (which === 'lmstudio') {
+        const { mtApi } = await import('../../lib/api');
+        const result = await mtApi.detectLmStudio();
+        setOllamaStatus({ running: result.running });
+
+        if (result.running) {
+          setLmStudioEndpoint(result.endpoint);
+          const modelList = result.models.map((m) => ({ name: m.id }));
+          setModels(modelList);
+          if (modelList.length > 0 && !modelList.some(m => m.name === selectedModel)) {
+            setSelectedModel(modelList[0]!.name);
+          }
+        } else {
+          setModels([]);
+          setError('LM Studio server is not running. Start it from the Developer tab in LM Studio.');
+        }
+        return;
+      }
+
       const status = await checkOllamaStatus(ollamaEndpoint);
       setOllamaStatus(status);
 
@@ -464,12 +487,19 @@ export function BatchTranslationDialog({
         setError('Ollama server is not running. Please start Ollama first.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to connect to Ollama');
+      setError(err instanceof Error ? err.message : 'Failed to connect to server');
       setOllamaStatus({ running: false });
     } finally {
       setLoadingModels(false);
     }
-  }, [ollamaEndpoint, selectedModel]);
+  }, [backend, ollamaEndpoint, selectedModel]);
+
+  const handleBackendChange = useCallback((next: 'ollama' | 'lmstudio') => {
+    setBackend(next);
+    setModels([]);
+    setSelectedModel('');
+    refreshOllamaModels(next);
+  }, [refreshOllamaModels]);
 
   const getSegmentsToTranslate = useCallback((): Segment[] => {
     let targetSegments: Segment[] = [];
@@ -547,7 +577,8 @@ export function BatchTranslationDialog({
       segmentIds: targetSegments.map(s => s.id),
       projectId: currentProject.id,
       modelId: selectedModel,
-      endpoint: ollamaEndpoint,
+      endpoint: backend === 'lmstudio' ? lmStudioEndpoint : ollamaEndpoint,
+      provider: backend === 'lmstudio' ? 'openai_compatible' : 'ollama',
       sourceLang: currentProject.source_lang,
       targetLang: currentProject.target_lang,
       promptId: selectedPromptId,
@@ -692,7 +723,7 @@ export function BatchTranslationDialog({
                 <SmartToyOutlinedIcon sx={{ fontSize: 16 }} />
                 Model
                 <button
-                  onClick={refreshOllamaModels}
+                  onClick={() => refreshOllamaModels()}
                   disabled={loadingModels}
                   style={{
                     marginLeft: 'auto',
@@ -718,6 +749,14 @@ export function BatchTranslationDialog({
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
+                <select
+                  value={backend}
+                  onChange={(e) => handleBackendChange(e.target.value as 'ollama' | 'lmstudio')}
+                  style={{ ...selectStyle, width: 'auto', minWidth: '120px' }}
+                >
+                  <option value="ollama">Ollama</option>
+                  <option value="lmstudio">LM Studio</option>
+                </select>
                 <span
                   style={{
                     ...statusBadgeStyle,
@@ -728,9 +767,11 @@ export function BatchTranslationDialog({
                   }}
                 >
                   <CircleIcon sx={{ fontSize: 8 }} />
-                  {ollamaStatus?.running ? 'Ollama running' : 'Ollama offline'}
+                  {backend === 'lmstudio'
+                    ? (ollamaStatus?.running ? 'LM Studio running' : 'LM Studio offline')
+                    : (ollamaStatus?.running ? 'Ollama running' : 'Ollama offline')}
                 </span>
-                {ollamaStatus?.version && (
+                {ollamaStatus?.version && backend === 'ollama' && (
                   <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
                     v{ollamaStatus.version}
                   </span>

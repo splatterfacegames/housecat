@@ -82,9 +82,11 @@ export interface MtSettings {
   deepl?: DeepLSettings;
   openai?: OpenAISettings;
   ollama?: OllamaSettings;
+  lmstudio?: LmStudioSettings;
+  openai_compatible?: OpenAICompatibleSettings;
 }
 
-export type MtProvider = 'deepl' | 'openai' | 'ollama';
+export type MtProvider = 'deepl' | 'openai' | 'ollama' | 'lmstudio' | 'openai_compatible';
 
 export interface DeepLSettings {
   api_key: string;
@@ -105,6 +107,33 @@ export interface OllamaSettings {
   endpoint: string;
   translation_model: string;  // Model for translation (default: translategemma:12b)
   commit_model: string;       // Model for commit messages (default: gemma4:e4b)
+}
+
+export interface LmStudioSettings {
+  /** OpenAI-compatible API root, default http://localhost:1234/v1 */
+  endpoint: string;
+  model: string;
+}
+
+/** Any OpenAI-compatible server: vLLM, llama.cpp, LiteLLM, OpenRouter, ... */
+export interface OpenAICompatibleSettings {
+  /** API root including version path, e.g. https://openrouter.ai/api/v1 */
+  endpoint: string;
+  api_key: string;
+  model: string;
+}
+
+/** A model exposed by an OpenAI-compatible server */
+export interface OpenAICompatModel {
+  id: string;
+  owned_by?: string;
+}
+
+/** Detection result for an OpenAI-compatible server (e.g. LM Studio) */
+export interface OpenAICompatDetectionResult {
+  running: boolean;
+  endpoint: string;
+  models: OpenAICompatModel[];
 }
 
 export interface KeyboardShortcuts {

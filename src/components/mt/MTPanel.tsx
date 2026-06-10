@@ -29,6 +29,8 @@ const PROVIDERS: { id: MtProvider; name: string; icon: string; description: stri
   { id: 'deepl', name: 'DeepL', icon: '', description: 'High-quality neural MT' },
   { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
   { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
+  { id: 'lmstudio', name: 'LM Studio', icon: '', description: 'Local LLM (offline)' },
+  { id: 'openai_compatible', name: 'Custom', icon: '', description: 'OpenAI-compatible endpoint' },
 ];
 
 export function MTPanel() {
@@ -46,13 +48,19 @@ export function MTPanel() {
 
   const [showSettings, setShowSettings] = useState(false);
 
-  // API keys stored locally (in real app, would be from settings store)
-  const [apiKeys, setApiKeys] = useState({
+  // API keys stored locally; local-server settings shared with the
+  // Settings modal via localStorage
+  const [apiKeys, setApiKeys] = useState(() => ({
     deepl: '',
     openai: '',
     ollamaEndpoint: 'http://localhost:11434',
-    ollamaModel: 'llama3.2',
-  });
+    ollamaModel: localStorage.getItem('housecat_ollama_translation_model') || 'llama3.2',
+    lmstudioEndpoint: localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1',
+    lmstudioModel: localStorage.getItem('housecat_lmstudio_model') || '',
+    compatEndpoint: localStorage.getItem('housecat_compat_endpoint') || '',
+    compatApiKey: localStorage.getItem('housecat_compat_api_key') || '',
+    compatModel: localStorage.getItem('housecat_compat_model') || '',
+  }));
 
   const { currentSegment, insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
@@ -119,6 +127,39 @@ export function MTPanel() {
             currentProject.target_lang,
             apiKeys.ollamaEndpoint,
             apiKeys.ollamaModel
+          );
+          break;
+
+        case 'lmstudio':
+          if (!apiKeys.lmstudioModel) {
+            throw new Error('No LM Studio model selected — load a model in LM Studio and set it in Settings');
+          }
+          response = await mtApi.translateWithOpenAICompatible(
+            apiKeys.lmstudioEndpoint,
+            undefined,
+            apiKeys.lmstudioModel,
+            currentSegment.source,
+            currentProject.source_lang,
+            currentProject.target_lang,
+            glossaryHints
+          );
+          break;
+
+        case 'openai_compatible':
+          if (!apiKeys.compatEndpoint) {
+            throw new Error('Endpoint not configured — set the API root URL below');
+          }
+          if (!apiKeys.compatModel) {
+            throw new Error('Model not configured — set the model name below');
+          }
+          response = await mtApi.translateWithOpenAICompatible(
+            apiKeys.compatEndpoint,
+            apiKeys.compatApiKey || undefined,
+            apiKeys.compatModel,
+            currentSegment.source,
+            currentProject.source_lang,
+            currentProject.target_lang,
+            glossaryHints
           );
           break;
 
@@ -288,6 +329,129 @@ export function MTPanel() {
                 value={apiKeys.ollamaModel}
                 onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
                 placeholder="llama3.2"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* LM Studio Settings */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <div>
+              <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+                LM Studio Endpoint
+              </label>
+              <input
+                type="text"
+                value={apiKeys.lmstudioEndpoint}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setApiKeys(prev => ({ ...prev, lmstudioEndpoint: v }));
+                  localStorage.setItem('housecat_lmstudio_endpoint', v);
+                }}
+                placeholder="http://localhost:1234/v1"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+                LM Studio Model
+              </label>
+              <input
+                type="text"
+                value={apiKeys.lmstudioModel}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setApiKeys(prev => ({ ...prev, lmstudioModel: v }));
+                  localStorage.setItem('housecat_lmstudio_model', v);
+                }}
+                placeholder="(loaded model id)"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Custom OpenAI-compatible Settings */}
+          <div>
+            <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
+              Custom Endpoint (OpenAI-compatible)
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '8px' }}>
+              <input
+                type="text"
+                value={apiKeys.compatEndpoint}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setApiKeys(prev => ({ ...prev, compatEndpoint: v }));
+                  localStorage.setItem('housecat_compat_endpoint', v);
+                }}
+                placeholder="https://server/v1"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
+              />
+              <input
+                type="password"
+                value={apiKeys.compatApiKey}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setApiKeys(prev => ({ ...prev, compatApiKey: v }));
+                  localStorage.setItem('housecat_compat_api_key', v);
+                }}
+                placeholder="API key (optional)"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '14px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '8px',
+                  color: 'var(--hc-text)',
+                  outline: 'none',
+                }}
+              />
+              <input
+                type="text"
+                value={apiKeys.compatModel}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setApiKeys(prev => ({ ...prev, compatModel: v }));
+                  localStorage.setItem('housecat_compat_model', v);
+                }}
+                placeholder="model name"
                 style={{
                   width: '100%',
                   padding: '8px 12px',

@@ -15,7 +15,7 @@ Professional CAT tools increasingly push translators toward cloud storage and su
 - **Dual TM system** — a read-only Master TM (career corpus) alongside per-project working TMs, with client TMs quarantined and clearly marked in match results
 - **Match hierarchy** — 102%/101% context matches, exact matches, and fuzzy matching (default threshold 75%)
 - **File formats** — XLIFF 1.2/2.0, SDLXLIFF, TMX, JSON (i18n), YAML, PO/POT, SRT, VTT, Markdown, Android XML, RESX, Java properties
-- **Machine translation** — pluggable providers: DeepL, OpenAI, and local models via Ollama
+- **Machine translation** — pluggable providers: DeepL, OpenAI, local models via Ollama or LM Studio, and any OpenAI-compatible endpoint (vLLM, llama.cpp, LiteLLM, OpenRouter, ...)
 - **QA checks** — bracket balance, placeholder/tag integrity, number and punctuation consistency, and more
 - **Glossaries** — terminology management with TBX support
 - **Translation history** — segment-level diffs against git history, restore translations across file format changes

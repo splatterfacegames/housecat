@@ -47,6 +47,8 @@ import type {
   AppSettings,
   TranslationResponse,
   GlossaryHint,
+  OpenAICompatModel,
+  OpenAICompatDetectionResult,
 } from '../types';
 
 import {
@@ -1151,6 +1153,83 @@ export const mtApi = {
       detected_source_lang: sourceLang,
       provider: 'ollama',
     };
+  },
+
+  /**
+   * Translate via any OpenAI-compatible server (LM Studio, vLLM, llama.cpp,
+   * LiteLLM, OpenRouter, ...). endpoint is the API root incl. version path.
+   */
+  translateWithOpenAICompatible: async (
+    endpoint: string,
+    apiKey: string | undefined,
+    model: string,
+    text: string,
+    sourceLang: string,
+    targetLang: string,
+    glossaryHints?: GlossaryHint[]
+  ): Promise<TranslationResponse> => {
+    if (isTauri()) {
+      return invoke('translate_with_openai_compatible', {
+        endpoint,
+        apiKey: apiKey ?? null,
+        model,
+        text,
+        sourceLang,
+        targetLang,
+        glossaryHints,
+      });
+    }
+    await delay(400);
+    return {
+      translated_text: `[OpenAI-compatible Mock] ${text}`,
+      detected_source_lang: sourceLang,
+      provider: 'openai_compatible',
+    };
+  },
+
+  /** Detect LM Studio on localhost:1234 and list its loaded models */
+  detectLmStudio: async (): Promise<OpenAICompatDetectionResult> => {
+    if (isTauri()) {
+      return invoke('detect_lm_studio_server');
+    }
+    await delay(200);
+    return {
+      running: true,
+      endpoint: 'http://localhost:1234/v1',
+      models: [
+        { id: 'qwen2.5-14b-instruct' },
+        { id: 'gemma-3-12b-it' },
+      ],
+    };
+  },
+
+  /** List models from any OpenAI-compatible endpoint */
+  listOpenAICompatibleModels: async (
+    endpoint: string,
+    apiKey?: string
+  ): Promise<OpenAICompatModel[]> => {
+    if (isTauri()) {
+      return invoke('list_openai_compatible_models', {
+        endpoint,
+        apiKey: apiKey ?? null,
+      });
+    }
+    await delay(200);
+    return [{ id: 'mock-model' }];
+  },
+
+  testOpenAICompatibleConnection: async (
+    endpoint: string,
+    apiKey?: string
+  ): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke('test_openai_compatible_connection', {
+        endpoint,
+        apiKey: apiKey ?? null,
+      });
+    }
+    await delay(300);
+    return endpoint.length > 0;
   },
 
   testDeepLConnection: async (apiKey: string): Promise<boolean> => {

@@ -7,7 +7,7 @@ export type { TranslationMemory, TranslationUnit, TmMatch, TmType, TmSourceType,
 export * from './glossary';
 export * from './qa';
 export * from './git';
-export type { AppSettings, Theme, MtSettings, MtProvider, DeepLSettings, OpenAISettings, OllamaSettings, KeyboardShortcuts } from './settings';
+export type { AppSettings, Theme, MtSettings, MtProvider, DeepLSettings, OpenAISettings, OllamaSettings, LmStudioSettings, OpenAICompatibleSettings, OpenAICompatModel, OpenAICompatDetectionResult, KeyboardShortcuts } from './settings';
 export type { TranslationRequest, GlossaryHint, TranslationResponse, MtUsageStats } from './mt';
 export type { SegmentRevision, RevisionDiff, RevisionSourceType } from './revision';
 export type { ChatMessage, ChatSession, ChatContext, ChatRole, QuickActionType, QuickAction, ChatModel } from './chat';
