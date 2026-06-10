@@ -98,6 +98,7 @@ serde_yaml = "0.9.34"
 # File system watching
 notify = "6.1"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "linux-native"] }
+tauri-plugin-log = "2.0.0-rc.2"
 
 [features]
 default = ["custom-protocol"]
