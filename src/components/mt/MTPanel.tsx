@@ -8,7 +8,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useMtStore } from '../../stores/mtStore';
@@ -48,8 +48,8 @@ export function MTPanel() {
 
   const [showSettings, setShowSettings] = useState(false);
 
-  // API keys stored locally; local-server settings shared with the
-  // Settings modal via localStorage
+  // Cloud keys come from the OS credential store (shared with Settings);
+  // local-server settings shared with the Settings modal via localStorage
   const [apiKeys, setApiKeys] = useState(() => ({
     deepl: '',
     openai: '',
@@ -61,6 +61,33 @@ export function MTPanel() {
     compatApiKey: localStorage.getItem('housecat_compat_api_key') || '',
     compatModel: localStorage.getItem('housecat_compat_model') || '',
   }));
+
+  useEffect(() => {
+    const loadKeys = async () => {
+      try {
+        const { secretsApi } = await import('../../lib/api');
+        const [deepl, openai] = await Promise.all([
+          secretsApi.get('deepl_api_key'),
+          secretsApi.get('openai_api_key'),
+        ]);
+        setApiKeys(prev => ({
+          ...prev,
+          deepl: deepl || prev.deepl,
+          openai: openai || prev.openai,
+        }));
+      } catch {
+        // Credential store unavailable; keys can still be typed manually
+      }
+    };
+    loadKeys();
+  }, []);
+
+  const saveCloudKey = useCallback((provider: 'deepl' | 'openai', value: string) => {
+    setApiKeys(prev => ({ ...prev, [provider]: value }));
+    import('../../lib/api')
+      .then(({ secretsApi }) => secretsApi.set(`${provider}_api_key`, value))
+      .catch(err => console.error('Failed to save API key:', err));
+  }, []);
 
   const { currentSegment, insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
@@ -259,7 +286,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.deepl}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, deepl: e.target.value }))}
+              onChange={(e) => saveCloudKey('deepl', e.target.value)}
               placeholder="Enter DeepL API key..."
               style={{
                 width: '100%',
@@ -282,7 +309,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.openai}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, openai: e.target.value }))}
+              onChange={(e) => saveCloudKey('openai', e.target.value)}
               placeholder="Enter OpenAI API key..."
               style={{
                 width: '100%',

@@ -4,7 +4,7 @@
  * Application-wide settings dialog with Atlassian styling.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
@@ -813,6 +813,40 @@ function MTSettings() {
     testResult: null as boolean | null,
   });
 
+  // Cloud API keys live in the OS credential store
+  const [cloudKeys, setCloudKeys] = useState({ deepl: '', openai: '', loaded: false });
+  const keysSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const loadKeys = async () => {
+      try {
+        const { secretsApi } = await import('../../lib/api');
+        const [deepl, openai] = await Promise.all([
+          secretsApi.get('deepl_api_key'),
+          secretsApi.get('openai_api_key'),
+        ]);
+        setCloudKeys({ deepl: deepl || '', openai: openai || '', loaded: true });
+      } catch {
+        setCloudKeys(prev => ({ ...prev, loaded: true }));
+      }
+    };
+    loadKeys();
+  }, []);
+
+  const saveCloudKey = (provider: 'deepl' | 'openai', value: string) => {
+    setCloudKeys(prev => ({ ...prev, [provider]: value }));
+    // Debounce keychain writes while typing
+    if (keysSaveTimer.current) clearTimeout(keysSaveTimer.current);
+    keysSaveTimer.current = setTimeout(async () => {
+      try {
+        const { secretsApi } = await import('../../lib/api');
+        await secretsApi.set(`${provider}_api_key`, value);
+      } catch (err) {
+        console.error('Failed to save API key:', err);
+      }
+    }, 600);
+  };
+
   const testCustomEndpoint = async () => {
     setCustomCompat(prev => ({ ...prev, testing: true, testResult: null }));
     try {
@@ -1231,9 +1265,15 @@ function MTSettings() {
         </h4>
         <input
           type="password"
-          placeholder="API Key"
+          placeholder={cloudKeys.loaded ? 'API Key' : 'Loading...'}
+          value={cloudKeys.deepl}
+          onChange={(e) => saveCloudKey('deepl', e.target.value)}
+          disabled={!cloudKeys.loaded}
           style={inputStyle}
         />
+        <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>
+          Stored in the system credential store.
+        </p>
       </div>
 
       <div style={cardStyle}>
@@ -1249,9 +1289,15 @@ function MTSettings() {
         </h4>
         <input
           type="password"
-          placeholder="API Key"
+          placeholder={cloudKeys.loaded ? 'API Key' : 'Loading...'}
+          value={cloudKeys.openai}
+          onChange={(e) => saveCloudKey('openai', e.target.value)}
+          disabled={!cloudKeys.loaded}
           style={inputStyle}
         />
+        <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>
+          Stored in the system credential store.
+        </p>
       </div>
     </div>
   );

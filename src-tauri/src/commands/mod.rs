@@ -17,6 +17,7 @@ pub mod analysis;
 pub mod prompt;
 pub mod revision;
 pub mod project_context;
+pub mod secrets;
 
 pub use project::*;
 pub use segment::*;
@@ -33,3 +34,4 @@ pub use analysis::*;
 pub use prompt::*;
 pub use revision::*;
 pub use project_context::*;
+pub use secrets::*;

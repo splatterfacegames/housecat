@@ -139,6 +139,8 @@ fn main() {
             housecat_lib::commands::get_data_directory,
             housecat_lib::commands::backup_database,
             housecat_lib::commands::list_database_backups,
+            housecat_lib::commands::set_secret,
+            housecat_lib::commands::get_secret,
             // File watcher commands
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,

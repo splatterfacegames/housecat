@@ -1362,6 +1362,31 @@ export const qaApi = {
 // Settings Commands
 // =============================================================================
 
+/**
+ * Secret storage backed by the OS credential store (Windows Credential
+ * Manager / macOS Keychain / libsecret). Falls back to localStorage in
+ * browser mode.
+ */
+export const secretsApi = {
+  set: async (key: string, value: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('set_secret', { key, value });
+    }
+    if (value) {
+      localStorage.setItem(`housecat_secret_${key}`, value);
+    } else {
+      localStorage.removeItem(`housecat_secret_${key}`);
+    }
+  },
+
+  get: async (key: string): Promise<string | null> => {
+    if (isTauri()) {
+      return invoke('get_secret', { key });
+    }
+    return localStorage.getItem(`housecat_secret_${key}`);
+  },
+};
+
 export const settingsApi = {
   get: async (): Promise<AppSettings> => {
     if (isTauri()) {
