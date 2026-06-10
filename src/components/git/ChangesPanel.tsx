@@ -653,7 +653,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
             position: 'fixed',
             left: contextMenu.x,
             top: contextMenu.y,
-            backgroundColor: '#ffffff',
+            backgroundColor: 'var(--hc-bg-card)',
             border: '1px solid var(--hc-border)',
             borderRadius: '6px',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
@@ -715,7 +715,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
         >
           <div
             style={{
-              backgroundColor: '#ffffff',
+              backgroundColor: 'var(--hc-bg-card)',
               borderRadius: '12px',
               width: '480px',
               maxWidth: '90vw',
@@ -747,7 +747,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               </p>
             </div>
 
-            <div style={{ padding: '20px', backgroundColor: '#ffffff' }}>
+            <div style={{ padding: '20px', backgroundColor: 'var(--hc-bg-card)' }}>
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -822,7 +822,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   borderRadius: '6px',
                   resize: 'vertical',
                   fontFamily: 'inherit',
-                  backgroundColor: '#ffffff',
+                  backgroundColor: 'var(--hc-bg-card)',
                   color: '#111827',
                   boxSizing: 'border-box',
                 }}
@@ -851,7 +851,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   padding: '10px 20px',
                   fontSize: '14px',
                   fontWeight: 500,
-                  backgroundColor: '#ffffff',
+                  backgroundColor: 'var(--hc-bg-card)',
                   color: '#374151',
                   border: '1px solid #d1d5db',
                   borderRadius: '6px',
