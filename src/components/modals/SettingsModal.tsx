@@ -262,6 +262,23 @@ const rangeContainerStyle: React.CSSProperties = {
 };
 
 function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
+  const [backupState, setBackupState] = useState<{
+    busy: boolean;
+    message: string | null;
+    error: boolean;
+  }>({ busy: false, message: null, error: false });
+
+  const handleBackupNow = async () => {
+    setBackupState({ busy: true, message: null, error: false });
+    try {
+      const { settingsApi } = await import('../../lib/api');
+      const path = await settingsApi.backupDatabase();
+      setBackupState({ busy: false, message: `Backed up to ${path}`, error: false });
+    } catch (err) {
+      setBackupState({ busy: false, message: `Backup failed: ${err}`, error: true });
+    }
+  };
+
   // Apply theme immediately for preview
   const applyThemePreview = (theme: Theme) => {
     const root = document.documentElement;
@@ -348,6 +365,45 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Data / Backups */}
+      <div style={sectionStyle}>
+        <label style={labelStyle}>Data</label>
+        <p style={{ fontSize: '13px', color: 'var(--hc-text-subtle)', margin: '0 0 8px' }}>
+          The database is backed up automatically each time HouseCat starts
+          (the 10 most recent backups are kept).
+        </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <button
+            onClick={handleBackupNow}
+            disabled={backupState.busy}
+            style={{
+              padding: '8px 16px',
+              fontSize: '13px',
+              fontWeight: 500,
+              backgroundColor: 'var(--hc-bg-card)',
+              color: 'var(--hc-text)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '4px',
+              cursor: backupState.busy ? 'wait' : 'pointer',
+              opacity: backupState.busy ? 0.6 : 1,
+            }}
+          >
+            {backupState.busy ? 'Backing up...' : 'Back up now'}
+          </button>
+          {backupState.message && (
+            <span
+              style={{
+                fontSize: '12px',
+                color: backupState.error ? '#ef4444' : '#10b981',
+                wordBreak: 'break-all',
+              }}
+            >
+              {backupState.message}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

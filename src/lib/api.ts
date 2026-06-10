@@ -1371,6 +1371,24 @@ export const settingsApi = {
     return mockSettings;
   },
 
+  /** Create a manual database backup; returns the backup file path */
+  backupDatabase: async (): Promise<string> => {
+    if (isTauri()) {
+      return invoke('backup_database');
+    }
+    await delay(400);
+    return 'C:\\mock\\backups\\housecat-20260610-120000.db';
+  },
+
+  /** List existing backups as [filename, sizeBytes], newest first */
+  listDatabaseBackups: async (): Promise<[string, number][]> => {
+    if (isTauri()) {
+      return invoke('list_database_backups');
+    }
+    await delay(200);
+    return [['housecat-20260610-120000.db', 1024 * 1024]];
+  },
+
   save: async (settings: AppSettings): Promise<void> => {
     if (isTauri()) {
       return invoke('save_settings', { settings });

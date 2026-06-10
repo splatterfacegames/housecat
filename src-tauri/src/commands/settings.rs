@@ -123,3 +123,49 @@ pub async fn get_data_directory() -> Result<String, String> {
     
     Ok(data_dir.to_string_lossy().to_string())
 }
+
+/// Create a manual backup of the database. Returns the backup file path.
+#[tauri::command]
+pub async fn backup_database(state: State<'_, AppState>) -> Result<String, String> {
+    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
+        .ok_or("Could not determine data directory")?;
+    let backups_dir = dirs.data_dir().join("backups");
+
+    let conn = state.db.get().map_err(|e| e.to_string())?;
+    let path = crate::db::backup::backup_live(
+        &conn,
+        &backups_dir,
+        crate::db::backup::DEFAULT_KEEP,
+    )?;
+
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// List existing database backups (filename, size in bytes), newest first
+#[tauri::command]
+pub async fn list_database_backups() -> Result<Vec<(String, u64)>, String> {
+    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
+        .ok_or("Could not determine data directory")?;
+    let backups_dir = dirs.data_dir().join("backups");
+
+    if !backups_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut backups: Vec<(String, u64)> = std::fs::read_dir(&backups_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("housecat-") && name.ends_with(".db") {
+                let size = e.metadata().ok()?.len();
+                Some((name, size))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    backups.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(backups)
+}

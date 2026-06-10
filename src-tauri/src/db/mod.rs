@@ -5,6 +5,7 @@
 pub mod schema;
 pub mod migrations;
 pub mod connection;
+pub mod backup;
 pub mod tm_repo;
 pub mod glossary_repo;
 pub mod project_repo;

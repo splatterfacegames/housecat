@@ -137,6 +137,8 @@ fn main() {
             housecat_lib::commands::get_settings,
             housecat_lib::commands::save_settings,
             housecat_lib::commands::get_data_directory,
+            housecat_lib::commands::backup_database,
+            housecat_lib::commands::list_database_backups,
             // File watcher commands
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,
@@ -200,14 +202,27 @@ fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(data_dir)?;
     
     let db_path = data_dir.join("housecat.db");
-    
+
+    // Snapshot the database before opening it, so a corrupting bug or
+    // failed migration in this session can't take the only copy with it
+    let backups_dir = data_dir.join("backups");
+    match housecat_lib::db::backup::backup_on_startup(
+        &db_path,
+        &backups_dir,
+        housecat_lib::db::backup::DEFAULT_KEEP,
+    ) {
+        Ok(Some(path)) => println!("Database backed up to: {:?}", path),
+        Ok(None) => {}
+        Err(e) => eprintln!("Warning: database backup failed: {}", e),
+    }
+
     // Create database connection pool
     let db = Database::new(db_path.clone())?;
-    
+
     // Run migrations
     run_migrations(&db)?;
-    
+
     println!("Database initialized at: {:?}", db_path);
-    
+
     Ok(db)
 }
