@@ -693,7 +693,7 @@ export const useEditorStore = create<EditorState>()(
         for (const targetId of toSegmentIds) {
           try {
             await segmentApi.updateTarget(targetId, translatedText, targetStatus);
-          } catch (err) {
+          } catch {
             errors.push(`Failed to propagate to segment ${targetId}`);
           }
         }
@@ -745,7 +745,7 @@ export const useEditorStore = create<EditorState>()(
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
             await segmentApi.updateTarget(targetId, '', 'initial');
-          } catch (err) {
+          } catch {
             errors.push(`Failed to undo propagation on segment ${targetId}`);
           }
         }
@@ -823,7 +823,7 @@ export const useEditorStore = create<EditorState>()(
               await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft');
               updatedSegmentIds.add(targetSegment.id);
               propagated++;
-            } catch (err) {
+            } catch {
               errors.push(`Failed to propagate to segment ${targetSegment.segment_number + 1}`);
             }
           }
@@ -886,7 +886,7 @@ export const useEditorStore = create<EditorState>()(
             await segmentApi.confirm(segment.id);
             confirmedIds.add(segment.id);
             confirmed++;
-          } catch (err) {
+          } catch {
             errors.push(`Failed to confirm segment ${segment.segment_number + 1}`);
             skipped++;
           }
@@ -938,7 +938,7 @@ export const useEditorStore = create<EditorState>()(
             await segmentApi.updateTarget(segment.id, '', 'initial');
             clearedIds.add(segment.id);
             cleared++;
-          } catch (err) {
+          } catch {
             errors.push(`Failed to clear segment ${segment.segment_number + 1}`);
             skipped++;
           }

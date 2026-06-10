@@ -199,7 +199,7 @@ function stripSurroundingQuotes(text: string): string {
   const trimmed = text.trim();
   // Check for matching quotes at start and end
   // Includes straight quotes, CJK brackets, and curly quotes
-  const quotePairs = [
+  const quotePairs: Array<[string, string]> = [
     ['"', '"'],
     ["'", "'"],
     ['\u300C', '\u300D'], // 「  」

@@ -56,3 +56,9 @@ debug/
 *.hcbackup
 data/
 user-data/
+
+# Local debug artifacts
+nul
+screenshot.png
+take_screenshot.ps1
+session-*.md
