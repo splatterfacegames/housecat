@@ -16,6 +16,9 @@ pub mod resx;
 pub mod properties;
 pub mod common;
 
+#[cfg(test)]
+mod roundtrip_tests;
+
 pub use common::*;
 pub use xliff::XliffParser;
 pub use sdlxliff::SdlXliffParser;
