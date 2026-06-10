@@ -298,12 +298,8 @@ impl<'a> PromptRepository<'a> {
                 .get::<_, Option<String>>(7)?
                 .and_then(|s| Uuid::parse_str(&s).ok()),
             is_deleted: row.get::<_, i64>(8)? != 0,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(9)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(10)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(9)?),
+            updated_at: crate::db::parse_db_timestamp(&row.get::<_, String>(10)?),
         })
     }
 }

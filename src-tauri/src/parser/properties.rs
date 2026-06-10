@@ -110,12 +110,11 @@ impl PropertiesParser {
     /// Encode key for properties format
     fn encode_key(s: &str) -> String {
         let mut result = String::with_capacity(s.len() * 2);
-        let mut first = true;
-        
+
         for c in s.chars() {
             match c {
-                ' ' if first => result.push_str("\\ "),
-                ' ' => result.push(' '),
+                // Unescaped spaces anywhere in a key act as key/value delimiters
+                ' ' => result.push_str("\\ "),
                 '=' => result.push_str("\\="),
                 ':' => result.push_str("\\:"),
                 '\\' => result.push_str("\\\\"),
@@ -129,9 +128,8 @@ impl PropertiesParser {
                 }
                 _ => result.push(c),
             }
-            first = false;
         }
-        
+
         result
     }
 }

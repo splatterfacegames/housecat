@@ -387,12 +387,8 @@ impl<'a> CharacterCardRepository<'a> {
             id: Uuid::parse_str(&row.get::<_, String>(0)?).unwrap(),
             name: row.get(1)?,
             description: row.get(2)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(3)?),
+            updated_at: crate::db::parse_db_timestamp(&row.get::<_, String>(4)?),
         })
     }
 
@@ -405,12 +401,8 @@ impl<'a> CharacterCardRepository<'a> {
             voice_profile: row.get(3)?,
             vocabulary_notes: row.get(4)?,
             example_segment_ids: row.get::<_, Option<String>>(5)?.unwrap_or_else(|| "[]".to_string()),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            updated_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(7)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(6)?),
+            updated_at: crate::db::parse_db_timestamp(&row.get::<_, String>(7)?),
         })
     }
 }

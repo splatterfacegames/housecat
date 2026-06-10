@@ -319,6 +319,11 @@ impl QaEngine {
         ];
         let pairs = rule.settings.punctuation_pairs.as_ref().unwrap_or(&default_pairs);
 
+        // Check every pair before returning so an unbalanced pair (error)
+        // isn't masked by an earlier pair's count mismatch (warning) —
+        // e.g. "(...)" translated to CJK "（…" must report the unclosed （
+        let mut count_mismatch: Option<QaIssue> = None;
+
         for (open, close) in pairs {
             let source_open = segment.source.matches(*open).count();
             let source_close = segment.source.matches(*close).count();
@@ -332,7 +337,7 @@ impl QaEngine {
                     rule_name: rule.name.clone(),
                     category: rule.category,
                     severity: rule.severity,
-                    message: format!("Unbalanced brackets '{}{}': {} open, {} close", 
+                    message: format!("Unbalanced brackets '{}{}': {} open, {} close",
                         open, close, target_open, target_close),
                     source_span: None,
                     target_span: None,
@@ -342,8 +347,8 @@ impl QaEngine {
             }
 
             // Check if bracket count matches source
-            if source_open != target_open || source_close != target_close {
-                return Some(QaIssue {
+            if count_mismatch.is_none() && (source_open != target_open || source_close != target_close) {
+                count_mismatch = Some(QaIssue {
                     rule_id: rule.id.clone(),
                     rule_name: rule.name.clone(),
                     category: rule.category,
@@ -357,7 +362,7 @@ impl QaEngine {
             }
         }
 
-        None
+        count_mismatch
     }
 
     fn check_missing_tags(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {

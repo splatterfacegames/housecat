@@ -465,12 +465,8 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(2)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(3)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(4)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(5)?),
             path: std::path::PathBuf::from(row.get::<_, String>(6)?),
             settings,
             stats,
@@ -489,12 +485,8 @@ impl<'a> ProjectRepository<'a> {
             filename: row.get(2)?,
             format: str_to_format(&row.get::<_, String>(3)?),
             relative_path: std::path::PathBuf::from(row.get::<_, String>(4)?),
-            imported_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            imported_at: crate::db::parse_db_timestamp(&row.get::<_, String>(5)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(6)?),
             stats,
         })
     }
@@ -505,9 +497,7 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             email: row.get(2)?,
             notes: row.get(3)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(4)?),
             rate_per_word: row.get(5)?,
             currency: row.get(6)?,
         })

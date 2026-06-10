@@ -103,45 +103,80 @@ impl TmParser for TmxParser {
                         _ => {}
                     }
                 }
+                // <header .../> is typically self-closing, which arrives as
+                // an Empty event rather than Start
+                Ok(Event::Empty(ref e)) => {
+                    if e.name().as_ref() == b"header" {
+                        for attr in e.attributes().flatten() {
+                            match attr.key.as_ref() {
+                                b"creationtool" => {
+                                    metadata.creation_tool = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                                b"creationdate" => {
+                                    metadata.creation_date = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                                b"adminlang" => {
+                                    metadata.admin_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                                b"srclang" => {
+                                    metadata.src_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
                 Ok(Event::End(ref e)) => {
                     match e.name().as_ref() {
                         b"tu" => {
                             if let Some(tu) = current_tu.take() {
-                                // Convert to ParsedTu
-                                if let Some(src_lang) = &metadata.src_lang {
-                                    if let Some(source) = tu.segments.get(src_lang) {
-                                        // Find target (first non-source language)
-                                        for (lang, text) in &tu.segments {
-                                            if lang != src_lang {
-                                                units.push(ParsedTu {
-                                                    source: source.clone(),
-                                                    target: text.clone(),
-                                                    source_lang: src_lang.clone(),
-                                                    target_lang: lang.clone(),
-                                                    creation_date: tu.creation_date.clone(),
-                                                    created_by: tu.created_by.clone(),
-                                                    change_date: tu.change_date.clone(),
-                                                    properties: tu.properties.clone(),
-                                                });
-                                                break;
-                                            }
-                                        }
+                                // Resolve the source tuv: exact srclang match,
+                                // else same base language (e.g. "en" vs "en-US")
+                                let src_key = metadata.src_lang.as_ref().and_then(|src| {
+                                    if tu.segments.contains_key(src) {
+                                        Some(src.clone())
+                                    } else {
+                                        let base = base_lang(src);
+                                        tu.segments.keys()
+                                            .find(|k| base_lang(k) == base)
+                                            .cloned()
                                     }
-                                } else if tu.segments.len() >= 2 {
-                                    // No source lang specified, take first two
-                                    let langs: Vec<_> = tu.segments.keys().collect();
-                                    if langs.len() >= 2 {
+                                });
+
+                                if let Some(src_key) = src_key {
+                                    let source = tu.segments[&src_key].clone();
+                                    // Sorted so multi-language TUs convert deterministically
+                                    let mut targets: Vec<_> = tu.segments.iter()
+                                        .filter(|(lang, _)| **lang != src_key)
+                                        .collect();
+                                    targets.sort_by(|a, b| a.0.cmp(b.0));
+                                    if let Some((lang, text)) = targets.first() {
                                         units.push(ParsedTu {
-                                            source: tu.segments[langs[0]].clone(),
-                                            target: tu.segments[langs[1]].clone(),
-                                            source_lang: langs[0].clone(),
-                                            target_lang: langs[1].clone(),
+                                            source,
+                                            target: (*text).clone(),
+                                            source_lang: src_key.clone(),
+                                            target_lang: (*lang).clone(),
                                             creation_date: tu.creation_date.clone(),
                                             created_by: tu.created_by.clone(),
                                             change_date: tu.change_date.clone(),
                                             properties: tu.properties.clone(),
                                         });
                                     }
+                                } else if metadata.src_lang.is_none() && tu.segments.len() >= 2 {
+                                    // No source lang specified, take the first two
+                                    // languages in sorted order for determinism
+                                    let mut langs: Vec<_> = tu.segments.keys().collect();
+                                    langs.sort();
+                                    units.push(ParsedTu {
+                                        source: tu.segments[langs[0]].clone(),
+                                        target: tu.segments[langs[1]].clone(),
+                                        source_lang: langs[0].clone(),
+                                        target_lang: langs[1].clone(),
+                                        creation_date: tu.creation_date.clone(),
+                                        created_by: tu.created_by.clone(),
+                                        change_date: tu.change_date.clone(),
+                                        properties: tu.properties.clone(),
+                                    });
                                 }
                             }
                         }
@@ -264,6 +299,11 @@ impl TmParser for TmxParser {
 
         Ok(())
     }
+}
+
+/// Base language of a BCP-47 tag, lowercased ("en-US" -> "en")
+fn base_lang(tag: &str) -> String {
+    tag.split('-').next().unwrap_or(tag).to_lowercase()
 }
 
 /// Temporary TU for parsing

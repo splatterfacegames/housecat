@@ -351,12 +351,8 @@ impl<'a> GlossaryRepository<'a> {
             description: row.get(2)?,
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(3)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(4)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(5)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(6)?),
             entry_count: row.get::<_, i64>(7)? as u32,
             subject: row.get(8)?,
             client_id: row
@@ -393,12 +389,8 @@ impl<'a> GlossaryRepository<'a> {
             notes: row.get(14)?,
             case_sensitive: row.get(15)?,
             exact_match: row.get(16)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(17)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(18)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(17)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(18)?),
         })
     }
 }

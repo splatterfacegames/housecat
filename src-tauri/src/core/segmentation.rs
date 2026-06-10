@@ -47,7 +47,9 @@ impl Segmenter {
                 .map(|a| regex::escape(a))
                 .collect::<Vec<_>>()
                 .join("|");
-            Regex::new(&format!(r"(?i)(?:{})\.\s*$", pattern)).ok()
+            // \b keeps abbreviations from matching word suffixes
+            // (e.g. "test." must not match the abbreviation "St.")
+            Regex::new(&format!(r"(?i)\b(?:{})\.\s*$", pattern)).ok()
         } else {
             None
         };

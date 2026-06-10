@@ -494,12 +494,8 @@ impl<'a> TmRepository<'a> {
             tm_type: str_to_tm_type(&row.get::<_, String>(3)?),
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(4)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(5)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(7)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(6)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(7)?),
             entry_count: row.get::<_, i64>(8)? as u32,
             client_id: row
                 .get::<_, Option<String>>(9)?
@@ -525,16 +521,11 @@ impl<'a> TmRepository<'a> {
             context_prev: row.get(8)?,
             context_next: row.get(9)?,
             context_prev_hash: row.get::<_, Option<i64>>(10)?.map(|h| h as u64),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(11)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(12)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_db_timestamp(&row.get::<_, String>(11)?),
+            modified_at: crate::db::parse_db_timestamp(&row.get::<_, String>(12)?),
             last_used_at: row
                 .get::<_, Option<String>>(13)?
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc)),
+                .map(|s| crate::db::parse_db_timestamp(&s)),
             usage_count: row.get::<_, i64>(14)? as u32,
             created_by: row.get(15)?,
             origin: row.get(16)?,
