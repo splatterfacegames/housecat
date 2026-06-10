@@ -1,0 +1,50 @@
+# HouseCat CI
+#
+# Two jobs: frontend (typecheck + lint + build) and backend (cargo test).
+# Requires a docker-executor runner. The backend job installs the Tauri 2
+# Linux system deps; first run is slow, later runs hit the cargo cache.
+
+stages:
+  - test
+
+variables:
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo
+
+frontend:
+  stage: test
+  image: node:22
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - node_modules/
+  script:
+    - npm ci
+    - npm run typecheck
+    - npm run lint
+    - npm run build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
+
+backend:
+  stage: test
+  image: rust:1
+  cache:
+    key:
+      files:
+        - src-tauri/Cargo.toml
+    paths:
+      - .cargo/
+      - src-tauri/target/
+  before_script:
+    - apt-get update -qq
+    - >
+      apt-get install -y -qq --no-install-recommends
+      libwebkit2gtk-4.1-dev build-essential curl wget file
+      libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  script:
+    - cd src-tauri
+    - cargo test --locked || cargo test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
