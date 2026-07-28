@@ -38,6 +38,15 @@ pub mod state;
 // Database initialization
 pub mod init;
 
+// Runtime events core emits for a shell to forward to its UI
+pub mod events;
+
+// OS credential store access
+pub mod secrets;
+
+// Filesystem and git watching
+pub mod watcher;
+
 // Re-export commonly used types
 pub use db::Database;
 pub use state::AppState;
