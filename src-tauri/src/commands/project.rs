@@ -214,10 +214,15 @@ pub async fn calculate_project_stats(
                 housecat_core::models::MatchType::ContextDouble => {
                     stats.exact_match_words += source_words;
                 }
-                // An out-of-voice exact is a demoted match that must not be
-                // counted as exact leverage. Nothing produces it yet, so this
-                // arm is unreachable today; the leverage category it really
-                // belongs in is a Milestone B follow-up decision.
+                // An out-of-voice exact belongs in the fuzzy bucket, decided
+                // (Milestone B, step B6): `exact_match_words` is the leverage
+                // category that means "already translated, no work needed", and
+                // it is what discounts get quoted against. A cross-phase exact
+                // needs the line re-voiced, which is review work — the words are
+                // leverage, the register is not. It is equally not a no-match:
+                // the semantic content is genuinely already there. The score
+                // agrees, landing at 85 by default, inside the normal 75-99
+                // fuzzy band.
                 housecat_core::models::MatchType::ExactOutOfVoice |
                 housecat_core::models::MatchType::Fuzzy => {
                     stats.fuzzy_match_words += source_words;

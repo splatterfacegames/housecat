@@ -139,6 +139,9 @@ impl TmArgs {
                     preceding_source: preceding.clone(),
                     following_source: following.clone(),
                     fuzzy_threshold: Some(*threshold),
+                    // No CLI flags for voice scoping yet; step B13 adds them.
+                    segment_id: None,
+                    voice_scope: None,
                 };
                 let matches = tm_match::find_matches(&rt.db, &query)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;

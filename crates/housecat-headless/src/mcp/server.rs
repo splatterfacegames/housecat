@@ -812,6 +812,9 @@ impl HousecatMcp {
             preceding_source: opt_str(params, "preceding"),
             following_source: opt_str(params, "following"),
             fuzzy_threshold: opt_u64(params, "threshold").map(|v| v as u8),
+            // The tool schema does not expose voice scoping yet; step B14 adds it.
+            segment_id: None,
+            voice_scope: None,
         };
 
         let matches = tm_match::find_matches(&self.rt.db, &query).map_err(internal)?;

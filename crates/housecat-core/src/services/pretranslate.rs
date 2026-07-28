@@ -14,10 +14,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::core::{TmContext, TmEngine, TmEngineConfig};
+use crate::core::{TmContext, TmEngine, TmEngineConfig, VoiceLookup};
 use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{MatchInfo, MatchType, SegmentStatus};
+use crate::services::tm_match::VoiceScopeResolver;
 
 /// Errors that can occur while pre-translating a project.
 #[derive(Debug, thiserror::Error)]
@@ -100,32 +101,48 @@ pub enum MatchDecision {
     Skip,
 }
 
-/// Decide what to do with a candidate match of `score`.
+/// Decide what to do with a candidate match.
 ///
-/// A score of 100 or more is exact (101/102 context matches included); a score
-/// at or above the threshold but below 100 is fuzzy; anything else is skipped.
-/// Either class can additionally be turned off by the settings.
+/// This keys on the match **type**, never on `score >= 100`. The distinction is
+/// the whole point of Milestone B step B6: an out-of-voice exact scores 85 by
+/// default, so a score test would quietly file it under "fuzzy" and auto-apply
+/// Miyako's phase-1 line into her phase-3 scene — the exact failure the feature
+/// exists to prevent.
 ///
-/// Known gap (Milestone B, step B6): this keys on the score, not on the match
-/// type. Once voice-scoped matching starts producing
-/// [`TmMatchType::ExactOutOfVoice`] — which scores below 100 by design — this
-/// must key on the type instead, so a demoted exact is never auto-applied as
-/// exact. Nothing produces that variant yet, so today's behavior is unchanged.
-pub fn classify_match(score: u8, settings: &PreTranslationSettings) -> MatchDecision {
-    if score >= 100 {
-        if settings.apply_exact_matches {
-            MatchDecision::ApplyExact
-        } else {
-            MatchDecision::Skip
+/// The mapping:
+///
+/// - context and in-voice exacts are exact, subject to `apply_exact_matches`;
+/// - an out-of-voice exact is **skipped outright**. Pre-translation is
+///   unattended auto-application, and a demoted match must not auto-apply *at
+///   all* — not as exact, and not as a fuzzy match either. It is demoted, not
+///   dropped: the translator still sees it in the TM panel, where the decision
+///   is theirs to make;
+/// - a fuzzy match at or above the threshold is fuzzy, subject to
+///   `apply_fuzzy_matches`; below the threshold it is skipped.
+///
+/// `score` remains a parameter because the fuzzy threshold is still a score
+/// test; it is simply no longer what decides the *class*.
+pub fn classify_match(
+    match_type: TmMatchType,
+    score: u8,
+    settings: &PreTranslationSettings,
+) -> MatchDecision {
+    match match_type {
+        TmMatchType::ContextDouble | TmMatchType::ContextSingle | TmMatchType::Exact => {
+            if settings.apply_exact_matches {
+                MatchDecision::ApplyExact
+            } else {
+                MatchDecision::Skip
+            }
         }
-    } else if score >= settings.tm_threshold {
-        if settings.apply_fuzzy_matches {
-            MatchDecision::ApplyFuzzy
-        } else {
-            MatchDecision::Skip
+        TmMatchType::ExactOutOfVoice => MatchDecision::Skip,
+        TmMatchType::Fuzzy => {
+            if score >= settings.tm_threshold && settings.apply_fuzzy_matches {
+                MatchDecision::ApplyFuzzy
+            } else {
+                MatchDecision::Skip
+            }
         }
-    } else {
-        MatchDecision::Skip
     }
 }
 
@@ -179,6 +196,12 @@ pub fn pretranslate_project(
 
     let target_status = parse_target_status(&settings.target_status);
 
+    // Config backward-compatibility guarantee: while `voice.enabled` is false —
+    // the default — the resolver is never consulted, so pre-translation issues
+    // exactly the queries it issued before Milestone B.
+    let voice_settings = project.settings.voice.clone();
+    let mut voice_resolver = VoiceScopeResolver::new(db);
+
     for segment in &segments {
         // Skip if already translated and only_untranslated is set
         if settings.only_untranslated && !segment.target.trim().is_empty() {
@@ -192,6 +215,19 @@ pub fn pretranslate_project(
             continue;
         }
 
+        // Pre-translation is the one path that applies a match with nobody
+        // looking, so it is the path that most needs voice scoping: without it
+        // the engine would hand back a plain 100% for an out-of-voice TU and it
+        // would be written straight into the segment.
+        let voice = if voice_settings.enabled {
+            Some(VoiceLookup {
+                scope: voice_resolver.scope_for_segment(segment)?,
+                out_of_scope_penalty: voice_settings.out_of_scope_penalty,
+            })
+        } else {
+            None
+        };
+
         let context = TmContext {
             preceding_source: None, // Could enhance with actual context
             following_source: None,
@@ -199,6 +235,7 @@ pub fn pretranslate_project(
             include_project_tm: true,
             fuzzy_threshold: Some(settings.tm_threshold),
             max_results: Some(1),
+            voice,
         };
 
         // A lookup failure is treated as "no match", not as a run failure.
@@ -215,7 +252,7 @@ pub fn pretranslate_project(
         let mut applied = false;
 
         if let Some(best_match) = matches.first() {
-            let decision = classify_match(best_match.score, settings);
+            let decision = classify_match(best_match.match_type, best_match.score, settings);
 
             if decision != MatchDecision::Skip {
                 let match_type = match best_match.match_type {
@@ -290,23 +327,41 @@ mod tests {
     #[test]
     fn exact_and_context_scores_are_exact_matches() {
         let s = settings();
-        assert_eq!(classify_match(100, &s), MatchDecision::ApplyExact);
-        assert_eq!(classify_match(101, &s), MatchDecision::ApplyExact);
-        assert_eq!(classify_match(102, &s), MatchDecision::ApplyExact);
+        assert_eq!(
+            classify_match(TmMatchType::Exact, 100, &s),
+            MatchDecision::ApplyExact
+        );
+        assert_eq!(
+            classify_match(TmMatchType::ContextSingle, 101, &s),
+            MatchDecision::ApplyExact
+        );
+        assert_eq!(
+            classify_match(TmMatchType::ContextDouble, 102, &s),
+            MatchDecision::ApplyExact
+        );
     }
 
     #[test]
     fn scores_between_threshold_and_100_are_fuzzy() {
         let s = settings();
-        assert_eq!(classify_match(99, &s), MatchDecision::ApplyFuzzy);
-        assert_eq!(classify_match(75, &s), MatchDecision::ApplyFuzzy);
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 99, &s),
+            MatchDecision::ApplyFuzzy
+        );
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 75, &s),
+            MatchDecision::ApplyFuzzy
+        );
     }
 
     #[test]
     fn scores_below_threshold_are_skipped() {
         let s = settings();
-        assert_eq!(classify_match(74, &s), MatchDecision::Skip);
-        assert_eq!(classify_match(0, &s), MatchDecision::Skip);
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 74, &s),
+            MatchDecision::Skip
+        );
+        assert_eq!(classify_match(TmMatchType::Fuzzy, 0, &s), MatchDecision::Skip);
     }
 
     #[test]
@@ -315,8 +370,14 @@ mod tests {
             tm_threshold: 90,
             ..PreTranslationSettings::default()
         };
-        assert_eq!(classify_match(89, &s), MatchDecision::Skip);
-        assert_eq!(classify_match(90, &s), MatchDecision::ApplyFuzzy);
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 89, &s),
+            MatchDecision::Skip
+        );
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 90, &s),
+            MatchDecision::ApplyFuzzy
+        );
     }
 
     #[test]
@@ -325,9 +386,18 @@ mod tests {
             apply_exact_matches: false,
             ..PreTranslationSettings::default()
         };
-        assert_eq!(classify_match(100, &s), MatchDecision::Skip);
-        assert_eq!(classify_match(102, &s), MatchDecision::Skip);
-        assert_eq!(classify_match(80, &s), MatchDecision::ApplyFuzzy);
+        assert_eq!(
+            classify_match(TmMatchType::Exact, 100, &s),
+            MatchDecision::Skip
+        );
+        assert_eq!(
+            classify_match(TmMatchType::ContextDouble, 102, &s),
+            MatchDecision::Skip
+        );
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 80, &s),
+            MatchDecision::ApplyFuzzy
+        );
     }
 
     #[test]
@@ -336,8 +406,69 @@ mod tests {
             apply_fuzzy_matches: false,
             ..PreTranslationSettings::default()
         };
-        assert_eq!(classify_match(80, &s), MatchDecision::Skip);
-        assert_eq!(classify_match(100, &s), MatchDecision::ApplyExact);
+        assert_eq!(
+            classify_match(TmMatchType::Fuzzy, 80, &s),
+            MatchDecision::Skip
+        );
+        assert_eq!(
+            classify_match(TmMatchType::Exact, 100, &s),
+            MatchDecision::ApplyExact
+        );
+    }
+
+    // ---------------------------------------------------------
+    // The out-of-voice exact: classified by type, never by score.
+    // ---------------------------------------------------------
+
+    /// The bug this signature change exists to close. An out-of-voice exact
+    /// scores 85 by default, squarely inside the fuzzy band, so the old
+    /// `score >= 100` test would have auto-applied it as a fuzzy match.
+    #[test]
+    fn an_out_of_voice_exact_is_never_auto_applied() {
+        let s = settings();
+        assert_eq!(s.tm_threshold, 75, "85 sits inside the default fuzzy band");
+
+        assert_eq!(
+            classify_match(TmMatchType::ExactOutOfVoice, 85, &s),
+            MatchDecision::Skip
+        );
+        // Not even with both classes explicitly enabled, and at any score a
+        // penalty could produce.
+        for score in [100, 99, 85, 75, 50, 0] {
+            assert_eq!(
+                classify_match(TmMatchType::ExactOutOfVoice, score, &s),
+                MatchDecision::Skip,
+                "score {score} must not rescue a demoted exact"
+            );
+        }
+    }
+
+    /// Score alone no longer decides the class: the same 100 is exact or
+    /// skipped depending only on the type.
+    #[test]
+    fn the_same_score_classifies_differently_by_type() {
+        let s = settings();
+        assert_eq!(
+            classify_match(TmMatchType::Exact, 100, &s),
+            MatchDecision::ApplyExact
+        );
+        assert_eq!(
+            classify_match(TmMatchType::ExactOutOfVoice, 100, &s),
+            MatchDecision::Skip
+        );
+    }
+
+    /// `lock_after` locks whatever pre-translation applied. Since a demoted
+    /// exact is never applied, it can never be locked either — which is also
+    /// what keeps `ProjectSettings::auto_lock_100` safe if it is ever wired up,
+    /// alongside `TmMatchType::is_auto_appliable`.
+    #[test]
+    fn nothing_auto_appliable_includes_an_out_of_voice_exact() {
+        assert!(TmMatchType::Exact.is_auto_appliable());
+        assert!(TmMatchType::ContextSingle.is_auto_appliable());
+        assert!(TmMatchType::ContextDouble.is_auto_appliable());
+        assert!(!TmMatchType::ExactOutOfVoice.is_auto_appliable());
+        assert!(!TmMatchType::Fuzzy.is_auto_appliable());
     }
 
     #[test]

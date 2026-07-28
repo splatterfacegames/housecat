@@ -86,6 +86,10 @@ pub async fn find_tm_matches(
         preceding_source,
         following_source,
         fuzzy_threshold,
+        // The IPC surface is unchanged: the frontend sends no voice fields yet,
+        // so lookups stay exactly as they were. Wiring them is step B12/B15.
+        segment_id: None,
+        voice_scope: None,
     };
 
     tm_match::find_matches(&state.db, &query).map_err(|e| e.to_string())
