@@ -34,19 +34,19 @@ pub fn get_version(conn: &Connection) -> MigrationResult<i32> {
 pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
 
-    println!("Database schema version: current={}, target={}", current, SCHEMA_VERSION);
+    eprintln!("Database schema version: current={}, target={}", current, SCHEMA_VERSION);
 
     if current > SCHEMA_VERSION {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
     }
 
     if current == SCHEMA_VERSION {
-        println!("Database is up to date, no migrations needed");
+        eprintln!("Database is up to date, no migrations needed");
         return Ok(());
     }
 
     // Run migrations sequentially
-    println!("Running migrations from {} to {}", current + 1, SCHEMA_VERSION);
+    eprintln!("Running migrations from {} to {}", current + 1, SCHEMA_VERSION);
     for version in (current + 1)..=SCHEMA_VERSION {
         run_migration(conn, version)?;
     }
@@ -65,7 +65,7 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
         // Version 2: Add staged column to segments for commit flow
         // (column may already exist in base schema for new databases)
         2 => {
-            println!("Migration 2: Adding staged column to segments table (if not exists)");
+            eprintln!("Migration 2: Adding staged column to segments table (if not exists)");
             let has_column: bool = tx.query_row(
                 "SELECT COUNT(*) > 0 FROM pragma_table_info('segments') WHERE name = 'staged'",
                 [],
@@ -76,15 +76,15 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
                 tx.execute_batch(r#"
                     ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
                 "#)?;
-                println!("Migration 2: Added staged column");
+                eprintln!("Migration 2: Added staged column");
             } else {
-                println!("Migration 2: staged column already exists, skipping");
+                eprintln!("Migration 2: staged column already exists, skipping");
             }
         },
 
         // Version 3: Add LLM-integrated translation workflow tables
         3 => {
-            println!("Migration 3: Adding LLM translation workflow tables");
+            eprintln!("Migration 3: Adding LLM translation workflow tables");
             tx.execute_batch(r#"
                 -- Character Card Groups
                 CREATE TABLE IF NOT EXISTS character_card_groups (
@@ -163,13 +163,13 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
                     FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
                 );
             "#)?;
-            println!("Migration 3: Successfully added LLM translation workflow tables");
+            eprintln!("Migration 3: Successfully added LLM translation workflow tables");
         },
 
         // Version 4: Add is_deleted column to translation_prompts for soft delete support
         // (column may already exist in base schema for new databases)
         4 => {
-            println!("Migration 4: Adding is_deleted column to translation_prompts (if not exists)");
+            eprintln!("Migration 4: Adding is_deleted column to translation_prompts (if not exists)");
             // Check if column already exists
             let has_column: bool = tx.query_row(
                 "SELECT COUNT(*) > 0 FROM pragma_table_info('translation_prompts') WHERE name = 'is_deleted'",
@@ -181,15 +181,15 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
                 tx.execute_batch(r#"
                     ALTER TABLE translation_prompts ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;
                 "#)?;
-                println!("Migration 4: Added is_deleted column");
+                eprintln!("Migration 4: Added is_deleted column");
             } else {
-                println!("Migration 4: is_deleted column already exists, skipping");
+                eprintln!("Migration 4: is_deleted column already exists, skipping");
             }
             // Create index (IF NOT EXISTS handles idempotency)
             tx.execute_batch(r#"
                 CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
             "#)?;
-            println!("Migration 4: Successfully completed");
+            eprintln!("Migration 4: Successfully completed");
         },
 
         _ => {

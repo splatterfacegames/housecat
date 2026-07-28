@@ -13,8 +13,8 @@ use clap::Parser;
 #[command(name = "housecat-headless", version, about)]
 #[command(propagate_version = true)]
 struct Cli {
-    /// Path to the SQLite database (overrides default)
-    #[arg(long = "db", env = "HOUSECAT_DATABASE")]
+    /// Path to the SQLite database (defaults to the desktop app's database)
+    #[arg(long = "db", env = "HOUSECAT_DB")]
     database: Option<String>,
 
     #[command(subcommand)]
@@ -42,7 +42,11 @@ enum Commands {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let runtime = cli::Runtime::new(cli.database)?;
+    // HOUSECAT_DATABASE is accepted as a legacy alias for HOUSECAT_DB.
+    let database = cli
+        .database
+        .or_else(|| std::env::var("HOUSECAT_DATABASE").ok().filter(|v| !v.is_empty()));
+    let runtime = cli::Runtime::new(database)?;
 
     match cli.command {
         Commands::Project(args) => args.run(&runtime).await?,

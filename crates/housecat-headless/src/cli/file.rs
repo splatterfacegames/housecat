@@ -2,7 +2,6 @@ use clap::{Args, Subcommand};
 use std::path::PathBuf;
 use uuid::Uuid;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
-use housecat_core::git::GitRepo;
 use housecat_core::models::FileFormat;
 use housecat_core::parser::{
     BilingualParser, TmParser, detect_format,

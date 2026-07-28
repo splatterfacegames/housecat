@@ -28,17 +28,12 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(database_override: Option<String>) -> anyhow::Result<Self> {
-        let db_path = match database_override {
-            Some(p) => PathBuf::from(p),
-            None => {
-                let base_dirs = directories::BaseDirs::new().ok_or_else(|| {
-                    anyhow::anyhow!("Could not determine data directory")
-                })?;
-                let data_dir = base_dirs.data_dir().to_path_buf();
-                data_dir.join("housecat").join("housecat.db")
-            }
-        };
-        let db = housecat_core::init::initialize_database(Some(db_path))
+        // `None` here is load-bearing: it makes core resolve the same
+        // platform data directory the desktop app uses, so headless and the
+        // GUI operate on one database. Building the path here instead would
+        // silently open a different (empty) file.
+        let db_path = database_override.map(PathBuf::from);
+        let db = housecat_core::init::initialize_database(db_path)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
         let db = Arc::new(db);
         Ok(Self {

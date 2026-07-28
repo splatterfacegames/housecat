@@ -11,6 +11,7 @@ impl McpArgs {
         }
         #[cfg(not(feature = "mcp"))]
         {
+            let _ = rt;
             anyhow::bail!("MCP support not compiled (enable the 'mcp' feature)")
         }
     }

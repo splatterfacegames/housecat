@@ -1,5 +1,4 @@
 use clap::{Args, Subcommand};
-use housecat_core::db::Database;
 
 use super::Runtime;
 

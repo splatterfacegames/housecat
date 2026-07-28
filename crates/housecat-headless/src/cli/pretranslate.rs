@@ -3,9 +3,8 @@ use uuid::Uuid;
 use std::sync::Arc;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::core::{TmEngine, TmEngineConfig, TmContext};
-use housecat_core::models::{LanguageCode, SegmentStatus, MatchInfo, MatchType};
+use housecat_core::models::{SegmentStatus, MatchInfo, MatchType};
 use housecat_core::models::translation_unit::TmMatchType;
-use housecat_core::core::segmentation::word_count;
 use serde::Serialize;
 
 use super::Runtime;

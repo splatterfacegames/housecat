@@ -2,7 +2,6 @@ use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::SegmentRepository;
 use housecat_core::models::{SegmentStatus, SegmentNote, NoteType};
-use housecat_core::core::segmentation::word_count;
 
 use super::Runtime;
 

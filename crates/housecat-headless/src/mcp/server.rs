@@ -63,6 +63,14 @@ fn schema_int_prop(name: &str, desc: &str) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+fn schema_bool_prop(name: &str, desc: &str) -> serde_json::Value {
+    let _ = name;
+    let mut map = serde_json::Map::new();
+    map.insert("type".into(), "boolean".into());
+    map.insert("description".into(), desc.into());
+    serde_json::Value::Object(map)
+}
+
 fn schema_array_prop(name: &str, desc: &str, items_type: &str) -> serde_json::Value {
     let mut items = serde_json::Map::new();
     items.insert("type".into(), items_type.into());
@@ -187,8 +195,8 @@ fn list_tools() -> Vec<Tool> {
                     "project_id": schema_str_prop("project_id", "Project UUID"),
                     "find": schema_str_prop("find", "Text to find"),
                     "replace": schema_str_prop("replace", "Text to replace with"),
-                    "regex": {"type": "boolean", "description": "Use regex"}.into(),
-                    "case_sensitive": {"type": "boolean", "description": "Case sensitive"}.into(),
+                    "regex": schema_bool_prop("regex", "Use regex"),
+                    "case_sensitive": schema_bool_prop("case_sensitive", "Case sensitive"),
                 }),
                 vec!["project_id", "find"],
             ),
@@ -309,8 +317,8 @@ fn list_tools() -> Vec<Tool> {
                     "project_id": schema_str_prop("project_id", "Project UUID"),
                     "tm_ids": schema_array_prop("tm_ids", "TM UUIDs to use", "string"),
                     "threshold": schema_int_prop("threshold", "Fuzzy threshold (default 75)"),
-                    "only_untranslated": {"type": "boolean", "description": "Skip translated segments"}.into(),
-                    "lock": {"type": "boolean", "description": "Lock after pre-translation"}.into(),
+                    "only_untranslated": schema_bool_prop("only_untranslated", "Skip translated segments"),
+                    "lock": schema_bool_prop("lock", "Lock after pre-translation"),
                     "status": schema_str_prop("status", "Target status: draft, translated, reviewed"),
                 }),
                 vec!["project_id", "tm_ids"],

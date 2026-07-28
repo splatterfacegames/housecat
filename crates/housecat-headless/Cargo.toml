@@ -27,5 +27,7 @@ tokio-stream = { version = "0.1", optional = true }
 futures = { version = "0.3", optional = true }
 
 [features]
-default = ["mcp"]
+# `mcp` is opt-in until the server is rewritten against the real rmcp
+# 3.0.0-beta.1 API; the committed server.rs targets an API that does not exist.
+default = []
 mcp = ["dep:rmcp", "dep:tokio-stream", "dep:futures"]

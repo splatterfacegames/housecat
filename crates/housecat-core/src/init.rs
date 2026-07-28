@@ -58,8 +58,11 @@ pub fn initialize_database(db_override: Option<PathBuf>) -> Result<Database, Ini
     // Snapshot the database before opening it, so a corrupting bug or
     // failed migration in this session can't take the only copy with it
     let backups_dir = data_dir.join("backups");
+    // Diagnostics go to stderr, never stdout: the headless binary writes JSON
+    // to stdout and speaks JSON-RPC over stdio, so a stray line there is a
+    // protocol error, not just noise.
     match backup::backup_on_startup(&db_path, &backups_dir, backup::DEFAULT_KEEP) {
-        Ok(Some(path)) => println!("Database backed up to: {:?}", path),
+        Ok(Some(path)) => eprintln!("Database backed up to: {:?}", path),
         Ok(None) => {}
         Err(e) => eprintln!("Warning: database backup failed: {}", e),
     }
@@ -70,7 +73,7 @@ pub fn initialize_database(db_override: Option<PathBuf>) -> Result<Database, Ini
     // Run migrations
     run_migrations(&db)?;
 
-    println!("Database initialized at: {:?}", db_path);
+    eprintln!("Database initialized at: {:?}", db_path);
 
     Ok(db)
 }
