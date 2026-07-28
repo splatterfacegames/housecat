@@ -104,6 +104,7 @@ impl BilingualParser for JsonI18nParser {
         let segments: Vec<ParsedSegment> = pairs
             .into_iter()
             .map(|(key, text)| ParsedSegment {
+                speaker: None,
                 id: Some(key.clone()),
                 source: text,
                 target: String::new(),

@@ -144,6 +144,7 @@ impl Parser for CsvParser {
             };
 
             segments.push(ParsedSegment {
+                speaker: None,
                 id: Uuid::new_v4(),
                 file_id,
                 segment_number,

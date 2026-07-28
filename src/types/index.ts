@@ -3,7 +3,7 @@
 
 export * from './project';
 export * from './segment';
-export type { TranslationMemory, TranslationUnit, TmMatch, TmType, TmSourceType, DiffResult, DiffChunk, TuMetadata, TmLookupContext } from './tm';
+export type { TranslationMemory, TranslationUnit, TmMatch, TmType, TmSourceType, DiffResult, DiffChunk, TuMetadata, TmLookupContext, VoiceScope, VoiceCompat } from './tm';
 export * from './glossary';
 export * from './qa';
 export * from './git';

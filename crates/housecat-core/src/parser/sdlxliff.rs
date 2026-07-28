@@ -356,6 +356,7 @@ impl SdlXliffParser {
                                 let source_text = current_text.trim().to_string();
                                 if !source_text.is_empty() {
                                     let mut seg = ParsedSegment {
+                                        speaker: None,
                                         id: current_tu_id.clone(),
                                         source: source_text,
                                         target: String::new(),
@@ -399,6 +400,7 @@ impl SdlXliffParser {
                                 if in_source || in_seg_source {
                                     // Create segment from source mrk
                                     let mut seg = ParsedSegment {
+                                        speaker: None,
                                         id: mrk_mid.clone().or_else(|| current_tu_id.clone()),
                                         source: text,
                                         target: String::new(),

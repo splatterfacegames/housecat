@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+use super::character::VoiceSettings;
 use super::{LanguageCode, QaProfile, VoiceProfile};
 use super::mt::MtProviderConfig;
 
@@ -93,6 +94,11 @@ pub struct ProjectSettings {
     /// TM penalty settings
     #[serde(default)]
     pub tm_penalties: TmPenaltySettings,
+    /// Voice-scoping settings. Disabled by default: while `voice.enabled` is
+    /// false the match engine skips scope resolution entirely and behaviour is
+    /// exactly as it was before Milestone B.
+    #[serde(default)]
+    pub voice: VoiceSettings,
 }
 
 /// TM penalty settings - penalties are subtracted from match percentage
@@ -137,7 +143,28 @@ impl Default for ProjectSettings {
             spellcheck_enabled: true,
             custom_fields: Vec::new(),
             tm_penalties: TmPenaltySettings::default(),
+            voice: VoiceSettings::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything Milestone B adds must be inert until switched on.
+    #[test]
+    fn voice_is_disabled_in_default_project_settings() {
+        assert!(!ProjectSettings::default().voice.enabled);
+    }
+
+    /// Settings serialized before Milestone B have no `voice` key.
+    #[test]
+    fn project_settings_serialized_before_voice_still_deserialize() {
+        let mut json = serde_json::to_value(ProjectSettings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("voice");
+        let restored: ProjectSettings = serde_json::from_value(json).unwrap();
+        assert!(!restored.voice.enabled);
     }
 }
 

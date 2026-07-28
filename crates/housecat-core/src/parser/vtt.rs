@@ -207,6 +207,7 @@ impl BilingualParser for VttParser {
                     }
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: cue_id.or(Some(cue_index.to_string())),
                         source: text,
                         target: String::new(),

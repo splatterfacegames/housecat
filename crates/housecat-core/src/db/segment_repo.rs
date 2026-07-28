@@ -560,6 +560,15 @@ impl<'a> SegmentRepository<'a> {
             match_info,
             notes,
             metadata,
+            // Voice attribution columns are added by migration 5 but are not
+            // read or written here yet; persistence lands with the character
+            // repositories (step B3). Until then they are always absent, which
+            // is exactly today's behavior.
+            speaker_raw: None,
+            speaker_id: None,
+            speaker_source: None,
+            phase_id: None,
+            phase_source: None,
             created_at,
             modified_at,
             modified_by: row.get("modified_by")?,

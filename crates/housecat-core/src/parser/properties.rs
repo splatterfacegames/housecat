@@ -248,6 +248,7 @@ impl BilingualParser for PropertiesParser {
                 let key_decoded = Self::decode_value(&key);
                 
                 segments.push(ParsedSegment {
+                    speaker: None,
                     id: Some(key_decoded.clone()),
                     source: value,
                     target: String::new(),

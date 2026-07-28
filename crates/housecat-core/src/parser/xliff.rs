@@ -84,6 +84,7 @@ impl XliffParser {
                             }
                             
                             current_segment = Some(ParsedSegment {
+                                speaker: None,
                                 id,
                                 source: String::new(),
                                 target: String::new(),
@@ -263,6 +264,7 @@ impl XliffParser {
 
                             if current_segment.is_none() {
                                 current_segment = Some(ParsedSegment {
+                                    speaker: None,
                                     id: segment_id,
                                     source: String::new(),
                                     target: String::new(),

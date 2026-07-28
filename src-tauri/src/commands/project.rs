@@ -214,6 +214,11 @@ pub async fn calculate_project_stats(
                 housecat_core::models::MatchType::ContextDouble => {
                     stats.exact_match_words += source_words;
                 }
+                // An out-of-voice exact is a demoted match that must not be
+                // counted as exact leverage. Nothing produces it yet, so this
+                // arm is unreachable today; the leverage category it really
+                // belongs in is a Milestone B follow-up decision.
+                housecat_core::models::MatchType::ExactOutOfVoice |
                 housecat_core::models::MatchType::Fuzzy => {
                     stats.fuzzy_match_words += source_words;
                 }

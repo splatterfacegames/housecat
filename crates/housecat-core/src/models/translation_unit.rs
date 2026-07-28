@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::character::VoiceScope;
 use super::LanguageCode;
 
 /// A Translation Unit stored in TM
@@ -47,6 +48,17 @@ pub struct TranslationUnit {
     pub quality: Option<u8>,
     /// Additional metadata
     pub metadata: TuMetadata,
+    /// Portable `characters.key` this TU's voice belongs to, if any.
+    ///
+    /// Stored as text rather than a foreign key on purpose: a TU outlives any
+    /// project's character rows, and an `ON DELETE SET NULL` would silently
+    /// turn a scoped TU into an unscoped one — which would then be
+    /// 100%-eligible everywhere.
+    #[serde(default)]
+    pub voice_character_key: Option<String>,
+    /// Portable `character_phases.key` this TU's voice belongs to, if any.
+    #[serde(default)]
+    pub voice_phase_key: Option<String>,
 }
 
 impl TranslationUnit {
@@ -82,6 +94,16 @@ impl TranslationUnit {
             origin: None,
             quality: None,
             metadata: TuMetadata::default(),
+            voice_character_key: None,
+            voice_phase_key: None,
+        }
+    }
+
+    /// The voice scope this TU carries, for [`VoiceScope::compare`].
+    pub fn voice_scope(&self) -> VoiceScope {
+        VoiceScope {
+            character_key: self.voice_character_key.clone(),
+            phase_key: self.voice_phase_key.clone(),
         }
     }
 
@@ -282,6 +304,13 @@ pub enum TmMatchType {
     ContextSingle,
     /// Exact text match (100%)
     Exact,
+    /// Exact text match whose stored voice scope conflicts with the querying
+    /// segment's speaker/phase.
+    ///
+    /// Demoted, not dropped: the score carries the out-of-scope penalty and
+    /// `original_score` keeps the 100, so the translator still sees that the
+    /// words match — it just must not auto-apply.
+    ExactOutOfVoice,
     /// Fuzzy match (< 100%)
     Fuzzy,
 }
@@ -292,7 +321,41 @@ impl TmMatchType {
             Self::ContextDouble => "102% Context Match",
             Self::ContextSingle => "101% Context Match",
             Self::Exact => "100% Match",
+            Self::ExactOutOfVoice => "100% Match (Out of Voice)",
             Self::Fuzzy => "Fuzzy Match",
+        }
+    }
+
+    /// Whether this match type means the source text matched in full.
+    ///
+    /// Callers deciding whether a match may be auto-applied or auto-locked must
+    /// key on the match *type*, never on `score >= 100`: an out-of-voice exact
+    /// scores below 100 and must not be treated as exact.
+    pub fn is_exact_text(&self) -> bool {
+        matches!(
+            self,
+            Self::ContextDouble | Self::ContextSingle | Self::Exact | Self::ExactOutOfVoice
+        )
+    }
+
+    /// Whether a match of this type may be applied without review.
+    pub fn is_auto_appliable(&self) -> bool {
+        matches!(
+            self,
+            Self::ContextDouble | Self::ContextSingle | Self::Exact
+        )
+    }
+
+    /// Rank for the match list ordering: context matches, then exact, then an
+    /// out-of-voice exact (which still surfaces near the top where it will be
+    /// noticed), then fuzzy.
+    pub fn sort_rank(&self) -> u8 {
+        match self {
+            Self::ContextDouble => 0,
+            Self::ContextSingle => 1,
+            Self::Exact => 2,
+            Self::ExactOutOfVoice => 3,
+            Self::Fuzzy => 4,
         }
     }
 }

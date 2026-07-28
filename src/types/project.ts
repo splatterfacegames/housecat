@@ -62,6 +62,26 @@ export interface ProjectSettings {
   match_threshold: number;
   /** TM penalty settings for match score adjustments */
   tm_penalties?: TmPenaltySettings;
+  /** Voice-scoping settings; disabled by default */
+  voice?: VoiceSettings;
+}
+
+/**
+ * Voice-scoping settings. While `enabled` is false the match engine skips
+ * scope resolution entirely and behaves exactly as it did before.
+ */
+export interface VoiceSettings {
+  /** Master switch. Off by default. */
+  enabled: boolean;
+  /** Subtracted from 100 when an exact match is out of voice (15 by default). */
+  out_of_scope_penalty: number;
+  /** How many few-shot examples to retrieve for prompting. */
+  few_shot_count: number;
+  /**
+   * Whether few-shot retrieval may fall back to other phases of the same
+   * character. It never falls back to unscoped TUs.
+   */
+  allow_cross_phase_examples: boolean;
 }
 
 /** TM penalty settings - penalties are subtracted from match percentage */

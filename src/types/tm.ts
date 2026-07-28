@@ -32,7 +32,31 @@ export interface TranslationUnit {
   created_by?: string;
   use_count: number;
   last_used?: string;
+  /**
+   * Portable `characters.key` this TU's voice belongs to. Stored as text, not
+   * a foreign key, so deleting a character can never silently turn a scoped TU
+   * into an unscoped one.
+   */
+  voice_character_key?: string | null;
+  /** Portable `character_phases.key` this TU's voice belongs to. */
+  voice_phase_key?: string | null;
 }
+
+/** The voice identity of a lookup query or a stored translation unit. */
+export interface VoiceScope {
+  character_key?: string | null;
+  phase_key?: string | null;
+}
+
+/**
+ * Verdict of the voice-scope comparison. Only `out_of_scope` demotes an exact
+ * match; the other three leave it untouched.
+ */
+export type VoiceCompat =
+  | 'in_scope'
+  | 'phase_unconfirmed'
+  | 'unscoped'
+  | 'out_of_scope';
 
 export interface TuMetadata {
   domain?: string;
@@ -63,6 +87,8 @@ export type TmSourceType = 'master' | 'project' | 'client' | 'reference' | 'mt';
 
 export type MatchType =
   | 'exact'
+  /** 100% text match whose stored voice conflicts with the segment's speaker/phase. */
+  | 'exact_out_of_voice'
   | 'context_101'
   | 'context_102'
   | 'fuzzy'

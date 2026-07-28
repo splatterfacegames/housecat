@@ -173,14 +173,11 @@ impl TmEngine {
             }
         }
 
-        // Sort by score (context > exact > fuzzy)
+        // Sort by score (context > exact > out-of-voice exact > fuzzy).
+        // ExactOutOfVoice is not produced yet, so this ordering is today's
+        // ordering; see TmMatchType::sort_rank for the specification.
         all_matches.sort_by(|a, b| {
-            let type_order = |m: &TmMatch| match m.match_type {
-                TmMatchType::ContextDouble => 0,
-                TmMatchType::ContextSingle => 1,
-                TmMatchType::Exact => 2,
-                TmMatchType::Fuzzy => 3,
-            };
+            let type_order = |m: &TmMatch| m.match_type.sort_rank();
 
             type_order(a)
                 .cmp(&type_order(b))

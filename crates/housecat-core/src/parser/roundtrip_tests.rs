@@ -14,6 +14,7 @@ use super::*;
 
 fn seg(id: &str, source: &str, target: &str) -> ParsedSegment {
     ParsedSegment {
+        speaker: None,
         id: Some(id.to_string()),
         source: source.to_string(),
         target: target.to_string(),

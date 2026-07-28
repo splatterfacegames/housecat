@@ -210,6 +210,7 @@ impl BilingualParser for AndroidXmlParser {
                                 }
                                 
                                 segments.push(ParsedSegment {
+                                    speaker: None,
                                     id: Some(segment_id),
                                     source: content,
                                     target: String::new(),
@@ -239,6 +240,7 @@ impl BilingualParser for AndroidXmlParser {
                         properties.insert("type".to_string(), "string".to_string());
                         
                         segments.push(ParsedSegment {
+                            speaker: None,
                             id: current_name.clone(),
                             source: content,
                             target: String::new(),
@@ -259,6 +261,7 @@ impl BilingualParser for AndroidXmlParser {
                         properties.insert("cdata".to_string(), "true".to_string());
                         
                         segments.push(ParsedSegment {
+                            speaker: None,
                             id: current_name.clone(),
                             source: content,
                             target: String::new(),

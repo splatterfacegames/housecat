@@ -135,6 +135,7 @@ impl HtmlParser {
                             let text = self.normalize_text(&current_text);
                             if !text.is_empty() {
                                 segments.push(ParsedSegment {
+                                    speaker: None,
                                     id: Some(format!("seg_{}", segment_number)),
                                     source: text,
                                     target: String::new(),
@@ -159,6 +160,7 @@ impl HtmlParser {
 
                         if self.config.translatable_attributes.contains(&attr_name) && !attr_value.is_empty() {
                             segments.push(ParsedSegment {
+                                speaker: None,
                                 id: Some(format!("attr_{}", segment_number)),
                                 source: attr_value.to_string(),
                                 target: String::new(),
@@ -182,6 +184,7 @@ impl HtmlParser {
                         let text = self.normalize_text(&current_text);
                         if !text.is_empty() {
                             segments.push(ParsedSegment {
+                                speaker: None,
                                 id: Some(format!("seg_{}", segment_number)),
                                 source: text,
                                 target: String::new(),
@@ -210,6 +213,7 @@ impl HtmlParser {
         let text = self.normalize_text(&current_text);
         if !text.is_empty() {
             segments.push(ParsedSegment {
+                speaker: None,
                 id: Some(format!("seg_{}", segment_number)),
                 source: text,
                 target: String::new(),

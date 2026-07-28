@@ -49,6 +49,7 @@ impl YamlParser {
                     properties.insert("type".to_string(), "string".to_string());
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(index.to_string()),
                         source: s.clone(),
                         target: String::new(),

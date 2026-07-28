@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::character::{AttributionSource, PhaseSource};
+
 /// A translation segment (source + target pair)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Segment {
@@ -33,6 +35,24 @@ pub struct Segment {
     pub notes: Vec<SegmentNote>,
     /// Custom metadata
     pub metadata: SegmentMetadata,
+    /// Speaker tag exactly as it appeared in the source file — the evidence.
+    ///
+    /// Never normalized, never alias-resolved. `None` means the file carried no
+    /// unambiguous speaker marker; a parser never guesses.
+    #[serde(default)]
+    pub speaker_raw: Option<String>,
+    /// Character this segment is attributed to, once an alias resolved it.
+    #[serde(default)]
+    pub speaker_id: Option<Uuid>,
+    /// How [`Segment::speaker_id`] was arrived at.
+    #[serde(default)]
+    pub speaker_source: Option<AttributionSource>,
+    /// Narrative phase in force for this segment's speaker.
+    #[serde(default)]
+    pub phase_id: Option<Uuid>,
+    /// How [`Segment::phase_id`] was arrived at.
+    #[serde(default)]
+    pub phase_source: Option<PhaseSource>,
     /// Creation timestamp
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp
@@ -58,6 +78,11 @@ impl Segment {
             match_info: None,
             notes: Vec::new(),
             metadata: SegmentMetadata::default(),
+            speaker_raw: None,
+            speaker_id: None,
+            speaker_source: None,
+            phase_id: None,
+            phase_source: None,
             created_at: now,
             modified_at: now,
             modified_by: None,
@@ -215,6 +240,11 @@ pub enum MatchType {
     ContextSingle,
     /// 100% - exact text match
     Exact,
+    /// Exact text match whose stored voice scope conflicts with the segment's
+    /// speaker/phase. Demoted, not dropped: the words still match, but it must
+    /// never auto-apply.
+    #[serde(rename = "exact_out_of_voice")]
+    ExactOutOfVoice,
     /// 75-99% - fuzzy match
     Fuzzy,
     /// Machine translation
@@ -230,6 +260,9 @@ impl MatchType {
             Self::ContextDouble => 102,
             Self::ContextSingle => 101,
             Self::Exact => 100,
+            // The text is a 100% match; the demotion is applied to the *score*
+            // by the match engine, not to the base score of the type.
+            Self::ExactOutOfVoice => 100,
             Self::Fuzzy => 0, // Variable
             Self::MachineTranslation => 0,
             Self::NoMatch => 0,

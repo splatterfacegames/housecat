@@ -160,6 +160,7 @@ impl BilingualParser for PoParser {
             }
             
             segments.push(ParsedSegment {
+                speaker: None,
                 id: msgctxt.clone(),
                 source: msgid.to_string(),
                 target: msgstr.to_string(),

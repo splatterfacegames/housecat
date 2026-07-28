@@ -153,6 +153,7 @@ impl BilingualParser for DocxParser {
             .filter(|t| !t.trim().is_empty())
             .enumerate()
             .map(|(i, text)| ParsedSegment {
+                speaker: None,
                 id: Some(format!("{}", i + 1)),
                 source: text,
                 target: String::new(),

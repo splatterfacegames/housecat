@@ -531,6 +531,12 @@ impl<'a> TmRepository<'a> {
             origin: row.get(16)?,
             quality: row.get::<_, Option<i64>>(17)?.map(|q| q as u8),
             metadata,
+            // Voice scope columns are added by migration 5 but are not read or
+            // written here yet; the TM write path carries scope from step B11.
+            // Until then every TU reads back voice-neutral, which is exactly
+            // today's behavior.
+            voice_character_key: None,
+            voice_phase_key: None,
         })
     }
 }

@@ -105,6 +105,12 @@ pub enum MatchDecision {
 /// A score of 100 or more is exact (101/102 context matches included); a score
 /// at or above the threshold but below 100 is fuzzy; anything else is skipped.
 /// Either class can additionally be turned off by the settings.
+///
+/// Known gap (Milestone B, step B6): this keys on the score, not on the match
+/// type. Once voice-scoped matching starts producing
+/// [`TmMatchType::ExactOutOfVoice`] — which scores below 100 by design — this
+/// must key on the type instead, so a demoted exact is never auto-applied as
+/// exact. Nothing produces that variant yet, so today's behavior is unchanged.
 pub fn classify_match(score: u8, settings: &PreTranslationSettings) -> MatchDecision {
     if score >= 100 {
         if settings.apply_exact_matches {
@@ -216,6 +222,7 @@ pub fn pretranslate_project(
                     TmMatchType::ContextDouble => MatchType::ContextDouble,
                     TmMatchType::ContextSingle => MatchType::ContextSingle,
                     TmMatchType::Exact => MatchType::Exact,
+                    TmMatchType::ExactOutOfVoice => MatchType::ExactOutOfVoice,
                     TmMatchType::Fuzzy => MatchType::Fuzzy,
                 };
 

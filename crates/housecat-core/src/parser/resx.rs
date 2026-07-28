@@ -138,6 +138,7 @@ impl BilingualParser for ResxParser {
                                         let properties = std::collections::HashMap::new();
                                         
                                         segments.push(ParsedSegment {
+                                            speaker: None,
                                             id: Some(name.clone()),
                                             source: value,
                                             target: String::new(),

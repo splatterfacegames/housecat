@@ -70,6 +70,7 @@ pub fn segments_to_parsed_file(
         segments: segments
             .iter()
             .map(|s| ParsedSegment {
+                speaker: None,
                 id: s.metadata.original_id.clone(),
                 source: s.source.clone(),
                 target: s.target.clone(),

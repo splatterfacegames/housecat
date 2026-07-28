@@ -13,9 +13,28 @@ export interface Segment {
   match_info?: MatchInfo;
   metadata: SegmentMetadata;
   notes: SegmentNote[];
+  /**
+   * Speaker tag exactly as it appeared in the source file. Never normalized,
+   * never alias-resolved; absent when the file carried no unambiguous marker.
+   */
+  speaker_raw?: string | null;
+  /** Character this segment is attributed to, once an alias resolved it. */
+  speaker_id?: string | null;
+  /** How `speaker_id` was arrived at. */
+  speaker_source?: AttributionSource | null;
+  /** Narrative phase in force for this segment's speaker. */
+  phase_id?: string | null;
+  /** How `phase_id` was arrived at. */
+  phase_source?: PhaseSource | null;
   created_at: string;
   modified_at: string;
 }
+
+/** How a segment's speaker was attributed. */
+export type AttributionSource = 'parser' | 'alias' | 'manual';
+
+/** How a segment's phase was determined. Boundaries are never inferred. */
+export type PhaseSource = 'boundary' | 'default' | 'manual';
 
 export type SegmentStatus =
   | 'initial'
@@ -35,11 +54,12 @@ export interface MatchInfo {
 }
 
 export type MatchType =
-  | 'exact'          // 100%
-  | 'context_101'    // 101% (previous segment matches)
-  | 'context_102'    // 102% (prev + next segments match)
-  | 'fuzzy'          // 75-99%
-  | 'mt'             // Machine translation
+  | 'exact'                // 100%
+  | 'exact_out_of_voice'   // 100% text, wrong character/phase - demoted, never auto-applied
+  | 'context_101'          // 101% (previous segment matches)
+  | 'context_102'          // 102% (prev + next segments match)
+  | 'fuzzy'                // 75-99%
+  | 'mt'                   // Machine translation
   | 'none';
 
 export interface SegmentMetadata {

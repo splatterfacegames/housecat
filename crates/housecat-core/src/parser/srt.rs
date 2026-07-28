@@ -98,6 +98,7 @@ impl BilingualParser for SrtParser {
             }
             
             segments.push(ParsedSegment {
+                speaker: None,
                 id: Some(index.to_string()),
                 source: text,
                 target: String::new(),

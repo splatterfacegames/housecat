@@ -108,6 +108,7 @@ impl BilingualParser for MarkdownParser {
                 properties.insert("type".to_string(), "frontmatter".to_string());
                 
                 segments.push(ParsedSegment {
+                    speaker: None,
                     id: Some(segment_index.to_string()),
                     source: fm_lines.join("\n"),
                     target: String::new(),
@@ -157,6 +158,7 @@ impl BilingualParser for MarkdownParser {
                     }
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(segment_index.to_string()),
                         source: code_lines.join("\n"),
                         target: String::new(),
@@ -182,6 +184,7 @@ impl BilingualParser for MarkdownParser {
                     properties.insert("original_line".to_string(), (i + 1).to_string());
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
                         target: String::new(),
@@ -211,6 +214,7 @@ impl BilingualParser for MarkdownParser {
                     properties.insert("original_line".to_string(), (i + 1).to_string());
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
                         target: String::new(),
@@ -246,6 +250,7 @@ impl BilingualParser for MarkdownParser {
                     properties.insert("type".to_string(), "blockquote".to_string());
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(segment_index.to_string()),
                         source: text,
                         target: String::new(),
@@ -284,6 +289,7 @@ impl BilingualParser for MarkdownParser {
                         properties.insert("column".to_string(), (cell_idx + 1).to_string());
                         
                         segments.push(ParsedSegment {
+                            speaker: None,
                             id: Some(segment_index.to_string()),
                             source: cell.to_string(),
                             target: String::new(),
@@ -326,6 +332,7 @@ impl BilingualParser for MarkdownParser {
                     properties.insert("original_line".to_string(), (start_line + 1).to_string());
                     
                     segments.push(ParsedSegment {
+                        speaker: None,
                         id: Some(segment_index.to_string()),
                         source: text,
                         target: String::new(),
