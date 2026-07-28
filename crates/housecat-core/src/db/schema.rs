@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS translation_units (
     origin TEXT,
     quality INTEGER CHECK (quality IS NULL OR (quality >= 1 AND quality <= 5)),
     metadata TEXT, -- JSON
+    -- Voice scope (schema v5). Portable text keys, deliberately NOT foreign
+    -- keys: TUs outlive any one project's character rows, and ON DELETE SET
+    -- NULL would silently turn a scoped TU into an unscoped one.
+    voice_character_key TEXT,
+    voice_phase_key TEXT,
     FOREIGN KEY (tm_id) REFERENCES translation_memories(id) ON DELETE CASCADE
 );
 
@@ -187,6 +192,17 @@ CREATE TABLE IF NOT EXISTS segments (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     modified_at TEXT NOT NULL DEFAULT (datetime('now')),
     modified_by TEXT,
+    -- Speaker attribution and narrative phase (schema v5).
+    -- speaker_raw is the tag exactly as the parser found it; resolution to a
+    -- character happens later and may never happen at all.
+    -- No CHECK on the *_source columns: ADD COLUMN can carry a CHECK but does
+    -- not validate it against existing rows, which would make a migrated
+    -- schema subtly different from a fresh one. Enforced in Rust instead.
+    speaker_raw TEXT,
+    speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL,
+    speaker_source TEXT,               -- 'parser' | 'alias' | 'manual'
+    phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL,
+    phase_source TEXT,                 -- 'boundary' | 'default' | 'manual'
     FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -393,6 +409,128 @@ CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, vers
 CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
 
 -- ============================================================
+-- Characters (schema v5) -- voice model
+--
+-- Distinct from the older `character_cards` above, which stays exactly as it
+-- is: `segment_revisions.character_card_id` has a foreign key onto it, and
+-- changing a foreign key in SQLite means rebuilding the table.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS characters (
+    id TEXT PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,          -- portable slug, e.g. "tokimeki-4/miyako"
+    name TEXT NOT NULL,
+    series TEXT,
+    description TEXT,
+    is_placeholder INTEGER NOT NULL DEFAULT 0,   -- "???", "Voice", "Crowd"
+    default_phase_id TEXT,             -- no FK: avoids a circular FK with character_phases
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_char_name ON characters(name);
+CREATE INDEX IF NOT EXISTS idx_char_series ON characters(series);
+
+-- ============================================================
+-- Character Phases
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_phases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    key TEXT NOT NULL,                 -- unique per character, e.g. "p3-yandere"
+    phase_index INTEGER NOT NULL,      -- narrative order, 0-based
+    name TEXT NOT NULL,
+    description TEXT,
+    card_format TEXT,                  -- 'sillytavern_v2' | 'sillytavern_v3' | 'housecat'
+    card_json TEXT,                    -- raw imported card, verbatim, never rewritten
+    voice_spec TEXT,                   -- JSON distilled spec used for prompting
+    example_segment_ids TEXT NOT NULL DEFAULT '[]',
+    legacy_file_id TEXT,               -- short id from .housecat/characters, for remapping
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (character_id, key),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cp_character ON character_phases(character_id, phase_index);
+CREATE INDEX IF NOT EXISTS idx_cp_legacy ON character_phases(legacy_file_id);
+
+-- ============================================================
+-- Character Aliases (speaker tag -> character)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_aliases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    project_id TEXT,                   -- NULL = applies in every project
+    alias TEXT NOT NULL,               -- raw as authored
+    alias_normalized TEXT NOT NULL,    -- NFC + lowercase + whitespace-collapsed
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+-- One tag resolves to at most one character. Structural, not checked in code.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ca_unique
+    ON character_aliases(IFNULL(project_id, ''), alias_normalized);
+CREATE INDEX IF NOT EXISTS idx_ca_character ON character_aliases(character_id);
+
+-- ============================================================
+-- Project-Character Links
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS project_characters (
+    project_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    default_phase_id TEXT,
+    PRIMARY KEY (project_id, character_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (default_phase_id) REFERENCES character_phases(id) ON DELETE SET NULL
+);
+
+-- ============================================================
+-- Character Phase Boundaries
+--
+-- The ONLY authoritative record of where a narrative phase begins.
+-- Written exclusively by services::voice::mark_phase_boundary.
+-- Never inferred, never derived from text. A boundary applies from from_idx
+-- onward until the next boundary for the same character in the same file.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_phase_boundaries (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    phase_id TEXT NOT NULL,
+    from_idx INTEGER NOT NULL,         -- segment ordinal within file
+    from_segment_id TEXT,              -- anchor at authoring time; may dangle after reimport
+    note TEXT,                         -- why; the audit trail
+    decided_by TEXT NOT NULL DEFAULT 'human' CHECK (decided_by IN ('human','agent')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (file_id, character_id, from_idx),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (phase_id) REFERENCES character_phases(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
+CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
+
+-- NOTE: the indexes over the v5 columns added to `segments` and
+-- `translation_units` (idx_seg_speaker, idx_seg_phase, idx_seg_unattributed,
+-- idx_tu_voice, idx_tu_hash_voice) deliberately live ONLY in migration 5, not
+-- here. `Database::new` runs this whole batch against *existing* databases
+-- before migrations run, and `CREATE INDEX IF NOT EXISTS ... ON segments(speaker_id)`
+-- fails outright on a database whose `segments` table does not have that
+-- column yet. Migration 5 creates them after the ADD COLUMNs, and migrations
+-- always run on both fresh and upgraded databases, so both end up identical.
+
+-- ============================================================
 -- Schema Version
 -- ============================================================
 
@@ -405,4 +543,4 @@ INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
