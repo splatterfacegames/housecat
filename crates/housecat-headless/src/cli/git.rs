@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 use housecat_core::git::GitRepo;
-use housecat_core::parser::BilingualParser;
+use housecat_core::services::git_diff::{self, FileDiffRequest, SegmentFormats};
 
 use super::Runtime;
 
@@ -121,77 +121,26 @@ impl GitArgs {
                 println!("{}", serde_json::to_string_pretty(&untracked)?);
             }
             GitCommand::SegmentDiff { repo_path, file_path } => {
-                let repo_path = PathBuf::from(repo_path);
-                let full_path = repo_path.join(file_path);
-                let format = housecat_core::models::FileFormat::from_path(&full_path);
-                let repo = GitRepo::open(&repo_path)
+                // Same orchestration the desktop shell runs; the CLI keeps its
+                // own flatter JSON shape, with absent sides reported as null.
+                let request = FileDiffRequest::new(PathBuf::from(repo_path), file_path.as_str())
+                    .with_segment_formats(SegmentFormats::AllParsable);
+                let diff = git_diff::file_diff(&request)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                let head_content = repo.get_file_at_head(file_path)
-                    .unwrap_or_default();
 
-                let current = std::fs::read_to_string(&full_path)?;
+                let changes: Vec<_> = diff.segments.iter().map(|seg| serde_json::json!({
+                    "index": seg.index,
+                    "source": seg.source,
+                    "old_target": (seg.change_type != "added").then(|| &seg.old_target),
+                    "new_target": (seg.change_type != "deleted").then(|| &seg.new_target),
+                })).collect();
 
-                // Parse both versions and diff
-                let head_segments = if let Some(ref head) = head_content {
-                    parse_for_diff(&full_path, format, head).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let current_segments = parse_for_diff(&full_path, format, &current).unwrap_or_default();
-
-                let mut changes = Vec::new();
-                let max_len = head_segments.len().max(current_segments.len());
-                for i in 0..max_len {
-                    let old = head_segments.get(i);
-                    let new = current_segments.get(i);
-                    if old.map(|o| &o.target) != new.map(|n| &n.target) {
-                        changes.push(serde_json::json!({
-                            "index": i,
-                            "source": new.map(|s| &s.source).or_else(|| old.map(|s| &s.source)),
-                            "old_target": old.map(|s| &s.target),
-                            "new_target": new.map(|s| &s.target),
-                        }));
-                    }
-                }
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "path": file_path,
+                    "path": diff.path,
                     "changes": changes,
                 }))?);
             }
         }
         Ok(())
     }
-}
-
-struct SegWithTarget {
-    source: String,
-    target: String,
-}
-
-fn parse_for_diff(_path: &PathBuf, format: housecat_core::models::FileFormat, content: &str) -> Result<Vec<SegWithTarget>, String> {
-    let temp = std::env::temp_dir().join("housecat_diff_tmp");
-    std::fs::write(&temp, content).map_err(|e| e.to_string())?;
-    let result = match format {
-        housecat_core::models::FileFormat::Xliff | housecat_core::models::FileFormat::Xliff2 => {
-            housecat_core::parser::XliffParser::new().parse_file(&temp)
-        }
-        housecat_core::models::FileFormat::SdlXliff => {
-            housecat_core::parser::SdlXliffParser::new().parse_file(&temp)
-        }
-        housecat_core::models::FileFormat::Json => {
-            housecat_core::parser::JsonI18nParser::new().parse_file(&temp)
-        }
-        housecat_core::models::FileFormat::Srt => {
-            housecat_core::parser::SrtParser::new().parse_file(&temp)
-        }
-        housecat_core::models::FileFormat::Po => {
-            housecat_core::parser::PoParser::new().parse_file(&temp)
-        }
-        _ => return Ok(Vec::new()),
-    }.map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&temp);
-    Ok(result.segments.into_iter().map(|s| SegWithTarget {
-        source: s.source,
-        target: s.target,
-    }).collect())
 }

@@ -4,11 +4,12 @@ use uuid::Uuid;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::models::FileFormat;
 use housecat_core::parser::{
-    BilingualParser, TmParser, detect_format,
-    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
+    BilingualParser, detect_format,
+    XliffParser, SdlXliffParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser, ParsedFile,
 };
+use housecat_core::services::tmx_io;
 
 use super::Runtime;
 
@@ -216,59 +217,21 @@ impl FileArgs {
             FileCommand::ImportTmx { tm_id, file_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
                 let path = PathBuf::from(file_path);
-                let parsed = TmxParser::new().parse_file(&path)
+
+                // No progress reporter: this subcommand has no progress flag,
+                // and stdout is reserved for the JSON result.
+                let total = tmx_io::import_tmx(&rt.db, tm_uuid, &path, None)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                let total = parsed.units.len();
 
-                let tus: Vec<housecat_core::models::TranslationUnit> = parsed.units.iter().map(|tu| {
-                    housecat_core::models::TranslationUnit::new(
-                        tm_uuid,
-                        housecat_core::models::LanguageCode::new_unchecked(&tu.source_lang),
-                        housecat_core::models::LanguageCode::new_unchecked(&tu.target_lang),
-                        tu.source.clone(),
-                        tu.target.clone(),
-                    )
-                }).collect();
-
-                let repo = housecat_core::db::TmRepository::new(&rt.db);
-                for chunk in tus.chunks(500) {
-                    repo.bulk_insert_tus(chunk)
-                        .map_err(|e| anyhow::anyhow!("{}", e))?;
-                }
                 println!(r#"{{"imported": {}, "total": {}}}"#, total, total);
             }
             FileCommand::ExportTmx { tm_id, output_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
                 let path = PathBuf::from(output_path);
-                let repo = housecat_core::db::TmRepository::new(&rt.db);
-                let tm = repo.get_tm(&tm_uuid)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?
-                    .ok_or_else(|| anyhow::anyhow!("TM not found"))?;
-                let tus = repo.get_tus_for_fuzzy(
-                    &[tm_uuid], tm.source_lang.as_str(), tm.target_lang.as_str(), 0, 100000,
-                ).map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                let parsed_tm = housecat_core::parser::ParsedTm {
-                    units: tus.iter().map(|tu| housecat_core::parser::ParsedTu {
-                        source: tu.source.clone(),
-                        target: tu.target.clone(),
-                        source_lang: tu.source_lang.to_string(),
-                        target_lang: tu.target_lang.to_string(),
-                        creation_date: Some(tu.created_at.to_rfc3339()),
-                        created_by: tu.created_by.clone(),
-                        change_date: Some(tu.modified_at.to_rfc3339()),
-                        properties: std::collections::HashMap::new(),
-                    }).collect(),
-                    source_lang: Some(tm.source_lang.to_string()),
-                    target_lang: Some(tm.target_lang.to_string()),
-                    metadata: housecat_core::parser::TmMetadata {
-                        creation_tool: Some("HouseCat".to_string()),
-                        src_lang: Some(tm.source_lang.to_string()),
-                        ..Default::default()
-                    },
-                };
-                TmxParser::new().write_file(&path, &parsed_tm)
+                tmx_io::export_tmx(&rt.db, tm_uuid, &path)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
+
                 println!(r#"{{"exported": "{}"}}"#, output_path);
             }
             FileCommand::SaveAll { project_id } => {

@@ -1,10 +1,6 @@
 use clap::Args;
 use uuid::Uuid;
-use std::sync::Arc;
-use housecat_core::db::{ProjectRepository, SegmentRepository};
-use housecat_core::core::{TmEngine, TmEngineConfig, TmContext};
-use housecat_core::models::{SegmentStatus, MatchInfo, MatchType};
-use housecat_core::models::translation_unit::TmMatchType;
+use housecat_core::services::pretranslate::{self, PreTranslationSettings};
 use serde::Serialize;
 
 use super::Runtime;
@@ -30,6 +26,9 @@ pub struct PretranslateArgs {
     status: String,
 }
 
+/// The CLI's own JSON output shape, kept as-is for existing callers: it names
+/// the skip counter `skipped` and has no `mt_translations` field, unlike the
+/// IPC result the desktop returns.
 #[derive(Serialize)]
 struct PretranslateResult {
     total_segments: u32,
@@ -43,112 +42,38 @@ struct PretranslateResult {
 impl PretranslateArgs {
     pub async fn run(&self, rt: &Runtime) -> anyhow::Result<()> {
         let project_uuid = Uuid::parse_str(&self.project_id)?;
-        let tm_uuids: Vec<Uuid> = self.tm_ids.split(',')
-            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-            .collect();
+        // Strict parsing, matching the desktop command: a malformed TM ID is an
+        // error rather than being silently dropped from the lookup set.
+        let tm_uuids: Vec<Uuid> = self
+            .tm_ids
+            .split(',')
+            .map(|s| Uuid::parse_str(s.trim()))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let project_repo = ProjectRepository::new(&rt.db);
-        let project = project_repo.get_project(&project_uuid)
-            .map_err(|e| anyhow::anyhow!("{}", e))?
-            .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
+        let settings = PreTranslationSettings {
+            tm_threshold: self.threshold,
+            only_untranslated: self.only_untranslated,
+            lock_after: self.lock,
+            target_status: self.status.clone(),
+            // The CLI has no flags for these; it always applied any exact or
+            // fuzzy match and never ran MT, which is the desktop default.
+            apply_exact_matches: true,
+            apply_fuzzy_matches: true,
+            apply_mt: false,
+            mt_provider: None,
+        };
 
-        let segment_repo = SegmentRepository::new(&rt.db);
-        let segments = segment_repo.list_segments_by_project(&project_uuid)
+        let core = pretranslate::pretranslate_project(&rt.db, project_uuid, &tm_uuids, &settings)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-        let config = TmEngineConfig {
-            fuzzy_threshold: self.threshold,
-            ..Default::default()
+        let result = PretranslateResult {
+            total_segments: core.total_segments,
+            processed_segments: core.processed_segments,
+            exact_matches: core.exact_matches,
+            fuzzy_matches: core.fuzzy_matches,
+            skipped: core.skipped_segments,
+            errors: core.errors,
         };
-        let engine = TmEngine::new(Arc::clone(&rt.db), config);
-
-        let target_status = match self.status.as_str() {
-            "translated" => SegmentStatus::Translated,
-            "reviewed" => SegmentStatus::Reviewed,
-            _ => SegmentStatus::Draft,
-        };
-
-        let mut result = PretranslateResult {
-            total_segments: segments.len() as u32,
-            processed_segments: 0,
-            exact_matches: 0,
-            fuzzy_matches: 0,
-            skipped: 0,
-            errors: Vec::new(),
-        };
-
-        for segment in &segments {
-            if self.only_untranslated && !segment.target.trim().is_empty() {
-                result.skipped += 1;
-                continue;
-            }
-            if segment.locked {
-                result.skipped += 1;
-                continue;
-            }
-
-            let context = TmContext {
-                preceding_source: None,
-                following_source: None,
-                project_id: project_uuid,
-                include_project_tm: true,
-                fuzzy_threshold: Some(self.threshold),
-                max_results: Some(1),
-            };
-
-            let matches = engine.find_matches(
-                &segment.source,
-                &project.source_lang,
-                &project.target_lang,
-                &tm_uuids,
-                &context,
-            ).unwrap_or_default();
-
-            if let Some(best) = matches.first() {
-                let is_exact = best.score >= 100;
-                let is_fuzzy = best.score >= self.threshold && best.score < 100;
-
-                if is_exact || is_fuzzy {
-                    let match_type = match best.match_type {
-                        TmMatchType::ContextDouble => MatchType::ContextDouble,
-                        TmMatchType::ContextSingle => MatchType::ContextSingle,
-                        TmMatchType::Exact => MatchType::Exact,
-                        TmMatchType::Fuzzy => MatchType::Fuzzy,
-                    };
-
-                    let match_info = MatchInfo {
-                        match_type,
-                        score: best.score,
-                        tu_id: best.tu.id,
-                        tm_id: best.tu.tm_id,
-                        from_client_tm: best.from_project_tm,
-                        original_source: if is_fuzzy { Some(best.tu.source.clone()) } else { None },
-                    };
-
-                    if let Err(e) = segment_repo.update_segment_with_match(
-                        &segment.id, &best.tu.target, target_status.clone(), Some(match_info),
-                    ) {
-                        result.errors.push(format!("Segment {}: {}", segment.index, e));
-                        continue;
-                    }
-
-                    result.processed_segments += 1;
-                    if is_exact {
-                        result.exact_matches += 1;
-                    } else {
-                        result.fuzzy_matches += 1;
-                    }
-
-                    if self.lock {
-                        let _ = segment_repo.set_segment_locked(&segment.id, true);
-                    }
-                } else {
-                    result.skipped += 1;
-                }
-            } else {
-                result.skipped += 1;
-            }
-        }
 
         println!("{}", serde_json::to_string_pretty(&result)?);
         Ok(())

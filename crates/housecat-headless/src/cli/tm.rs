@@ -1,11 +1,23 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
-use std::sync::Arc;
 use housecat_core::db::TmRepository;
-use housecat_core::core::{TmEngine, TmEngineConfig, TmContext};
 use housecat_core::models::{LanguageCode, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
 
 use super::Runtime;
+
+/// Split a comma-separated `--tm-ids` value into individual IDs.
+///
+/// Blank entries are dropped so a trailing comma is not an error; anything
+/// else is left for the service to parse, which rejects malformed UUIDs rather
+/// than silently searching fewer TMs than the user asked for.
+fn split_tm_ids(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
 
 #[derive(Args)]
 pub struct TmArgs {
@@ -118,26 +130,17 @@ impl TmArgs {
                 println!(r#"{{"deleted": "{}"}}"#, id);
             }
             TmCommand::Matches { text, source_lang, target_lang, tm_ids, project_id, preceding, following, threshold } => {
-                let source = LanguageCode::new(source_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let target = LanguageCode::new(target_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let tm_uuids: Vec<Uuid> = tm_ids.split(',')
-                    .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                    .collect();
-                let p_uuid = Uuid::parse_str(project_id)?;
-                let config = TmEngineConfig {
-                    fuzzy_threshold: *threshold,
-                    ..Default::default()
-                };
-                let engine = TmEngine::new(Arc::clone(&rt.db), config);
-                let context = TmContext {
+                let query = TmMatchQuery {
+                    source_text: text.clone(),
+                    source_lang: source_lang.clone(),
+                    target_lang: target_lang.clone(),
+                    tm_ids: split_tm_ids(tm_ids),
+                    project_id: project_id.clone(),
                     preceding_source: preceding.clone(),
                     following_source: following.clone(),
-                    project_id: p_uuid,
-                    include_project_tm: true,
                     fuzzy_threshold: Some(*threshold),
-                    max_results: Some(10),
                 };
-                let matches = engine.find_matches(text, &source, &target, &tm_uuids, &context)
+                let matches = tm_match::find_matches(&rt.db, &query)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&matches)?);
             }
@@ -154,14 +157,14 @@ impl TmArgs {
                 println!("{}", serde_json::to_string_pretty(&tu)?);
             }
             TmCommand::Concordance { query, source_lang, target_lang, tm_ids, limit } => {
-                let source = LanguageCode::new(source_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let target = LanguageCode::new(target_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let tm_uuids: Vec<Uuid> = tm_ids.split(',')
-                    .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-                    .collect();
-                let config = TmEngineConfig::default();
-                let engine = TmEngine::new(Arc::clone(&rt.db), config);
-                let results = engine.concordance_search(query, &source, &target, &tm_uuids, *limit)
+                let search = ConcordanceQuery {
+                    query: query.clone(),
+                    source_lang: source_lang.clone(),
+                    target_lang: target_lang.clone(),
+                    tm_ids: split_tm_ids(tm_ids),
+                    limit: Some(*limit),
+                };
+                let results = tm_match::concordance_search(&rt.db, &search)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&results)?);
             }

@@ -8,13 +8,14 @@ use serde::{Serialize, Deserialize};
 use housecat_core::db::{ProjectRepository, SegmentRepository};
 use housecat_core::models::{FileFormat, ProjectFile, FileStats, Segment};
 use housecat_core::parser::{
-    BilingualParser, TmParser, detect_format,
-    XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
+    BilingualParser, detect_format,
+    XliffParser, SdlXliffParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser,
     ParsedFile,
 };
 use housecat_core::git::GitRepo;
+use housecat_core::services::tmx_io;
 
 use super::AppState;
 
@@ -567,85 +568,20 @@ pub async fn import_tmx(
 ) -> Result<usize, String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
-    
-    // Emit parsing started
-    let _ = window.emit("tm-import-progress", TmImportProgress {
-        processed: 0,
-        total: 0,
-        percentage: 0,
-        message: "Parsing TMX file...".to_string(),
-    });
-    
-    let parsed = TmxParser::new().parse_file(&path).map_err(|e| e.to_string())?;
-    let total = parsed.units.len();
-    
-    // Emit parsing complete
-    let _ = window.emit("tm-import-progress", TmImportProgress {
-        processed: 0,
-        total,
-        percentage: 5,
-        message: format!("Parsed {} translation units", total),
-    });
-    
-    // Convert to internal format in batches with progress
-    let batch_size = 500;
-    let mut all_tus: Vec<housecat_core::models::TranslationUnit> = Vec::with_capacity(total);
-    
-    for (i, tu) in parsed.units.iter().enumerate() {
-        all_tus.push(housecat_core::models::TranslationUnit::new(
-            tm_uuid,
-            housecat_core::models::LanguageCode::new_unchecked(&tu.source_lang),
-            housecat_core::models::LanguageCode::new_unchecked(&tu.target_lang),
-            tu.source.clone(),
-            tu.target.clone(),
-        ));
-        
-        // Emit progress every batch_size units
-        if (i + 1) % batch_size == 0 || i + 1 == total {
-            let percentage = ((i + 1) as f64 / total as f64 * 45.0 + 5.0) as u8; // 5-50%
-            let _ = window.emit("tm-import-progress", TmImportProgress {
-                processed: i + 1,
-                total,
-                percentage,
-                message: format!("Converting {} of {} units...", i + 1, total),
-            });
-        }
-    }
-    
-    // Emit inserting started
-    let _ = window.emit("tm-import-progress", TmImportProgress {
-        processed: total,
-        total,
-        percentage: 50,
-        message: "Inserting into database...".to_string(),
-    });
-    
-    let repo = housecat_core::db::TmRepository::new(&state.db);
-    
-    // Insert in batches with progress
-    let mut inserted = 0;
-    for chunk in all_tus.chunks(batch_size) {
-        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
-        inserted += chunk.len();
-        
-        let percentage = (50.0 + (inserted as f64 / total as f64 * 50.0)) as u8; // 50-100%
+
+    // The service does the work and hands us progress; forwarding it to the
+    // webview is the only part that belongs to the shell.
+    let emit = |p: tmx_io::ImportProgress| {
         let _ = window.emit("tm-import-progress", TmImportProgress {
-            processed: inserted,
-            total,
-            percentage,
-            message: format!("Inserted {} of {} units...", inserted, total),
+            processed: p.processed,
+            total: p.total,
+            percentage: p.percentage,
+            message: p.message,
         });
-    }
-    
-    // Emit complete
-    let _ = window.emit("tm-import-progress", TmImportProgress {
-        processed: total,
-        total,
-        percentage: 100,
-        message: format!("Import complete: {} units added", total),
-    });
-    
-    Ok(total)
+    };
+
+    tmx_io::import_tmx(&state.db, tm_uuid, &path, Some(&emit))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -656,40 +592,6 @@ pub async fn export_tmx(
 ) -> Result<(), String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&output_path);
-    
-    let repo = housecat_core::db::TmRepository::new(&state.db);
-    let tm = repo.get_tm(&tm_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("TM not found")?;
-    
-    // Get all TUs (simplified - would need pagination for large TMs)
-    let tus = repo.get_tus_for_fuzzy(
-        &[tm_uuid],
-        tm.source_lang.as_str(),
-        tm.target_lang.as_str(),
-        0,
-        100000,
-    ).map_err(|e| e.to_string())?;
-    
-    let parsed_tm = housecat_core::parser::ParsedTm {
-        units: tus.iter().map(|tu| housecat_core::parser::ParsedTu {
-            source: tu.source.clone(),
-            target: tu.target.clone(),
-            source_lang: tu.source_lang.to_string(),
-            target_lang: tu.target_lang.to_string(),
-            creation_date: Some(tu.created_at.to_rfc3339()),
-            created_by: tu.created_by.clone(),
-            change_date: Some(tu.modified_at.to_rfc3339()),
-            properties: std::collections::HashMap::new(),
-        }).collect(),
-        source_lang: Some(tm.source_lang.to_string()),
-        target_lang: Some(tm.target_lang.to_string()),
-        metadata: housecat_core::parser::TmMetadata {
-            creation_tool: Some("HouseCat".to_string()),
-            src_lang: Some(tm.source_lang.to_string()),
-            ..Default::default()
-        },
-    };
-    
-    TmxParser::new().write_file(&path, &parsed_tm).map_err(|e| e.to_string())
+
+    tmx_io::export_tmx(&state.db, tm_uuid, &path).map_err(|e| e.to_string())
 }

@@ -1,12 +1,11 @@
 //! Translation Memory commands
 
-use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
-use housecat_core::core::{TmContext, TmEngine, TmEngineConfig};
 use housecat_core::db::TmRepository;
 use housecat_core::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
 
 use super::AppState;
 
@@ -78,34 +77,18 @@ pub async fn find_tm_matches(
     following_source: Option<String>,
     fuzzy_threshold: Option<u8>,
 ) -> Result<Vec<TmMatch>, String> {
-    let source = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
-    let target = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
-    
-    let tm_uuids: Result<Vec<Uuid>, _> = tm_ids.iter()
-        .map(|id| Uuid::parse_str(id))
-        .collect();
-    let tm_uuids = tm_uuids.map_err(|e| e.to_string())?;
-    
-    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
-    
-    let config = TmEngineConfig {
-        fuzzy_threshold: fuzzy_threshold.unwrap_or(75),
-        ..Default::default()
-    };
-    
-    let engine = TmEngine::new(Arc::clone(&state.db), config);
-    
-    let context = TmContext {
+    let query = TmMatchQuery {
+        source_text,
+        source_lang,
+        target_lang,
+        tm_ids,
+        project_id,
         preceding_source,
         following_source,
-        project_id: project_uuid,
-        include_project_tm: true,
         fuzzy_threshold,
-        max_results: Some(10),
     };
-    
-    engine.find_matches(&source_text, &source, &target, &tm_uuids, &context)
-        .map_err(|e| e.to_string())
+
+    tm_match::find_matches(&state.db, &query).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -148,17 +131,13 @@ pub async fn concordance_search(
     tm_ids: Vec<String>,
     limit: Option<usize>,
 ) -> Result<Vec<TranslationUnit>, String> {
-    let source = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
-    let target = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
-    
-    let tm_uuids: Result<Vec<Uuid>, _> = tm_ids.iter()
-        .map(|id| Uuid::parse_str(id))
-        .collect();
-    let tm_uuids = tm_uuids.map_err(|e| e.to_string())?;
-    
-    let config = TmEngineConfig::default();
-    let engine = TmEngine::new(Arc::clone(&state.db), config);
-    
-    engine.concordance_search(&query, &source, &target, &tm_uuids, limit.unwrap_or(50))
-        .map_err(|e| e.to_string())
+    let query = ConcordanceQuery {
+        query,
+        source_lang,
+        target_lang,
+        tm_ids,
+        limit,
+    };
+
+    tm_match::concordance_search(&state.db, &query).map_err(|e| e.to_string())
 }

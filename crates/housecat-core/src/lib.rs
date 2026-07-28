@@ -47,6 +47,9 @@ pub mod secrets;
 // Filesystem and git watching
 pub mod watcher;
 
+// Orchestration shared by the desktop shell and the headless binary
+pub mod services;
+
 // Re-export commonly used types
 pub use db::Database;
 pub use state::AppState;
