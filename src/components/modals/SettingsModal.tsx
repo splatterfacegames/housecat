@@ -807,7 +807,7 @@ function MTSettings() {
 
   const [customCompat, setCustomCompat] = useState({
     endpoint: localStorage.getItem('housecat_compat_endpoint') || '',
-    apiKey: localStorage.getItem('housecat_compat_api_key') || '',
+    apiKey: '',
     model: localStorage.getItem('housecat_compat_model') || '',
     testing: false,
     testResult: null as boolean | null,
@@ -821,11 +821,20 @@ function MTSettings() {
     const loadKeys = async () => {
       try {
         const { secretsApi } = await import('../../lib/api');
-        const [deepl, openai] = await Promise.all([
+        const legacyCompatibleKey = localStorage.getItem('housecat_compat_api_key') || '';
+        const [deepl, openai, openaiCompatible] = await Promise.all([
           secretsApi.get('deepl_api_key'),
           secretsApi.get('openai_api_key'),
+          secretsApi.get('openai_compatible_api_key'),
         ]);
+        const compatibleKey = openaiCompatible || legacyCompatibleKey;
         setCloudKeys({ deepl: deepl || '', openai: openai || '', loaded: true });
+        setCustomCompat(prev => ({ ...prev, apiKey: compatibleKey }));
+        if (!openaiCompatible && legacyCompatibleKey) {
+          await secretsApi.set('openai_compatible_api_key', legacyCompatibleKey);
+        }
+        // Remove values written by older builds now that keys use the OS store.
+        localStorage.removeItem('housecat_compat_api_key');
       } catch {
         setCloudKeys(prev => ({ ...prev, loaded: true }));
       }
@@ -957,10 +966,11 @@ function MTSettings() {
           marginBottom: '20px',
         }}
       >
-        Configure machine translation providers for automatic translation suggestions.
+        Configure OpenAI-compatible endpoints (including LM Studio), cloud MT,
+        or the optional Ollama native API for translation suggestions.
       </p>
 
-      {/* Ollama - prioritized since it's local */}
+      {/* Ollama native API (optional) */}
       <div style={{
         ...cardStyle,
         border: ollamaStatus.running ? '2px solid #10b981' : '1px solid var(--hc-border)',
@@ -1204,7 +1214,11 @@ function MTSettings() {
               onChange={(e) => {
                 const v = e.target.value;
                 setCustomCompat(prev => ({ ...prev, apiKey: v, testResult: null }));
-                localStorage.setItem('housecat_compat_api_key', v);
+              }}
+              onBlur={() => {
+                import('../../lib/api')
+                  .then(({ secretsApi }) => secretsApi.set('openai_compatible_api_key', customCompat.apiKey))
+                  .catch(err => console.error('Failed to save API key:', err));
               }}
               style={inputStyle}
             />

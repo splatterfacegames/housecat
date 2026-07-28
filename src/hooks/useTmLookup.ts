@@ -68,9 +68,11 @@ export function useTmLookup(options: UseTmLookupOptions = {}) {
     };
   }, [
     enabled,
+    currentSegment,
     currentSegment?.id,
     currentSegment?.source,
     currentProject?.id,
+    currentProject,
     currentProject?.settings.tm_ids,
     segmentContext?.previous?.source,
     segmentContext?.next?.source,

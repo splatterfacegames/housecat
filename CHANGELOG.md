@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Make OpenAI-compatible APIs the default LLM protocol for chat and batch translation
+- Support LM Studio and custom OpenAI-compatible endpoints in commit-message suggestions
+- Keep custom endpoint API keys in the OS credential store and migrate legacy browser-stored keys
+- Remove frontend lint warnings and align provider labels with actual endpoint behavior
+
 ## 0.1.0 — 2026-06-10
 
 First production-hardened cut.

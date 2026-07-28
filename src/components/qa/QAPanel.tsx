@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { qaApi } from '../../lib/api';
 import type { QaResult, QaIssue } from '../../types';
@@ -35,18 +35,6 @@ export function QAPanel() {
   const [ignoredIssues, setIgnoredIssues] = useState<Set<string>>(new Set());
   const [showIgnored, setShowIgnored] = useState(false);
 
-  // Load ignored issues for current segment
-  useEffect(() => {
-    if (currentSegment) {
-      const segmentIgnored = ignoredIssuesStore.get(currentSegment.id) || new Set();
-      setIgnoredIssues(segmentIgnored);
-      runQaCheck();
-    } else {
-      setQaResult(null);
-      setIgnoredIssues(new Set());
-    }
-  }, [currentSegment?.id, currentSegment?.target]);
-
   const toggleIgnoreIssue = (issue: QaIssue) => {
     if (!currentSegment) return;
 
@@ -69,7 +57,7 @@ export function QAPanel() {
     return ignoredIssues.has(issueKey);
   };
 
-  const runQaCheck = async () => {
+  const runQaCheck = useCallback(async () => {
     if (!currentSegment) return;
 
     setIsLoading(true);
@@ -81,7 +69,18 @@ export function QAPanel() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [currentSegment]);
+
+  useEffect(() => {
+    if (currentSegment) {
+      const segmentIgnored = ignoredIssuesStore.get(currentSegment.id) || new Set();
+      setIgnoredIssues(segmentIgnored);
+      void runQaCheck();
+    } else {
+      setQaResult(null);
+      setIgnoredIssues(new Set());
+    }
+  }, [currentSegment, runQaCheck]);
 
   if (!currentSegment) {
     return (

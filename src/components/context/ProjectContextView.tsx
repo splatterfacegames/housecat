@@ -167,16 +167,6 @@ export function ProjectContextView() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
 
-  // Load context when project changes
-  useEffect(() => {
-    if (currentProject?.id) {
-      loadContext(currentProject.id);
-    } else {
-      setContext(DEFAULT_PROJECT_CONTEXT);
-      setHasChanges(false);
-    }
-  }, [currentProject?.id]);
-
   const loadContext = useCallback(async (projectId: string) => {
     setIsLoading(true);
     setError(null);
@@ -190,6 +180,15 @@ export function ProjectContextView() {
       setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (currentProject?.id) {
+      void loadContext(currentProject.id);
+    } else {
+      setContext(DEFAULT_PROJECT_CONTEXT);
+      setHasChanges(false);
+    }
+  }, [currentProject?.id, loadContext]);
 
   const handleSave = useCallback(async () => {
     if (!currentProject?.id) return;

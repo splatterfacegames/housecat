@@ -142,6 +142,7 @@ fn main() {
             housecat_lib::commands::list_openai_compatible_models,
             housecat_lib::commands::test_openai_compatible_connection,
             housecat_lib::commands::generate_commit_message,
+            housecat_lib::commands::generate_commit_message_openai_compatible,
             // QA commands
             housecat_lib::commands::run_qa_check,
             housecat_lib::commands::run_batch_qa,

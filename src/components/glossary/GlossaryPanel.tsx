@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -26,15 +26,7 @@ export function GlossaryPanel() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<GlossaryEntry[]>([]);
 
-  useEffect(() => {
-    if (currentSegment && currentProject?.settings.glossary_ids?.length) {
-      findMatchingTerms();
-    } else {
-      setMatchingTerms([]);
-    }
-  }, [currentSegment?.source, currentProject?.settings.glossary_ids]);
-
-  const findMatchingTerms = async () => {
+  const findMatchingTerms = useCallback(async () => {
     if (!currentSegment || !currentProject?.settings.glossary_ids?.length) return;
 
     setIsLoading(true);
@@ -49,7 +41,15 @@ export function GlossaryPanel() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [currentProject?.settings.glossary_ids, currentSegment]);
+
+  useEffect(() => {
+    if (currentSegment && currentProject?.settings.glossary_ids?.length) {
+      void findMatchingTerms();
+    } else {
+      setMatchingTerms([]);
+    }
+  }, [currentProject?.settings.glossary_ids, currentSegment, findMatchingTerms]);
 
   const handleSearch = async () => {
     if (!searchQuery.trim() || !currentProject?.settings.glossary_ids?.length) {

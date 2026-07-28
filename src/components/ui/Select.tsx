@@ -10,6 +10,7 @@ import {
   useRef,
   useEffect,
   useCallback,
+  useMemo,
   useId,
   forwardRef,
   type ReactNode,
@@ -188,9 +189,12 @@ export const Select = forwardRef<HTMLDivElement, SelectProps>(
     const sizeConfig = sizes[size] ?? sizes.md!;
 
     // Normalize value to array
-    const selectedValues = multiple
-      ? (Array.isArray(value) ? value : value ? [value] : [])
-      : (value ? [value as string] : []);
+    const selectedValues = useMemo(
+      () => multiple
+        ? (Array.isArray(value) ? value : value ? [value] : [])
+        : (value ? [value as string] : []),
+      [multiple, value]
+    );
 
     // Filter options by search
     const filteredOptions = searchable && search

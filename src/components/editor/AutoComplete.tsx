@@ -149,7 +149,7 @@ export const AutoComplete = memo(function AutoComplete({
       currentSegment.source,
       currentProject.settings.glossary_ids
     ).then(setGlossaryTerms).catch(() => setGlossaryTerms([]));
-  }, [currentSegment?.source, currentProject?.settings.glossary_ids]);
+  }, [currentSegment, currentProject?.settings.glossary_ids]);
 
   // Build translation history from TM
   useEffect(() => {

@@ -42,6 +42,8 @@ export function LLMChatPanel() {
     error,
     model,
     endpoint,
+    protocol,
+    apiKey,
     availableModels,
     isConnected,
     createSession,
@@ -50,6 +52,8 @@ export function LLMChatPanel() {
     sendMessageStreaming,
     setModel,
     setEndpoint,
+    setProtocol,
+    setApiKey,
     loadModels,
     checkConnection,
     clearError,
@@ -81,7 +85,15 @@ export function LLMChatPanel() {
         loadModels();
       }
     });
-  }, [endpoint, checkConnection, loadModels]);
+  }, [endpoint, protocol, apiKey, checkConnection, loadModels]);
+
+  // API keys are kept in the OS credential store, never persisted with chat state.
+  useEffect(() => {
+    import('../../lib/api')
+      .then(({ secretsApi }) => secretsApi.get('openai_compatible_api_key'))
+      .then(value => setApiKey(value || ''))
+      .catch(() => undefined);
+  }, [setApiKey]);
 
   // Create default session if none exists
   useEffect(() => {
@@ -206,7 +218,7 @@ export function LLMChatPanel() {
               borderRadius: '50%',
               backgroundColor: isConnected ? 'var(--hc-success)' : 'var(--hc-danger)',
             }}
-            title={isConnected ? 'Connected to Ollama' : 'Not connected'}
+            title={isConnected ? 'Connected to LLM endpoint' : 'Not connected'}
           />
         </div>
 
@@ -363,6 +375,43 @@ export function LLMChatPanel() {
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  color: 'var(--hc-text-subtle)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.05em',
+                  marginBottom: '4px',
+                }}
+              >
+                API protocol
+              </label>
+              <select
+                value={protocol}
+                onChange={(event) => {
+                  const next = event.target.value as 'openai_compatible' | 'ollama';
+                  setProtocol(next);
+                  setEndpoint(next === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1');
+                  setModel('');
+                }}
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '13px',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  border: '1px solid var(--hc-border)',
+                  borderRadius: '6px',
+                  color: 'var(--hc-text)',
+                }}
+              >
+                <option value="openai_compatible">OpenAI-compatible (LM Studio, vLLM, llama.cpp, OpenRouter…)</option>
+                <option value="ollama">Ollama native API</option>
+              </select>
+            </div>
+
             {/* Endpoint */}
             <div>
               <label
@@ -376,14 +425,14 @@ export function LLMChatPanel() {
                   marginBottom: '4px',
                 }}
               >
-                Ollama Endpoint
+                API endpoint
               </label>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <input
                   type="text"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder="http://localhost:11434"
+                  placeholder={protocol === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1'}
                   style={{
                     flex: 1,
                     padding: '8px 12px',
@@ -413,6 +462,46 @@ export function LLMChatPanel() {
                 </button>
               </div>
             </div>
+
+            {protocol === 'openai_compatible' && (
+              <div>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    color: 'var(--hc-text-subtle)',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em',
+                    marginBottom: '4px',
+                  }}
+                >
+                  API key (optional)
+                </label>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  onBlur={() => {
+                    import('../../lib/api')
+                      .then(({ secretsApi }) => secretsApi.set('openai_compatible_api_key', apiKey))
+                      .catch(() => undefined);
+                  }}
+                  placeholder="Not required for most local servers"
+                  autoComplete="off"
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    fontSize: '13px',
+                    backgroundColor: 'var(--hc-bg-card)',
+                    border: '1px solid var(--hc-border)',
+                    borderRadius: '6px',
+                    color: 'var(--hc-text)',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+            )}
 
             {/* Model selector */}
             <div>
@@ -505,7 +594,7 @@ export function LLMChatPanel() {
                             textAlign: 'center',
                           }}
                         >
-                          No models found. Is Ollama running?
+                          No models found. Check the endpoint, API key, and server status.
                         </div>
                       )}
                     </div>

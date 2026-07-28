@@ -45,6 +45,17 @@ npm run lint          # ESLint
 cd src-tauri && cargo test   # Rust test suite
 ```
 
+## LLM and MT endpoints
+
+HouseCat does not require Ollama. Its default local LLM protocol is the
+OpenAI-compatible API used by LM Studio (`http://localhost:1234/v1`). You can
+also enter any other OpenAI-compatible API root and model name, with an
+optional API key, or explicitly select Ollama's native API.
+
+The selected endpoint is used consistently by chat, batch translation, and
+commit-message suggestions. API keys are stored in the operating system's
+credential store rather than browser storage.
+
 ## Documentation
 
 - [PRD.md](PRD.md) — product requirements, philosophy, roadmap

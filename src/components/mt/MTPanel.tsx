@@ -28,9 +28,9 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
   { id: 'deepl', name: 'DeepL', icon: '', description: 'High-quality neural MT' },
   { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
-  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
   { id: 'lmstudio', name: 'LM Studio', icon: '', description: 'Local LLM (offline)' },
-  { id: 'openai_compatible', name: 'Custom', icon: '', description: 'OpenAI-compatible endpoint' },
+  { id: 'openai_compatible', name: 'OpenAI-compatible', icon: '', description: 'LM Studio, vLLM, llama.cpp, OpenRouter, and more' },
+  { id: 'ollama', name: 'Ollama native', icon: '', description: 'Ollama native API' },
 ];
 
 export function MTPanel() {
@@ -58,7 +58,7 @@ export function MTPanel() {
     lmstudioEndpoint: localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1',
     lmstudioModel: localStorage.getItem('housecat_lmstudio_model') || '',
     compatEndpoint: localStorage.getItem('housecat_compat_endpoint') || '',
-    compatApiKey: localStorage.getItem('housecat_compat_api_key') || '',
+    compatApiKey: '',
     compatModel: localStorage.getItem('housecat_compat_model') || '',
   }));
 
@@ -66,15 +66,23 @@ export function MTPanel() {
     const loadKeys = async () => {
       try {
         const { secretsApi } = await import('../../lib/api');
-        const [deepl, openai] = await Promise.all([
+        const legacyCompatibleKey = localStorage.getItem('housecat_compat_api_key') || '';
+        const [deepl, openai, openaiCompatible] = await Promise.all([
           secretsApi.get('deepl_api_key'),
           secretsApi.get('openai_api_key'),
+          secretsApi.get('openai_compatible_api_key'),
         ]);
+        const compatibleKey = openaiCompatible || legacyCompatibleKey;
         setApiKeys(prev => ({
           ...prev,
           deepl: deepl || prev.deepl,
           openai: openai || prev.openai,
+          compatApiKey: compatibleKey,
         }));
+        if (!openaiCompatible && legacyCompatibleKey) {
+          await secretsApi.set('openai_compatible_api_key', legacyCompatibleKey);
+        }
+        localStorage.removeItem('housecat_compat_api_key');
       } catch {
         // Credential store unavailable; keys can still be typed manually
       }
@@ -456,7 +464,11 @@ export function MTPanel() {
                 onChange={(e) => {
                   const v = e.target.value;
                   setApiKeys(prev => ({ ...prev, compatApiKey: v }));
-                  localStorage.setItem('housecat_compat_api_key', v);
+                }}
+                onBlur={() => {
+                  import('../../lib/api')
+                    .then(({ secretsApi }) => secretsApi.set('openai_compatible_api_key', apiKeys.compatApiKey))
+                    .catch(err => console.error('Failed to save API key:', err));
                 }}
                 placeholder="API key (optional)"
                 style={{

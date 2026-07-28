@@ -5,7 +5,7 @@
  * Includes Changes tab for uncommitted translation changes.
  */
 
-import { useEffect, useState, useRef, useMemo } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi } from '../../lib/api';
 import { notifyGitChanged } from '../../lib/gitEvents';
@@ -130,13 +130,7 @@ export function GitView() {
   const [processingExtension, setProcessingExtension] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (currentProject) {
-      checkAndLoadRepo();
-    }
-  }, [currentProject]);
-
-  const checkAndLoadRepo = async () => {
+  const checkAndLoadRepo = useCallback(async () => {
     if (!currentProject) return;
 
     setIsLoading(true);
@@ -159,7 +153,13 @@ export function GitView() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [currentProject]);
+
+  useEffect(() => {
+    if (currentProject) {
+      void checkAndLoadRepo();
+    }
+  }, [currentProject, checkAndLoadRepo]);
 
   const initializeRepo = async () => {
     if (!currentProject || isInitializing) return;

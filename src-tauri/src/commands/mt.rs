@@ -344,3 +344,57 @@ Generate only the commit message, nothing else:"#,
 
     Ok(message.to_string())
 }
+
+/// Generate a commit message with any OpenAI-compatible chat-completions API.
+#[tauri::command]
+pub async fn generate_commit_message_openai_compatible(
+    endpoint: String,
+    api_key: Option<String>,
+    model: String,
+    changes_summary: String,
+) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let prompt = format!(
+        "Generate a concise, professional git commit message for the translation changes below. \
+Use present tense, focus on what was translated, and return only the message (one or two sentences).\n\n{}",
+        changes_summary
+    );
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": prompt }],
+        "temperature": 0.7,
+        "max_tokens": 100,
+        "stream": false
+    });
+
+    let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
+    let mut request = client.post(url).json(&body);
+    if let Some(key) = api_key.filter(|key| !key.is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| format!("Failed to connect to OpenAI-compatible endpoint: {}", e))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let detail = response.text().await.unwrap_or_default();
+        return Err(format!("OpenAI-compatible endpoint returned {}: {}", status, detail));
+    }
+
+    let result: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let message = result["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| "Endpoint response did not contain choices[0].message.content".to_string())?
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string();
+    Ok(message)
+}

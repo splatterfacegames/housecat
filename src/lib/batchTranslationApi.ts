@@ -2,7 +2,7 @@
  * Batch Translation API
  *
  * Provides batch translation capabilities for translating multiple segments
- * at once using MT providers like Ollama.
+ * at once using OpenAI-compatible or Ollama-native LLM endpoints.
  */
 
 import type { Segment, SegmentStatus } from '../types';
@@ -60,7 +60,7 @@ export interface BatchTranslationOptions {
   modelId: string;
   /** Server endpoint (Ollama root, or OpenAI-compatible API root incl. /v1) */
   endpoint: string;
-  /** LLM backend protocol; defaults to 'ollama' */
+  /** LLM backend protocol; defaults to the OpenAI-compatible API */
   provider?: 'ollama' | 'openai_compatible';
   /** API key for openai_compatible servers that require auth */
   apiKey?: string;
@@ -267,7 +267,7 @@ async function translateSegmentWithLlm(
   prompt?: string,
   characterCard?: CharacterCard,
   projectContext?: string,
-  provider: 'ollama' | 'openai_compatible' = 'ollama',
+  provider: 'ollama' | 'openai_compatible' = 'openai_compatible',
   apiKey?: string
 ): Promise<string> {
   if (isTauri()) {
@@ -460,7 +460,7 @@ export async function translateBatch(
         promptContent,
         characterCard,
         projectContext,
-        options.provider ?? 'ollama',
+        options.provider ?? 'openai_compatible',
         options.apiKey
       );
 
@@ -548,7 +548,7 @@ export async function translateBatch(
 /**
  * List available Ollama models
  */
-export async function listOllamaModels(endpoint: string): Promise<OllamaModelInfo[]> {
+export async function listOllamaModels(endpoint: string): Promise<LlmModelInfo[]> {
   if (isTauri()) {
     return invoke('list_ollama_server_models', { endpoint });
   }
@@ -587,7 +587,7 @@ export async function listOllamaModels(endpoint: string): Promise<OllamaModelInf
   ];
 }
 
-export interface OllamaModelInfo {
+export interface LlmModelInfo {
   name: string;
   displayName?: string;
   size?: string;

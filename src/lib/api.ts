@@ -1298,6 +1298,24 @@ export const mtApi = {
     await delay(500);
     return 'Translate segments in project files';
   },
+
+  generateCommitMessageOpenAICompatible: async (
+    changesSummary: string,
+    endpoint: string,
+    model: string,
+    apiKey?: string
+  ): Promise<string> => {
+    if (isTauri()) {
+      return invoke('generate_commit_message_openai_compatible', {
+        changesSummary,
+        endpoint,
+        model,
+        apiKey: apiKey ?? null,
+      });
+    }
+    await delay(500);
+    return 'Translate segments in project files';
+  },
 };
 
 // Ollama detection types

@@ -7,7 +7,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
-import { gitApi, mtApi, watcherApi } from '../../lib/api';
+import { gitApi, mtApi, secretsApi, watcherApi } from '../../lib/api';
 import type { GitFileChange, TranslationFileDiff, SegmentDiff } from '../../types';
 import { listen } from '@tauri-apps/api/event';
 import { onGitChanged, notifyGitChanged } from '../../lib/gitEvents';
@@ -41,8 +41,20 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [showCommitDialog, setShowCommitDialog] = useState(false);
   const [commitMode, setCommitMode] = useState<'all' | 'selected'>('all');
   const [isGeneratingMessage, setIsGeneratingMessage] = useState(false);
-  const [ollamaAvailable, setOllamaAvailable] = useState(false);
-  const [ollamaModel, setOllamaModel] = useState<string>('');
+  const [llmConfig, setLlmConfig] = useState<{
+    available: boolean;
+    protocol: 'ollama' | 'openai_compatible';
+    endpoint: string;
+    model: string;
+    apiKey?: string;
+    label: string;
+  }>({
+    available: false,
+    protocol: 'openai_compatible',
+    endpoint: '',
+    model: '',
+    label: 'LLM endpoint',
+  });
   const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
   const [fileDiff, setFileDiff] = useState<TranslationFileDiff | null>(null);
   const [isLoadingDiff, setIsLoadingDiff] = useState(false);
@@ -55,47 +67,85 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   } | null>(null);
   const [isReverting, setIsReverting] = useState(false);
 
-  // Check if Ollama is available for commit message generation
+  const loadChanges = useCallback(async () => {
+    if (!currentProject) return;
+
+    setIsLoading(true);
+    setError(null);
+    try {
+      const gitChanges = await gitApi.getWorkingChanges(currentProject.path);
+      setChanges(gitChanges);
+      setSelectedPaths(new Set(gitChanges.filter(change => change.staged).map(change => change.path)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load changes');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [currentProject]);
+
+  // Use the same endpoint family selected for batch translation. LM Studio is
+  // the default; Ollama is only selected when the user explicitly chooses it.
   useEffect(() => {
-    const checkOllama = async () => {
+    const checkLlm = async () => {
       try {
-        const result = await mtApi.detectOllama();
-        setOllamaAvailable(result.running);
-        if (result.models.length > 0) {
-          // Check localStorage for saved preference, otherwise use defaults
-          const savedModel = localStorage.getItem('housecat_ollama_commit_model');
-          if (savedModel && result.models.some(m => m.name === savedModel)) {
-            setOllamaModel(savedModel);
-          } else {
-            // Prefer gemma4:e4b for commit message generation
-            const preferredModels = ['gemma4:e4b', 'gemma4', 'gemma3:12b', 'llama3.1'];
-            const found = result.models.find(m =>
-              preferredModels.some(p => m.name.toLowerCase().includes(p.toLowerCase()))
-            );
-            setOllamaModel(found?.name || result.models[0]?.name || '');
-          }
+        const backend = localStorage.getItem('housecat_batch_backend') || 'lmstudio';
+        if (backend === 'ollama') {
+          const result = await mtApi.detectOllama();
+          const saved = localStorage.getItem('housecat_ollama_commit_model');
+          const model = saved && result.models.some(item => item.name === saved)
+            ? saved
+            : result.models[0]?.name || '';
+          setLlmConfig({
+            available: result.running && Boolean(model),
+            protocol: 'ollama',
+            endpoint: result.endpoint,
+            model,
+            label: 'Ollama',
+          });
+          return;
         }
+
+        const isCustom = backend === 'openai_compatible';
+        const endpoint = isCustom
+          ? localStorage.getItem('housecat_compat_endpoint') || ''
+          : localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1';
+        const apiKey = isCustom
+          ? (await secretsApi.get('openai_compatible_api_key')) || undefined
+          : undefined;
+        const models = await mtApi.listOpenAICompatibleModels(endpoint, apiKey);
+        const saved = localStorage.getItem(
+          isCustom ? 'housecat_compat_model' : 'housecat_lmstudio_model'
+        );
+        const model = saved && models.some(item => item.id === saved) ? saved : models[0]?.id || '';
+        setLlmConfig({
+          available: Boolean(endpoint && model),
+          protocol: 'openai_compatible',
+          endpoint,
+          model,
+          ...(apiKey ? { apiKey } : {}),
+          label: isCustom ? 'OpenAI-compatible endpoint' : 'LM Studio',
+        });
       } catch {
-        setOllamaAvailable(false);
+        setLlmConfig(config => ({ ...config, available: false }));
       }
     };
-    checkOllama();
+    void checkLlm();
   }, []);
 
   useEffect(() => {
     if (currentProject) {
-      loadChanges();
+      void loadChanges();
     }
-  }, [currentProject?.id]);
+  }, [currentProject, loadChanges]);
 
   // Memoize refresh function to avoid recreating it
   const refreshChanges = useCallback(() => {
     if (currentProject) {
-      loadChanges();
+      void loadChanges();
       setSelectedFile(null);
       setFileDiff(null);
     }
-  }, [currentProject?.id]);
+  }, [currentProject, loadChanges]);
 
   // Refresh when window regains focus (detects external git changes)
   useEffect(() => {
@@ -149,27 +199,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       if (unlisten) unlisten();
       unsubscribeInternal();
     };
-  }, [currentProject?.id, refreshChanges]);
-
-  const loadChanges = async () => {
-    if (!currentProject) return;
-
-    setIsLoading(true);
-    setError(null);
-    try {
-      const gitChanges = await gitApi.getWorkingChanges(currentProject.path);
-      setChanges(gitChanges);
-      // Pre-select any already staged files
-      const staged = new Set(
-        gitChanges.filter(c => c.staged).map(c => c.path)
-      );
-      setSelectedPaths(staged);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load changes');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, [currentProject, refreshChanges]);
 
   const handleToggleSelect = (path: string) => {
     setSelectedPaths(prev => {
@@ -761,7 +791,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 }}>
                   Commit Message
                 </label>
-                {ollamaAvailable && (
+                {llmConfig.available && (
                   <button
                     onClick={async () => {
                       if (changes.length === 0) return;
@@ -773,11 +803,18 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                           summary += `- ${change.filename} (${change.status})\n`;
                         }
 
-                        const message = await mtApi.generateCommitMessage(
-                          summary,
-                          undefined,
-                          ollamaModel || undefined
-                        );
+                        const message = llmConfig.protocol === 'ollama'
+                          ? await mtApi.generateCommitMessage(
+                              summary,
+                              llmConfig.endpoint,
+                              llmConfig.model
+                            )
+                          : await mtApi.generateCommitMessageOpenAICompatible(
+                              summary,
+                              llmConfig.endpoint,
+                              llmConfig.model,
+                              llmConfig.apiKey
+                            );
                         setCommitMessage(message);
                       } catch (err) {
                         console.error('Failed to generate message:', err);
@@ -812,7 +849,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               <textarea
                 value={commitMessage}
                 onChange={e => setCommitMessage(e.target.value)}
-                placeholder={ollamaAvailable ? "Describe the changes or click Generate..." : "Describe the changes..."}
+                placeholder={llmConfig.available ? "Describe the changes or click Generate..." : "Describe the changes..."}
                 style={{
                   width: '100%',
                   height: '100px',
@@ -828,9 +865,9 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 }}
                 autoFocus
               />
-              {ollamaAvailable && ollamaModel && (
+              {llmConfig.available && llmConfig.model && (
                 <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '6px' }}>
-                  Using {ollamaModel} for suggestions
+                  Using {llmConfig.model} via {llmConfig.label} for suggestions
                 </p>
               )}
             </div>

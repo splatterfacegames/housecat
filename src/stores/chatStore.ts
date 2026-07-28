@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import type { ChatMessage, ChatSession, ChatContext } from '../types/chat';
 import { chatApi } from '../lib/chatApi';
+import type { ChatProtocol } from '../lib/chatApi';
 
 interface ChatState {
   // State
@@ -19,6 +20,8 @@ interface ChatState {
   error: string | null;
   model: string;
   endpoint: string;
+  protocol: ChatProtocol;
+  apiKey: string;
   availableModels: Array<{ name: string; model: string }>;
   isConnected: boolean;
 
@@ -46,6 +49,8 @@ interface ChatState {
   // Settings
   setModel: (model: string) => void;
   setEndpoint: (endpoint: string) => void;
+  setProtocol: (protocol: ChatProtocol) => void;
+  setApiKey: (apiKey: string) => void;
   loadModels: () => Promise<void>;
   checkConnection: () => Promise<boolean>;
 
@@ -53,8 +58,8 @@ interface ChatState {
   clearError: () => void;
 }
 
-const DEFAULT_MODEL = 'gemma4:e4b';
-const DEFAULT_ENDPOINT = 'http://localhost:11434';
+const DEFAULT_MODEL = '';
+const DEFAULT_ENDPOINT = 'http://localhost:1234/v1';
 
 export const useChatStore = create<ChatState>()(
   devtools(
@@ -68,6 +73,8 @@ export const useChatStore = create<ChatState>()(
         error: null,
         model: DEFAULT_MODEL,
         endpoint: DEFAULT_ENDPOINT,
+        protocol: 'openai_compatible',
+        apiKey: '',
         availableModels: [],
         isConnected: false,
 
@@ -190,7 +197,11 @@ export const useChatStore = create<ChatState>()(
             const response = await chatApi.sendMessage(
               updatedSession.messages,
               get().model,
-              get().endpoint
+              {
+                endpoint: get().endpoint,
+                protocol: get().protocol,
+                apiKey: get().apiKey,
+              }
             );
 
             // Add assistant response
@@ -283,7 +294,11 @@ export const useChatStore = create<ChatState>()(
                   ),
                 }));
               },
-              get().endpoint
+              {
+                endpoint: get().endpoint,
+                protocol: get().protocol,
+                apiKey: get().apiKey,
+              }
             );
 
             // Mark streaming as complete
@@ -423,11 +438,30 @@ export const useChatStore = create<ChatState>()(
           set({ endpoint });
         },
 
+        setProtocol: (protocol: ChatProtocol) => {
+          set({ protocol, availableModels: [], isConnected: false });
+        },
+
+        setApiKey: (apiKey: string) => {
+          set({ apiKey });
+        },
+
         // Load available models
         loadModels: async () => {
           try {
-            const models = await chatApi.listModels(get().endpoint);
-            set({ availableModels: models, isConnected: true });
+            const models = await chatApi.listModels({
+              endpoint: get().endpoint,
+              protocol: get().protocol,
+              apiKey: get().apiKey,
+            });
+            const currentModel = get().model;
+            set({
+              availableModels: models,
+              isConnected: true,
+              model: models.some(item => item.name === currentModel)
+                ? currentModel
+                : models[0]?.name || currentModel,
+            });
           } catch (error) {
             set({
               error: error instanceof Error ? error.message : 'Failed to load models',
@@ -436,9 +470,13 @@ export const useChatStore = create<ChatState>()(
           }
         },
 
-        // Check connection to Ollama
+        // Check the configured LLM endpoint.
         checkConnection: async () => {
-          const connected = await chatApi.checkOllamaConnection(get().endpoint);
+          const connected = await chatApi.checkConnection({
+            endpoint: get().endpoint,
+            protocol: get().protocol,
+            apiKey: get().apiKey,
+          });
           set({ isConnected: connected });
           return connected;
         },
@@ -455,7 +493,16 @@ export const useChatStore = create<ChatState>()(
           currentSessionId: state.currentSessionId,
           model: state.model,
           endpoint: state.endpoint,
+          protocol: state.protocol,
         }),
+        version: 2,
+        migrate: (persisted, version) => {
+          const state = persisted as Partial<ChatState>;
+          if (version < 2 && !state.protocol) {
+            state.protocol = state.endpoint?.includes('11434') ? 'ollama' : 'openai_compatible';
+          }
+          return state as ChatState;
+        },
       }
     ),
     { name: 'chat-store' }

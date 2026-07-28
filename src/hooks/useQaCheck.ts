@@ -74,7 +74,7 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
         clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [enabled, currentSegment?.id, editingTarget, debounceMs, runCheck]);
+  }, [enabled, currentSegment, editingTarget, debounceMs, runCheck]);
 
   return {
     qaResult,

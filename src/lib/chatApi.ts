@@ -1,171 +1,151 @@
-/**
- * Chat API for LLM interactions
- *
- * Provides functions for sending messages to LLMs and receiving
- * streaming responses. Uses Ollama as the backend.
- */
+/** Provider-agnostic chat API for local and hosted LLM servers. */
 
 import type { ChatMessage } from '../types/chat';
 
-// Default Ollama endpoint
-const DEFAULT_OLLAMA_ENDPOINT = 'http://localhost:11434';
+export type ChatProtocol = 'openai_compatible' | 'ollama';
 
-/**
- * Check if we're running inside Tauri's native window
- */
-const isTauri = (): boolean => {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-};
-
-/**
- * Simulate network delay for mock mode
- */
-const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
-
-/**
- * Format messages for Ollama API
- */
-function formatMessagesForOllama(messages: ChatMessage[]): Array<{ role: string; content: string }> {
-  return messages.map(msg => ({
-    role: msg.role,
-    content: msg.content,
-  }));
+export interface ChatConnection {
+  protocol: ChatProtocol;
+  endpoint: string;
+  apiKey?: string;
 }
 
-/**
- * Send a message and receive a complete response
- */
+const DEFAULT_OPENAI_ENDPOINT = 'http://localhost:1234/v1';
+
+const isTauri = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+const delay = (ms = 100) => new Promise(resolve => setTimeout(resolve, ms));
+
+const messagesForApi = (messages: ChatMessage[]) => messages.map(({ role, content }) => ({
+  role,
+  content,
+}));
+
+const apiRoot = (endpoint: string) => endpoint.trim().replace(/\/+$/, '');
+
+const authHeaders = (apiKey?: string): Record<string, string> => ({
+  'Content-Type': 'application/json',
+  ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+});
+
+const modelListHeaders = (apiKey?: string): Record<string, string> =>
+  apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+
+function connectionOrDefault(connection?: Partial<ChatConnection>): ChatConnection {
+  return {
+    protocol: connection?.protocol ?? 'openai_compatible',
+    endpoint: connection?.endpoint?.trim() || DEFAULT_OPENAI_ENDPOINT,
+    ...(connection?.apiKey ? { apiKey: connection.apiKey } : {}),
+  };
+}
+
 export async function sendMessage(
   messages: ChatMessage[],
   model: string,
-  endpoint: string = DEFAULT_OLLAMA_ENDPOINT
+  connection?: Partial<ChatConnection>
 ): Promise<ChatMessage> {
   if (!isTauri()) {
-    // Mock response for browser mode
-    await delay(500);
-    const userMessage = messages[messages.length - 1];
-    let mockResponse = 'This is a mock response. ';
-
-    if (userMessage?.content.toLowerCase().includes('analyze')) {
-      mockResponse = 'Based on my analysis of the segments, I notice the following patterns:\n\n1. The source text uses formal register\n2. There are several technical terms that should be handled consistently\n3. Consider using the glossary terms for accuracy';
-    } else if (userMessage?.content.toLowerCase().includes('prompt')) {
-      mockResponse = 'Here is a suggested prompt for translation:\n\n```\nTranslate the following text from {source} to {target}, maintaining:\n- Formal register\n- Technical accuracy\n- Natural flow in the target language\n```';
-    } else if (userMessage?.content.toLowerCase().includes('explain')) {
-      mockResponse = 'The translation choice makes sense because:\n\n1. It preserves the original meaning\n2. It uses appropriate target language idioms\n3. The register matches the source text';
-    }
-
+    await delay(300);
     return {
       id: crypto.randomUUID(),
       role: 'assistant',
-      content: mockResponse,
+      content: 'This is a browser preview response. Run the Tauri app to connect to your configured LLM endpoint.',
       timestamp: new Date().toISOString(),
     };
   }
 
-  // Real API call via Ollama
-  const response = await fetch(`${endpoint}/api/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: formatMessagesForOllama(messages),
-      stream: false,
-    }),
-  });
+  const config = connectionOrDefault(connection);
+  const isOpenAi = config.protocol === 'openai_compatible';
+  const response = await fetch(
+    isOpenAi ? `${apiRoot(config.endpoint)}/chat/completions` : `${apiRoot(config.endpoint)}/api/chat`,
+    {
+      method: 'POST',
+      headers: authHeaders(config.apiKey),
+      body: JSON.stringify({
+        model,
+        messages: messagesForApi(messages),
+        stream: false,
+      }),
+    }
+  );
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Ollama API error: ${error}`);
+    const detail = await response.text();
+    throw new Error(`LLM endpoint returned ${response.status}: ${detail}`);
   }
 
   const data = await response.json();
-
+  const content = isOpenAi ? data.choices?.[0]?.message?.content : data.message?.content;
   return {
     id: crypto.randomUUID(),
     role: 'assistant',
-    content: data.message?.content || '',
+    content: content || '',
     timestamp: new Date().toISOString(),
   };
 }
 
-/**
- * Send a message and stream the response
- */
 export async function streamMessage(
   messages: ChatMessage[],
   model: string,
   onChunk: (text: string) => void,
-  endpoint: string = DEFAULT_OLLAMA_ENDPOINT
+  connection?: Partial<ChatConnection>
 ): Promise<void> {
   if (!isTauri()) {
-    // Mock streaming for browser mode
-    const userMessage = messages[messages.length - 1];
-    let mockResponse = 'This is a mock streaming response. ';
-
-    if (userMessage?.content.toLowerCase().includes('analyze')) {
-      mockResponse = 'Based on my analysis of the segments, I notice the following patterns:\n\n1. The source text uses formal register\n2. There are several technical terms that should be handled consistently\n3. Consider using the glossary terms for accuracy\n\nWould you like me to provide more specific suggestions for any particular segment?';
-    } else if (userMessage?.content.toLowerCase().includes('prompt')) {
-      mockResponse = 'Here is a suggested prompt for translation:\n\n```\nTranslate the following text from {source} to {target}, maintaining:\n- Formal register\n- Technical accuracy\n- Natural flow in the target language\n\nContext: This is part of a software user interface.\n```\n\nYou can customize this prompt based on your specific needs.';
-    } else if (userMessage?.content.toLowerCase().includes('explain')) {
-      mockResponse = 'The translation choice makes sense because:\n\n1. It preserves the original meaning accurately\n2. It uses appropriate target language idioms\n3. The register matches the source text\n4. Technical terms are translated consistently\n\nIs there a specific aspect you would like me to elaborate on?';
-    } else if (userMessage?.content.toLowerCase().includes('character')) {
-      mockResponse = 'Character Voice Analysis:\n\nBased on the dialogue patterns, this character appears to:\n\n1. Use informal speech patterns\n2. Frequently use contractions\n3. Have a direct, confident tone\n4. Occasionally use humor\n\nFor translations, maintain these characteristics by:\n- Using informal pronouns where applicable\n- Keeping sentences short and punchy\n- Preserving humor and wit';
-    } else if (userMessage?.content.toLowerCase().includes('terminology')) {
-      mockResponse = 'Terminology Suggestions:\n\n| Source Term | Suggested Translation | Notes |\n|------------|----------------------|-------|\n| interface | - | Keep consistent throughout |\n| settings | - | Use formal variant |\n| dashboard | - | Consider localization |\n\nWould you like me to add any of these to your glossary?';
-    }
-
-    // Simulate streaming by sending chunks
-    const words = mockResponse.split(' ');
-    for (let i = 0; i < words.length; i++) {
-      await delay(30);
-      onChunk(words[i] + (i < words.length - 1 ? ' ' : ''));
+    const preview = 'Browser preview mode. Run the Tauri app to stream from your configured LLM endpoint.';
+    for (const word of preview.split(' ')) {
+      await delay(25);
+      onChunk(`${word} `);
     }
     return;
   }
 
-  // Real streaming API call via Ollama
-  const response = await fetch(`${endpoint}/api/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: formatMessagesForOllama(messages),
-      stream: true,
-    }),
-  });
+  const config = connectionOrDefault(connection);
+  const isOpenAi = config.protocol === 'openai_compatible';
+  const response = await fetch(
+    isOpenAi ? `${apiRoot(config.endpoint)}/chat/completions` : `${apiRoot(config.endpoint)}/api/chat`,
+    {
+      method: 'POST',
+      headers: authHeaders(config.apiKey),
+      body: JSON.stringify({
+        model,
+        messages: messagesForApi(messages),
+        stream: true,
+      }),
+    }
+  );
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Ollama API error: ${error}`);
+    const detail = await response.text();
+    throw new Error(`LLM endpoint returned ${response.status}: ${detail}`);
   }
-
-  if (!response.body) {
-    throw new Error('No response body');
-  }
+  if (!response.body) throw new Error('LLM endpoint returned no response body');
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
+  let buffer = '';
 
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
 
-      const chunk = decoder.decode(value, { stream: true });
-      const lines = chunk.split('\n').filter(line => line.trim());
-
-      for (const line of lines) {
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const payload = isOpenAi ? line.replace(/^data:\s*/, '') : line;
+        if (payload === '[DONE]') continue;
         try {
-          const data = JSON.parse(line);
-          if (data.message?.content) {
-            onChunk(data.message.content);
-          }
+          const data = JSON.parse(payload);
+          const text = isOpenAi
+            ? data.choices?.[0]?.delta?.content
+            : data.message?.content;
+          if (text) onChunk(text);
         } catch {
-          // Skip invalid JSON lines
+          // Servers may include keep-alive or non-JSON event lines.
         }
       }
     }
@@ -174,59 +154,41 @@ export async function streamMessage(
   }
 }
 
-/**
- * List available models from Ollama
- */
 export async function listModels(
-  endpoint: string = DEFAULT_OLLAMA_ENDPOINT
+  connection?: Partial<ChatConnection>
 ): Promise<Array<{ name: string; model: string }>> {
   if (!isTauri()) {
-    // Mock models for browser mode
-    await delay(200);
-    return [
-      { name: 'gemma4:e4b', model: 'gemma4:e4b' },
-      { name: 'llama3.2:latest', model: 'llama3.2:latest' },
-      { name: 'mistral:latest', model: 'mistral:latest' },
-      { name: 'qwen2.5:latest', model: 'qwen2.5:latest' },
-    ];
+    await delay(100);
+    return [{ name: 'preview-model', model: 'preview-model' }];
   }
 
-  const response = await fetch(`${endpoint}/api/tags`);
-
-  if (!response.ok) {
-    throw new Error('Failed to list models');
-  }
+  const config = connectionOrDefault(connection);
+  const response = await fetch(
+    config.protocol === 'openai_compatible'
+      ? `${apiRoot(config.endpoint)}/models`
+      : `${apiRoot(config.endpoint)}/api/tags`,
+    { headers: modelListHeaders(config.apiKey), signal: AbortSignal.timeout(5000) }
+  );
+  if (!response.ok) throw new Error(`Could not list models (${response.status})`);
 
   const data = await response.json();
-  return data.models || [];
+  if (config.protocol === 'openai_compatible') {
+    return (data.data || []).map((item: { id: string }) => ({ name: item.id, model: item.id }));
+  }
+  return (data.models || []).map((item: { name: string; model?: string }) => ({
+    name: item.name,
+    model: item.model || item.name,
+  }));
 }
 
-/**
- * Check if Ollama is available
- */
-export async function checkOllamaConnection(
-  endpoint: string = DEFAULT_OLLAMA_ENDPOINT
-): Promise<boolean> {
-  if (!isTauri()) {
-    return true; // Always available in mock mode
-  }
-
+export async function checkConnection(connection?: Partial<ChatConnection>): Promise<boolean> {
   try {
-    const response = await fetch(`${endpoint}/api/tags`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(5000),
-    });
-    return response.ok;
+    await listModels(connection);
+    return true;
   } catch {
     return false;
   }
 }
 
-export const chatApi = {
-  sendMessage,
-  streamMessage,
-  listModels,
-  checkOllamaConnection,
-};
-
+export const chatApi = { sendMessage, streamMessage, listModels, checkConnection };
 export default chatApi;

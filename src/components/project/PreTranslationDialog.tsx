@@ -9,7 +9,7 @@
  * - Result summary
  */
 
-import { useState, useCallback, type CSSProperties } from 'react';
+import { useState, useCallback, useMemo, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
@@ -303,7 +303,10 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
   const [error, setError] = useState<string | null>(null);
 
   // Initialize selected TMs from project settings
-  const projectTmIds = currentProject?.settings.tm_ids || [];
+  const projectTmIds = useMemo(
+    () => currentProject?.settings.tm_ids || [],
+    [currentProject?.settings.tm_ids]
+  );
 
   const handleClose = useCallback(() => {
     if (state === 'running') return; // Don't close while running

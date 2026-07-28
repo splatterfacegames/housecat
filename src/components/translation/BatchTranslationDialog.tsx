@@ -21,11 +21,12 @@ import {
   type BatchTranslationOptions,
   type BatchTranslationProgress,
   type BatchTranslationResult,
-  type OllamaModelInfo,
+  type LlmModelInfo,
   type TranslationPrompt,
   type CharacterCard,
 } from '../../lib/batchTranslationApi';
 import type { Segment, SegmentStatus } from '../../types';
+import { mtApi, secretsApi } from '../../lib/api';
 
 // MUI Icons
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
@@ -383,14 +384,22 @@ export function BatchTranslationDialog({
   const [statusFilter, setStatusFilter] = useState<BatchStatusFilter>('untranslated');
 
   // Model settings
-  const [backend, setBackend] = useState<'ollama' | 'lmstudio'>('ollama');
-  const [models, setModels] = useState<OllamaModelInfo[]>([]);
+  type BatchBackend = 'openai_compatible' | 'lmstudio' | 'ollama';
+  const [backend, setBackend] = useState<BatchBackend>(() => {
+    const saved = localStorage.getItem('housecat_batch_backend');
+    return saved === 'ollama' || saved === 'openai_compatible' ? saved : 'lmstudio';
+  });
+  const [models, setModels] = useState<LlmModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [ollamaEndpoint] = useState<string>('http://localhost:11434');
   const [lmStudioEndpoint, setLmStudioEndpoint] = useState<string>(
     localStorage.getItem('housecat_lmstudio_endpoint') || 'http://localhost:1234/v1'
   );
-  const [ollamaStatus, setOllamaStatus] = useState<{ running: boolean; version?: string } | null>(null);
+  const [compatibleEndpoint, setCompatibleEndpoint] = useState(
+    localStorage.getItem('housecat_compat_endpoint') || ''
+  );
+  const [compatibleApiKey, setCompatibleApiKey] = useState('');
+  const [endpointStatus, setEndpointStatus] = useState<{ running: boolean; version?: string } | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
 
   // Prompt settings
@@ -414,13 +423,6 @@ export function BatchTranslationDialog({
   const [result, setResult] = useState<BatchTranslationResult | null>(null);
   const cancelledRef = useRef(false);
 
-  // Load data on open
-  useEffect(() => {
-    if (isOpen) {
-      loadInitialData();
-    }
-  }, [isOpen]);
-
   // Update scope if selectedSegmentIds changes
   useEffect(() => {
     if (selectedSegmentIds && selectedSegmentIds.length > 0) {
@@ -428,34 +430,17 @@ export function BatchTranslationDialog({
     }
   }, [selectedSegmentIds]);
 
-  const loadInitialData = useCallback(async () => {
-    // Load prompts
-    const savedPrompts = getSavedPrompts();
-    setPrompts(savedPrompts);
-
-    // Load character cards from database
-    if (currentProject?.id) {
-      try {
-        const cards = await getCharacterCards(currentProject.id);
-        setCharacterCards(cards);
-      } catch (err) {
-        console.error('Failed to load character cards:', err);
-      }
-    }
-
-    // Check Ollama status and load models
-    await refreshOllamaModels();
-  }, [currentProject?.id]);
-
-  const refreshOllamaModels = useCallback(async (which: 'ollama' | 'lmstudio' = backend) => {
+  const refreshModels = useCallback(async (
+    which: BatchBackend = backend,
+    apiKeyOverride: string = compatibleApiKey
+  ) => {
     setLoadingModels(true);
     setError(null);
 
     try {
       if (which === 'lmstudio') {
-        const { mtApi } = await import('../../lib/api');
         const result = await mtApi.detectLmStudio();
-        setOllamaStatus({ running: result.running });
+        setEndpointStatus({ running: result.running });
 
         if (result.running) {
           setLmStudioEndpoint(result.endpoint);
@@ -471,8 +456,33 @@ export function BatchTranslationDialog({
         return;
       }
 
+      if (which === 'openai_compatible') {
+        if (!compatibleEndpoint.trim()) {
+          setModels([]);
+          setEndpointStatus({ running: false });
+          setError('Enter an OpenAI-compatible API root, including /v1 when required.');
+          return;
+        }
+        const result = await mtApi.listOpenAICompatibleModels(
+          compatibleEndpoint,
+          apiKeyOverride || undefined
+        );
+        const modelList = result.map(model => ({ name: model.id }));
+        setModels(modelList);
+        setEndpointStatus({ running: true });
+        if (modelList.length > 0 && !modelList.some(item => item.name === selectedModel)) {
+          const savedModel = localStorage.getItem('housecat_compat_model');
+          setSelectedModel(
+            savedModel && modelList.some(item => item.name === savedModel)
+              ? savedModel
+              : modelList[0]!.name
+          );
+        }
+        return;
+      }
+
       const status = await checkOllamaStatus(ollamaEndpoint);
-      setOllamaStatus(status);
+      setEndpointStatus(status);
 
       if (status.running) {
         const modelList = await listOllamaModels(ollamaEndpoint);
@@ -488,18 +498,47 @@ export function BatchTranslationDialog({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect to server');
-      setOllamaStatus({ running: false });
+      setEndpointStatus({ running: false });
     } finally {
       setLoadingModels(false);
     }
-  }, [backend, ollamaEndpoint, selectedModel]);
+  }, [backend, compatibleApiKey, compatibleEndpoint, ollamaEndpoint, selectedModel]);
 
-  const handleBackendChange = useCallback((next: 'ollama' | 'lmstudio') => {
+  const loadInitialData = useCallback(async () => {
+    setPrompts(getSavedPrompts());
+
+    if (currentProject?.id) {
+      try {
+        setCharacterCards(await getCharacterCards(currentProject.id));
+      } catch (err) {
+        console.error('Failed to load character cards:', err);
+      }
+    }
+
+    try {
+      const compatibleKey = (await secretsApi.get('openai_compatible_api_key')) || '';
+      setCompatibleApiKey(compatibleKey);
+      await refreshModels(backend, compatibleKey);
+      return;
+    } catch {
+      // A key is optional for local OpenAI-compatible servers.
+    }
+
+    await refreshModels();
+  }, [backend, currentProject?.id, refreshModels]);
+
+  const handleBackendChange = useCallback((next: BatchBackend) => {
     setBackend(next);
+    localStorage.setItem('housecat_batch_backend', next);
     setModels([]);
     setSelectedModel('');
-    refreshOllamaModels(next);
-  }, [refreshOllamaModels]);
+    refreshModels(next);
+  }, [refreshModels]);
+
+  // Load data on open after the callbacks it uses have been initialized.
+  useEffect(() => {
+    if (isOpen) void loadInitialData();
+  }, [isOpen, loadInitialData]);
 
   const getSegmentsToTranslate = useCallback((): Segment[] => {
     let targetSegments: Segment[] = [];
@@ -577,8 +616,15 @@ export function BatchTranslationDialog({
       segmentIds: targetSegments.map(s => s.id),
       projectId: currentProject.id,
       modelId: selectedModel,
-      endpoint: backend === 'lmstudio' ? lmStudioEndpoint : ollamaEndpoint,
-      provider: backend === 'lmstudio' ? 'openai_compatible' : 'ollama',
+      endpoint: backend === 'ollama'
+        ? ollamaEndpoint
+        : backend === 'lmstudio'
+          ? lmStudioEndpoint
+          : compatibleEndpoint,
+      provider: backend === 'ollama' ? 'ollama' : 'openai_compatible',
+      ...(backend === 'openai_compatible' && compatibleApiKey
+        ? { apiKey: compatibleApiKey }
+        : {}),
       sourceLang: currentProject.source_lang,
       targetLang: currentProject.target_lang,
       promptId: selectedPromptId,
@@ -611,8 +657,12 @@ export function BatchTranslationDialog({
     }
   }, [
     currentProject,
+    backend,
     selectedModel,
     ollamaEndpoint,
+    lmStudioEndpoint,
+    compatibleEndpoint,
+    compatibleApiKey,
     getSegmentsToTranslate,
     selectedPromptId,
     selectedCardId,
@@ -723,7 +773,7 @@ export function BatchTranslationDialog({
                 <SmartToyOutlinedIcon sx={{ fontSize: 16 }} />
                 Model
                 <button
-                  onClick={() => refreshOllamaModels()}
+                  onClick={() => refreshModels()}
                   disabled={loadingModels}
                   style={{
                     marginLeft: 'auto',
@@ -751,32 +801,63 @@ export function BatchTranslationDialog({
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
                 <select
                   value={backend}
-                  onChange={(e) => handleBackendChange(e.target.value as 'ollama' | 'lmstudio')}
+                  onChange={(e) => handleBackendChange(e.target.value as BatchBackend)}
                   style={{ ...selectStyle, width: 'auto', minWidth: '120px' }}
                 >
-                  <option value="ollama">Ollama</option>
                   <option value="lmstudio">LM Studio</option>
+                  <option value="openai_compatible">OpenAI-compatible endpoint</option>
+                  <option value="ollama">Ollama native API</option>
                 </select>
                 <span
                   style={{
                     ...statusBadgeStyle,
-                    backgroundColor: ollamaStatus?.running
+                    backgroundColor: endpointStatus?.running
                       ? 'rgba(34, 197, 94, 0.1)'
                       : 'rgba(239, 68, 68, 0.1)',
-                    color: ollamaStatus?.running ? '#16a34a' : 'var(--hc-danger)',
+                    color: endpointStatus?.running ? '#16a34a' : 'var(--hc-danger)',
                   }}
                 >
                   <CircleIcon sx={{ fontSize: 8 }} />
-                  {backend === 'lmstudio'
-                    ? (ollamaStatus?.running ? 'LM Studio running' : 'LM Studio offline')
-                    : (ollamaStatus?.running ? 'Ollama running' : 'Ollama offline')}
+                  {endpointStatus?.running ? 'Endpoint connected' : 'Endpoint offline'}
                 </span>
-                {ollamaStatus?.version && backend === 'ollama' && (
+                {endpointStatus?.version && backend === 'ollama' && (
                   <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
-                    v{ollamaStatus.version}
+                    v{endpointStatus.version}
                   </span>
                 )}
               </div>
+
+              {backend === 'openai_compatible' && (
+                <div style={{ display: 'grid', gap: '8px', marginBottom: '10px' }}>
+                  <div>
+                    <label style={labelStyle}>OpenAI-compatible API root</label>
+                    <input
+                      value={compatibleEndpoint}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setCompatibleEndpoint(value);
+                        localStorage.setItem('housecat_compat_endpoint', value);
+                      }}
+                      placeholder="https://host.example/v1"
+                      style={selectStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>API key (optional)</label>
+                    <input
+                      type="password"
+                      value={compatibleApiKey}
+                      onChange={(event) => setCompatibleApiKey(event.target.value)}
+                      onBlur={() => {
+                        void secretsApi.set('openai_compatible_api_key', compatibleApiKey);
+                      }}
+                      placeholder="Not required for most local servers"
+                      autoComplete="off"
+                      style={selectStyle}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label style={labelStyle}>Select model</label>
@@ -784,7 +865,7 @@ export function BatchTranslationDialog({
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
                   style={selectStyle}
-                  disabled={!ollamaStatus?.running || models.length === 0}
+                  disabled={!endpointStatus?.running || models.length === 0}
                 >
                   {models.length === 0 ? (
                     <option value="">No models available</option>
@@ -962,20 +1043,20 @@ export function BatchTranslationDialog({
                 </button>
                 <button
                   onClick={handleRun}
-                  disabled={segmentCount === 0 || !selectedModel || !ollamaStatus?.running}
+                  disabled={segmentCount === 0 || !selectedModel || !endpointStatus?.running}
                   style={
-                    segmentCount === 0 || !selectedModel || !ollamaStatus?.running
+                    segmentCount === 0 || !selectedModel || !endpointStatus?.running
                       ? { ...primaryButtonStyle, ...disabledStyle }
                       : primaryButtonStyle
                   }
                   onMouseEnter={(e) => {
-                    if (segmentCount > 0 && selectedModel && ollamaStatus?.running) {
+                    if (segmentCount > 0 && selectedModel && endpointStatus?.running) {
                       e.currentTarget.style.opacity = '0.9';
                     }
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.opacity =
-                      segmentCount === 0 || !selectedModel || !ollamaStatus?.running ? '0.5' : '1';
+                      segmentCount === 0 || !selectedModel || !endpointStatus?.running ? '0.5' : '1';
                   }}
                 >
                   <PlayArrowOutlinedIcon sx={{ fontSize: 18 }} />

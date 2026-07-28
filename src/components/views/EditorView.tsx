@@ -91,7 +91,7 @@ export function EditorView() {
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentProject, segmentContext, findMatches, clearMatches]);
+  }, [currentSegment, currentProject, segmentContext, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {

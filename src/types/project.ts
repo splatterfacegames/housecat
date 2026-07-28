@@ -171,7 +171,7 @@ export interface PreTranslationSettings {
   apply_fuzzy_matches: boolean;
   /** Include MT when no TM match found */
   apply_mt: boolean;
-  /** MT provider to use: "deepl", "openai", "ollama" */
+  /** MT provider to use: "deepl", "openai", "openai_compatible", or "ollama" */
   mt_provider?: string;
   /** Only process untranslated segments */
   only_untranslated: boolean;

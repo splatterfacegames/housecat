@@ -298,6 +298,11 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
     }
   }, [isOpen]);
 
+  const jumpToMatch = useCallback((match: SearchMatch) => {
+    const filteredIndex = filteredSegments.findIndex(segment => segment.id === match.segmentId);
+    if (filteredIndex !== -1) selectSegment(filteredIndex);
+  }, [filteredSegments, selectSegment]);
+
   // Perform search
   const performSearch = useCallback(() => {
     if (!searchText.trim()) {
@@ -378,7 +383,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
       setRegexError(e instanceof Error ? e.message : 'Search error');
       setMatches([]);
     }
-  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments]);
+  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, jumpToMatch, setLastSearch]);
 
   // Debounced search on text/option change
   useEffect(() => {
@@ -388,15 +393,6 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
     return () => clearTimeout(timer);
   }, [performSearch]);
-
-  // Jump to a specific match
-  const jumpToMatch = useCallback((match: SearchMatch) => {
-    // Find the index in filtered segments
-    const filteredIndex = filteredSegments.findIndex(s => s.id === match.segmentId);
-    if (filteredIndex !== -1) {
-      selectSegment(filteredIndex);
-    }
-  }, [filteredSegments, selectSegment]);
 
   // Navigate to next match
   const nextMatch = useCallback(() => {

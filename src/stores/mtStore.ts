@@ -25,6 +25,15 @@ interface MtState {
   clearResult: () => void;
 }
 
+const savedProvider = localStorage.getItem('housecat_mt_provider');
+const initialProvider: MtProvider = (
+  savedProvider === 'deepl' ||
+  savedProvider === 'openai' ||
+  savedProvider === 'ollama' ||
+  savedProvider === 'lmstudio' ||
+  savedProvider === 'openai_compatible'
+) ? savedProvider : 'lmstudio';
+
 export const useMtStore = create<MtState>()(
   devtools(
     (set) => ({
@@ -33,7 +42,7 @@ export const useMtStore = create<MtState>()(
       lastTranslatedSource: null,
       isTranslating: false,
       error: null,
-      provider: 'deepl',
+      provider: initialProvider,
 
       // Set MT result
       setResult: (result, sourceText) => set({
@@ -49,7 +58,10 @@ export const useMtStore = create<MtState>()(
       setError: (error) => set({ error }),
 
       // Set provider
-      setProvider: (provider) => set({ provider }),
+      setProvider: (provider) => {
+        localStorage.setItem('housecat_mt_provider', provider);
+        set({ provider });
+      },
 
       // Clear result
       clearResult: () => set({

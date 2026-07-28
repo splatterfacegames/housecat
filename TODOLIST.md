@@ -1,5 +1,10 @@
 # HouseCat - Development Todo List
 
+> Historical planning document. Several items below predate the 0.1.0
+> implementation and may no longer reflect the code. Use `CHANGELOG.md`, the
+> test suite, and the current source tree as the authoritative status until
+> this backlog is fully reconciled.
+
 ## Overview
 
 This document tracks the development progress of HouseCat, a Computer-Assisted Translation (CAT) tool for independent localizers. Tasks are organized by phase and priority.
@@ -602,7 +607,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Google Translate integration
 - [ ] Anthropic Claude integration
 - [ ] Microsoft Translator integration
-- [ ] Custom MT endpoint support (generic REST)
+- [x] Custom MT endpoint support (OpenAI-compatible API)
 - [ ] Provider fallback chain
 
 #### MT Features
