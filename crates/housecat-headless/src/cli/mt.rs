@@ -18,7 +18,8 @@ pub struct MtArgs {
     #[arg(long)]
     target_lang: String,
 
-    /// API key (required for DeepL, OpenAI)
+    /// API key. Defaults to HOUSECAT_<PROVIDER>_API_KEY, then the key saved
+    /// in the desktop app's settings (OS credential store).
     #[arg(long)]
     api_key: Option<String>,
 
@@ -40,6 +41,15 @@ pub struct MtArgs {
 }
 
 impl MtArgs {
+    /// Resolve `provider`'s API key: `--api-key` first, then the environment
+    /// variable, then the OS credential store. `None` when no source has one.
+    async fn resolve_api_key(&self, provider: &str) -> Option<String> {
+        if let Some(key) = crate::keys::normalize(self.api_key.as_deref()) {
+            return Some(key);
+        }
+        crate::keys::resolve_api_key(provider).await
+    }
+
     pub async fn run(&self, _rt: &super::Runtime) -> anyhow::Result<()> {
         let glossary_hints: Vec<GlossaryHint> = if let Some(ref json) = self.glossary {
             serde_json::from_str(json).unwrap_or_default()
@@ -55,9 +65,13 @@ impl MtArgs {
 
         let response = match self.provider.as_str() {
             "deepl" => {
-                let api_key = self.api_key.as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("--api-key required for DeepL"))?;
-                let provider = DeepLProvider::new(api_key.to_string());
+                // DeepL will not authenticate without a key, so fail here with
+                // a message that names every place one can come from.
+                let api_key = self
+                    .resolve_api_key("deepl")
+                    .await
+                    .ok_or_else(|| crate::keys::missing_key_error("deepl"))?;
+                let provider = DeepLProvider::new(api_key);
                 let req = TranslationRequest {
                     text: self.text.clone(),
                     source_lang: self.source_lang.clone(),
@@ -69,7 +83,12 @@ impl MtArgs {
                 provider.translate(&req).await.map_err(|e| anyhow::anyhow!("{}", e))?
             }
             "openai" | "openai_compatible" => {
-                let api_key = self.api_key.clone().unwrap_or_default();
+                // A missing key is not fatal here: OpenAI-compatible endpoints
+                // such as a local LM Studio accept unauthenticated requests.
+                let api_key = self
+                    .resolve_api_key(&self.provider)
+                    .await
+                    .unwrap_or_default();
                 let model = self.model.clone();
                 let provider = if let Some(ref ep) = self.endpoint {
                     OpenAIProvider::new(api_key, model).with_base_url(ep.clone())

@@ -77,7 +77,7 @@ impl GlossaryArgs {
             GlossaryCommand::Delete { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_glossary(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
             GlossaryCommand::Entries { glossary_id } => {
                 let uuid = Uuid::parse_str(glossary_id)?;
@@ -101,7 +101,7 @@ impl GlossaryArgs {
             GlossaryCommand::DeleteEntry { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_entry(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
         }
         Ok(())

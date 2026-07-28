@@ -124,7 +124,7 @@ impl CharacterArgs {
             CharacterCommand::DeleteCard { project_path, id } => {
                 let manager = CharacterCardManager::new(Path::new(project_path));
                 manager.delete_card(id).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
             CharacterCommand::ImportCard { project_path, from, id, group } => {
                 let source_manager = CharacterCardManager::new(Path::new(from));

@@ -37,16 +37,17 @@ impl DbArgs {
                 }))?);
             }
             DbCommand::Path => {
-                println!("{}", rt.db.path().display());
+                // Still just the path, but as a JSON string: stdout is JSON.
+                println!("{}", serde_json::json!(rt.db.path().to_string_lossy()));
             }
             DbCommand::Vacuum => {
                 rt.db.vacuum().map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"vacuumed": true}}"#);
+                println!("{}", serde_json::json!({ "vacuumed": true }));
             }
             DbCommand::Backup { dest } => {
                 let dest_path = std::path::PathBuf::from(dest);
                 rt.db.backup(&dest_path).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"backed_up": "{}"}}"#, dest_path.display());
+                println!("{}", serde_json::json!({ "backed_up": dest_path.to_string_lossy() }));
             }
         }
         Ok(())

@@ -101,7 +101,7 @@ impl PromptArgs {
             PromptCommand::Delete { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_prompt(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
             PromptCommand::Render { id, source, target, character, context_before, context_after } => {
                 let uuid = Uuid::parse_str(id)?;

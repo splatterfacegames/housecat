@@ -127,7 +127,7 @@ impl TmArgs {
             TmCommand::Delete { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_tm(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
             TmCommand::Matches { text, source_lang, target_lang, tm_ids, project_id, preceding, following, threshold } => {
                 let query = TmMatchQuery {

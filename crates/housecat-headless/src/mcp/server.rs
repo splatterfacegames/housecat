@@ -1,336 +1,522 @@
-use std::borrow::Cow;
+//! MCP (Model Context Protocol) server exposing HouseCat over stdio.
+//!
+//! Written against `rmcp` 3.0.0-beta.1. Three facts about that version shape
+//! this file and are easy to get wrong from memory:
+//!
+//! * the stdio transport is a plain `(Stdin, Stdout)` tuple from
+//!   [`rmcp::transport::stdio`], gated behind rmcp's non-default
+//!   `transport-io` cargo feature;
+//! * `ServerHandler::call_tool` returns [`CallToolResponse`] (an enum), not
+//!   `CallToolResult` — hence the `.into()` on every return;
+//! * the content type is [`ContentBlock`]; `rmcp::model::Content` no longer
+//!   exists.
+//!
+//! **stdout is the JSON-RPC transport.** Nothing in this process may print to
+//! stdout while the server is running; diagnostics go to stderr.
+//!
+//! Business logic lives in `housecat_core::services`. The tools here parse
+//! arguments, call a service or a repository, and serialize the result — they
+//! do not reimplement orchestration. In particular `pretranslate` calls
+//! [`housecat_core::services::pretranslate::pretranslate_project`] rather than
+//! keeping its own copy of the algorithm.
+
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::handler::server::tool::ToolCallContext;
-use rmcp::handler::server::wrapper::Json;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Content, Implementation,
-    JsonObject, ListToolsResult, MetaObject, ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    Implementation, InitializeResult, JsonObject, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerInfo, Tool,
 };
-use rmcp::service::{RequestContext, RoleServer, serve_server};
-use rmcp::transport::io::StdioTransport;
-use rmcp::ErrorData as McpError;
+use rmcp::service::{RequestContext, RoleServer};
+use rmcp::{ServerHandler, ServiceExt};
+use serde_json::{json, Value};
+use tokio::sync::RwLock;
+use uuid::Uuid;
 
 use crate::cli::Runtime;
 
+/// Serve the MCP protocol over stdin/stdout until the client disconnects.
 pub async fn serve(rt: &Runtime) -> anyhow::Result<()> {
     let handler = HousecatMcp::new(rt.clone());
-    let info = ServerInfo {
-        protocol_version: Default::default(),
-        capabilities: ServerCapabilities {
-            tools: Some(rmcp::model::ServerCapabilitiesTools {
-                list_changed: Some(true),
-            }),
-            ..Default::default()
-        },
-        server_info: Implementation {
-            name: "housecat-mcp".into(),
-            version: "0.1.0".into(),
-        },
-        instructions: Some("HouseCat CAT tool — translation memory, glossary, QA, MT, and character cards for AI-driven translation workflows.".into()),
-        meta: None,
-        icons: None,
-    };
-    let service = handler.with_info(info);
-    let transport = StdioTransport::default();
-    serve_server(service, transport).await?;
+    // `stdio()` is `(tokio::io::Stdin, tokio::io::Stdout)`; `serve` comes from
+    // `ServiceExt`, which is blanket-implemented for every `ServerHandler`.
+    let running = handler.serve(rmcp::transport::stdio()).await?;
+    running.waiting().await?;
     Ok(())
 }
 
-fn object_schema() -> Arc<JsonObject> {
-    Arc::new(JsonObject::new())
-}
+// ---------------------------------------------------------------------------
+// Schema helpers
+// ---------------------------------------------------------------------------
 
-fn schema_with(props: serde_json::Value, required: Vec<&str>) -> Arc<JsonObject> {
-    let mut map = serde_json::Map::new();
-    map.insert("type".into(), "object".into());
-    map.insert("properties".into(), props);
-    map.insert("required".into(), serde_json::Value::Array(required.into_iter().map(|s| serde_json::Value::String(s.into())).collect()));
+/// Build a tool input schema from a properties object and a required list.
+fn schema(properties: Value, required: &[&str]) -> Arc<JsonObject> {
+    let mut map = JsonObject::new();
+    map.insert("type".into(), Value::String("object".into()));
+    map.insert("properties".into(), properties);
+    map.insert(
+        "required".into(),
+        Value::Array(
+            required
+                .iter()
+                .map(|s| Value::String((*s).to_string()))
+                .collect(),
+        ),
+    );
     Arc::new(map)
 }
 
-fn schema_str_prop(name: &str, desc: &str) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    map.insert("type".into(), "string".into());
-    map.insert("description".into(), desc.into());
-    serde_json::Value::Object(map)
+/// A schema for a tool that takes no arguments.
+fn no_args() -> Arc<JsonObject> {
+    schema(json!({}), &[])
 }
 
-fn schema_int_prop(name: &str, desc: &str) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    map.insert("type".into(), "integer".into());
-    map.insert("description".into(), desc.into());
-    serde_json::Value::Object(map)
+fn p_str(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
 }
 
-fn schema_bool_prop(name: &str, desc: &str) -> serde_json::Value {
-    let _ = name;
-    let mut map = serde_json::Map::new();
-    map.insert("type".into(), "boolean".into());
-    map.insert("description".into(), desc.into());
-    serde_json::Value::Object(map)
+fn p_int(description: &str) -> Value {
+    json!({ "type": "integer", "description": description })
 }
 
-fn schema_array_prop(name: &str, desc: &str, items_type: &str) -> serde_json::Value {
-    let mut items = serde_json::Map::new();
-    items.insert("type".into(), items_type.into());
-    let mut map = serde_json::Map::new();
-    map.insert("type".into(), "array".into());
-    map.insert("items".into(), serde_json::Value::Object(items));
-    map.insert("description".into(), desc.into());
-    serde_json::Value::Object(map)
+fn p_bool(description: &str) -> Value {
+    json!({ "type": "boolean", "description": description })
+}
+
+fn p_str_array(description: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "description": description })
+}
+
+/// Description appended to every `project_id` argument that may be omitted.
+const SESSION_PROJECT_NOTE: &str =
+    "Project UUID. Optional once `project_open` has set a session project.";
+
+// ---------------------------------------------------------------------------
+// Argument helpers
+// ---------------------------------------------------------------------------
+
+fn invalid(e: impl std::fmt::Display) -> ErrorData {
+    ErrorData::invalid_params(e.to_string(), None)
+}
+
+fn internal(e: impl std::fmt::Display) -> ErrorData {
+    ErrorData::internal_error(e.to_string(), None)
+}
+
+fn opt_str(params: &JsonObject, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn req_str(params: &JsonObject, key: &str) -> Result<String, ErrorData> {
+    opt_str(params, key)
+        .ok_or_else(|| ErrorData::invalid_params(format!("missing required argument `{key}`"), None))
+}
+
+fn opt_u64(params: &JsonObject, key: &str) -> Option<u64> {
+    params.get(key).and_then(Value::as_u64)
+}
+
+fn opt_bool(params: &JsonObject, key: &str) -> Option<bool> {
+    params.get(key).and_then(Value::as_bool)
+}
+
+/// Read a list of strings, accepting either a JSON array or a comma-separated
+/// string (which is what a model most often produces).
+fn str_list(params: &JsonObject, key: &str) -> Vec<String> {
+    match params.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(raw)) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Parse UUIDs strictly: a typo'd ID silently searching fewer TMs than asked
+/// for produces "no match" for text that is in fact present, which is worse
+/// than an error.
+fn parse_uuids(raw: &[String]) -> Result<Vec<Uuid>, ErrorData> {
+    raw.iter()
+        .map(|s| Uuid::parse_str(s).map_err(invalid))
+        .collect()
+}
+
+fn parse_status(raw: &str) -> Result<housecat_core::models::SegmentStatus, ErrorData> {
+    use housecat_core::models::SegmentStatus;
+    match raw {
+        "draft" => Ok(SegmentStatus::Draft),
+        "translated" => Ok(SegmentStatus::Translated),
+        "reviewed" => Ok(SegmentStatus::Reviewed),
+        "approved" => Ok(SegmentStatus::Approved),
+        other => Err(invalid(format!(
+            "unknown status `{other}`; expected draft, translated, reviewed or approved"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handler
+// ---------------------------------------------------------------------------
+
+/// Per-connection state. `project_open` writes here so later calls can omit
+/// their `project_id`.
+#[derive(Default)]
+struct Session {
+    project_id: Option<Uuid>,
 }
 
 #[derive(Clone)]
 struct HousecatMcp {
-    rt: crate::cli::Runtime,
+    rt: Runtime,
+    session: Arc<RwLock<Session>>,
 }
 
 impl HousecatMcp {
-    fn new(rt: crate::cli::Runtime) -> Self {
-        Self { rt }
+    fn new(rt: Runtime) -> Self {
+        Self {
+            rt,
+            session: Arc::new(RwLock::new(Session::default())),
+        }
+    }
+
+    /// Resolve a project id from the first present of `keys`, falling back to
+    /// the session project set by `project_open`.
+    async fn project_id(&self, params: &JsonObject, keys: &[&str]) -> Result<Uuid, ErrorData> {
+        for key in keys {
+            if let Some(raw) = opt_str(params, key) {
+                return Uuid::parse_str(&raw).map_err(invalid);
+            }
+        }
+        self.session.read().await.project_id.ok_or_else(|| {
+            ErrorData::invalid_params(
+                "no project id supplied and no session project is open; pass project_id or call project_open first",
+                None,
+            )
+        })
+    }
+
+    /// Resolve a project directory: an explicit `project_path`, otherwise the
+    /// path of the session project.
+    async fn project_path(&self, params: &JsonObject) -> Result<PathBuf, ErrorData> {
+        if let Some(path) = opt_str(params, "project_path").or_else(|| opt_str(params, "path")) {
+            return Ok(PathBuf::from(path));
+        }
+        let id = self.project_id(params, &["project_id"]).await?;
+        let project = housecat_core::db::ProjectRepository::new(&self.rt.db)
+            .get_project(&id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("Project not found"))?;
+        Ok(PathBuf::from(&project.path))
+    }
+
+    fn json_response(value: Value) -> Result<CallToolResponse, ErrorData> {
+        let text = serde_json::to_string_pretty(&value).map_err(internal)?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
+    }
+
+    fn ok<T: serde::Serialize>(value: T) -> Result<CallToolResponse, ErrorData> {
+        Self::json_response(serde_json::to_value(value).map_err(internal)?)
     }
 }
 
-fn param_str(params: &JsonObject, key: &str) -> String {
-    params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
-}
+// ---------------------------------------------------------------------------
+// Tool catalogue
+// ---------------------------------------------------------------------------
 
-fn param_opt_str(params: &JsonObject, key: &str) -> Option<String> {
-    params.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
-}
-
-fn param_opt_u64(params: &JsonObject, key: &str) -> Option<u64> {
-    params.get(key).and_then(|v| v.as_u64())
-}
-
-fn param_str_array(params: &JsonObject, key: &str) -> Vec<String> {
-    params.get(key)
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-        .unwrap_or_default()
-}
-
-fn list_tools() -> Vec<Tool> {
+fn tools() -> Vec<Tool> {
     vec![
+        Tool::new(
+            "project_open",
+            "Open a project for this session. Later tools may then omit project_id.",
+            schema(
+                json!({ "project_id": p_str("Project UUID to make current") }),
+                &["project_id"],
+            ),
+        ),
         Tool::new(
             "project_list",
             "List all translation projects",
-            object_schema(),
+            no_args(),
         ),
         Tool::new(
             "project_get",
             "Get a project by ID",
-            schema_with(
-                serde_json::json!({"id": schema_str_prop("id", "Project UUID")}),
-                vec!["id"],
-            ),
+            schema(json!({ "id": p_str(SESSION_PROJECT_NOTE) }), &[]),
         ),
         Tool::new(
             "project_create",
-            "Create a new translation project",
-            schema_with(
-                serde_json::json!({
-                    "name": schema_str_prop("name", "Project name"),
-                    "source_lang": schema_str_prop("source_lang", "Source language code (e.g. ja-JP)"),
-                    "target_lang": schema_str_prop("target_lang", "Target language code (e.g. en-US)"),
-                    "path": schema_str_prop("path", "Directory path for the project"),
+            "Create a new translation project (initializes a git repository)",
+            schema(
+                json!({
+                    "name": p_str("Project name"),
+                    "source_lang": p_str("Source language code (e.g. ja-JP)"),
+                    "target_lang": p_str("Target language code (e.g. en-US)"),
+                    "path": p_str("Directory path for the project"),
                 }),
-                vec!["name", "source_lang", "target_lang", "path"],
+                &["name", "source_lang", "target_lang", "path"],
             ),
         ),
         Tool::new(
             "project_stats",
             "Get detailed project statistics",
-            schema_with(
-                serde_json::json!({"project_id": schema_str_prop("project_id", "Project UUID")}),
-                vec!["project_id"],
-            ),
+            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
         ),
         Tool::new(
             "project_files",
             "List files in a project",
-            schema_with(
-                serde_json::json!({"project_id": schema_str_prop("project_id", "Project UUID")}),
-                vec!["project_id"],
-            ),
+            schema(json!({ "project_id": p_str(SESSION_PROJECT_NOTE) }), &[]),
         ),
         Tool::new(
             "segment_list",
             "List segments in a project with optional status filter",
-            schema_with(
-                serde_json::json!({
-                    "project_id": schema_str_prop("project_id", "Project UUID"),
-                    "status": schema_str_prop("status", "Filter: draft, translated, reviewed, approved"),
-                    "limit": schema_int_prop("limit", "Max results (default 20)"),
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "status": p_str("Filter: draft, translated, reviewed, approved"),
+                    "limit": p_int("Max results (default 20)"),
                 }),
-                vec!["project_id"],
+                &[],
             ),
         ),
         Tool::new(
             "segment_get",
-            "Get a segment with context",
-            schema_with(
-                serde_json::json!({"id": schema_str_prop("id", "Segment UUID")}),
-                vec!["id"],
-            ),
+            "Get a segment together with its neighbouring segments",
+            schema(json!({ "id": p_str("Segment UUID") }), &["id"]),
         ),
         Tool::new(
             "segment_update",
             "Update a segment's target translation",
-            schema_with(
-                serde_json::json!({
-                    "id": schema_str_prop("id", "Segment UUID"),
-                    "target": schema_str_prop("target", "Translated text"),
-                    "status": schema_str_prop("status", "draft, translated, reviewed, approved"),
+            schema(
+                json!({
+                    "id": p_str("Segment UUID"),
+                    "target": p_str("Translated text"),
+                    "status": p_str("draft, translated, reviewed, approved"),
                 }),
-                vec!["id", "target", "status"],
+                &["id", "target"],
             ),
         ),
         Tool::new(
             "segment_find",
-            "Find and optionally replace text in project segments",
-            schema_with(
-                serde_json::json!({
-                    "project_id": schema_str_prop("project_id", "Project UUID"),
-                    "find": schema_str_prop("find", "Text to find"),
-                    "replace": schema_str_prop("replace", "Text to replace with"),
-                    "regex": schema_bool_prop("regex", "Use regex"),
-                    "case_sensitive": schema_bool_prop("case_sensitive", "Case sensitive"),
+            "Find and optionally replace text in project segment targets",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "find": p_str("Text to find"),
+                    "replace": p_str("Text to replace with (omit for a dry run)"),
+                    "regex": p_bool("Treat `find` as a regular expression"),
+                    "case_sensitive": p_bool("Case sensitive matching"),
                 }),
-                vec!["project_id", "find"],
+                &["find"],
             ),
         ),
-        Tool::new(
-            "tm_list",
-            "List all translation memories",
-            object_schema(),
-        ),
+        Tool::new("tm_list", "List all translation memories", no_args()),
         Tool::new(
             "tm_find_matches",
-            "Find TM matches for a source text",
-            schema_with(
-                serde_json::json!({
-                    "text": schema_str_prop("text", "Source text to match"),
-                    "source_lang": schema_str_prop("source_lang", "Source language code"),
-                    "target_lang": schema_str_prop("target_lang", "Target language code"),
-                    "tm_ids": schema_array_prop("tm_ids", "TM UUIDs to search", "string"),
-                    "project_id": schema_str_prop("project_id", "Project UUID"),
-                    "threshold": schema_int_prop("threshold", "Fuzzy threshold (default 75)"),
+            "Find TM matches for a source text (102/101/100/fuzzy hierarchy)",
+            schema(
+                json!({
+                    "text": p_str("Source text to match"),
+                    "source_lang": p_str("Source language code"),
+                    "target_lang": p_str("Target language code"),
+                    "tm_ids": p_str_array("TM UUIDs to search"),
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "preceding": p_str("Source text of the preceding segment (enables 101%/102%)"),
+                    "following": p_str("Source text of the following segment (enables 102%)"),
+                    "threshold": p_int("Fuzzy threshold (default 75)"),
                 }),
-                vec!["text", "source_lang", "target_lang", "tm_ids", "project_id"],
+                &["text", "source_lang", "target_lang", "tm_ids"],
             ),
         ),
         Tool::new(
             "tm_concordance",
             "Full-text search across translation memories",
-            schema_with(
-                serde_json::json!({
-                    "query": schema_str_prop("query", "Search query"),
-                    "source_lang": schema_str_prop("source_lang", "Source language code"),
-                    "target_lang": schema_str_prop("target_lang", "Target language code"),
-                    "tm_ids": schema_array_prop("tm_ids", "TM UUIDs to search", "string"),
-                    "limit": schema_int_prop("limit", "Max results (default 50)"),
+            schema(
+                json!({
+                    "query": p_str("Search query"),
+                    "source_lang": p_str("Source language code"),
+                    "target_lang": p_str("Target language code"),
+                    "tm_ids": p_str_array("TM UUIDs to search"),
+                    "limit": p_int("Max results (default 50)"),
                 }),
-                vec!["query", "source_lang", "target_lang", "tm_ids"],
+                &["query", "source_lang", "target_lang", "tm_ids"],
             ),
         ),
-        Tool::new(
-            "glossary_list",
-            "List all glossaries",
-            object_schema(),
-        ),
+        Tool::new("glossary_list", "List all glossaries", no_args()),
         Tool::new(
             "glossary_entries",
             "List entries in a glossary",
-            schema_with(
-                serde_json::json!({"glossary_id": schema_str_prop("glossary_id", "Glossary UUID")}),
-                vec!["glossary_id"],
+            schema(
+                json!({ "glossary_id": p_str("Glossary UUID") }),
+                &["glossary_id"],
             ),
         ),
         Tool::new(
             "glossary_match",
             "Find matching glossary terms in text",
-            schema_with(
-                serde_json::json!({
-                    "text": schema_str_prop("text", "Text to search"),
-                    "glossary_ids": schema_array_prop("glossary_ids", "Glossary UUIDs", "string"),
+            schema(
+                json!({
+                    "text": p_str("Text to search"),
+                    "glossary_ids": p_str_array("Glossary UUIDs"),
                 }),
-                vec!["text", "glossary_ids"],
+                &["text", "glossary_ids"],
             ),
         ),
         Tool::new(
             "qa_check",
-            "Run QA checks on a segment or project",
-            schema_with(
-                serde_json::json!({
-                    "segment_id": schema_str_prop("segment_id", "Segment UUID"),
-                    "project_id": schema_str_prop("project_id", "Project UUID"),
+            "Run QA checks on a segment or on a whole project",
+            schema(
+                json!({
+                    "segment_id": p_str("Segment UUID (checks one segment)"),
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
                 }),
-                vec![],
+                &[],
             ),
         ),
         Tool::new(
             "character_list",
             "List character cards in a project",
-            schema_with(
-                serde_json::json!({"project_path": schema_str_prop("project_path", "Project directory path")}),
-                vec!["project_path"],
+            schema(
+                json!({ "project_path": p_str("Project directory (defaults to the session project)") }),
+                &[],
             ),
         ),
         Tool::new(
             "character_get",
             "Get a character card by ID",
-            schema_with(
-                serde_json::json!({
-                    "project_path": schema_str_prop("project_path", "Project directory path"),
-                    "id": schema_str_prop("id", "Character card short ID"),
+            schema(
+                json!({
+                    "project_path": p_str("Project directory (defaults to the session project)"),
+                    "id": p_str("Character card short ID"),
                 }),
-                vec!["project_path", "id"],
+                &["id"],
             ),
         ),
-        Tool::new(
-            "prompt_list",
-            "List versioned translation prompts",
-            object_schema(),
-        ),
+        Tool::new("prompt_list", "List versioned translation prompts", no_args()),
         Tool::new(
             "prompt_render",
             "Render a translation prompt template",
-            schema_with(
-                serde_json::json!({
-                    "id": schema_str_prop("id", "Prompt UUID"),
-                    "source": schema_str_prop("source", "Source text"),
-                    "target": schema_str_prop("target", "Existing target"),
-                    "character": schema_str_prop("character", "Character voice context"),
-                    "context_before": schema_str_prop("context_before", "Preceding source"),
-                    "context_after": schema_str_prop("context_after", "Following source"),
+            schema(
+                json!({
+                    "id": p_str("Prompt UUID"),
+                    "source": p_str("Source text"),
+                    "target": p_str("Existing target"),
+                    "character": p_str("Character voice context"),
+                    "context_before": p_str("Preceding source"),
+                    "context_after": p_str("Following source"),
                 }),
-                vec!["id", "source"],
+                &["id", "source"],
             ),
         ),
         Tool::new(
             "pretranslate",
-            "Pre-translate project segments using TM matches",
-            schema_with(
-                serde_json::json!({
-                    "project_id": schema_str_prop("project_id", "Project UUID"),
-                    "tm_ids": schema_array_prop("tm_ids", "TM UUIDs to use", "string"),
-                    "threshold": schema_int_prop("threshold", "Fuzzy threshold (default 75)"),
-                    "only_untranslated": schema_bool_prop("only_untranslated", "Skip translated segments"),
-                    "lock": schema_bool_prop("lock", "Lock after pre-translation"),
-                    "status": schema_str_prop("status", "Target status: draft, translated, reviewed"),
+            "Pre-translate project segments from translation memory matches",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "tm_ids": p_str_array("TM UUIDs to use"),
+                    "threshold": p_int("Fuzzy threshold (default 75)"),
+                    "only_untranslated": p_bool("Skip segments that already have a target (default true)"),
+                    "apply_exact_matches": p_bool("Apply 100%+ matches (default true)"),
+                    "apply_fuzzy_matches": p_bool("Apply fuzzy matches above the threshold (default true)"),
+                    "lock": p_bool("Lock segments after pre-translation"),
+                    "status": p_str("Target status: draft, translated, reviewed (default draft)"),
                 }),
-                vec!["project_id", "tm_ids"],
+                &["tm_ids"],
+            ),
+        ),
+        Tool::new(
+            "mt_translate",
+            "Machine-translate a text with a configured MT provider",
+            schema(
+                json!({
+                    "provider": p_str("deepl, openai, openai_compatible, or ollama"),
+                    "text": p_str("Text to translate"),
+                    "source_lang": p_str("Source language code"),
+                    "target_lang": p_str("Target language code"),
+                    "api_key": p_str("API key; falls back to the OS credential store"),
+                    "model": p_str("Model name (openai, openai_compatible, ollama)"),
+                    "endpoint": p_str("Base URL (openai_compatible, ollama)"),
+                    "formality": p_str("formal, informal, or default (DeepL only)"),
+                    "glossary": json!({
+                        "type": "array",
+                        "description": "Glossary hints",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "source": { "type": "string" },
+                                "target": { "type": "string" }
+                            },
+                            "required": ["source", "target"]
+                        }
+                    }),
+                }),
+                &["provider", "text", "source_lang", "target_lang"],
+            ),
+        ),
+        Tool::new(
+            "file_import",
+            "Import a bilingual or localization file into a project as segments",
+            schema(
+                json!({
+                    "project_id": p_str(SESSION_PROJECT_NOTE),
+                    "file_path": p_str("Path to the file to import"),
+                }),
+                &["file_path"],
+            ),
+        ),
+        Tool::new(
+            "file_export",
+            "Export a project file's segments back to disk",
+            schema(
+                json!({
+                    "file_id": p_str("Project file UUID"),
+                    "output_path": p_str("Path to write"),
+                    "format": p_str("Output format (defaults to the file's own format)"),
+                }),
+                &["file_id", "output_path"],
+            ),
+        ),
+        Tool::new(
+            "git_checkpoint_create",
+            "Commit all current changes in a project's git repository",
+            schema(
+                json!({
+                    "path": p_str("Project directory (defaults to the session project)"),
+                    "message": p_str("Commit message"),
+                }),
+                &["message"],
             ),
         ),
     ]
 }
 
+// ---------------------------------------------------------------------------
+// Tool implementations
+// ---------------------------------------------------------------------------
+
 impl HousecatMcp {
-    async fn dispatch(&self, name: &str, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn dispatch(
+        &self,
+        name: &str,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
         match name {
-            "project_list" => self.project_list(params).await,
+            "project_open" => self.project_open(params).await,
+            "project_list" => self.project_list().await,
             "project_get" => self.project_get(params).await,
             "project_create" => self.project_create(params).await,
             "project_stats" => self.project_stats(params).await,
@@ -339,200 +525,248 @@ impl HousecatMcp {
             "segment_get" => self.segment_get(params).await,
             "segment_update" => self.segment_update(params).await,
             "segment_find" => self.segment_find(params).await,
-            "tm_list" => self.tm_list(params).await,
+            "tm_list" => self.tm_list().await,
             "tm_find_matches" => self.tm_find_matches(params).await,
             "tm_concordance" => self.tm_concordance(params).await,
-            "glossary_list" => self.glossary_list(params).await,
+            "glossary_list" => self.glossary_list().await,
             "glossary_entries" => self.glossary_entries(params).await,
             "glossary_match" => self.glossary_match(params).await,
             "qa_check" => self.qa_check(params).await,
             "character_list" => self.character_list(params).await,
             "character_get" => self.character_get(params).await,
-            "prompt_list" => self.prompt_list(params).await,
+            "prompt_list" => self.prompt_list().await,
             "prompt_render" => self.prompt_render(params).await,
             "pretranslate" => self.pretranslate(params).await,
-            _ => Err(McpError::method_not_found::<&str>()).map(|_: ()| unreachable!()),
+            "mt_translate" => self.mt_translate(params).await,
+            "file_import" => self.file_import(params).await,
+            "file_export" => self.file_export(params).await,
+            "git_checkpoint_create" => self.git_checkpoint_create(params).await,
+            other => Err(ErrorData::invalid_params(
+                format!("unknown tool: {other}"),
+                None,
+            )),
         }
     }
 
-    fn json_response(val: serde_json::Value) -> Result<CallToolResponse, McpError> {
-        Ok(CallToolResult::success(vec![Content::text(serde_json::to_string_pretty(&val).unwrap_or_default())]).into())
-    }
+    // -- session ----------------------------------------------------------
 
-    fn text_response(s: String) -> Result<CallToolResponse, McpError> {
-        Ok(CallToolResult::success(vec![Content::text(s)]).into())
-    }
-
-    async fn project_list(&self, _: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn project_open(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::ProjectRepository;
-        let repo = ProjectRepository::new(&self.rt.db);
-        let projects = repo.list_projects().map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(projects).unwrap())
-    }
 
-    async fn project_get(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::ProjectRepository;
-        let id = param_str(params, "id");
-        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = ProjectRepository::new(&self.rt.db);
-        let project = repo.get_project(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(project).unwrap())
-    }
+        let id = Uuid::parse_str(&req_str(params, "project_id")?).map_err(invalid)?;
+        let project = ProjectRepository::new(&self.rt.db)
+            .get_project(&id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("Project not found"))?;
 
-    async fn project_create(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::ProjectRepository;
-        use housecat_core::models::{LanguageCode, Project};
+        self.session.write().await.project_id = Some(id);
 
-        let name = param_str(params, "name");
-        let source_lang = param_str(params, "source_lang");
-        let target_lang = param_str(params, "target_lang");
-        let path = param_str(params, "path");
-
-        let source = LanguageCode::new(&source_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let target = LanguageCode::new(&target_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let project_path = std::path::PathBuf::from(&path);
-        if !project_path.exists() {
-            std::fs::create_dir_all(&project_path).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        }
-        if !housecat_core::git::GitRepo::is_repo(&project_path) {
-            housecat_core::git::GitRepo::init(&project_path).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        }
-        let project = Project::new(name, source, target, project_path);
-        let repo = ProjectRepository::new(&self.rt.db);
-        repo.create_project(&project).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(project).unwrap())
-    }
-
-    async fn project_stats(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::core::segmentation::word_count;
-
-        let project_id = param_str(params, "project_id");
-        let uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-
-        let project_repo = ProjectRepository::new(&self.rt.db);
-        let _project = project_repo.get_project(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?.ok_or_else(|| McpError::invalid_params("Project not found".to_string(), None))?;
-
-        let segment_repo = SegmentRepository::new(&self.rt.db);
-        let segments = segment_repo.list_segments_by_project(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
-        let total = segments.len() as u32;
-        let translated = segments.iter().filter(|s| !s.target.trim().is_empty()).count() as u32;
-        let approved = segments.iter().filter(|s| matches!(s.status, housecat_core::models::SegmentStatus::Approved)).count() as u32;
-        let locked = segments.iter().filter(|s| s.locked).count() as u32;
-        let total_words: u32 = segments.iter().map(|s| word_count(&s.source) as u32).sum();
-        let translated_words: u32 = segments.iter().filter(|s| !s.target.trim().is_empty()).map(|s| word_count(&s.source) as u32).sum();
-        let progress = if total > 0 { (translated as f32 / total as f32) * 100.0 } else { 0.0 };
-
-        Self::json_response(serde_json::json!({
-            "total_segments": total,
-            "translated": translated,
-            "approved": approved,
-            "locked": locked,
-            "draft": segments.iter().filter(|s| matches!(s.status, housecat_core::models::SegmentStatus::Draft)).count(),
-            "reviewed": segments.iter().filter(|s| matches!(s.status, housecat_core::models::SegmentStatus::Reviewed)).count(),
-            "total_source_words": total_words,
-            "translated_source_words": translated_words,
-            "segment_progress": progress,
+        Self::json_response(json!({
+            "opened": id.to_string(),
+            "name": project.name,
+            "path": project.path,
+            "source_lang": project.source_lang.to_string(),
+            "target_lang": project.target_lang.to_string(),
         }))
     }
 
-    async fn project_files(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    // -- projects ---------------------------------------------------------
+
+    async fn project_list(&self) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::ProjectRepository;
-        let project_id = param_str(params, "project_id");
-        let uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = ProjectRepository::new(&self.rt.db);
-        let files = repo.list_files(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(files).unwrap())
+        let projects = ProjectRepository::new(&self.rt.db)
+            .list_projects()
+            .map_err(internal)?;
+        Self::ok(projects)
     }
 
-    async fn segment_list(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::SegmentRepository;
-        let project_id = param_str(params, "project_id");
-        let status = param_opt_str(params, "status");
-        let limit = param_opt_u64(params, "limit").unwrap_or(20) as usize;
+    async fn project_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::ProjectRepository;
+        let id = self.project_id(params, &["id", "project_id"]).await?;
+        let project = ProjectRepository::new(&self.rt.db)
+            .get_project(&id)
+            .map_err(internal)?;
+        Self::ok(project)
+    }
 
-        let p_uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+    async fn project_create(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::ProjectRepository;
+        use housecat_core::models::{LanguageCode, Project};
+
+        let name = req_str(params, "name")?;
+        let source = LanguageCode::new(&req_str(params, "source_lang")?).map_err(invalid)?;
+        let target = LanguageCode::new(&req_str(params, "target_lang")?).map_err(invalid)?;
+        let path = PathBuf::from(req_str(params, "path")?);
+
+        if !path.exists() {
+            std::fs::create_dir_all(&path).map_err(internal)?;
+        }
+        if !housecat_core::git::GitRepo::is_repo(&path) {
+            housecat_core::git::GitRepo::init(&path).map_err(internal)?;
+        }
+
+        let project = Project::new(name, source, target, path);
+        ProjectRepository::new(&self.rt.db)
+            .create_project(&project)
+            .map_err(internal)?;
+        Self::ok(project)
+    }
+
+    async fn project_stats(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::core::segmentation::word_count;
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::SegmentStatus;
+
+        let id = self.project_id(params, &["project_id"]).await?;
+        ProjectRepository::new(&self.rt.db)
+            .get_project(&id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("Project not found"))?;
+
+        let segments = SegmentRepository::new(&self.rt.db)
+            .list_segments_by_project(&id)
+            .map_err(internal)?;
+
+        let total = segments.len() as u32;
+        let translated = segments
+            .iter()
+            .filter(|s| !s.target.trim().is_empty())
+            .count() as u32;
+        let total_words: u32 = segments.iter().map(|s| word_count(&s.source) as u32).sum();
+        let translated_words: u32 = segments
+            .iter()
+            .filter(|s| !s.target.trim().is_empty())
+            .map(|s| word_count(&s.source) as u32)
+            .sum();
+        let count_status = |status: SegmentStatus| {
+            segments.iter().filter(|s| s.status == status).count() as u32
+        };
+
+        Self::json_response(json!({
+            "total_segments": total,
+            "translated": translated,
+            "approved": count_status(SegmentStatus::Approved),
+            "draft": count_status(SegmentStatus::Draft),
+            "reviewed": count_status(SegmentStatus::Reviewed),
+            "locked": segments.iter().filter(|s| s.locked).count() as u32,
+            "total_source_words": total_words,
+            "translated_source_words": translated_words,
+            "segment_progress": if total > 0 {
+                (translated as f32 / total as f32) * 100.0
+            } else {
+                0.0
+            },
+        }))
+    }
+
+    async fn project_files(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::ProjectRepository;
+        let id = self.project_id(params, &["project_id"]).await?;
+        let files = ProjectRepository::new(&self.rt.db)
+            .list_files(&id)
+            .map_err(internal)?;
+        Self::ok(files)
+    }
+
+    // -- segments ---------------------------------------------------------
+
+    async fn segment_list(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::SegmentRepository;
+
+        let id = self.project_id(params, &["project_id"]).await?;
+        let limit = opt_u64(params, "limit").unwrap_or(20) as usize;
         let repo = SegmentRepository::new(&self.rt.db);
 
-        let segments = if let Some(s) = status {
-            let st = match s.as_str() {
-                "draft" => housecat_core::models::SegmentStatus::Draft,
-                "translated" => housecat_core::models::SegmentStatus::Translated,
-                "reviewed" => housecat_core::models::SegmentStatus::Reviewed,
-                "approved" => housecat_core::models::SegmentStatus::Approved,
-                _ => return Err(McpError::invalid_params(format!("Unknown status: {}", s), None)),
-            };
-            repo.list_segments_by_status(&p_uuid, st).map_err(|e| McpError::internal_error(e.to_string(), None))?
-        } else {
-            repo.list_segments_by_project(&p_uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?
+        let segments = match opt_str(params, "status") {
+            Some(raw) => repo
+                .list_segments_by_status(&id, parse_status(&raw)?)
+                .map_err(internal)?,
+            None => repo.list_segments_by_project(&id).map_err(internal)?,
         };
 
         let total = segments.len();
         let displayed: Vec<_> = segments.into_iter().take(limit).collect();
 
-        Self::json_response(serde_json::json!({
+        Self::json_response(json!({
             "total": total,
             "count": displayed.len(),
-            "segments": displayed,
+            "segments": serde_json::to_value(&displayed).map_err(internal)?,
         }))
     }
 
-    async fn segment_get(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn segment_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::SegmentRepository;
-        let id = param_str(params, "id");
-        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = SegmentRepository::new(&self.rt.db);
-        let result = repo.get_segment_with_context(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        match result {
-            Some((prev, curr, next)) => Self::json_response(serde_json::json!({"previous": prev, "current": curr, "next": next})),
-            None => Self::text_response("Segment not found".into()),
+
+        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
+        let found = SegmentRepository::new(&self.rt.db)
+            .get_segment_with_context(&id)
+            .map_err(internal)?;
+
+        match found {
+            Some((previous, current, next)) => Self::json_response(json!({
+                "previous": serde_json::to_value(&previous).map_err(internal)?,
+                "current": serde_json::to_value(&current).map_err(internal)?,
+                "next": serde_json::to_value(&next).map_err(internal)?,
+            })),
+            None => Ok(CallToolResult::error(vec![ContentBlock::text("Segment not found")]).into()),
         }
     }
 
-    async fn segment_update(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn segment_update(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::SegmentRepository;
-        let id = param_str(params, "id");
-        let target = param_str(params, "target");
-        let status = param_str(params, "status");
 
-        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let segment_status = match status.as_str() {
-            "draft" => housecat_core::models::SegmentStatus::Draft,
-            "translated" => housecat_core::models::SegmentStatus::Translated,
-            "reviewed" => housecat_core::models::SegmentStatus::Reviewed,
-            "approved" => housecat_core::models::SegmentStatus::Approved,
-            _ => return Err(McpError::invalid_params(format!("Unknown status: {}", status), None)),
+        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
+        let target = params
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("missing required argument `target`"))?
+            .to_string();
+        // Defaulting rather than requiring `status` keeps the common
+        // "write a translation" call to two arguments.
+        let status = match opt_str(params, "status") {
+            Some(raw) => parse_status(&raw)?,
+            None => housecat_core::models::SegmentStatus::Translated,
         };
-        let repo = SegmentRepository::new(&self.rt.db);
-        repo.update_segment_target(&uuid, &target, segment_status).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::text_response(format!(r#"{{"updated": "{}"}}"#, id))
+
+        SegmentRepository::new(&self.rt.db)
+            .update_segment_target(&id, &target, status)
+            .map_err(internal)?;
+
+        Self::json_response(json!({ "updated": id.to_string(), "status": status }))
     }
 
-    async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::SegmentRepository;
-        let project_id = param_str(params, "project_id");
-        let find = param_str(params, "find");
-        let replace = param_opt_str(params, "replace");
-        let use_regex = params.get("regex").and_then(|v| v.as_bool()).unwrap_or(false);
-        let case_sensitive = params.get("case_sensitive").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        let p_uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = SegmentRepository::new(&self.rt.db);
-        let segments = repo.list_segments_by_project(&p_uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let find = req_str(params, "find")?;
+        let replace = opt_str(params, "replace");
+        let use_regex = opt_bool(params, "regex").unwrap_or(false);
+        let case_sensitive = opt_bool(params, "case_sensitive").unwrap_or(false);
 
-        let pattern = if use_regex {
-            if case_sensitive { regex::Regex::new(&find) } else { regex::Regex::new(&format!("(?i){}", find)) }
+        let body = if use_regex {
+            find.clone()
         } else {
-            if case_sensitive { regex::Regex::new(&regex::escape(&find)) } else { regex::Regex::new(&format!("(?i){}", &regex::escape(&find))) }
-        }.map_err(|e| McpError::invalid_params(format!("Invalid pattern: {}", e), None))?;
+            regex::escape(&find)
+        };
+        let pattern = if case_sensitive {
+            regex::Regex::new(&body)
+        } else {
+            regex::Regex::new(&format!("(?i){body}"))
+        }
+        .map_err(|e| invalid(format!("Invalid pattern: {e}")))?;
+
+        let repo = SegmentRepository::new(&self.rt.db);
+        let segments = repo
+            .list_segments_by_project(&project_id)
+            .map_err(internal)?;
 
         let mut matches = Vec::new();
         let mut replaced = 0u32;
 
         for segment in &segments {
             for m in pattern.find_iter(&segment.target) {
-                matches.push(serde_json::json!({
+                matches.push(json!({
                     "segment_id": segment.id.to_string(),
                     "segment_index": segment.index,
                     "matched": m.as_str(),
@@ -541,306 +775,655 @@ impl HousecatMcp {
             if let Some(ref repl) = replace {
                 if pattern.is_match(&segment.target) {
                     let new_target = pattern.replace_all(&segment.target, repl.as_str()).to_string();
-                    repo.update_segment_target(&segment.id, &new_target, segment.status.clone())
-                        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                    repo.update_segment_target(&segment.id, &new_target, segment.status)
+                        .map_err(internal)?;
                     replaced += 1;
                 }
             }
         }
 
-        Self::json_response(serde_json::json!({"total_matches": matches.len(), "replaced": replaced, "matches": matches}))
+        Self::json_response(json!({
+            "total_matches": matches.len(),
+            "replaced": replaced,
+            "matches": matches,
+        }))
     }
 
-    async fn tm_list(&self, _: &JsonObject) -> Result<CallToolResponse, McpError> {
+    // -- translation memory ------------------------------------------------
+
+    async fn tm_list(&self) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::TmRepository;
-        let repo = TmRepository::new(&self.rt.db);
-        let tms = repo.list_tms().map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(tms).unwrap())
+        let tms = TmRepository::new(&self.rt.db)
+            .list_tms()
+            .map_err(internal)?;
+        Self::ok(tms)
     }
 
-    async fn tm_find_matches(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::core::{TmEngine, TmEngineConfig, TmContext};
-        use housecat_core::models::LanguageCode;
+    async fn tm_find_matches(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::tm_match::{self, TmMatchQuery};
 
-        let text = param_str(params, "text");
-        let source_lang = param_str(params, "source_lang");
-        let target_lang = param_str(params, "target_lang");
-        let project_id = param_str(params, "project_id");
-        let threshold = param_opt_u64(params, "threshold").unwrap_or(75) as u8;
-        let tm_ids: Vec<String> = param_str_array(params, "tm_ids");
-
-        let source = LanguageCode::new(&source_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let target = LanguageCode::new(&target_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let p_uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let tm_uuids: Vec<uuid::Uuid> = tm_ids.iter().filter_map(|s| uuid::Uuid::parse_str(s).ok()).collect();
-
-        let config = TmEngineConfig { fuzzy_threshold: threshold, ..Default::default() };
-        let engine = TmEngine::new(std::sync::Arc::clone(&self.rt.db), config);
-        let context = TmContext {
-            preceding_source: param_opt_str(params, "preceding"),
-            following_source: param_opt_str(params, "following"),
-            project_id: p_uuid,
-            include_project_tm: true,
-            fuzzy_threshold: Some(threshold),
-            max_results: Some(10),
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let query = TmMatchQuery {
+            source_text: req_str(params, "text")?,
+            source_lang: req_str(params, "source_lang")?,
+            target_lang: req_str(params, "target_lang")?,
+            tm_ids: str_list(params, "tm_ids"),
+            project_id: project_id.to_string(),
+            preceding_source: opt_str(params, "preceding"),
+            following_source: opt_str(params, "following"),
+            fuzzy_threshold: opt_u64(params, "threshold").map(|v| v as u8),
         };
 
-        let matches = engine.find_matches(&text, &source, &target, &tm_uuids, &context)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(matches).unwrap())
+        let matches = tm_match::find_matches(&self.rt.db, &query).map_err(internal)?;
+        Self::ok(matches)
     }
 
-    async fn tm_concordance(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::core::{TmEngine, TmEngineConfig};
-        use housecat_core::models::LanguageCode;
+    async fn tm_concordance(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::tm_match::{self, ConcordanceQuery};
 
-        let query = param_str(params, "query");
-        let source_lang = param_str(params, "source_lang");
-        let target_lang = param_str(params, "target_lang");
-        let limit = param_opt_u64(params, "limit").unwrap_or(50) as usize;
-        let tm_ids: Vec<String> = param_str_array(params, "tm_ids");
+        let query = ConcordanceQuery {
+            query: req_str(params, "query")?,
+            source_lang: req_str(params, "source_lang")?,
+            target_lang: req_str(params, "target_lang")?,
+            tm_ids: str_list(params, "tm_ids"),
+            limit: opt_u64(params, "limit").map(|v| v as usize),
+        };
 
-        let source = LanguageCode::new(&source_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let target = LanguageCode::new(&target_lang).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let tm_uuids: Vec<uuid::Uuid> = tm_ids.iter().filter_map(|s| uuid::Uuid::parse_str(s).ok()).collect();
-
-        let config = TmEngineConfig::default();
-        let engine = TmEngine::new(std::sync::Arc::clone(&self.rt.db), config);
-        let results = engine.concordance_search(&query, &source, &target, &tm_uuids, limit)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(results).unwrap())
+        let results = tm_match::concordance_search(&self.rt.db, &query).map_err(internal)?;
+        Self::ok(results)
     }
 
-    async fn glossary_list(&self, _: &JsonObject) -> Result<CallToolResponse, McpError> {
+    // -- glossary ----------------------------------------------------------
+
+    async fn glossary_list(&self) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::GlossaryRepository;
-        let repo = GlossaryRepository::new(&self.rt.db);
-        let glossaries = repo.list_glossaries().map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(glossaries).unwrap())
+        let glossaries = GlossaryRepository::new(&self.rt.db)
+            .list_glossaries()
+            .map_err(internal)?;
+        Self::ok(glossaries)
     }
 
-    async fn glossary_entries(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn glossary_entries(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::GlossaryRepository;
-        let glossary_id = param_str(params, "glossary_id");
-        let uuid = uuid::Uuid::parse_str(&glossary_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = GlossaryRepository::new(&self.rt.db);
-        let entries = repo.list_entries(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(entries).unwrap())
+        let id = Uuid::parse_str(&req_str(params, "glossary_id")?).map_err(invalid)?;
+        let entries = GlossaryRepository::new(&self.rt.db)
+            .list_entries(&id)
+            .map_err(internal)?;
+        Self::ok(entries)
     }
 
-    async fn glossary_match(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn glossary_match(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::GlossaryRepository;
-        let text = param_str(params, "text");
-        let glossary_ids: Vec<String> = param_str_array(params, "glossary_ids");
-        let uuids: Vec<uuid::Uuid> = glossary_ids.iter().filter_map(|s| uuid::Uuid::parse_str(s).ok()).collect();
-        let repo = GlossaryRepository::new(&self.rt.db);
-        let entries = repo.find_matching_entries(&uuids, &text).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(entries).unwrap())
+        let text = req_str(params, "text")?;
+        let ids = parse_uuids(&str_list(params, "glossary_ids"))?;
+        let entries = GlossaryRepository::new(&self.rt.db)
+            .find_matching_entries(&ids, &text)
+            .map_err(internal)?;
+        Self::ok(entries)
     }
 
-    async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::SegmentRepository;
+    // -- QA ----------------------------------------------------------------
+
+    async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::core::QaEngine;
+        use housecat_core::db::SegmentRepository;
         use housecat_core::models::QaProfile;
 
-        let segment_id = param_opt_str(params, "segment_id");
-        let project_id = param_opt_str(params, "project_id");
-
         let repo = SegmentRepository::new(&self.rt.db);
-        let profile = QaProfile::default();
-        let engine = QaEngine::new(profile);
+        let engine = QaEngine::new(QaProfile::default());
 
-        if let Some(sid) = segment_id {
-            let uuid = uuid::Uuid::parse_str(&sid).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-            let segment = repo.get_segment(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?.ok_or_else(|| McpError::invalid_params("Segment not found".into(), None))?;
-            let result = engine.check_segment(&segment);
-            Self::json_response(serde_json::to_value(result).unwrap())
-        } else if let Some(pid) = project_id {
-            let uuid = uuid::Uuid::parse_str(&pid).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-            let segments = repo.list_segments_by_project(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            let result = engine.check_batch(&segments);
-            Self::json_response(serde_json::to_value(result).unwrap())
-        } else {
-            Err(McpError::invalid_params("Either segment_id or project_id is required".into(), None))
+        if let Some(raw) = opt_str(params, "segment_id") {
+            let id = Uuid::parse_str(&raw).map_err(invalid)?;
+            let segment = repo
+                .get_segment(&id)
+                .map_err(internal)?
+                .ok_or_else(|| invalid("Segment not found"))?;
+            return Self::ok(engine.check_segment(&segment));
         }
+
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let segments = repo
+            .list_segments_by_project(&project_id)
+            .map_err(internal)?;
+        Self::ok(engine.check_batch(&segments))
     }
 
-    async fn character_list(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    // -- character cards ---------------------------------------------------
+
+    async fn character_list(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::character::CharacterCardManager;
-        let project_path = param_str(params, "project_path");
-        let manager = CharacterCardManager::new(std::path::Path::new(&project_path));
-        let cards = manager.list_cards(None).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(cards).unwrap())
+        let path = self.project_path(params).await?;
+        let cards = CharacterCardManager::new(&path)
+            .list_cards(None)
+            .map_err(internal)?;
+        Self::ok(cards)
     }
 
-    async fn character_get(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn character_get(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::character::CharacterCardManager;
-        let project_path = param_str(params, "project_path");
-        let id = param_str(params, "id");
-        let manager = CharacterCardManager::new(std::path::Path::new(&project_path));
-        let card = manager.get_card(&id).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Self::json_response(serde_json::to_value(card).unwrap())
+        let path = self.project_path(params).await?;
+        let id = req_str(params, "id")?;
+        let card = CharacterCardManager::new(&path)
+            .get_card(&id)
+            .map_err(internal)?;
+        Self::ok(card)
     }
 
-    async fn prompt_list(&self, _: &JsonObject) -> Result<CallToolResponse, McpError> {
+    // -- prompts -----------------------------------------------------------
+
+    async fn prompt_list(&self) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::PromptRepository;
-        let repo = PromptRepository::new(&self.rt.db);
-        let prompts = repo.list_prompts().map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let mut latest: std::collections::HashMap<String, &housecat_core::models::TranslationPrompt> = std::collections::HashMap::new();
-        for p in &prompts {
-            if !p.is_deleted {
-                let entry = latest.entry(p.name.clone()).or_insert(p);
-                if p.version > entry.version {
-                    *entry = p;
-                }
-            }
+        use housecat_core::models::TranslationPrompt;
+        use std::collections::HashMap;
+
+        let prompts = PromptRepository::new(&self.rt.db)
+            .list_prompts()
+            .map_err(internal)?;
+
+        let mut latest: HashMap<String, &TranslationPrompt> = HashMap::new();
+        for p in prompts.iter().filter(|p| !p.is_deleted) {
+            latest
+                .entry(p.name.clone())
+                .and_modify(|best| {
+                    if p.version > best.version {
+                        *best = p;
+                    }
+                })
+                .or_insert(p);
         }
-        let summaries: Vec<_> = latest.values().map(|p| serde_json::json!({
-            "id": p.id, "name": p.name, "version": p.version,
-            "model_target": p.model_target, "updated_at": p.updated_at,
-        })).collect();
-        Self::json_response(serde_json::to_value(summaries).unwrap())
+
+        let mut summaries: Vec<_> = latest
+            .values()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "version": p.version,
+                    "model_target": p.model_target,
+                    "updated_at": p.updated_at,
+                })
+            })
+            .collect();
+        summaries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
+        Self::json_response(Value::Array(summaries))
     }
 
-    async fn prompt_render(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
+    async fn prompt_render(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::db::PromptRepository;
         use housecat_core::models::PromptContext;
 
-        let id = param_str(params, "id");
-        let source = param_str(params, "source");
-        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let repo = PromptRepository::new(&self.rt.db);
-        let prompt = repo.get_prompt(&uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?.ok_or_else(|| McpError::invalid_params("Prompt not found".into(), None))?;
+        let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
+        let source = req_str(params, "source")?;
+        let prompt = PromptRepository::new(&self.rt.db)
+            .get_prompt(&id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("Prompt not found"))?;
 
         let ctx = PromptContext::new(source)
-            .with_target(param_opt_str(params, "target").unwrap_or_default())
-            .with_character(param_opt_str(params, "character").unwrap_or_default())
-            .with_context(param_opt_str(params, "context_before"), param_opt_str(params, "context_after"));
+            .with_target(opt_str(params, "target").unwrap_or_default())
+            .with_character(opt_str(params, "character").unwrap_or_default())
+            .with_context(
+                opt_str(params, "context_before"),
+                opt_str(params, "context_after"),
+            );
 
-        let rendered = prompt.render_template(&ctx);
-        Self::json_response(serde_json::json!({"system_prompt": prompt.system_prompt, "rendered_prompt": rendered}))
+        Self::json_response(json!({
+            "system_prompt": prompt.system_prompt,
+            "rendered_prompt": prompt.render_template(&ctx),
+        }))
     }
 
-    async fn pretranslate(&self, params: &JsonObject) -> Result<CallToolResponse, McpError> {
-        use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::core::{TmEngine, TmEngineConfig, TmContext};
-        use housecat_core::models::{SegmentStatus, MatchInfo, MatchType};
-        use housecat_core::models::translation_unit::TmMatchType;
+    // -- pre-translation ---------------------------------------------------
 
-        let project_id = param_str(params, "project_id");
-        let threshold = param_opt_u64(params, "threshold").unwrap_or(75) as u8;
-        let only_untranslated = params.get("only_untranslated").and_then(|v| v.as_bool()).unwrap_or(false);
-        let lock = params.get("lock").and_then(|v| v.as_bool()).unwrap_or(false);
-        let status = param_str(params, "status");
-        let tm_ids: Vec<String> = param_str_array(params, "tm_ids");
+    /// Thin wrapper over the shared service; the algorithm itself lives in
+    /// `housecat_core::services::pretranslate` and must not be duplicated here.
+    async fn pretranslate(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::pretranslate::{self, PreTranslationSettings};
 
-        let project_uuid = uuid::Uuid::parse_str(&project_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let tm_uuids: Vec<uuid::Uuid> = tm_ids.iter().filter_map(|s| uuid::Uuid::parse_str(s).ok()).collect();
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let tm_ids = parse_uuids(&str_list(params, "tm_ids"))?;
 
-        let project_repo = ProjectRepository::new(&self.rt.db);
-        let project = project_repo.get_project(&project_uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?.ok_or_else(|| McpError::invalid_params("Project not found".into(), None))?;
-
-        let segment_repo = SegmentRepository::new(&self.rt.db);
-        let segments = segment_repo.list_segments_by_project(&project_uuid).map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
-        let target_status = match status.as_str() {
-            "translated" => SegmentStatus::Translated,
-            "reviewed" => SegmentStatus::Reviewed,
-            _ => SegmentStatus::Draft,
+        let defaults = PreTranslationSettings::default();
+        let settings = PreTranslationSettings {
+            tm_threshold: opt_u64(params, "threshold")
+                .map(|v| v as u8)
+                .unwrap_or(defaults.tm_threshold),
+            apply_exact_matches: opt_bool(params, "apply_exact_matches")
+                .unwrap_or(defaults.apply_exact_matches),
+            apply_fuzzy_matches: opt_bool(params, "apply_fuzzy_matches")
+                .unwrap_or(defaults.apply_fuzzy_matches),
+            // MT fallback is not wired into the service yet; keep it off so
+            // the reported counts stay honest.
+            apply_mt: false,
+            mt_provider: None,
+            only_untranslated: opt_bool(params, "only_untranslated")
+                .unwrap_or(defaults.only_untranslated),
+            lock_after: opt_bool(params, "lock").unwrap_or(defaults.lock_after),
+            target_status: opt_str(params, "status").unwrap_or(defaults.target_status),
         };
 
-        let config = TmEngineConfig { fuzzy_threshold: threshold, ..Default::default() };
-        let engine = TmEngine::new(std::sync::Arc::clone(&self.rt.db), config);
+        let result = pretranslate::pretranslate_project(&self.rt.db, project_id, &tm_ids, &settings)
+            .map_err(internal)?;
+        Self::ok(result)
+    }
 
-        let mut result = serde_json::json!({
-            "total_segments": segments.len(),
-            "processed": 0,
-            "exact_matches": 0,
-            "fuzzy_matches": 0,
-            "skipped": 0,
-            "errors": [],
+    // -- machine translation ----------------------------------------------
+
+    async fn mt_translate(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::mt::{
+            DeepLProvider, Formality, GlossaryHint, MtProvider, OllamaProvider, OpenAIProvider,
+            TranslationRequest,
+        };
+
+        let provider_name = req_str(params, "provider")?;
+        let text = req_str(params, "text")?;
+        let source_lang = req_str(params, "source_lang")?;
+        let target_lang = req_str(params, "target_lang")?;
+        let model = opt_str(params, "model");
+        let endpoint = opt_str(params, "endpoint");
+
+        let glossary_hints: Vec<GlossaryHint> = match params.get("glossary") {
+            Some(value) => serde_json::from_value(value.clone())
+                .map_err(|e| invalid(format!("invalid `glossary`: {e}")))?,
+            None => Vec::new(),
+        };
+
+        let formality = opt_str(params, "formality").map(|f| match f.as_str() {
+            "formal" => Formality::Formal,
+            "informal" => Formality::Informal,
+            _ => Formality::Default,
         });
 
-        let mut processed = 0;
-        let mut exact = 0;
-        let mut fuzzy = 0;
-        let mut skipped = 0;
-        let mut errors: Vec<String> = Vec::new();
+        // An explicit key wins; otherwise fall back to the OS credential store
+        // so a configured desktop install works without repeating secrets over
+        // the wire.
+        let api_key = match opt_str(params, "api_key") {
+            Some(key) => Some(key),
+            None => crate::keys::resolve_api_key(&provider_name).await,
+        };
 
-        for segment in &segments {
-            if only_untranslated && !segment.target.trim().is_empty() { skipped += 1; continue; }
-            if segment.locked { skipped += 1; continue; }
+        let request = |formality| TranslationRequest {
+            text: text.clone(),
+            source_lang: source_lang.clone(),
+            target_lang: target_lang.clone(),
+            formality,
+            context: None,
+            glossary_hints: glossary_hints.clone(),
+        };
 
-            let context = TmContext {
-                preceding_source: None, following_source: None,
-                project_id: project_uuid, include_project_tm: true,
-                fuzzy_threshold: Some(threshold), max_results: Some(1),
-            };
+        let response = match provider_name.as_str() {
+            "deepl" => {
+                let key = api_key.ok_or_else(|| {
+                    invalid("DeepL requires `api_key` (or a stored DeepL key)")
+                })?;
+                DeepLProvider::new(key)
+                    .translate(&request(formality))
+                    .await
+                    .map_err(internal)?
+            }
+            "openai" | "openai_compatible" => {
+                let provider = OpenAIProvider::new(api_key.unwrap_or_default(), model);
+                let provider = match endpoint {
+                    Some(url) => provider.with_base_url(url),
+                    None => provider,
+                };
+                provider
+                    .translate(&request(None))
+                    .await
+                    .map_err(internal)?
+            }
+            "ollama" => OllamaProvider::new(endpoint, model)
+                .translate(&request(None))
+                .await
+                .map_err(internal)?,
+            other => {
+                return Err(invalid(format!(
+                    "unknown MT provider `{other}`; expected deepl, openai, openai_compatible or ollama"
+                )))
+            }
+        };
 
-            let matches = engine.find_matches(&segment.source, &project.source_lang, &project.target_lang, &tm_uuids, &context).unwrap_or_default();
+        Self::ok(response)
+    }
 
-            if let Some(best) = matches.first() {
-                let is_exact = best.score >= 100;
-                if is_exact || best.score >= threshold {
-                    let match_type = match best.match_type {
-                        TmMatchType::ContextDouble => MatchType::ContextDouble,
-                        TmMatchType::ContextSingle => MatchType::ContextSingle,
-                        TmMatchType::Exact => MatchType::Exact,
-                        TmMatchType::Fuzzy => MatchType::Fuzzy,
-                    };
-                    let match_info = MatchInfo {
-                        match_type, score: best.score, tu_id: best.tu.id, tm_id: best.tu.tm_id,
-                        from_client_tm: best.from_project_tm,
-                        original_source: if !is_exact { Some(best.tu.source.clone()) } else { None },
-                    };
-                    if let Err(e) = segment_repo.update_segment_with_match(&segment.id, &best.tu.target, target_status.clone(), Some(match_info)) {
-                        errors.push(format!("Segment {}: {}", segment.index, e));
-                        continue;
+    // -- files -------------------------------------------------------------
+
+    async fn file_import(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::{FileStats, ProjectFile, Segment, SegmentStatus};
+        use housecat_core::parser::detect_format;
+
+        let project_id = self.project_id(params, &["project_id"]).await?;
+        let path = PathBuf::from(req_str(params, "file_path")?);
+        let format = detect_format(&path);
+        let parsed = parse_file_by_format(&path, format)?;
+
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let project_repo = ProjectRepository::new(&self.rt.db);
+        let project = project_repo
+            .get_project(&project_id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("Project not found"))?;
+
+        // Store the path relative to the project when the file lives inside
+        // it, so the project stays relocatable.
+        let project_path = PathBuf::from(&project.path);
+        let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let canonical_project = project_path
+            .canonicalize()
+            .unwrap_or_else(|_| project_path.clone());
+        let relative_path = canonical_file
+            .strip_prefix(&canonical_project)
+            .map(|rel| rel.to_path_buf())
+            .unwrap_or(canonical_file);
+
+        let now = chrono::Utc::now();
+        let project_file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: filename.clone(),
+            format,
+            relative_path,
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats {
+                total_segments: parsed.segments.len() as u32,
+                translated_segments: parsed
+                    .segments
+                    .iter()
+                    .filter(|s| !s.target.is_empty())
+                    .count() as u32,
+                total_words: 0,
+                translated_words: 0,
+            },
+        };
+        project_repo.add_file(&project_file).map_err(internal)?;
+
+        let segments: Vec<Segment> = parsed
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut segment =
+                    Segment::new(project_file.id, project_id, i as u32, s.source.clone());
+                segment.target = s.target.clone();
+                if !s.target.is_empty() {
+                    segment.status = SegmentStatus::Translated;
+                }
+                segment.metadata.resname = s.context.clone();
+                segment.metadata.original_id = s.id.clone();
+                segment.metadata.max_length = s.max_length;
+                segment
+            })
+            .collect();
+
+        SegmentRepository::new(&self.rt.db)
+            .bulk_insert_segments(&segments)
+            .map_err(internal)?;
+
+        Self::json_response(json!({
+            "file_id": project_file.id.to_string(),
+            "filename": filename,
+            "segment_count": segments.len(),
+            "source_lang": parsed.source_lang,
+        }))
+    }
+
+    async fn file_export(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::db::{ProjectRepository, SegmentRepository};
+        use housecat_core::models::FileFormat;
+        use housecat_core::parser::{segments_to_parsed_file, write_file_by_format};
+
+        let file_id = Uuid::parse_str(&req_str(params, "file_id")?).map_err(invalid)?;
+        let output_path = PathBuf::from(req_str(params, "output_path")?);
+
+        let file_info = ProjectRepository::new(&self.rt.db)
+            .get_file(&file_id)
+            .map_err(internal)?
+            .ok_or_else(|| invalid("File not found"))?;
+
+        let format = match opt_str(params, "format") {
+            Some(raw) => match raw.as_str() {
+                // `from_extension` has no spelling for these two.
+                "android_xml" => FileFormat::AndroidXml,
+                "sdlxliff" => FileFormat::SdlXliff,
+                other => match FileFormat::from_extension(other) {
+                    FileFormat::Unknown => {
+                        return Err(invalid(format!("unsupported export format `{other}`")))
                     }
-                    processed += 1;
-                    if is_exact { exact += 1; } else { fuzzy += 1; }
-                    if lock { let _ = segment_repo.set_segment_locked(&segment.id, true); }
-                } else { skipped += 1; }
-            } else { skipped += 1; }
-        }
+                    known => known,
+                },
+            },
+            None => file_info.format,
+        };
 
-        result["processed"] = processed.into();
-        result["exact_matches"] = exact.into();
-        result["fuzzy_matches"] = fuzzy.into();
-        result["skipped"] = skipped.into();
-        result["errors"] = errors.into();
+        let segments = SegmentRepository::new(&self.rt.db)
+            .list_segments_by_file(&file_id)
+            .map_err(internal)?;
 
-        Self::json_response(result)
+        let parsed = segments_to_parsed_file(&segments, format, &file_info.filename);
+        write_file_by_format(&output_path, &parsed).map_err(internal)?;
+
+        Self::json_response(json!({
+            "exported": output_path.to_string_lossy(),
+            "segment_count": segments.len(),
+            "format": format,
+        }))
+    }
+
+    // -- git ---------------------------------------------------------------
+
+    async fn git_checkpoint_create(
+        &self,
+        params: &JsonObject,
+    ) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::git::GitRepo;
+
+        let path = self.project_path(params).await?;
+        let message = req_str(params, "message")?;
+
+        let repo = GitRepo::open(&path).map_err(internal)?;
+        let commit = repo.create_checkpoint(&message).map_err(internal)?;
+
+        Self::json_response(json!({ "commit": commit, "path": path.to_string_lossy() }))
     }
 }
 
-impl rmcp::handler::server::ServerHandler for HousecatMcp {
-    fn supported_protocol_versions(&self) -> Cow<'static, [rmcp::model::ProtocolVersion]> {
-        Cow::Borrowed(&[rmcp::model::ProtocolVersion::V_2025_06_18])
-    }
+/// Read a localization file with the parser matching its detected format.
+///
+/// The write side of this lives in `housecat_core::parser::write_file_by_format`;
+/// there is no read equivalent in core yet, so the dispatch is spelled out here.
+fn parse_file_by_format(
+    path: &std::path::Path,
+    format: housecat_core::models::FileFormat,
+) -> Result<housecat_core::parser::ParsedFile, ErrorData> {
+    use housecat_core::models::FileFormat;
+    use housecat_core::parser::{
+        AndroidXmlParser, BilingualParser, DocxParser, JsonI18nParser, MarkdownParser, PoParser,
+        PropertiesParser, ResxParser, SdlXliffParser, SrtParser, VttParser, XliffParser,
+        YamlParser,
+    };
 
-    fn list_tools(
-        &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> impl std::future::Future<Output = Result<ListToolsResult, McpError>> + rmcp::service::MaybeSendFuture + '_ {
-        async move {
-            Ok(ListToolsResult {
-                tools: list_tools(),
-                next_cursor: None,
-                meta: None,
-            })
+    let parsed = match format {
+        FileFormat::Xliff | FileFormat::Xliff2 => XliffParser::new().parse_file(path),
+        FileFormat::SdlXliff => SdlXliffParser::new().parse_file(path),
+        FileFormat::Docx => DocxParser::new().parse_file(path),
+        FileFormat::Json => JsonI18nParser::new().parse_file(path),
+        FileFormat::Srt => SrtParser::new().parse_file(path),
+        FileFormat::Vtt => VttParser::new().parse_file(path),
+        FileFormat::Markdown => MarkdownParser::new().parse_file(path),
+        FileFormat::Yaml => YamlParser::new().parse_file(path),
+        FileFormat::AndroidXml | FileFormat::Xml => AndroidXmlParser::new().parse_file(path),
+        FileFormat::Po => PoParser::new().parse_file(path),
+        FileFormat::Resx => ResxParser::new().parse_file(path),
+        FileFormat::Properties => PropertiesParser::new().parse_file(path),
+        other => {
+            return Err(invalid(format!(
+                "unsupported file format for import: {other:?}"
+            )))
         }
+    };
+
+    parsed.map_err(internal)
+}
+
+// ---------------------------------------------------------------------------
+// ServerHandler
+// ---------------------------------------------------------------------------
+
+impl ServerHandler for HousecatMcp {
+    fn get_info(&self) -> ServerInfo {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "housecat-mcp",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
+                "HouseCat CAT tool — translation memory, glossary, QA, machine translation, \
+                 file import/export, git checkpoints and character cards for AI-driven \
+                 translation workflows. Call `project_open` first to set a session project; \
+                 later tools may then omit `project_id`.",
+            )
     }
 
-    fn call_tool(
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        tools().into_iter().find(|t| t.name == name)
+    }
+
+    async fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> impl std::future::Future<Output = Result<CallToolResponse, McpError>> + rmcp::service::MaybeSendFuture + '_ {
-        let name = request.name.to_string();
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.clone();
         let arguments = request.arguments.unwrap_or_default();
-        async move {
-            self.dispatch(&name, &arguments).await
+        self.dispatch(name.as_ref(), &arguments).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every tool the CLI-facing surface promises, and nothing renamed by
+    /// accident.
+    const EXPECTED: &[&str] = &[
+        "project_open",
+        "project_list",
+        "project_get",
+        "project_create",
+        "project_stats",
+        "project_files",
+        "segment_list",
+        "segment_get",
+        "segment_update",
+        "segment_find",
+        "tm_list",
+        "tm_find_matches",
+        "tm_concordance",
+        "glossary_list",
+        "glossary_entries",
+        "glossary_match",
+        "qa_check",
+        "character_list",
+        "character_get",
+        "prompt_list",
+        "prompt_render",
+        "pretranslate",
+        "mt_translate",
+        "file_import",
+        "file_export",
+        "git_checkpoint_create",
+    ];
+
+    #[test]
+    fn tool_catalogue_matches_expected_set() {
+        let mut names: Vec<_> = tools().iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        let mut expected: Vec<String> = EXPECTED.iter().map(|s| s.to_string()).collect();
+        expected.sort();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn tool_names_are_unique() {
+        let mut names: Vec<_> = tools().iter().map(|t| t.name.to_string()).collect();
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "duplicate tool name");
+    }
+
+    #[test]
+    fn every_schema_has_an_object_root() {
+        for tool in tools() {
+            assert_eq!(
+                tool.input_schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "tool {} has a non-object input schema",
+                tool.name
+            );
+            assert!(
+                tool.input_schema.contains_key("properties"),
+                "tool {} has no properties",
+                tool.name
+            );
         }
+    }
+
+    #[test]
+    fn session_backed_arguments_are_not_required() {
+        // A tool that can fall back to the session project must not declare
+        // project_id required, or a client will refuse to call it without one.
+        for tool in tools() {
+            if tool.name == "project_open" {
+                continue;
+            }
+            let required: Vec<&str> = tool
+                .input_schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            assert!(
+                !required.contains(&"project_id"),
+                "tool {} requires project_id but could use the session project",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn str_list_accepts_arrays_and_comma_separated_strings() {
+        let mut params = JsonObject::new();
+        params.insert("ids".into(), json!(["a", "b"]));
+        assert_eq!(str_list(&params, "ids"), vec!["a", "b"]);
+
+        params.insert("ids".into(), json!("a, b ,"));
+        assert_eq!(str_list(&params, "ids"), vec!["a", "b"]);
+
+        params.insert("ids".into(), json!(null));
+        assert!(str_list(&params, "ids").is_empty());
+    }
+
+    #[test]
+    fn parse_uuids_rejects_a_malformed_id() {
+        let good = Uuid::new_v4().to_string();
+        assert!(parse_uuids(&[good.clone()]).is_ok());
+        assert!(parse_uuids(&[good, "nope".into()]).is_err());
     }
 }

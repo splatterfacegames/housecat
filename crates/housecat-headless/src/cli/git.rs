@@ -69,7 +69,7 @@ impl GitArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 let commit_id = repo.create_checkpoint(message)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"commit": "{}"}}"#, commit_id);
+                println!("{}", serde_json::json!({ "commit": commit_id.to_string() }));
             }
             GitCommand::History { path, max } => {
                 let repo = GitRepo::open(&PathBuf::from(path))
@@ -97,14 +97,14 @@ impl GitArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 repo.create_branch(name, message.as_deref().unwrap_or("Create branch"))
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"branch": "{}"}}"#, name);
+                println!("{}", serde_json::json!({ "branch": name }));
             }
             GitCommand::Switch { path, name } => {
                 let repo = GitRepo::open(&PathBuf::from(path))
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 repo.switch_branch(name)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"switched": "{}"}}"#, name);
+                println!("{}", serde_json::json!({ "switched": name }));
             }
             GitCommand::Status { path } => {
                 let repo = GitRepo::open(&PathBuf::from(path))

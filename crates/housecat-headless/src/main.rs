@@ -1,4 +1,5 @@
 mod cli;
+mod keys;
 #[cfg(feature = "mcp")]
 mod mcp;
 #[cfg(not(feature = "mcp"))]

@@ -212,7 +212,7 @@ impl FileArgs {
                     _ => return Err(anyhow::anyhow!("Unsupported export format: {}", format)),
                 }.map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                println!(r#"{{"exported": "{}"}}"#, output_path);
+                println!("{}", serde_json::json!({ "exported": output_path }));
             }
             FileCommand::ImportTmx { tm_id, file_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
@@ -223,7 +223,7 @@ impl FileArgs {
                 let total = tmx_io::import_tmx(&rt.db, tm_uuid, &path, None)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                println!(r#"{{"imported": {}, "total": {}}}"#, total, total);
+                println!("{}", serde_json::json!({ "imported": total, "total": total }));
             }
             FileCommand::ExportTmx { tm_id, output_path } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
@@ -232,7 +232,7 @@ impl FileArgs {
                 tmx_io::export_tmx(&rt.db, tm_uuid, &path)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-                println!(r#"{{"exported": "{}"}}"#, output_path);
+                println!("{}", serde_json::json!({ "exported": output_path }));
             }
             FileCommand::SaveAll { project_id } => {
                 let project_uuid = Uuid::parse_str(project_id)?;
@@ -258,7 +258,7 @@ impl FileArgs {
                         saved_count += 1;
                     }
                 }
-                println!(r#"{{"saved": {}}}"#, saved_count);
+                println!("{}", serde_json::json!({ "saved": saved_count }));
             }
         }
         Ok(())

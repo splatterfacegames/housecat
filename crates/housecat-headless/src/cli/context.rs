@@ -39,7 +39,9 @@ impl ContextArgs {
                 let manager = ProjectContextManager::new(&PathBuf::from(project_path));
                 let context = manager.get_context()
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", context.to_prompt_context());
+                // The prompt block is the result, but stdout is JSON, so it is
+                // emitted as a JSON string rather than raw text.
+                println!("{}", serde_json::json!(context.to_prompt_context()));
             }
             ContextCommand::Save { project_path } => {
                 let manager = ProjectContextManager::new(&PathBuf::from(project_path));
@@ -50,7 +52,7 @@ impl ContextArgs {
                     serde_json::from_str(&input)?;
                 manager.save_context(&context)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"saved": true}}"#);
+                println!("{}", serde_json::json!({ "saved": true }));
             }
         }
         Ok(())

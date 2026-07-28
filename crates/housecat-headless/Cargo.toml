@@ -21,13 +21,13 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 directories = "6"
 
-# MCP server
-rmcp = { version = "3.0.0-beta.1", optional = true }
-tokio-stream = { version = "0.1", optional = true }
-futures = { version = "0.3", optional = true }
+# MCP server.
+#
+# `transport-io` is NOT a default feature of rmcp but is what provides
+# `rmcp::transport::stdio()`; without it the stdio server does not compile.
+# `server` and `macros` come in via rmcp's defaults.
+rmcp = { version = "3.0.0-beta.1", optional = true, features = ["transport-io"] }
 
 [features]
-# `mcp` is opt-in until the server is rewritten against the real rmcp
-# 3.0.0-beta.1 API; the committed server.rs targets an API that does not exist.
-default = []
-mcp = ["dep:rmcp", "dep:tokio-stream", "dep:futures"]
+default = ["mcp"]
+mcp = ["dep:rmcp"]

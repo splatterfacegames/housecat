@@ -107,9 +107,12 @@ impl SegmentArgs {
                     let total = segments.len();
                     let translated = segments.iter().filter(|s| !s.target.is_empty()).count();
                     let approved = segments.iter().filter(|s| matches!(s.status, SegmentStatus::Approved)).count();
-                    println!(r#"{{"count": {}, "translated": {}, "approved": {}, "locked": {}}}"#,
-                        total, translated, approved,
-                        segments.iter().filter(|s| s.locked).count());
+                    println!("{}", serde_json::json!({
+                        "count": total,
+                        "translated": translated,
+                        "approved": approved,
+                        "locked": segments.iter().filter(|s| s.locked).count(),
+                    }));
                 } else {
                     println!("{}", serde_json::to_string_pretty(&segments)?);
                 }
@@ -118,19 +121,19 @@ impl SegmentArgs {
                 let uuid = Uuid::parse_str(id)?;
                 repo.update_segment_target(&uuid, target, parse_status(status))
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"updated": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "updated": id }));
             }
             SegmentCommand::Confirm { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.update_segment_status(&uuid, SegmentStatus::Reviewed)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"confirmed": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "confirmed": id }));
             }
             SegmentCommand::Lock { id, lock } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.set_segment_locked(&uuid, *lock)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"locked": {}, "segment": "{}"}}"#, lock, id);
+                println!("{}", serde_json::json!({ "locked": lock, "segment": id }));
             }
             SegmentCommand::Context { id } => {
                 let uuid = Uuid::parse_str(id)?;

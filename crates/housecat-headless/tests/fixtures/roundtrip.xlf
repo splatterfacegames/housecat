@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fixture for tests/cli_roundtrip.rs.
+
+  Deliberately tiny (3 units) and deliberately untranslated: the round-trip
+  test asserts every segment lands as `draft` on import, so adding a <target>
+  here would silently weaken it. Keep it under the 50-segment threshold at
+  which `segment list` collapses to a summary instead of the full array.
+-->
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="ja" datatype="plaintext" original="roundtrip.txt">
+    <body>
+      <trans-unit id="greeting" resname="greeting">
+        <source>Hello World</source>
+      </trans-unit>
+      <trans-unit id="farewell" resname="farewell">
+        <source>Goodbye for now</source>
+      </trans-unit>
+      <trans-unit id="thanks" resname="thanks">
+        <source>Thank you very much</source>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

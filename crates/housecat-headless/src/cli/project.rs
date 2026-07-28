@@ -69,7 +69,7 @@ impl ProjectArgs {
             ProjectCommand::Delete { id } => {
                 let uuid = Uuid::parse_str(id)?;
                 repo.delete_project(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!(r#"{{"deleted": "{}"}}"#, id);
+                println!("{}", serde_json::json!({ "deleted": id }));
             }
             ProjectCommand::Stats { id } => {
                 let uuid = Uuid::parse_str(id)?;
