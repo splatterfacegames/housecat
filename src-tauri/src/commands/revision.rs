@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::{RevisionRepository, SegmentRevision, RevisionSourceType};
+use housecat_core::db::{RevisionRepository, SegmentRevision, RevisionSourceType};
 
 use super::AppState;
 

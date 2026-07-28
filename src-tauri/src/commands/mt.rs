@@ -1,6 +1,6 @@
 //! Machine Translation commands
 
-use crate::mt::{
+use housecat_core::mt::{
     DeepLProvider, OllamaProvider, OpenAIProvider,
     Formality, GlossaryHint, MtProvider, TranslationRequest, TranslationResponse,
     ollama::{detect_ollama, list_ollama_models, OllamaDetectionResult, OllamaModel},

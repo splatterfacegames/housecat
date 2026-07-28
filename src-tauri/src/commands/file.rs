@@ -5,16 +5,16 @@ use uuid::Uuid;
 use tauri::{State, Window, Emitter};
 use serde::{Serialize, Deserialize};
 
-use crate::db::{ProjectRepository, SegmentRepository};
-use crate::models::{FileFormat, ProjectFile, FileStats, Segment};
-use crate::parser::{
+use housecat_core::db::{ProjectRepository, SegmentRepository};
+use housecat_core::models::{FileFormat, ProjectFile, FileStats, Segment};
+use housecat_core::parser::{
     BilingualParser, TmParser, detect_format,
     XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser,
     ParsedFile,
 };
-use crate::git::GitRepo;
+use housecat_core::git::GitRepo;
 
 use super::AppState;
 
@@ -98,7 +98,7 @@ pub async fn import_file(
         let mut segment = Segment::new(project_file.id, project_uuid, i as u32, s.source.clone());
         segment.target = s.target.clone();
         if !s.target.is_empty() {
-            segment.status = crate::models::SegmentStatus::Translated;
+            segment.status = housecat_core::models::SegmentStatus::Translated;
         }
         if let Some(ref ctx) = s.context {
             segment.metadata.resname = Some(ctx.clone());
@@ -173,7 +173,7 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         }
         FileFormat::Xml => {
             // Check if it's an Android XML by path heuristics
-            if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
+            if housecat_core::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
                 AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
             } else {
                 Err(format!("Generic XML format not supported. Use XLIFF or Android strings.xml"))
@@ -246,7 +246,7 @@ pub async fn reimport_file(
         let mut segment = Segment::new(file_uuid, file_info.project_id, i as u32, s.source.clone());
         segment.target = s.target.clone();
         if !s.target.is_empty() {
-            segment.status = crate::models::SegmentStatus::Translated;
+            segment.status = housecat_core::models::SegmentStatus::Translated;
         }
         if let Some(ref ctx) = s.context {
             segment.metadata.resname = Some(ctx.clone());
@@ -423,7 +423,7 @@ pub async fn batch_reimport_files(
             let mut segment = Segment::new(new_file.id, project_id, i as u32, s.source.clone());
             segment.target = s.target.clone();
             if !s.target.is_empty() {
-                segment.status = crate::models::SegmentStatus::Translated;
+                segment.status = housecat_core::models::SegmentStatus::Translated;
             }
             if let Some(ref ctx) = s.context {
                 segment.metadata.resname = Some(ctx.clone());
@@ -480,7 +480,7 @@ pub async fn export_file(
     
     // Convert to ParsedFile
     let parsed = ParsedFile {
-        segments: segments.iter().map(|s| crate::parser::ParsedSegment {
+        segments: segments.iter().map(|s| housecat_core::parser::ParsedSegment {
             id: s.metadata.original_id.clone(),
             source: s.source.clone(),
             target: s.target.clone(),
@@ -493,7 +493,7 @@ pub async fn export_file(
         source_lang: None,
         target_lang: None,
         format: file_info.format,
-        metadata: crate::parser::FileMetadata {
+        metadata: housecat_core::parser::FileMetadata {
             original_file: Some(file_info.filename),
             ..Default::default()
         },
@@ -546,11 +546,11 @@ pub async fn save_project_files(
         let full_path = project.path.join(&file_info.relative_path);
 
         // Convert to ParsedFile and write using the parser for its format
-        let parsed = crate::parser::segments_to_parsed_file(
+        let parsed = housecat_core::parser::segments_to_parsed_file(
             &segments, file_info.format, &file_info.filename,
         );
 
-        if crate::parser::write_file_by_format(&full_path, &parsed).is_ok() {
+        if housecat_core::parser::write_file_by_format(&full_path, &parsed).is_ok() {
             saved_count += 1;
         }
     }
@@ -589,13 +589,13 @@ pub async fn import_tmx(
     
     // Convert to internal format in batches with progress
     let batch_size = 500;
-    let mut all_tus: Vec<crate::models::TranslationUnit> = Vec::with_capacity(total);
+    let mut all_tus: Vec<housecat_core::models::TranslationUnit> = Vec::with_capacity(total);
     
     for (i, tu) in parsed.units.iter().enumerate() {
-        all_tus.push(crate::models::TranslationUnit::new(
+        all_tus.push(housecat_core::models::TranslationUnit::new(
             tm_uuid,
-            crate::models::LanguageCode::new_unchecked(&tu.source_lang),
-            crate::models::LanguageCode::new_unchecked(&tu.target_lang),
+            housecat_core::models::LanguageCode::new_unchecked(&tu.source_lang),
+            housecat_core::models::LanguageCode::new_unchecked(&tu.target_lang),
             tu.source.clone(),
             tu.target.clone(),
         ));
@@ -620,7 +620,7 @@ pub async fn import_tmx(
         message: "Inserting into database...".to_string(),
     });
     
-    let repo = crate::db::TmRepository::new(&state.db);
+    let repo = housecat_core::db::TmRepository::new(&state.db);
     
     // Insert in batches with progress
     let mut inserted = 0;
@@ -657,7 +657,7 @@ pub async fn export_tmx(
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&output_path);
     
-    let repo = crate::db::TmRepository::new(&state.db);
+    let repo = housecat_core::db::TmRepository::new(&state.db);
     let tm = repo.get_tm(&tm_uuid)
         .map_err(|e| e.to_string())?
         .ok_or("TM not found")?;
@@ -671,8 +671,8 @@ pub async fn export_tmx(
         100000,
     ).map_err(|e| e.to_string())?;
     
-    let parsed_tm = crate::parser::ParsedTm {
-        units: tus.iter().map(|tu| crate::parser::ParsedTu {
+    let parsed_tm = housecat_core::parser::ParsedTm {
+        units: tus.iter().map(|tu| housecat_core::parser::ParsedTu {
             source: tu.source.clone(),
             target: tu.target.clone(),
             source_lang: tu.source_lang.to_string(),
@@ -684,7 +684,7 @@ pub async fn export_tmx(
         }).collect(),
         source_lang: Some(tm.source_lang.to_string()),
         target_lang: Some(tm.target_lang.to_string()),
-        metadata: crate::parser::TmMetadata {
+        metadata: housecat_core::parser::TmMetadata {
             creation_tool: Some("HouseCat".to_string()),
             src_lang: Some(tm.source_lang.to_string()),
             ..Default::default()

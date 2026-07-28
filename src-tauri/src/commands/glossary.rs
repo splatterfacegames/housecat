@@ -3,8 +3,8 @@
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::GlossaryRepository;
-use crate::models::{Glossary, GlossaryEntry, LanguageCode};
+use housecat_core::db::GlossaryRepository;
+use housecat_core::models::{Glossary, GlossaryEntry, LanguageCode};
 
 use super::AppState;
 

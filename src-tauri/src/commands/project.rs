@@ -6,17 +6,14 @@ use tauri::State;
 use uuid::Uuid;
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Database, ProjectRepository, SegmentRepository};
-use crate::models::{LanguageCode, MatchInfo, MatchType, Project, ProjectFile, ProjectStats, SegmentStatus};
-use crate::models::translation_unit::TmMatchType;
-use crate::core::segmentation::word_count;
-use crate::core::{TmContext, TmEngine, TmEngineConfig};
-use crate::git::GitRepo;
+use housecat_core::db::{ProjectRepository, SegmentRepository};
+use housecat_core::models::{LanguageCode, MatchInfo, MatchType, Project, ProjectFile, ProjectStats, SegmentStatus};
+use housecat_core::models::translation_unit::TmMatchType;
+use housecat_core::core::segmentation::word_count;
+use housecat_core::core::{TmContext, TmEngine, TmEngineConfig};
+use housecat_core::git::GitRepo;
 
-/// Application state
-pub struct AppState {
-    pub db: Arc<Database>,
-}
+pub use housecat_core::state::AppState;
 
 #[tauri::command]
 pub async fn create_project(
@@ -203,8 +200,8 @@ pub async fn calculate_project_stats(
         }
         
         match segment.status {
-            crate::models::SegmentStatus::Reviewed => stats.reviewed_segments += 1,
-            crate::models::SegmentStatus::Approved => {
+            housecat_core::models::SegmentStatus::Reviewed => stats.reviewed_segments += 1,
+            housecat_core::models::SegmentStatus::Approved => {
                 stats.reviewed_segments += 1;
                 stats.approved_segments += 1;
             }
@@ -214,18 +211,18 @@ pub async fn calculate_project_stats(
         // Count by match type (leverage)
         if let Some(ref match_info) = segment.match_info {
             match match_info.match_type {
-                crate::models::MatchType::Exact | 
-                crate::models::MatchType::ContextSingle | 
-                crate::models::MatchType::ContextDouble => {
+                housecat_core::models::MatchType::Exact | 
+                housecat_core::models::MatchType::ContextSingle | 
+                housecat_core::models::MatchType::ContextDouble => {
                     stats.exact_match_words += source_words;
                 }
-                crate::models::MatchType::Fuzzy => {
+                housecat_core::models::MatchType::Fuzzy => {
                     stats.fuzzy_match_words += source_words;
                 }
-                crate::models::MatchType::MachineTranslation => {
+                housecat_core::models::MatchType::MachineTranslation => {
                     stats.mt_words += source_words;
                 }
-                crate::models::MatchType::NoMatch => {
+                housecat_core::models::MatchType::NoMatch => {
                     stats.no_match_words += source_words;
                 }
             }
@@ -256,7 +253,7 @@ pub struct PreTranslationSettings {
     pub apply_fuzzy_matches: bool,
     /// Include MT when no TM match found
     pub apply_mt: bool,
-    /// MT provider to use: "deepl", "openai", "ollama"
+    /// MT provider to use: "deepl", "openai", "openai_compatible", or "ollama"
     pub mt_provider: Option<String>,
     /// Only process untranslated segments
     pub only_untranslated: bool,

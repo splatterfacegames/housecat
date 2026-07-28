@@ -9,14 +9,11 @@
 
 use std::sync::Arc;
 
-use housecat_lib::{
-    commands::{AppState, WatcherState},
-    db::{Database, run_migrations},
-};
+use housecat_lib::commands::{AppState, WatcherState};
 
 fn main() {
     // Initialize the database
-    let db = match initialize_database() {
+    let db = match housecat_core::init::initialize_database(None) {
         Ok(db) => db,
         Err(e) => {
             eprintln!("Failed to initialize database: {}", e);
@@ -206,39 +203,4 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
-}
-
-/// Initialize the application database
-fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
-    // Get the application data directory
-    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
-        .ok_or("Could not determine application data directory")?;
-    
-    let data_dir = dirs.data_dir();
-    std::fs::create_dir_all(data_dir)?;
-    
-    let db_path = data_dir.join("housecat.db");
-
-    // Snapshot the database before opening it, so a corrupting bug or
-    // failed migration in this session can't take the only copy with it
-    let backups_dir = data_dir.join("backups");
-    match housecat_lib::db::backup::backup_on_startup(
-        &db_path,
-        &backups_dir,
-        housecat_lib::db::backup::DEFAULT_KEEP,
-    ) {
-        Ok(Some(path)) => println!("Database backed up to: {:?}", path),
-        Ok(None) => {}
-        Err(e) => eprintln!("Warning: database backup failed: {}", e),
-    }
-
-    // Create database connection pool
-    let db = Database::new(db_path.clone())?;
-
-    // Run migrations
-    run_migrations(&db)?;
-
-    println!("Database initialized at: {:?}", db_path);
-
-    Ok(db)
 }

@@ -16,100 +16,45 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+housecat-core = { path = "../crates/housecat-core" }
 # Tauri
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
+tauri-plugin-log = "2.0.0-rc.2"
 
-# Serialization
+# Serialization (command shims)
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
-# Async runtime
-tokio = { version = "1.41", features = ["full"] }
-
-# Database
-rusqlite = { version = "0.32", features = ["bundled", "backup", "functions", "trace"] }
-r2d2 = "0.8"
-r2d2_sqlite = "0.25"
-
-# Git
-git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
-
-# HTTP client for MT APIs
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-
-# XML parsing
-quick-xml = { version = "0.36", features = ["serialize"] }
-
-# ZIP handling (DOCX, packages)
-zip = "2.2"
-
-# String similarity / fuzzy matching
-strsim = "0.11"
-
-# Unicode handling
-unicode-segmentation = "1.12"
-unicode-normalization = "0.1"
-
-# Encryption
-chacha20poly1305 = "0.10"
-blake3 = "1.5"
-argon2 = "0.5"
-rand = "0.8"
-sha2 = "0.10"
-hex = "0.4"
-base64 = "0.22"
-
-# Async
-async-trait = "0.1"
-
-# UUID
+# UUID (command arguments and ids)
 uuid = { version = "1.11", features = ["v4", "serde"] }
 
-# DateTime
+# Logging (watcher module + main)
+log = "0.4"
+
+# DateTime (file + project_context commands)
 chrono = { version = "0.4", features = ["serde"] }
 
-# Logging
-log = "0.4"
-env_logger = "0.11"
-
-# Error handling
-thiserror = "2.0"
-anyhow = "1.0"
-
-# Path handling
-directories = "5.0"
-
-# Regex
+# Regex (segment find/replace command)
 regex = "1.11"
 
-# Hashing
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# Path handling (settings commands)
+directories = "5.0"
 
-# Rayon for parallel processing
-rayon = "1.10"
-
-# Lazy static
-once_cell = "1.20"
-serde_yaml = "0.9.34"
-
-# File system watching
+# File system watching (watcher module)
 notify = "6.1"
+
+# OS keyring (secrets commands)
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "linux-native"] }
-tauri-plugin-log = "2.0.0-rc.2"
+
+# XML parsing (git translation extraction command)
+quick-xml = { version = "0.36", features = ["serialize"] }
+
+# HTTP client (MT + analysis commands)
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-
-[profile.release]
-panic = "abort"
-codegen-units = 1
-lto = true
-opt-level = "s"
-strip = true
-
-[dev-dependencies]
-tempfile = "3.27.0"

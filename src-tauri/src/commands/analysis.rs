@@ -8,13 +8,13 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core::text_analysis::{
+use housecat_core::core::text_analysis::{
     build_voice_analysis_prompt, extract_ngrams, find_repeated_phrases,
     parse_voice_analysis_response, suggest_tm_entries as core_suggest_tm_entries,
     PhraseCluster, SuggestedTmEntry, VoiceAnalysisResult,
 };
-use crate::db::SegmentRepository;
-use crate::models::Segment;
+use housecat_core::db::SegmentRepository;
+use housecat_core::models::Segment;
 
 use super::AppState;
 

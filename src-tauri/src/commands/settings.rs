@@ -132,10 +132,10 @@ pub async fn backup_database(state: State<'_, AppState>) -> Result<String, Strin
     let backups_dir = dirs.data_dir().join("backups");
 
     let conn = state.db.get().map_err(|e| e.to_string())?;
-    let path = crate::db::backup::backup_live(
+    let path = housecat_core::db::backup::backup_live(
         &conn,
         &backups_dir,
-        crate::db::backup::DEFAULT_KEEP,
+        housecat_core::db::backup::DEFAULT_KEEP,
     )?;
 
     Ok(path.to_string_lossy().to_string())

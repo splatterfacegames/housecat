@@ -9,6 +9,7 @@ dist-ssr/
 *.local
 
 # Tauri
+/target/
 src-tauri/target/
 src-tauri/WixTools/
 
@@ -61,3 +62,7 @@ nul
 screenshot.png
 take_screenshot.ps1
 session-*.md
+
+# Agent/orchestrator working state
+.omo/
+.sisyphus/

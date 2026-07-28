@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::ProjectRepository;
-use crate::project_context::{ProjectContext, ProjectContextManager};
+use housecat_core::db::ProjectRepository;
+use housecat_core::project_context::{ProjectContext, ProjectContextManager};
 use super::AppState;
 
 /// Helper to get ProjectContextManager for a project

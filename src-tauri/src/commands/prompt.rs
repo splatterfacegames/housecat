@@ -3,8 +3,8 @@
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::PromptRepository;
-use crate::models::{TranslationPrompt, PromptContext};
+use housecat_core::db::PromptRepository;
+use housecat_core::models::{TranslationPrompt, PromptContext};
 
 use super::AppState;
 

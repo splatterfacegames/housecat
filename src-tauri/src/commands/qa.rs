@@ -3,9 +3,9 @@
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core::QaEngine;
-use crate::db::SegmentRepository;
-use crate::models::{BatchQaResult, QaProfile, QaResult};
+use housecat_core::core::QaEngine;
+use housecat_core::db::SegmentRepository;
+use housecat_core::models::{BatchQaResult, QaProfile, QaResult};
 
 use super::AppState;
 

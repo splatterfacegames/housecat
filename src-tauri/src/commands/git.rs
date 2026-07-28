@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::{ProjectRepository, SegmentRepository};
-use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, GitFileChange, MergeResult, UntrackedFile, VersionDiff};
-use crate::models::{FileFormat, SegmentStatus};
-use crate::parser::{
+use housecat_core::db::{ProjectRepository, SegmentRepository};
+use housecat_core::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, GitFileChange, MergeResult, UntrackedFile, VersionDiff};
+use housecat_core::models::{FileFormat, SegmentStatus};
+use housecat_core::parser::{
     BilingualParser, ParsedSegment, XliffParser, SdlXliffParser,
     JsonI18nParser, SrtParser, VttParser, PoParser, YamlParser,
     detect_format,
@@ -569,10 +569,10 @@ pub async fn git_commit_translation_changes(
                 // Other formats: rewrite the whole file from all DB segments
                 let all_segments = segment_repo.list_segments_by_file(file_id)
                     .map_err(|e| e.to_string())?;
-                let parsed = crate::parser::segments_to_parsed_file(
+                let parsed = housecat_core::parser::segments_to_parsed_file(
                     &all_segments, file.format, &file.filename,
                 );
-                crate::parser::write_file_by_format(&file_path, &parsed)
+                housecat_core::parser::write_file_by_format(&file_path, &parsed)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -750,7 +750,7 @@ fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<Parsed
 fn export_segments_to_file(
     path: &PathBuf,
     format: &FileFormat,
-    segments: &[crate::models::Segment],
+    segments: &[housecat_core::models::Segment],
 ) -> Result<(), String> {
 
     // Read current file

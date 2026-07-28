@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::character::{CharacterCardManager, CharacterCard, CharacterGroup, CharacterVoiceProfile};
-use crate::db::ProjectRepository;
+use housecat_core::character::{CharacterCardManager, CharacterCard, CharacterGroup, CharacterVoiceProfile};
+use housecat_core::db::ProjectRepository;
 use super::AppState;
 
 /// Helper to get CharacterCardManager for a project

@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 
-use crate::models::FileFormat;
+use housecat_core::models::FileFormat;
 
 /// Event emitted when new files are detected
 #[derive(Debug, Clone, serde::Serialize)]

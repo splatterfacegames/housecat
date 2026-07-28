@@ -1,7 +1,7 @@
 //! Text analysis and phrase clustering for LLM-powered insights
 //!
 //! Provides phrase extraction, n-gram analysis, and character voice analysis
-//! prompts for integration with local LLMs via Ollama.
+//! prompts for integration with local or hosted LLM endpoints.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};

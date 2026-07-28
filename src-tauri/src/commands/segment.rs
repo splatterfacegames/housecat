@@ -5,8 +5,8 @@ use tauri::State;
 use uuid::Uuid;
 use regex::Regex;
 
-use crate::db::SegmentRepository;
-use crate::models::{Segment, SegmentNote, SegmentStatus, NoteType};
+use housecat_core::db::SegmentRepository;
+use housecat_core::models::{Segment, SegmentNote, SegmentStatus, NoteType};
 
 use super::AppState;
 

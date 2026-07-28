@@ -4,9 +4,9 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core::{TmContext, TmEngine, TmEngineConfig};
-use crate::db::TmRepository;
-use crate::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::core::{TmContext, TmEngine, TmEngineConfig};
+use housecat_core::db::TmRepository;
+use housecat_core::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
 
 use super::AppState;
 
