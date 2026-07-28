@@ -1,7 +1,49 @@
-//! File-based Character Card Storage
+//! Legacy file-based character cards: **import and export format only**.
 //!
-//! Stores character cards as JSON files in the project's `.housecat/characters/` directory.
-//! Structure: `.housecat/characters/{group-slug}/{name-shortid}.json`
+//! Reads and writes character cards as JSON files under the project's
+//! `.housecat/characters/` directory, laid out as
+//! `.housecat/characters/{group-slug}/{name-shortid}.json`, where the short id
+//! is the first 8 hex characters of a UUID.
+//!
+//! # Status
+//!
+//! This is no longer the authoritative store. Since schema v5 the database owns
+//! characters: `characters`, `character_phases`, `character_aliases` and
+//! `project_characters`, orchestrated by [`crate::services::character`] over
+//! [`crate::db::CharacterRepository`]. Voice-scoped matching has to join
+//! segment → phase → character in SQL on the editor's hot path,
+//! `segments.speaker_id` needs referential integrity, and the Master TM is
+//! cross-project so voice scope must outlive any one project's files — none of
+//! which a directory of JSON files can provide. See locked decision 1 of
+//! `MILESTONE-B-PLAN.md`.
+//!
+//! What survives here is the thing the file layer was actually good at: being a
+//! plain-text, diffable, committable representation. The directory is now a
+//! materialised view:
+//!
+//! - **In** — [`crate::services::character::ingest_legacy_cards`] copies every
+//!   card in the tree into the database once per project, recording each card's
+//!   short id in `character_phases.legacy_file_id`. It copies and never
+//!   deletes; the files below stay exactly as they are.
+//! - **Out** — [`crate::services::character::export_characters_to_files`]
+//!   regenerates the tree from the database on demand, putting an ingested card
+//!   back at the path it came from.
+//!
+//! # Compatibility notes
+//!
+//! [`CharacterCardManager`] is still the code path every current caller uses,
+//! and its behaviour is deliberately unchanged; repointing those callers at the
+//! database service is a separate step. Two things are worth knowing before
+//! relying on it:
+//!
+//! - Cards written by older builds exist in the wild with `exampleSegmentIds`
+//!   serialised as the string `"[]"` rather than as an array. [`CharacterCard`]
+//!   cannot deserialise those, and [`CharacterCardManager::list_cards`] skips
+//!   unparseable files silently. The ingest in `services::character` therefore
+//!   reads the files with its own lenient reader rather than through this
+//!   manager.
+//! - Ids here are 8-hex-char short ids; the database uses UUIDs. The two are
+//!   bridged by `legacy_file_id`, never by reinterpreting one as the other.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
