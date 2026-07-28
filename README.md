@@ -42,8 +42,78 @@ npm run tauri:build   # production bundle
 
 npm run typecheck     # TypeScript validation
 npm run lint          # ESLint
-cd src-tauri && cargo test   # Rust test suite
+cargo test --workspace       # Rust test suite (run from the repo root)
 ```
+
+The repo is a cargo workspace with three crates:
+
+| Crate | Role |
+|---|---|
+| `crates/housecat-core` | All the logic: models, database, TM engine, parsers, git, MT providers. No Tauri dependency. |
+| `src-tauri` | The desktop shell. Tauri commands are thin wrappers over core. |
+| `crates/housecat-headless` | A CLI and MCP server over the same core. |
+
+Both front ends call the same `housecat_core::services` functions, so the desktop
+app and a script cannot drift apart in behavior.
+
+## Headless / driving HouseCat with an LLM
+
+HouseCat can be driven without the desktop window, either as a JSON-in/JSON-out
+CLI or as an MCP server that an LLM client connects to.
+
+```bash
+cargo build --release -p housecat-headless
+```
+
+By default it opens **the same database the desktop app uses**, so a headless
+session sees your real projects. Point it somewhere else with `--db` or
+`HOUSECAT_DB` — do that for experiments:
+
+```bash
+housecat-headless --db /tmp/scratch.db project create Demo ja en /tmp/demo
+```
+
+Every command prints JSON to stdout and diagnostics to stderr, so output pipes
+straight into `jq` and a non-zero exit means failure:
+
+```bash
+housecat-headless project list | jq '.[].name'
+housecat-headless segment list <project-uuid> --status draft
+housecat-headless tm matches "Hello, world" en ja <tm-uuid> <project-uuid>
+housecat-headless file import <project-uuid> ./strings.xlf
+```
+
+Command groups: `project`, `file`, `segment`, `tm`, `glossary`, `pretranslate`,
+`mt`, `qa`, `git`, `character`, `context`, `prompt`, `db`, `mcp`. Add `--help` to
+any of them.
+
+### MCP server
+
+`housecat-headless mcp` speaks the Model Context Protocol over stdio, exposing 26
+tools covering projects, segments, TM lookup, glossaries, QA, characters,
+prompts, pre-translation, MT, file import/export, and git checkpoints. Call
+`project_open` once and later tools may omit `project_id`.
+
+For Claude Desktop or any MCP client, register it as:
+
+```json
+{
+  "mcpServers": {
+    "housecat": {
+      "command": "/absolute/path/to/housecat-headless",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Add `"--db", "/path/to/scratch.db"` before `"mcp"` to keep an agent away from
+your real corpus.
+
+MT API keys are resolved from `--api-key`, then `HOUSECAT_DEEPL_API_KEY` /
+`HOUSECAT_OPENAI_API_KEY` / `HOUSECAT_OPENAI_COMPATIBLE_API_KEY`, then the OS
+credential store — the same entries the desktop app writes, so keys saved in
+Settings work headlessly with no extra setup.
 
 ## LLM and MT endpoints
 

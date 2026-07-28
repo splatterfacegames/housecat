@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Headless
+
+- Split the codebase into a cargo workspace: `housecat-core` holds all logic with no Tauri dependency, `src-tauri` is a thin desktop shell over it
+- Add `housecat-headless`, a JSON-in/JSON-out CLI and an MCP server (26 tools over stdio) driving the same core, so HouseCat can be operated by an LLM without the desktop window
+- Share one implementation of pre-translation, TM matching, git diffing, and TMX import/export between the desktop app and the headless binary; the two had drifted apart
+- Fix: the headless binary opened an empty database of its own instead of the app's
+- Fix: malformed TM ids were silently dropped rather than reported, so a typo produced a confident "no matches" for text that was in the TM
+- Fix: file diffs paired segments positionally, reporting a mass change when a single line was inserted
+- Fix: CLI commands emitted hand-built JSON that was invalid whenever a Windows path appeared in it
+
+### Machine translation
+
 - Make OpenAI-compatible APIs the default LLM protocol for chat and batch translation
 - Support LM Studio and custom OpenAI-compatible endpoints in commit-message suggestions
 - Keep custom endpoint API keys in the OS credential store and migrate legacy browser-stored keys

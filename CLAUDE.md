@@ -23,28 +23,63 @@ npm run tauri:build  # Create production bundle
 npm run lint         # ESLint type checking
 npm run lint:fix     # Auto-fix linting issues
 npm run typecheck    # TypeScript validation (no emit)
+
+cargo check --workspace --all-targets   # Rust build (run from repo root)
+cargo test --workspace                  # Rust test suite
+cargo build --release -p housecat-headless   # CLI / MCP binary
 ```
+
+`tauri.conf.json` has an intentionally empty `beforeDevCommand`, so `tauri dev`
+does **not** start Vite. Run `npm run dev` first, wait for port 1420, then
+`npm run tauri:dev`.
 
 ## Architecture
 
 ### High-Level Structure
 
+The repo is a **cargo workspace with three members**. All logic lives in
+`housecat-core`; the desktop shell and the headless binary are both thin
+front ends over it.
+
 ```
-TAURI SHELL (Native Window)
-├── FRONTEND (React in WebView) ←→ IPC Bridge ←→ RUST BACKEND
-│   ├── React Components (Views, Panels, Modals)
-│   ├── Zustand Stores (project, editor, tm, ui, settings)
-│   └── TailwindCSS (Google Blue theme)
-│
-└── RUST BACKEND
-    ├── commands/    (40+ Tauri IPC handlers)
-    ├── core/        (TM engine, fuzzy matching, QA)
-    ├── db/          (SQLite repository pattern)
-    ├── parser/      (XLIFF, TMX, DOCX, etc.)
-    ├── git/         (Version control via libgit2)
-    ├── mt/          (DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible providers)
-    └── crypto/      (ChaCha20-Poly1305 encryption)
+crates/housecat-core        (lib, no tauri dependency) — THE LOGIC
+    ├── models/     Data structures
+    ├── db/         SQLite repository pattern
+    ├── core/       TM engine, fuzzy matching, QA, segmentation
+    ├── parser/     XLIFF, TMX, DOCX, PO, SRT, ...
+    ├── git/        Version control via libgit2
+    ├── mt/         DeepL, OpenAI, Ollama, LM Studio / OpenAI-compatible
+    ├── crypto/     ChaCha20-Poly1305 encryption
+    ├── services/   Orchestration shared by BOTH front ends
+    ├── secrets.rs  OS credential store
+    ├── events.rs   WatchEvent, emitted over a channel
+    ├── watcher/    Filesystem + git watching
+    ├── state.rs    AppState
+    └── init.rs     initialize_database(Option<PathBuf>)
+
+src-tauri                   (bin+lib "housecat") — DESKTOP SHELL
+    ├── commands/   Tauri IPC handlers: thin wrappers over core
+    └── watcher/    Forwards core WatchEvents to app_handle.emit
+        └── FRONTEND (React in WebView) ←→ IPC Bridge
+            ├── React Components (Views, Panels, Modals)
+            ├── Zustand Stores (project, editor, tm, ui, settings)
+            └── TailwindCSS (Google Blue theme)
+
+crates/housecat-headless    (bin) — CLI + MCP SERVER
+    ├── cli/        clap subcommands, JSON to stdout
+    ├── mcp/        rmcp MCP server over stdio (26 tools)
+    └── keys.rs     API key resolution: flag → env → credential store
 ```
+
+**The rule that keeps this honest:** anything that coordinates more than one
+repository or engine belongs in `core::services`, called identically by the
+Tauri command, the CLI, and the MCP tool. Do not reimplement an operation in a
+front end — that duplication previously existed and the copies had silently
+diverged into different behavior.
+
+**stdout is a protocol.** The headless binary prints JSON on stdout and the MCP
+server speaks JSON-RPC there. Nothing in `housecat-core` may `println!`;
+diagnostics go to stderr.
 
 ### Core Concepts
 
@@ -76,17 +111,10 @@ src/
 
 ### Backend Organization
 
-```
-src-tauri/src/
-├── commands/        Tauri IPC command handlers (project, segment, tm, git, mt, qa)
-├── core/            Business logic (tm_engine, fuzzy, context, qa_engine)
-├── db/              Repository pattern (schema, connection, *_repo.rs)
-├── parser/          File format parsers (xliff, tmx, tbx, docx, json_i18n, srt)
-├── git/             Git operations (repo, branch, commit, diff)
-├── mt/              MT provider trait + implementations
-├── crypto/          Encryption for sync
-└── models/          Data structures (project, segment, translation_unit, glossary)
-```
+See the workspace layout above. Note that `core/` (the TM engine and friends)
+and `db/`, `parser/`, `git/`, `mt/`, `crypto/`, `models/` all live under
+`crates/housecat-core/src/` — not under `src-tauri/src/`, which now contains
+only `commands/` and `watcher/`.
 
 ### Data Flow Example (Segment Translation)
 
@@ -101,11 +129,17 @@ User types in TargetEditor
 
 ## Extending the Codebase
 
-**Adding a Tauri Command:**
-1. Add handler in `src-tauri/src/commands/<module>.rs`
-2. Register command in `src-tauri/src/main.rs` invoke_handler
-3. Add TypeScript binding in `src/lib/<module>Api.ts`
-4. Update Zustand store if needed
+**Adding an operation:**
+1. Put the logic in `crates/housecat-core/src/services/<name>.rs` if it
+   orchestrates anything; otherwise the relevant core module
+2. Add a thin handler in `src-tauri/src/commands/<module>.rs` that parses args,
+   calls the service, and maps the error with `.map_err(|e| e.to_string())`
+3. Register it in `src-tauri/src/main.rs` invoke_handler
+4. Add a TypeScript binding in `src/lib/<module>Api.ts` (payloads are
+   **snake_case** — the Rust structs have no `rename_all`)
+5. Update the Zustand store if needed
+6. Expose it headlessly too: a subcommand in `crates/housecat-headless/src/cli/`
+   and, if an LLM should reach it, a tool in `src/mcp/server.rs`
 
 **Adding a File Format Parser:**
 1. Create parser in `src-tauri/src/parser/`
@@ -124,7 +158,14 @@ SQLite with 13 tables including FTS5 for concordance search. Key tables:
 - `glossaries`, `glossary_entries` (Terminology)
 - `tu_fts` (Full-text search virtual table)
 
-Schema defined in `src-tauri/src/db/schema.rs`. Indexing uses hash-based lookups for exact matches and context matching.
+Schema defined in `crates/housecat-core/src/db/schema.rs`, migrations in
+`migrations.rs`. The idiom: full DDL goes in **both** `SCHEMA_SQL` (fresh
+databases) and an idempotent migration arm (existing ones), with every `ALTER`
+guarded by a `pragma_table_info` existence check. Indexing uses hash-based
+lookups for exact matches and context matching.
+
+The headless binary defaults to the **same database the desktop app uses**.
+Pass `--db` when experimenting so you don't touch real user data.
 
 ## Key Documentation
 
