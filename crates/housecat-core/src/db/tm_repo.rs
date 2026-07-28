@@ -4,7 +4,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::models::{
-    LanguageCode, TmType, TranslationMemory, TranslationUnit, TuMetadata,
+    LanguageCode, TmType, TranslationMemory, TranslationUnit, TuMetadata, VoiceScope,
 };
 
 use super::{Database, DbResult};
@@ -124,11 +124,11 @@ impl<'a> TmRepository<'a> {
         
         conn.execute(
             r#"
-            INSERT INTO translation_units 
+            INSERT INTO translation_units
             (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
              context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-             usage_count, created_by, origin, quality, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             usage_count, created_by, origin, quality, metadata, voice_character_key, voice_phase_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 tu.id.to_string(),
@@ -150,6 +150,8 @@ impl<'a> TmRepository<'a> {
                 tu.origin,
                 tu.quality,
                 metadata_json,
+                tu.voice_character_key,
+                tu.voice_phase_key,
             ],
         )?;
 
@@ -214,6 +216,63 @@ impl<'a> TmRepository<'a> {
             .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
             .collect::<Result<Vec<_>, _>>()?;
         
+        Ok(tus)
+    }
+
+    /// Find exact matches by hash **restricted to one voice scope**.
+    ///
+    /// A narrowing helper, not a matching rule: it returns only the TUs whose
+    /// `(voice_character_key, voice_phase_key)` are exactly the pair given, with
+    /// `None` meaning the column is NULL (hence `IS`, not `=`). Passing
+    /// [`VoiceScope::none`] therefore selects the voice-neutral TUs only.
+    ///
+    /// Nothing here decides whether a TU is *usable* for a segment — that is
+    /// [`VoiceScope::compare`]'s job alone, and the engine still calls
+    /// [`Self::find_by_hash`] for ordinary lookups. This exists for the paths
+    /// that genuinely want one scope and nothing else, such as few-shot example
+    /// retrieval.
+    pub fn find_by_hash_scoped(
+        &self,
+        tm_ids: &[Uuid],
+        source_hash: u64,
+        source_lang: &str,
+        target_lang: &str,
+        scope: &VoiceScope,
+    ) -> DbResult<Vec<TranslationUnit>> {
+        if tm_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.db.get()?;
+        let placeholders = tm_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            r#"
+            SELECT * FROM translation_units
+            WHERE tm_id IN ({}) AND source_hash = ? AND source_lang = ? AND target_lang = ?
+                  AND voice_character_key IS ? AND voice_phase_key IS ?
+            ORDER BY usage_count DESC, modified_at DESC
+            "#,
+            placeholders
+        );
+
+        let mut stmt = conn.prepare(&sql)?;
+
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = tm_ids
+            .iter()
+            .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>)
+            .collect();
+        params.push(Box::new(source_hash as i64));
+        params.push(Box::new(source_lang.to_string()));
+        params.push(Box::new(target_lang.to_string()));
+        params.push(Box::new(scope.character_key.clone()));
+        params.push(Box::new(scope.phase_key.clone()));
+
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+
+        let tus = stmt
+            .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(tus)
     }
 
@@ -363,9 +422,10 @@ impl<'a> TmRepository<'a> {
         
         conn.execute(
             r#"
-            UPDATE translation_units 
+            UPDATE translation_units
             SET target = ?, source_normalized = ?, source_hash = ?, context_prev = ?, context_next = ?,
-                context_prev_hash = ?, modified_at = ?, last_used_at = ?, usage_count = ?, quality = ?, metadata = ?
+                context_prev_hash = ?, modified_at = ?, last_used_at = ?, usage_count = ?, quality = ?, metadata = ?,
+                voice_character_key = ?, voice_phase_key = ?
             WHERE id = ?
             "#,
             params![
@@ -380,6 +440,8 @@ impl<'a> TmRepository<'a> {
                 tu.usage_count,
                 tu.quality,
                 metadata_json,
+                tu.voice_character_key,
+                tu.voice_phase_key,
                 tu.id.to_string(),
             ],
         )?;
@@ -437,11 +499,11 @@ impl<'a> TmRepository<'a> {
         {
             let mut stmt = tx.prepare(
                 r#"
-                INSERT INTO translation_units 
+                INSERT INTO translation_units
                 (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
                  context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-                 usage_count, created_by, origin, quality, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 usage_count, created_by, origin, quality, metadata, voice_character_key, voice_phase_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
@@ -467,6 +529,8 @@ impl<'a> TmRepository<'a> {
                     tu.origin,
                     tu.quality,
                     metadata_json,
+                    tu.voice_character_key,
+                    tu.voice_phase_key,
                 ])?;
             }
         }
@@ -531,12 +595,13 @@ impl<'a> TmRepository<'a> {
             origin: row.get(16)?,
             quality: row.get::<_, Option<i64>>(17)?.map(|q| q as u8),
             metadata,
-            // Voice scope columns are added by migration 5 but are not read or
-            // written here yet; the TM write path carries scope from step B11.
-            // Until then every TU reads back voice-neutral, which is exactly
-            // today's behavior.
-            voice_character_key: None,
-            voice_phase_key: None,
+            // Named access, unlike the positional reads above: these two columns
+            // are appended by migration 5, so their ordinal differs between a
+            // fresh database and a migrated one only if further columns are ever
+            // added. Every pre-v5 row reads back NULL/NULL, i.e. voice-neutral,
+            // which is exactly today's behavior.
+            voice_character_key: row.get("voice_character_key")?,
+            voice_phase_key: row.get("voice_phase_key")?,
         })
     }
 }
@@ -610,5 +675,115 @@ mod tests {
         // Check TM entry count updated
         let tm_loaded = repo.get_tm(&tm.id).unwrap().unwrap();
         assert_eq!(tm_loaded.entry_count, 1);
+    }
+
+    fn test_tm(repo: &TmRepository) -> TranslationMemory {
+        let tm = TranslationMemory::new_master(
+            "Voice TM".to_string(),
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+        );
+        repo.create_tm(&tm).unwrap();
+        tm
+    }
+
+    fn scoped_tu(tm_id: Uuid, source: &str, scope: &VoiceScope) -> TranslationUnit {
+        let mut tu = TranslationUnit::new(
+            tm_id,
+            LanguageCode::new_unchecked("ja-JP"),
+            LanguageCode::new_unchecked("en-US"),
+            source.to_string(),
+            "I hate you".to_string(),
+        );
+        tu.voice_character_key = scope.character_key.clone();
+        tu.voice_phase_key = scope.phase_key.clone();
+        tu
+    }
+
+    /// Voice keys must survive both write paths, and a TU written without them
+    /// must read back voice-neutral rather than as anything else.
+    #[test]
+    fn test_tu_round_trips_voice_keys() {
+        let db = Database::in_memory().unwrap();
+        let repo = TmRepository::new(&db);
+        let tm = test_tm(&repo);
+
+        let scoped = scoped_tu(tm.id, "きらい", &VoiceScope::new("miyako", "p3-yandere"));
+        repo.add_tu(&scoped).unwrap();
+
+        let loaded = repo.get_tu(&scoped.id).unwrap().unwrap();
+        assert_eq!(loaded.voice_character_key.as_deref(), Some("miyako"));
+        assert_eq!(loaded.voice_phase_key.as_deref(), Some("p3-yandere"));
+        assert_eq!(loaded.voice_scope(), VoiceScope::new("miyako", "p3-yandere"));
+
+        // Bulk import carries them too.
+        let bulk = [
+            scoped_tu(tm.id, "きらい2", &VoiceScope::character("miyako")),
+            scoped_tu(tm.id, "きらい3", &VoiceScope::none()),
+        ];
+        repo.bulk_insert_tus(&bulk).unwrap();
+
+        let character_only = repo.get_tu(&bulk[0].id).unwrap().unwrap();
+        assert_eq!(character_only.voice_character_key.as_deref(), Some("miyako"));
+        assert!(character_only.voice_phase_key.is_none());
+
+        let neutral = repo.get_tu(&bulk[1].id).unwrap().unwrap();
+        assert!(neutral.voice_scope().is_empty(), "legacy-shaped TU stays voice-neutral");
+
+        // And an update can re-scope a TU.
+        let mut rescoped = loaded.clone();
+        rescoped.voice_phase_key = Some("p1-shy".to_string());
+        repo.update_tu(&rescoped).unwrap();
+        assert_eq!(
+            repo.get_tu(&scoped.id).unwrap().unwrap().voice_phase_key.as_deref(),
+            Some("p1-shy")
+        );
+    }
+
+    /// The scoped lookup narrows by exact key pair, NULLs included, and leaves
+    /// the unscoped lookup untouched.
+    #[test]
+    fn test_find_by_hash_scoped() {
+        let db = Database::in_memory().unwrap();
+        let repo = TmRepository::new(&db);
+        let tm = test_tm(&repo);
+
+        // The same source three times: phase 1, phase 3, and voice-neutral.
+        let source = "きらい";
+        let p1 = scoped_tu(tm.id, source, &VoiceScope::new("miyako", "p1-shy"));
+        let p3 = scoped_tu(tm.id, source, &VoiceScope::new("miyako", "p3-yandere"));
+        let neutral = scoped_tu(tm.id, source, &VoiceScope::none());
+        repo.bulk_insert_tus(&[p1.clone(), p3.clone(), neutral.clone()]).unwrap();
+
+        let tms = [tm.id];
+        let hash = p1.source_hash;
+
+        // Unscoped lookup still sees all three — matching behavior is unchanged.
+        assert_eq!(repo.find_by_hash(&tms, hash, "ja-JP", "en-US").unwrap().len(), 3);
+
+        let in_p3 = repo
+            .find_by_hash_scoped(&tms, hash, "ja-JP", "en-US", &VoiceScope::new("miyako", "p3-yandere"))
+            .unwrap();
+        assert_eq!(in_p3.len(), 1);
+        assert_eq!(in_p3[0].id, p3.id);
+
+        // `IS ?` matches NULL, so the empty scope selects only the neutral TU.
+        let unscoped_only = repo
+            .find_by_hash_scoped(&tms, hash, "ja-JP", "en-US", &VoiceScope::none())
+            .unwrap();
+        assert_eq!(unscoped_only.len(), 1);
+        assert_eq!(unscoped_only[0].id, neutral.id);
+
+        // Character with no phase is its own scope, not a wildcard.
+        assert!(repo
+            .find_by_hash_scoped(&tms, hash, "ja-JP", "en-US", &VoiceScope::character("miyako"))
+            .unwrap()
+            .is_empty());
+
+        // A character nobody stored anything for.
+        assert!(repo
+            .find_by_hash_scoped(&tms, hash, "ja-JP", "en-US", &VoiceScope::new("kaoru", "p1-shy"))
+            .unwrap()
+            .is_empty());
     }
 }

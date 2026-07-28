@@ -3,9 +3,11 @@
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
-use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus};
+use crate::models::{
+    AttributionSource, MatchInfo, PhaseSource, Segment, SegmentMetadata, SegmentNote, SegmentStatus,
+};
 
-use super::{Database, DbResult, RevisionRepository, RevisionSourceType};
+use super::{parse_db_uuid, Database, DbResult, RevisionRepository, RevisionSourceType};
 
 /// Segment Repository
 pub struct SegmentRepository<'a> {
@@ -26,9 +28,10 @@ impl<'a> SegmentRepository<'a> {
         
         conn.execute(
             r#"
-            INSERT INTO segments 
-            (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO segments
+            (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by,
+             speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 segment.id.to_string(),
@@ -45,6 +48,11 @@ impl<'a> SegmentRepository<'a> {
                 segment.created_at.to_rfc3339(),
                 segment.modified_at.to_rfc3339(),
                 segment.modified_by,
+                segment.speaker_raw,
+                segment.speaker_id.map(|id| id.to_string()),
+                segment.speaker_source.map(|s| s.as_str()),
+                segment.phase_id.map(|id| id.to_string()),
+                segment.phase_source.map(|s| s.as_str()),
             ],
         )?;
         Ok(())
@@ -345,8 +353,9 @@ impl<'a> SegmentRepository<'a> {
             let mut stmt = tx.prepare(
                 r#"
                 INSERT INTO segments
-                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by,
+                 speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
@@ -371,6 +380,11 @@ impl<'a> SegmentRepository<'a> {
                     segment.created_at.to_rfc3339(),
                     segment.modified_at.to_rfc3339(),
                     segment.modified_by,
+                    segment.speaker_raw,
+                    segment.speaker_id.map(|id| id.to_string()),
+                    segment.speaker_source.map(|s| s.as_str()),
+                    segment.phase_id.map(|id| id.to_string()),
+                    segment.phase_source.map(|s| s.as_str()),
                 ])?;
             }
         }
@@ -432,6 +446,97 @@ impl<'a> SegmentRepository<'a> {
             approved: approved as u32,
             locked: locked as u32,
         })
+    }
+
+    // =========================================================
+    // Speaker attribution and narrative phase
+    //
+    // None of these touch `modified_at`: attribution is metadata about the
+    // source, not an edit to the translation, and re-resolving a whole file
+    // must not make every segment look freshly touched.
+    // =========================================================
+
+    /// Attribute a segment to a character, or clear the attribution with `None`.
+    ///
+    /// `speaker_raw` is never written here. It is the evidence the parser found
+    /// and must survive every later resolution, correction and un-resolution.
+    pub fn set_speaker(
+        &self,
+        id: &Uuid,
+        speaker_id: Option<&Uuid>,
+        source: Option<AttributionSource>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        // Provenance without an attribution would be a lie, so clearing one
+        // clears the other.
+        let source = speaker_id.and(source);
+        conn.execute(
+            "UPDATE segments SET speaker_id = ?, speaker_source = ? WHERE id = ?",
+            params![
+                speaker_id.map(|id| id.to_string()),
+                source.map(|s| s.as_str()),
+                id.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Set a segment's narrative phase, or clear it with `None`.
+    pub fn set_phase(
+        &self,
+        id: &Uuid,
+        phase_id: Option<&Uuid>,
+        source: Option<PhaseSource>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        let source = phase_id.and(source);
+        conn.execute(
+            "UPDATE segments SET phase_id = ?, phase_source = ? WHERE id = ?",
+            params![
+                phase_id.map(|id| id.to_string()),
+                source.map(|s| s.as_str()),
+                id.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Set the same phase on a list of segments.
+    ///
+    /// The range-based stamp used by the phase materializer lives in
+    /// [`super::VoiceRepository::set_phase_for_range`]; this one is for an
+    /// explicit selection, e.g. a multi-select in the editor.
+    pub fn bulk_set_phase(
+        &self,
+        segment_ids: &[Uuid],
+        phase_id: Option<&Uuid>,
+        source: Option<PhaseSource>,
+    ) -> DbResult<usize> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let source = phase_id.and(source);
+        let conn = self.db.get()?;
+        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE segments SET phase_id = ?, phase_source = ? WHERE id IN ({})",
+            placeholders
+        );
+
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![
+            Box::new(phase_id.map(|id| id.to_string())),
+            Box::new(source.map(|s| s.as_str().to_string())),
+        ];
+        params.extend(
+            segment_ids
+                .iter()
+                .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>),
+        );
+
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let count = conn.execute(&sql, param_refs.as_slice())?;
+        Ok(count)
     }
 
     // =========================================================
@@ -560,15 +665,26 @@ impl<'a> SegmentRepository<'a> {
             match_info,
             notes,
             metadata,
-            // Voice attribution columns are added by migration 5 but are not
-            // read or written here yet; persistence lands with the character
-            // repositories (step B3). Until then they are always absent, which
-            // is exactly today's behavior.
-            speaker_raw: None,
-            speaker_id: None,
-            speaker_source: None,
-            phase_id: None,
-            phase_source: None,
+            speaker_raw: row.get("speaker_raw")?,
+            speaker_id: row
+                .get::<_, Option<String>>("speaker_id")?
+                .map(|s| parse_db_uuid(&s))
+                .transpose()?,
+            // An unrecognised source string reads back as None rather than a
+            // guess. The columns carry no CHECK constraint (an ADD COLUMN CHECK
+            // is not validated against existing rows), so the enum is the
+            // enforcement point on the way in and this is the guard on the way
+            // out.
+            speaker_source: row
+                .get::<_, Option<String>>("speaker_source")?
+                .and_then(|s| AttributionSource::from_db_str(&s)),
+            phase_id: row
+                .get::<_, Option<String>>("phase_id")?
+                .map(|s| parse_db_uuid(&s))
+                .transpose()?,
+            phase_source: row
+                .get::<_, Option<String>>("phase_source")?
+                .and_then(|s| PhaseSource::from_db_str(&s)),
             created_at,
             modified_at,
             modified_by: row.get("modified_by")?,
@@ -620,6 +736,182 @@ fn str_to_status(s: &str) -> SegmentStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::test_support::{insert_test_file, insert_test_project};
+    use crate::db::CharacterRepository;
+    use crate::models::{Character, CharacterPhase};
+
+    /// project + file + character + phase, everything a fully attributed
+    /// segment needs to satisfy its foreign keys.
+    fn voice_fixture(db: &Database) -> (Uuid, Uuid, Character, CharacterPhase) {
+        let project_id = insert_test_project(db);
+        let file_id = insert_test_file(db, &project_id);
+
+        let char_repo = CharacterRepository::new(db);
+        let character = Character::new("miyako".to_string(), "Miyako".to_string());
+        char_repo.create_character(&character).unwrap();
+        let phase = CharacterPhase::new(character.id, "p3-yandere".to_string(), "Act 3".to_string(), 2);
+        char_repo.create_phase(&phase).unwrap();
+
+        (project_id, file_id, character, phase)
+    }
+
+    /// The B3 gate: a segment with all five voice fields set must survive
+    /// `bulk_insert_segments` → list query with every field intact.
+    #[test]
+    fn test_bulk_insert_round_trips_all_voice_fields() {
+        let db = Database::in_memory().unwrap();
+        let (project_id, file_id, character, phase) = voice_fixture(&db);
+        let repo = SegmentRepository::new(&db);
+
+        let mut attributed = Segment::new(file_id, project_id, 0, "こんにちは".to_string());
+        attributed.speaker_raw = Some("  Miyako  ".to_string());
+        attributed.speaker_id = Some(character.id);
+        attributed.speaker_source = Some(AttributionSource::Parser);
+        attributed.phase_id = Some(phase.id);
+        attributed.phase_source = Some(PhaseSource::Boundary);
+
+        // A neighbour with nothing attributed: absent voice must stay absent.
+        let bare = Segment::new(file_id, project_id, 1, "…".to_string());
+
+        assert_eq!(repo.bulk_insert_segments(&[attributed.clone(), bare.clone()]).unwrap(), 2);
+
+        let listed = repo.list_segments_by_file(&file_id).unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let loaded = &listed[0];
+        assert_eq!(loaded.id, attributed.id);
+        // The raw tag is the evidence: stored exactly as the parser found it,
+        // padding and all.
+        assert_eq!(loaded.speaker_raw.as_deref(), Some("  Miyako  "));
+        assert_eq!(loaded.speaker_id, Some(character.id));
+        assert_eq!(loaded.speaker_source, Some(AttributionSource::Parser));
+        assert_eq!(loaded.phase_id, Some(phase.id));
+        assert_eq!(loaded.phase_source, Some(PhaseSource::Boundary));
+
+        let empty = &listed[1];
+        assert!(empty.speaker_raw.is_none());
+        assert!(empty.speaker_id.is_none());
+        assert!(empty.speaker_source.is_none());
+        assert!(empty.phase_id.is_none());
+        assert!(empty.phase_source.is_none());
+
+        // Same fields through the single-row read path.
+        let by_id = repo.get_segment(&attributed.id).unwrap().unwrap();
+        assert_eq!(by_id.speaker_id, Some(character.id));
+        assert_eq!(by_id.phase_id, Some(phase.id));
+    }
+
+    #[test]
+    fn test_create_segment_round_trips_voice_fields() {
+        let db = Database::in_memory().unwrap();
+        let (project_id, file_id, character, phase) = voice_fixture(&db);
+        let repo = SegmentRepository::new(&db);
+
+        let mut segment = Segment::new(file_id, project_id, 0, "hello".to_string());
+        segment.speaker_raw = Some("Miyako".to_string());
+        segment.speaker_id = Some(character.id);
+        segment.speaker_source = Some(AttributionSource::Alias);
+        segment.phase_id = Some(phase.id);
+        segment.phase_source = Some(PhaseSource::Default);
+        repo.create_segment(&segment).unwrap();
+
+        let loaded = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert_eq!(loaded.speaker_raw.as_deref(), Some("Miyako"));
+        assert_eq!(loaded.speaker_id, Some(character.id));
+        assert_eq!(loaded.speaker_source, Some(AttributionSource::Alias));
+        assert_eq!(loaded.phase_id, Some(phase.id));
+        assert_eq!(loaded.phase_source, Some(PhaseSource::Default));
+    }
+
+    #[test]
+    fn test_set_speaker_and_set_phase() {
+        let db = Database::in_memory().unwrap();
+        let (project_id, file_id, character, phase) = voice_fixture(&db);
+        let repo = SegmentRepository::new(&db);
+
+        let mut segment = Segment::new(file_id, project_id, 0, "hello".to_string());
+        segment.speaker_raw = Some("Miyako".to_string());
+        repo.create_segment(&segment).unwrap();
+
+        repo.set_speaker(&segment.id, Some(&character.id), Some(AttributionSource::Alias))
+            .unwrap();
+        repo.set_phase(&segment.id, Some(&phase.id), Some(PhaseSource::Manual))
+            .unwrap();
+
+        let loaded = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert_eq!(loaded.speaker_id, Some(character.id));
+        assert_eq!(loaded.speaker_source, Some(AttributionSource::Alias));
+        assert_eq!(loaded.phase_id, Some(phase.id));
+        assert_eq!(loaded.phase_source, Some(PhaseSource::Manual));
+
+        // Clearing an attribution clears its provenance too, and never touches
+        // the raw tag the parser recorded.
+        repo.set_speaker(&segment.id, None, Some(AttributionSource::Manual)).unwrap();
+        repo.set_phase(&segment.id, None, Some(PhaseSource::Manual)).unwrap();
+        let cleared = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert!(cleared.speaker_id.is_none());
+        assert!(cleared.speaker_source.is_none());
+        assert!(cleared.phase_id.is_none());
+        assert!(cleared.phase_source.is_none());
+        assert_eq!(cleared.speaker_raw.as_deref(), Some("Miyako"));
+    }
+
+    #[test]
+    fn test_bulk_set_phase() {
+        let db = Database::in_memory().unwrap();
+        let (project_id, file_id, character, phase) = voice_fixture(&db);
+        let repo = SegmentRepository::new(&db);
+
+        let segments: Vec<Segment> = (0..3)
+            .map(|i| {
+                let mut s = Segment::new(file_id, project_id, i, format!("line {}", i));
+                s.speaker_id = Some(character.id);
+                s
+            })
+            .collect();
+        repo.bulk_insert_segments(&segments).unwrap();
+
+        let chosen = [segments[0].id, segments[2].id];
+        assert_eq!(
+            repo.bulk_set_phase(&chosen, Some(&phase.id), Some(PhaseSource::Manual)).unwrap(),
+            2
+        );
+
+        let listed = repo.list_segments_by_file(&file_id).unwrap();
+        assert_eq!(listed[0].phase_id, Some(phase.id));
+        assert!(listed[1].phase_id.is_none(), "untouched segment keeps no phase");
+        assert_eq!(listed[2].phase_id, Some(phase.id));
+
+        assert_eq!(repo.bulk_set_phase(&[], Some(&phase.id), None).unwrap(), 0);
+    }
+
+    /// `segments.speaker_id` / `phase_id` are real foreign keys with
+    /// `ON DELETE SET NULL`, so a deleted character never leaves a segment
+    /// pointing at nothing.
+    #[test]
+    fn test_deleting_a_character_nulls_segment_attribution() {
+        let db = Database::in_memory().unwrap();
+        let (project_id, file_id, character, phase) = voice_fixture(&db);
+        let repo = SegmentRepository::new(&db);
+
+        let mut segment = Segment::new(file_id, project_id, 0, "hello".to_string());
+        segment.speaker_raw = Some("Miyako".to_string());
+        segment.speaker_id = Some(character.id);
+        segment.speaker_source = Some(AttributionSource::Alias);
+        segment.phase_id = Some(phase.id);
+        segment.phase_source = Some(PhaseSource::Boundary);
+        repo.create_segment(&segment).unwrap();
+
+        CharacterRepository::new(&db).delete_character(&character.id).unwrap();
+
+        let loaded = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert!(loaded.speaker_id.is_none());
+        assert!(loaded.speaker_source.is_none());
+        assert!(loaded.phase_id.is_none());
+        assert!(loaded.phase_source.is_none());
+        // The evidence survives, so the segment returns to the work queue.
+        assert_eq!(loaded.speaker_raw.as_deref(), Some("Miyako"));
+    }
 
     #[test]
     fn test_segment_crud() {
