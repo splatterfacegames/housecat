@@ -191,6 +191,64 @@ fn roundtrip_vtt() {
     }
 }
 
+/// Voice spans (`<v Miyako>`) must not perturb write-back. WebVTT keeps the
+/// tag inside the cue text, so speaker extraction is observational only: what
+/// we write is exactly what we read, with or without a speaker present.
+#[test]
+fn roundtrip_vtt_voice_spans() {
+    let dir = tempdir().unwrap();
+
+    // (cue text as it appears in the file, expected extracted speaker)
+    let cues: &[(&str, Option<&str>)] = &[
+        ("<v Miyako>Good morning.", Some("Miyako")),
+        ("A bare cue with nobody attached.", None),
+        ("<v.loud 宮子>いってきます！", Some("宮子")),
+        ("<v>Malformed: nobody at all.", None),
+        ("<v Miyako>Hello.\nStill Miyako, second line.", Some("Miyako")),
+    ];
+
+    let mut segments: Vec<ParsedSegment> = Vec::new();
+    for (i, (text, _)) in cues.iter().enumerate() {
+        let mut segment = seg(&(i + 1).to_string(), text, "");
+        segment.properties.insert(
+            "timecode_start".to_string(),
+            format!("00:00:{:02}.000", i * 5),
+        );
+        segment.properties.insert(
+            "timecode_end".to_string(),
+            format!("00:00:{:02}.000", i * 5 + 4),
+        );
+        segments.push(segment);
+    }
+    let original = parsed_file(crate::models::FileFormat::Vtt, segments);
+
+    let first = dir.path().join("voices.vtt");
+    VttParser::new().write_file(&first, &original).unwrap();
+    let reparsed = VttParser::new().parse_file(&first).unwrap();
+
+    assert_eq!(reparsed.segments.len(), cues.len(), "cue count");
+    for ((text, speaker), parsed) in cues.iter().zip(reparsed.segments.iter()) {
+        assert_eq!(
+            &parsed.source, text,
+            "VTT cue text survives verbatim, voice tag included"
+        );
+        assert_eq!(
+            parsed.speaker.as_deref(),
+            *speaker,
+            "speaker extracted for cue {text:?}"
+        );
+    }
+
+    // The fidelity gate: a second trip through the writer is byte-identical.
+    let second = dir.path().join("voices-again.vtt");
+    VttParser::new().write_file(&second, &reparsed).unwrap();
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        std::fs::read(&second).unwrap(),
+        "VTT write-back stays byte-identical with voice spans present"
+    );
+}
+
 #[test]
 fn roundtrip_yaml() {
     let dir = tempdir().unwrap();

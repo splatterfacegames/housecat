@@ -14,6 +14,8 @@ pub mod android_xml;
 pub mod po;
 pub mod resx;
 pub mod properties;
+pub mod csv;
+pub mod script;
 pub mod common;
 
 #[cfg(test)]
@@ -34,9 +36,52 @@ pub use android_xml::AndroidXmlParser;
 pub use po::PoParser;
 pub use resx::ResxParser;
 pub use properties::PropertiesParser;
+pub use csv::{CsvParser, CsvParserConfig};
+pub use script::{ScriptConvention, ScriptParser, ScriptParserConfig};
 
 use std::path::Path;
 use crate::models::FileFormat;
+
+/// Parse a file from disk using the parser matching `format`.
+///
+/// The canonical dispatch table. Shells have historically each carried their
+/// own copy; new call sites should use this one.
+///
+/// Formats with speaker conventions (CSV, generic script) are parsed with
+/// default configuration here — the speaker column of a CSV, for instance, is
+/// opt-in and must be supplied by constructing [`CsvParser::with_config`]
+/// directly. The parser never sniffs which column holds a speaker.
+pub fn parse_file_by_format(path: &Path, format: FileFormat) -> ParserResult<ParsedFile> {
+    match format {
+        FileFormat::Xliff | FileFormat::Xliff2 => XliffParser::new().parse_file(path),
+        FileFormat::SdlXliff => SdlXliffParser::new().parse_file(path),
+        FileFormat::Docx => DocxParser::new().parse_file(path),
+        FileFormat::Json => JsonI18nParser::new().parse_file(path),
+        FileFormat::Srt => SrtParser::new().parse_file(path),
+        FileFormat::Vtt => VttParser::new().parse_file(path),
+        FileFormat::Markdown => MarkdownParser::new().parse_file(path),
+        FileFormat::Yaml => YamlParser::new().parse_file(path),
+        FileFormat::AndroidXml => AndroidXmlParser::new().parse_file(path),
+        FileFormat::Po => PoParser::new().parse_file(path),
+        FileFormat::Resx => ResxParser::new().parse_file(path),
+        FileFormat::Properties => PropertiesParser::new().parse_file(path),
+        FileFormat::Csv => CsvParser::new().parse_file(path),
+        FileFormat::Txt => ScriptParser::new().parse_file(path),
+        FileFormat::Xml => {
+            if FileFormat::from_path(path) == FileFormat::AndroidXml {
+                AndroidXmlParser::new().parse_file(path)
+            } else {
+                Err(ParserError::Unsupported(
+                    "Generic XML is not supported. Use XLIFF or Android strings.xml".to_string(),
+                ))
+            }
+        }
+        other => Err(ParserError::Unsupported(format!(
+            "Reading {:?} files is not supported",
+            other
+        ))),
+    }
+}
 
 /// Write a ParsedFile to disk using the parser matching its format.
 /// Errors for formats without write support (DOCX, XLSX, ...).
@@ -53,6 +98,8 @@ pub fn write_file_by_format(path: &Path, file: &ParsedFile) -> ParserResult<()> 
         FileFormat::Po => PoParser::new().write_file(path, file),
         FileFormat::Resx => ResxParser::new().write_file(path, file),
         FileFormat::Properties => PropertiesParser::new().write_file(path, file),
+        FileFormat::Csv => CsvParser::new().write_file(path, file),
+        FileFormat::Txt => ScriptParser::new().write_file(path, file),
         other => Err(ParserError::Unsupported(format!(
             "Writing {:?} files is not supported",
             other

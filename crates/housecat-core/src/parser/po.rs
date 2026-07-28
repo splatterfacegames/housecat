@@ -7,15 +7,54 @@ use std::path::Path;
 use std::fs::File;
 use std::io::Write;
 
+use regex::Regex;
+
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
+
+/// PO parser configuration.
+///
+/// Everything here is off by default: a PO file parsed with
+/// [`PoParser::new`] behaves exactly as it always has.
+#[derive(Debug, Clone, Default)]
+pub struct PoParserConfig {
+    /// Treat `msgctxt` as the speaker tag.
+    ///
+    /// Game localization frequently puts the speaking character in `msgctxt`,
+    /// but plenty of ordinary software PO files put a disambiguation hint
+    /// there instead — so this is **opt-in**. `msgctxt` continues to be
+    /// captured into `properties["msgctxt"]`, `id` and `context` either way.
+    pub msgctxt_as_speaker: bool,
+
+    /// Optional regex applied to `msgctxt` to pull the speaker out of a larger
+    /// context string, e.g. `^scene\d+/(.+)$` for `scene12/ミヤコ`.
+    ///
+    /// Capture group 1 is the speaker when the pattern has one, otherwise the
+    /// whole match. A pattern that does not match yields no speaker — the
+    /// parser never falls back to a guess. Ignored unless
+    /// `msgctxt_as_speaker` is set.
+    pub speaker_capture: Option<String>,
+}
 
 /// PO/POT parser
-pub struct PoParser;
+#[derive(Debug, Clone, Default)]
+pub struct PoParser {
+    config: PoParserConfig,
+}
 
 impl PoParser {
     pub fn new() -> Self {
-        Self
+        Self {
+            config: PoParserConfig::default(),
+        }
+    }
+
+    pub fn with_config(config: PoParserConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn config(&self) -> &PoParserConfig {
+        &self.config
     }
 
     /// Unescape PO string (handle \n, \", \\, etc.)
@@ -86,12 +125,6 @@ impl PoParser {
     }
 }
 
-impl Default for PoParser {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl BilingualParser for PoParser {
     fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
         let data = std::fs::read(path)?;
@@ -120,7 +153,17 @@ impl BilingualParser for PoParser {
         
         let source_lang: Option<String> = None;
         let mut target_lang: Option<String> = None;
-        
+
+        // Opt-in speaker attribution. Off by default, so the behavior of every
+        // existing PO project is untouched.
+        let msgctxt_as_speaker = self.config.msgctxt_as_speaker;
+        let speaker_re: Option<Regex> = match (&self.config.speaker_capture, msgctxt_as_speaker) {
+            (Some(pattern), true) => Some(Regex::new(pattern).map_err(|e| {
+                ParserError::InvalidFormat(format!("invalid PO speaker_capture regex: {}", e))
+            })?),
+            _ => None,
+        };
+
         let flush_entry = |segments: &mut Vec<ParsedSegment>,
                           msgctxt: &Option<String>,
                           msgid: &str,
@@ -159,8 +202,16 @@ impl BilingualParser for PoParser {
                 properties.insert("references".to_string(), references.join(" "));
             }
             
+            let speaker = if msgctxt_as_speaker {
+                msgctxt
+                    .as_deref()
+                    .and_then(|ctx| speaker_from_msgctxt(ctx, speaker_re.as_ref()))
+            } else {
+                None
+            };
+
             segments.push(ParsedSegment {
-                speaker: None,
+                speaker,
                 id: msgctxt.clone(),
                 source: msgid.to_string(),
                 target: msgstr.to_string(),
@@ -437,6 +488,28 @@ impl BilingualParser for PoParser {
     }
 }
 
+/// Derive a speaker tag from a `msgctxt` value.
+///
+/// Recorded raw — original script, original casing, trimmed only. With a
+/// capture pattern, group 1 wins if the pattern has one, otherwise the whole
+/// match; a pattern that does not match yields `None` rather than a guess.
+fn speaker_from_msgctxt(ctx: &str, capture: Option<&Regex>) -> Option<String> {
+    let raw = match capture {
+        Some(re) => {
+            let caps = re.captures(ctx)?;
+            caps.get(1).or_else(|| caps.get(0))?.as_str()
+        }
+        None => ctx,
+    };
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// Extract quoted string from a line like 'prefix "content"'
 fn extract_quoted(line: &str, prefix: &str) -> Option<String> {
     let rest = line.strip_prefix(prefix)?;
@@ -495,6 +568,82 @@ msgstr[1] "複数件"
         let file_entry = result.segments.iter().find(|s| s.source == "File").unwrap();
         assert_eq!(file_entry.target, "ファイル");
         assert_eq!(file_entry.context.as_deref(), Some("menu"));
+    }
+
+    const PO_GAME_SAMPLE: &str = r#"
+msgctxt "scene12/ミヤコ"
+msgid "おはよう。"
+msgstr "Good morning."
+
+msgctxt "  ユキ  "
+msgid "おそいよ。"
+msgstr "You're late."
+
+msgid "ナレーション"
+msgstr "Narration."
+"#;
+
+    #[test]
+    fn msgctxt_is_not_a_speaker_by_default() {
+        let parsed = PoParser::new()
+            .parse_bytes(PO_GAME_SAMPLE.as_bytes())
+            .unwrap();
+
+        assert_eq!(parsed.segments.len(), 3);
+        assert!(
+            parsed.segments.iter().all(|s| s.speaker.is_none()),
+            "PO speaker attribution must be opt-in"
+        );
+        // ...and msgctxt keeps doing everything it always did
+        assert_eq!(
+            parsed.segments[0].context.as_deref(),
+            Some("scene12/ミヤコ")
+        );
+        assert_eq!(
+            parsed.segments[0].properties.get("msgctxt").map(String::as_str),
+            Some("scene12/ミヤコ")
+        );
+    }
+
+    #[test]
+    fn msgctxt_as_speaker_opt_in() {
+        let parser = PoParser::with_config(PoParserConfig {
+            msgctxt_as_speaker: true,
+            speaker_capture: None,
+        });
+        let parsed = parser.parse_bytes(PO_GAME_SAMPLE.as_bytes()).unwrap();
+
+        assert_eq!(
+            parsed.segments[0].speaker.as_deref(),
+            Some("scene12/ミヤコ")
+        );
+        // Trimmed only — no other normalization
+        assert_eq!(parsed.segments[1].speaker.as_deref(), Some("ユキ"));
+        // No msgctxt, no speaker
+        assert_eq!(parsed.segments[2].speaker, None);
+    }
+
+    #[test]
+    fn msgctxt_speaker_capture_regex() {
+        let parser = PoParser::with_config(PoParserConfig {
+            msgctxt_as_speaker: true,
+            speaker_capture: Some(r"^scene\d+/(.+)$".to_string()),
+        });
+        let parsed = parser.parse_bytes(PO_GAME_SAMPLE.as_bytes()).unwrap();
+
+        assert_eq!(parsed.segments[0].speaker.as_deref(), Some("ミヤコ"));
+        // Pattern does not match: absence, not a guess
+        assert_eq!(parsed.segments[1].speaker, None);
+        assert_eq!(parsed.segments[2].speaker, None);
+    }
+
+    #[test]
+    fn invalid_speaker_capture_regex_is_an_error_not_a_guess() {
+        let parser = PoParser::with_config(PoParserConfig {
+            msgctxt_as_speaker: true,
+            speaker_capture: Some("(unclosed".to_string()),
+        });
+        assert!(parser.parse_bytes(PO_GAME_SAMPLE.as_bytes()).is_err());
     }
 
     #[test]

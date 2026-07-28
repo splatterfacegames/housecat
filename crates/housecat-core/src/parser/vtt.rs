@@ -7,10 +7,23 @@ use std::path::Path;
 use std::fs::File;
 use std::io::Write;
 
+use once_cell::sync::Lazy;
 use regex::Regex;
 
 use crate::models::FileFormat;
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
+
+/// A WebVTT voice span start tag: `<v Annotation>`, optionally carrying
+/// classes (`<v.narrator.loud Annotation>`).
+///
+/// Deliberately strict, because a parser must never guess:
+/// - the tag name is lowercase `v` only (WebVTT tag names are case-sensitive);
+/// - at least one whitespace character must separate the tag name (and its
+///   classes) from the annotation, so `<vMiyako>` is not a voice span;
+/// - the annotation is mandatory and may not contain `<` or `>`, so `<v>`,
+///   `<v.loud>` and an unterminated `<v Miyako` do not match at all.
+static VOICE_SPAN_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"<v(?:\.[^\s.<>]+)*[ \t\r\n\x0c]+([^<>]+)>").unwrap());
 
 /// WebVTT parser
 pub struct VttParser;
@@ -57,7 +70,61 @@ impl VttParser {
         format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
     }
 
-    /// Strip VTT formatting tags for plain text
+    /// Extract the speaker from a cue's WebVTT voice span, if the cue carries
+    /// one unambiguously.
+    ///
+    /// The annotation of a `<v ...>` span is the speaker name, and it is
+    /// returned **raw**: original script, original casing, whitespace-trimmed
+    /// only. No normalization, no romanization, no alias resolution — those
+    /// happen at import, and doing them here would destroy the evidence.
+    ///
+    /// Returns `None` — never a guess — when:
+    /// - the cue carries no voice span;
+    /// - the tag is malformed: `<v>`, `<v >`, `<v.loud>`, `<vMiyako>`, an
+    ///   unterminated `<v Miyako`, or `<V Miyako>` (tag names are
+    ///   case-sensitive in WebVTT). A malformed tag yields `None` rather than
+    ///   a partial string;
+    /// - a voice span exists but does not open the cue, leaving the leading
+    ///   text unattributed;
+    /// - the cue's voice spans name more than one speaker.
+    ///
+    /// This inspects the cue text only; it never modifies it.
+    fn extract_speaker(text: &str) -> Option<String> {
+        let mut speaker: Option<String> = None;
+
+        for (nth, caps) in VOICE_SPAN_RE.captures_iter(text).enumerate() {
+            let whole = caps.get(0).expect("group 0 always present");
+            let name = caps.get(1).expect("group 1 is mandatory").as_str().trim();
+
+            // The first span must open the cue; anything before it would be
+            // text belonging to nobody in particular.
+            if nth == 0 && !text[..whole.start()].trim().is_empty() {
+                return None;
+            }
+
+            // `<v >`: a tag that is present but names nobody.
+            if name.is_empty() {
+                return None;
+            }
+
+            match speaker {
+                None => speaker = Some(name.to_string()),
+                Some(ref previous) if previous == name => {}
+                // Two different speakers in one cue: ambiguous, so absent.
+                Some(_) => return None,
+            }
+        }
+
+        speaker
+    }
+
+    /// Strip VTT formatting tags for plain text.
+    ///
+    /// Deliberately uncalled: `parse_bytes` stores cue text verbatim, and
+    /// stripping it would change `source` and break write-back fidelity.
+    /// Speaker capture reads the `<v>` tag via [`Self::extract_speaker`]
+    /// instead of removing it.
+    #[allow(dead_code)]
     fn strip_vtt_tags(text: &str) -> String {
         // Remove VTT formatting tags like <v Speaker>, <c.classname>, <i>, <b>, etc.
         let tag_re = Regex::new(r"<[^>]+>").unwrap();
@@ -206,8 +273,14 @@ impl BilingualParser for VttParser {
                         properties.insert("cue_settings".to_string(), s);
                     }
                     
+                    // Read the voice span before storing the text. WebVTT cue
+                    // text is stored verbatim by this parser, tags included,
+                    // so extraction is purely observational: `source` is not
+                    // rewritten and write-back stays byte-identical.
+                    let speaker = Self::extract_speaker(&text);
+
                     segments.push(ParsedSegment {
-                        speaker: None,
+                        speaker,
                         id: cue_id.or(Some(cue_index.to_string())),
                         source: text,
                         target: String::new(),
@@ -371,9 +444,151 @@ Hello
     fn test_parse_vtt_with_styles() {
         let parser = VttParser::new();
         let result = parser.parse_bytes(VTT_WITH_STYLES.as_bytes()).unwrap();
-        
+
         // Should skip STYLE and NOTE blocks
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].source, "Hello");
+    }
+
+    // ---- Speaker attribution (voice spans) ----
+
+    const VTT_MIXED_SPEAKERS: &str = r#"WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+<v Miyako>Good morning.
+
+00:00:05.000 --> 00:00:08.000
+A bare cue with nobody attached.
+
+00:00:09.000 --> 00:00:12.000
+<v Roland>And then he said
+it was over.
+
+00:00:13.000 --> 00:00:16.000
+<i>Only formatting, no voice.</i>
+"#;
+
+    #[test]
+    fn speaker_mixed_file_yields_some_and_none_in_the_right_places() {
+        let parser = VttParser::new();
+        let result = parser.parse_bytes(VTT_MIXED_SPEAKERS.as_bytes()).unwrap();
+
+        let speakers: Vec<Option<&str>> = result
+            .segments
+            .iter()
+            .map(|s| s.speaker.as_deref())
+            .collect();
+
+        assert_eq!(
+            speakers,
+            vec![Some("Miyako"), None, Some("Roland"), None],
+            "only cues with a well-formed voice span are attributed"
+        );
+    }
+
+    #[test]
+    fn speaker_classed_voice_span_extracts_only_the_name() {
+        let vtt = "WEBVTT\n\n\
+                   00:00:01.000 --> 00:00:04.000\n\
+                   <v.loud Miyako>STOP!\n\n\
+                   00:00:05.000 --> 00:00:08.000\n\
+                   <v.narrator.loud Miyako>And so it ended.\n";
+
+        let result = VttParser::new().parse_bytes(vtt.as_bytes()).unwrap();
+        assert_eq!(result.segments.len(), 2);
+        assert_eq!(result.segments[0].speaker.as_deref(), Some("Miyako"));
+        assert_eq!(result.segments[1].speaker.as_deref(), Some("Miyako"));
+    }
+
+    #[test]
+    fn speaker_cjk_name_survives_verbatim() {
+        let vtt = "WEBVTT\n\n\
+                   00:00:01.000 --> 00:00:04.000\n\
+                   <v 宮子>おはようございます。\n\n\
+                   00:00:05.000 --> 00:00:08.000\n\
+                   <v.loud 神楽坂 明日菜>いってきます！\n";
+
+        let result = VttParser::new().parse_bytes(vtt.as_bytes()).unwrap();
+        assert_eq!(result.segments[0].speaker.as_deref(), Some("宮子"));
+        // Interior whitespace and original script preserved exactly; only the
+        // outer whitespace is trimmed.
+        assert_eq!(
+            result.segments[1].speaker.as_deref(),
+            Some("神楽坂 明日菜")
+        );
+    }
+
+    #[test]
+    fn speaker_annotation_is_trimmed_but_not_otherwise_normalized() {
+        assert_eq!(
+            VttParser::extract_speaker("<v   Dr. Émile  >Bonjour."),
+            Some("Dr. Émile".to_string()),
+            "trimmed only: casing, punctuation and accents untouched"
+        );
+    }
+
+    #[test]
+    fn speaker_malformed_tags_yield_none_not_a_partial_string() {
+        // Each of these is a tag we must refuse to interpret.
+        let malformed = [
+            "<v>No annotation at all.",
+            "<v >Whitespace annotation only.",
+            "<v.loud>Classes but no name.",
+            "<vMiyako>No separator, so the tag name is not `v`.",
+            "<v Miyako Unterminated, no closing angle bracket.",
+            "<V Miyako>WebVTT tag names are case-sensitive.",
+            "<v.Miyako>A class is not an annotation.",
+        ];
+
+        for text in malformed {
+            assert_eq!(
+                VttParser::extract_speaker(text),
+                None,
+                "malformed voice span must yield None: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn speaker_ambiguous_cues_yield_none() {
+        // Two speakers in one cue: which one owns the segment is a guess.
+        assert_eq!(
+            VttParser::extract_speaker("<v Miyako>Hello.\n<v Roland>Hello back."),
+            None
+        );
+        // A voice span that does not open the cue leaves text unattributed.
+        assert_eq!(
+            VttParser::extract_speaker("Narration first. <v Miyako>Then me."),
+            None
+        );
+        // The same speaker twice is not ambiguous.
+        assert_eq!(
+            VttParser::extract_speaker("<v Miyako>Hello.</v>\n<v Miyako>Still me."),
+            Some("Miyako".to_string())
+        );
+        // A closing tag on its own is not a voice span.
+        assert_eq!(VttParser::extract_speaker("</v>Orphan close."), None);
+    }
+
+    #[test]
+    fn speaker_extraction_does_not_touch_cue_text() {
+        // WebVTT cue text is stored verbatim by this parser. Extraction is
+        // observational: `source` must be exactly what it was before B7.
+        let parser = VttParser::new();
+        let result = parser.parse_bytes(VTT_MIXED_SPEAKERS.as_bytes()).unwrap();
+
+        assert_eq!(result.segments[0].source, "<v Miyako>Good morning.");
+        assert_eq!(
+            result.segments[1].source,
+            "A bare cue with nobody attached."
+        );
+        assert_eq!(
+            result.segments[2].source,
+            "<v Roland>And then he said\nit was over."
+        );
+        assert_eq!(
+            result.segments[3].source,
+            "<i>Only formatting, no voice.</i>"
+        );
     }
 }
