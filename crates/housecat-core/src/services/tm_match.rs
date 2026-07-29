@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{TmContext, TmEngine, TmEngineConfig, TmEngineError, VoiceLookup};
-use crate::db::{CharacterRepository, Database, DbError, ProjectRepository, SegmentRepository};
+use crate::db::{Database, DbError, ProjectRepository, SegmentRepository};
 use crate::models::{LanguageCode, LanguageError, Segment, VoiceScope};
+use crate::services::voice::{self, VoiceError};
 
 // Re-exported so callers need only one import to name a lookup and its result.
 pub use crate::models::{TmMatch, TranslationUnit};
@@ -137,79 +138,68 @@ fn parse_ids(ids: &[String]) -> Result<Vec<Uuid>, TmMatchError> {
         .collect()
 }
 
-/// Turns segments into the portable text keys the TM stores.
+/// A memo in front of [`voice::scope_for_segment`].
 ///
-/// A segment carries `speaker_id` and `phase_id` as foreign keys; a translation
-/// unit carries `characters.key` and `character_phases.key` as free text,
-/// because a TU outlives any project's character rows. This is the join between
-/// the two, and it caches, because pre-translation resolves a scope for every
-/// segment in a project and the same handful of characters recur throughout.
+/// The rule for turning a segment's `speaker_id` / `phase_id` into the portable
+/// text keys a TU carries lives in exactly one place — the voice service — and
+/// this type does not restate it. All it adds is memoization, and it exists for
+/// one reason: **pre-translation resolves a scope for every segment in a
+/// project.** Calling the service directly per segment would issue two point
+/// lookups per segment, turning a pre-translation run over a 10,000-line script
+/// into 20,000 extra queries — a regression on the one path that already walks
+/// the whole project.
 ///
-/// Note: this duplicates what `services::voice::scope_for_segment` will be once
-/// step B4/B5 lands that module. It is deliberately `pub(crate)` and privately
-/// named so that switching the two call sites over to the voice service later is
-/// a delete, not a merge.
+/// The cache key is the `(speaker_id, phase_id)` pair, which is what actually
+/// determines the answer. The number of distinct pairs is bounded by the cast
+/// list times its phases — a handful — no matter how many segments there are,
+/// so the query count is a function of the *cast*, not of the script length.
+/// `caching_is_by_speaker_and_phase_not_by_segment` pins that down.
 pub(crate) struct VoiceScopeResolver<'a> {
     db: &'a Arc<Database>,
-    character_keys: HashMap<Uuid, Option<String>>,
-    phase_keys: HashMap<Uuid, Option<String>>,
+    scopes: HashMap<(Uuid, Option<Uuid>), VoiceScope>,
 }
 
 impl<'a> VoiceScopeResolver<'a> {
     pub(crate) fn new(db: &'a Arc<Database>) -> Self {
         Self {
             db,
-            character_keys: HashMap::new(),
-            phase_keys: HashMap::new(),
+            scopes: HashMap::new(),
         }
     }
 
-    /// The voice scope of one segment.
+    /// The voice scope of one segment, from cache when the same speaker and
+    /// phase have already been seen.
     ///
-    /// A segment with no attributed speaker resolves to [`VoiceScope::none`],
-    /// which [`VoiceScope::compare`] treats as "no voice to violate" — so an
-    /// unattributed segment behaves exactly as it did before Milestone B. A
-    /// dangling `speaker_id` or `phase_id` likewise resolves to absence rather
-    /// than to a guess.
+    /// A segment with no attributed speaker resolves to [`VoiceScope::none`]
+    /// without touching the database or the cache, which is both the common case
+    /// and the backward-compatible one: [`VoiceScope::compare`] reads it as "no
+    /// voice to violate", so an unattributed segment behaves exactly as it did
+    /// before Milestone B.
     pub(crate) fn scope_for_segment(&mut self, segment: &Segment) -> Result<VoiceScope, DbError> {
         let Some(speaker_id) = segment.speaker_id else {
             return Ok(VoiceScope::none());
         };
 
-        let repo = CharacterRepository::new(self.db);
+        let key = (speaker_id, segment.phase_id);
+        if let Some(cached) = self.scopes.get(&key) {
+            return Ok(cached.clone());
+        }
 
-        let character_key = match self.character_keys.get(&speaker_id) {
-            Some(cached) => cached.clone(),
-            None => {
-                let key = repo.get_character(&speaker_id)?.map(|c| c.key);
-                self.character_keys.insert(speaker_id, key.clone());
-                key
-            }
-        };
+        // The one definition of the rule, borrowed rather than copied.
+        //
+        // `scope_for_segment` reads two rows and validates nothing, so a
+        // repository failure is the only error it can produce and the mapping
+        // below is lossless in practice. The second arm is structurally
+        // unreachable and is there so that a variant added to `VoiceError`
+        // later is surfaced with its own message rather than silently swallowed
+        // or turned into a panic.
+        let scope = voice::scope_for_segment(self.db, segment).map_err(|e| match e {
+            VoiceError::Database(err) => err,
+            other => DbError::Migration(format!("voice scope resolution: {}", other)),
+        })?;
 
-        // No character key means no scope at all: a phase without a character is
-        // meaningless, and `VoiceScope::compare` treats such a pair as a
-        // conflict rather than as neutral.
-        let Some(character_key) = character_key else {
-            return Ok(VoiceScope::none());
-        };
-
-        let phase_key = match segment.phase_id {
-            None => None,
-            Some(phase_id) => match self.phase_keys.get(&phase_id) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let key = repo.get_phase(&phase_id)?.map(|p| p.key);
-                    self.phase_keys.insert(phase_id, key.clone());
-                    key
-                }
-            },
-        };
-
-        Ok(VoiceScope {
-            character_key: Some(character_key),
-            phase_key,
-        })
+        self.scopes.insert(key, scope.clone());
+        Ok(scope)
     }
 }
 
@@ -324,9 +314,11 @@ pub fn concordance_search(
 mod tests {
     use super::*;
 
-    use crate::db::TmRepository;
+    use crate::db::test_support::{insert_test_file, insert_test_project};
+    use crate::db::{CharacterRepository, TmRepository};
     use crate::models::{
-        LanguageCode, Project, TmMatchType, TranslationMemory, TranslationUnit, VoiceSettings,
+        Character, CharacterPhase, LanguageCode, Project, TmMatchType, TranslationMemory,
+        TranslationUnit, VoiceSettings,
     };
 
     fn query() -> TmMatchQuery {
@@ -534,5 +526,89 @@ mod tests {
         .unwrap();
 
         assert_eq!(matches[0].match_type, TmMatchType::Exact);
+    }
+
+    // ---------------------------------------------------------
+    // The resolver is a cache, and the cache is the point.
+    // ---------------------------------------------------------
+
+    /// Pre-translation resolves a scope for every segment in the project, so the
+    /// resolver must not issue a query per segment. There is no statement
+    /// counter to assert against, so this asserts the cache's *observable*
+    /// consequence instead: once a `(speaker_id, phase_id)` pair has been
+    /// resolved, deleting the character out from under it changes nothing,
+    /// because no further lookup happens. A resolver that re-queried — which is
+    /// what calling `voice::scope_for_segment` directly per segment would do —
+    /// would come back voice-neutral, as the fresh resolver at the end does.
+    ///
+    /// The cache key is the pair rather than the segment id on purpose: the
+    /// number of distinct pairs is bounded by the cast list times its phases, so
+    /// the query count scales with the cast, not with the length of the script.
+    #[test]
+    fn caching_is_by_speaker_and_phase_not_by_segment() {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let project_id = insert_test_project(&db);
+        let file_id = insert_test_file(&db, &project_id);
+
+        let char_repo = CharacterRepository::new(&db);
+        let miyako = Character::new("miyako".into(), "Miyako".into());
+        char_repo.create_character(&miyako).unwrap();
+        let p3 = CharacterPhase::new(miyako.id, "p3-yandere".into(), "Act 3".into(), 2);
+        char_repo.create_phase(&p3).unwrap();
+
+        // One "script": many segments, one speaker, one phase.
+        let segments: Vec<Segment> = (0..200)
+            .map(|i| {
+                let mut s = Segment::new(file_id, project_id, i, format!("line {}", i));
+                s.speaker_raw = Some("Miyako".into());
+                s.speaker_id = Some(miyako.id);
+                s.phase_id = Some(p3.id);
+                s
+            })
+            .collect();
+        SegmentRepository::new(&db)
+            .bulk_insert_segments(&segments)
+            .unwrap();
+
+        let mut resolver = VoiceScopeResolver::new(&db);
+        let expected = VoiceScope::new("miyako", "p3-yandere");
+        for segment in &segments {
+            assert_eq!(resolver.scope_for_segment(segment).unwrap(), expected);
+        }
+
+        // Pull the rows out from under the resolver. A cached resolver cannot
+        // notice; an uncached one could not miss it.
+        char_repo.delete_character(&miyako.id).unwrap();
+
+        assert_eq!(
+            resolver.scope_for_segment(&segments[0]).unwrap(),
+            expected,
+            "the resolver re-queried the database instead of using its cache"
+        );
+        assert_eq!(
+            VoiceScopeResolver::new(&db)
+                .scope_for_segment(&segments[0])
+                .unwrap(),
+            VoiceScope::none(),
+            "control: without the cache the lookup does hit the database"
+        );
+    }
+
+    /// A segment with no speaker never reaches the database, cached or not —
+    /// which is what keeps pre-translation over an unattributed project issuing
+    /// exactly the queries it issued before Milestone B.
+    #[test]
+    fn an_unattributed_segment_is_resolved_without_any_lookup() {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let project_id = insert_test_project(&db);
+        let file_id = insert_test_file(&db, &project_id);
+        let segment = Segment::new(file_id, project_id, 0, "line".into());
+
+        let mut resolver = VoiceScopeResolver::new(&db);
+        assert_eq!(
+            resolver.scope_for_segment(&segment).unwrap(),
+            VoiceScope::none()
+        );
+        assert!(resolver.scopes.is_empty(), "nothing to cache, nothing cached");
     }
 }

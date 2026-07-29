@@ -4,8 +4,11 @@ use tauri::State;
 use uuid::Uuid;
 
 use housecat_core::db::TmRepository;
-use housecat_core::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::models::{
+    LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit, VoiceScope,
+};
 use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
+use housecat_core::services::tm_write;
 
 use super::AppState;
 
@@ -95,7 +98,16 @@ pub async fn find_tm_matches(
     tm_match::find_matches(&state.db, &query).map_err(|e| e.to_string())
 }
 
+/// Add a translation unit to a TM.
+///
+/// `voice_character_key` / `voice_phase_key` are additive and optional: the
+/// existing frontend sends neither, and a call without them behaves exactly as
+/// it did before — the unit is stored voice-neutral, as every pre-Milestone-B
+/// unit is. Callers that know the voice a unit came from state it here; callers
+/// that have a *segment* should prefer `add_segment_to_tm`, which derives the
+/// scope rather than trusting the caller to.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn add_tu_to_tm(
     state: State<'_, AppState>,
     tm_id: String,
@@ -106,6 +118,8 @@ pub async fn add_tu_to_tm(
     context_prev: Option<String>,
     context_next: Option<String>,
     source_file: Option<String>,
+    voice_character_key: Option<String>,
+    voice_phase_key: Option<String>,
 ) -> Result<TranslationUnit, String> {
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let src_lang = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
@@ -119,6 +133,13 @@ pub async fn add_tu_to_tm(
     if source_file.is_some() {
         tu.metadata.filename = source_file;
     }
+
+    let scope = tm_write::normalize_scope(VoiceScope {
+        character_key: voice_character_key,
+        phase_key: voice_phase_key,
+    });
+    tu.voice_character_key = scope.character_key;
+    tu.voice_phase_key = scope.phase_key;
 
     let repo = TmRepository::new(&state.db);
     repo.add_tu(&tu).map_err(|e| e.to_string())?;

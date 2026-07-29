@@ -47,6 +47,17 @@ const EXPECTED_TOOLS: &[&str] = &[
     "file_import",
     "file_export",
     "git_checkpoint_create",
+    "voice_list_characters",
+    "voice_create_character",
+    "voice_list_phases",
+    "voice_import_card",
+    "voice_mark_phase_boundary",
+    "voice_list_boundaries",
+    "voice_clear_phase_boundary",
+    "voice_unattributed_speakers",
+    "voice_set_speaker",
+    "voice_add_alias",
+    "voice_few_shot",
 ];
 
 /// No single request should take anywhere near this long; the cap exists so a

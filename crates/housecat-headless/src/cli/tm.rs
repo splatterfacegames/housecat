@@ -1,8 +1,9 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::TmRepository;
-use housecat_core::models::{LanguageCode, TmType, TranslationMemory, TranslationUnit};
+use housecat_core::models::{LanguageCode, TmType, TranslationMemory, TranslationUnit, VoiceScope};
 use housecat_core::services::tm_match::{self, ConcordanceQuery, TmMatchQuery};
+use housecat_core::services::tm_write;
 
 use super::Runtime;
 
@@ -71,6 +72,26 @@ enum TmCommand {
         context_prev: Option<String>,
         #[arg(long)]
         context_next: Option<String>,
+        /// Voice this unit belongs to (`characters.key`). Omit for a
+        /// voice-neutral unit, which is what every unit was before.
+        #[arg(long)]
+        voice_character_key: Option<String>,
+        /// Narrative phase this unit belongs to (`character_phases.key`).
+        /// Ignored without `--voice-character-key`: a phase with no character
+        /// can never match anything.
+        #[arg(long)]
+        voice_phase_key: Option<String>,
+    },
+    /// File a translated segment in a TM, carrying its voice scope
+    ///
+    /// The unit's language pair, surrounding context and voice scope are all
+    /// derived from the segment, so a scoped line cannot be filed as a
+    /// voice-neutral unit by a caller that forgot to say whose voice it was.
+    AddSegment {
+        /// Segment to file.
+        segment_id: String,
+        /// TM to file it in.
+        tm_id: String,
     },
     /// Concordance search across TMs
     Concordance {
@@ -147,16 +168,31 @@ impl TmArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&matches)?);
             }
-            TmCommand::AddTu { tm_id, source, target, source_lang, target_lang, context_prev, context_next } => {
+            TmCommand::AddTu { tm_id, source, target, source_lang, target_lang, context_prev, context_next, voice_character_key, voice_phase_key } => {
                 let tm_uuid = Uuid::parse_str(tm_id)?;
                 let src_lang = LanguageCode::new(source_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
                 let tgt_lang = LanguageCode::new(target_lang).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let tu = TranslationUnit::with_context(
+                let mut tu = TranslationUnit::with_context(
                     tm_uuid, src_lang, tgt_lang,
                     source.clone(), target.clone(),
                     context_prev.clone(), context_next.clone(),
                 );
+                // Additive and optional: with neither flag the unit is stored
+                // voice-neutral, exactly as before.
+                let scope = tm_write::normalize_scope(VoiceScope {
+                    character_key: voice_character_key.clone(),
+                    phase_key: voice_phase_key.clone(),
+                });
+                tu.voice_character_key = scope.character_key;
+                tu.voice_phase_key = scope.phase_key;
                 repo.add_tu(&tu).map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}", serde_json::to_string_pretty(&tu)?);
+            }
+            TmCommand::AddSegment { segment_id, tm_id } => {
+                let segment_uuid = Uuid::parse_str(segment_id)?;
+                let tm_uuid = Uuid::parse_str(tm_id)?;
+                let tu = tm_write::add_segment_to_tm(&rt.db, &segment_uuid, &tm_uuid)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&tu)?);
             }
             TmCommand::Concordance { query, source_lang, target_lang, tm_ids, limit } => {

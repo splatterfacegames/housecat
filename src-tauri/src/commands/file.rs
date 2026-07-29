@@ -5,17 +5,18 @@ use uuid::Uuid;
 use tauri::{State, Window, Emitter};
 use serde::{Serialize, Deserialize};
 
+use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
-use housecat_core::models::{FileFormat, ProjectFile, FileStats, Segment};
+use housecat_core::models::{ProjectFile, FileStats, Segment};
 use housecat_core::parser::{
-    BilingualParser, detect_format,
-    XliffParser, SdlXliffParser, DocxParser, JsonI18nParser,
+    BilingualParser, detect_format, parse_file_by_format,
+    XliffParser, SdlXliffParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
     PoParser, ResxParser, PropertiesParser,
     ParsedFile,
 };
 use housecat_core::git::GitRepo;
-use housecat_core::services::tmx_io;
+use housecat_core::services::{tmx_io, voice};
 
 use super::AppState;
 
@@ -45,7 +46,7 @@ pub async fn import_file(
     let format = detect_format(&path);
 
     // Parse file
-    let parsed = parse_file_by_format(&path, format)?;
+    let parsed = parse_file_by_format(&path, format).map_err(|e| e.to_string())?;
 
     // Create project file entry
     let filename = path.file_name()
@@ -95,23 +96,15 @@ pub async fn import_file(
     project_repo.add_file(&project_file).map_err(|e| e.to_string())?;
     
     // Create segments
-    let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
-        let mut segment = Segment::new(project_file.id, project_uuid, i as u32, s.source.clone());
-        segment.target = s.target.clone();
-        if !s.target.is_empty() {
-            segment.status = housecat_core::models::SegmentStatus::Translated;
-        }
-        if let Some(ref ctx) = s.context {
-            segment.metadata.resname = Some(ctx.clone());
-        }
-        segment.metadata.original_id = s.id.clone();
-        segment.metadata.max_length = s.max_length;
-        segment
-    }).collect();
-    
+    let segments = parsed_to_segments(&parsed, project_file.id, project_uuid);
+
     // Save segments
     let segment_repo = SegmentRepository::new(&state.db);
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
+
+    // Attribute whatever speaker tags the parser found. No-op for formats
+    // without a speaker convention.
+    resolve_imported_speakers(&state.db, &project_uuid, &segments);
 
     // Stage the file in git so it's no longer shown as untracked
     // Get project to find its path
@@ -134,53 +127,62 @@ pub async fn import_file(
     })
 }
 
-fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
-    match format {
-        FileFormat::Xliff | FileFormat::Xliff2 => {
-            XliffParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::SdlXliff => {
-            SdlXliffParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Docx => {
-            DocxParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Json => {
-            JsonI18nParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Srt => {
-            SrtParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Vtt => {
-            VttParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Markdown => {
-            MarkdownParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Yaml => {
-            YamlParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::AndroidXml => {
-            AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Po => {
-            PoParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Resx => {
-            ResxParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Properties => {
-            PropertiesParser::new().parse_file(path).map_err(|e| e.to_string())
-        }
-        FileFormat::Xml => {
-            // Check if it's an Android XML by path heuristics
-            if housecat_core::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
-                AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
-            } else {
-                Err(format!("Generic XML format not supported. Use XLIFF or Android strings.xml"))
+/// Project a parsed file onto database segments.
+///
+/// Two things happen here that did not before:
+///
+/// - `ParsedSegment::speaker` becomes `segments.speaker_raw`, copied verbatim.
+///   The raw tag is the evidence; normalization and alias resolution happen
+///   afterwards, against the alias table, never here.
+/// - `ParsedSegment::properties` becomes `metadata.properties`. Import used to
+///   drop it on the floor, taking every format's write-back context with it —
+///   VTT timecodes, CSV columns, PO comments — which is why speaker-bearing
+///   formats could not round-trip.
+///
+/// A file whose parser found no speaker leaves `speaker_raw` `None` on every
+/// segment, and a parser that recorded no properties leaves the map empty, so
+/// this is a no-op for every format that has no speaker convention.
+fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
+    parsed
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut segment = Segment::new(file_id, project_id, i as u32, s.source.clone());
+            segment.target = s.target.clone();
+            if !s.target.is_empty() {
+                segment.status = housecat_core::models::SegmentStatus::Translated;
             }
-        }
-        _ => Err(format!("Unsupported file format: {:?}", format)),
+            if let Some(ref ctx) = s.context {
+                segment.metadata.resname = Some(ctx.clone());
+            }
+            segment.metadata.original_id = s.id.clone();
+            segment.metadata.max_length = s.max_length;
+            segment.metadata.properties = s.properties.clone();
+            segment.speaker_raw = s.speaker.clone();
+            segment
+        })
+        .collect()
+}
+
+/// Resolve the raw speaker tags an import just wrote, through the alias table.
+///
+/// **Skipped entirely when nothing carried a tag**, so a file with no speaker
+/// information imports exactly as it did before speaker capture existed: not one
+/// extra query is issued.
+///
+/// A tag no alias matches is left unresolved and surfaces in the unattributed
+/// work queue. **Characters are never auto-created from tags** — that is
+/// [`voice::resolve_speakers`]'s guarantee, and this call site adds nothing to
+/// it. Failure is reported but not fatal: the raw tags are already durable, and
+/// re-running resolution later fixes everything a failed pass missed.
+fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
+    if !segments.iter().any(|s| s.speaker_raw.is_some()) {
+        return;
+    }
+
+    if let Err(e) = voice::resolve_speakers(db, project_id) {
+        log::warn!("Speaker alias resolution failed after import: {}", e);
     }
 }
 
@@ -228,7 +230,7 @@ pub async fn reimport_file(
 
     // Parse file
     println!("[reimport] Parsing file...");
-    let parsed = parse_file_by_format(&file_path, file_info.format)?;
+    let parsed = parse_file_by_format(&file_path, file_info.format).map_err(|e| e.to_string())?;
     println!("[reimport] Parsed {} segments", parsed.segments.len());
 
     // Log first few segment IDs for debugging
@@ -243,19 +245,7 @@ pub async fn reimport_file(
     println!("[reimport] Deleted {} existing segments", deleted_count);
 
     // Create new segments
-    let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
-        let mut segment = Segment::new(file_uuid, file_info.project_id, i as u32, s.source.clone());
-        segment.target = s.target.clone();
-        if !s.target.is_empty() {
-            segment.status = housecat_core::models::SegmentStatus::Translated;
-        }
-        if let Some(ref ctx) = s.context {
-            segment.metadata.resname = Some(ctx.clone());
-        }
-        segment.metadata.original_id = s.id.clone();
-        segment.metadata.max_length = s.max_length;
-        segment
-    }).collect();
+    let segments = parsed_to_segments(&parsed, file_uuid, file_info.project_id);
 
     // Log first few created segments for debugging
     for (i, seg) in segments.iter().take(3).enumerate() {
@@ -265,6 +255,10 @@ pub async fn reimport_file(
     // Save segments
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
     println!("[reimport] Inserted {} new segments", segments.len());
+
+    // Re-attribute: reimport rebuilt the rows, so the speaker ids went with the
+    // old ones. Raw tags survived in the file, so alias resolution restores them.
+    resolve_imported_speakers(&state.db, &file_info.project_id, &segments);
 
     // Update file stats and modified_at timestamp
     let translated_count = segments.iter().filter(|s| !s.target.is_empty()).count() as u32;
@@ -313,6 +307,7 @@ pub async fn batch_reimport_files(
 
     let mut successful = Vec::new();
     let mut failed = Vec::new();
+    let mut projects_with_speakers: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
 
     // Step 1: Collect unique file paths and their info, detecting duplicates
     let project_repo = ProjectRepository::new(&state.db);
@@ -381,7 +376,7 @@ pub async fn batch_reimport_files(
 
         // Detect format and parse
         let format = detect_format(&full_path);
-        let parsed = match parse_file_by_format(&full_path, format) {
+        let parsed = match parse_file_by_format(&full_path, format).map_err(|e| e.to_string()) {
             Ok(p) => p,
             Err(e) => {
                 failed.push(BatchReimportError {
@@ -420,19 +415,7 @@ pub async fn batch_reimport_files(
         }
 
         // Create segments
-        let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
-            let mut segment = Segment::new(new_file.id, project_id, i as u32, s.source.clone());
-            segment.target = s.target.clone();
-            if !s.target.is_empty() {
-                segment.status = housecat_core::models::SegmentStatus::Translated;
-            }
-            if let Some(ref ctx) = s.context {
-                segment.metadata.resname = Some(ctx.clone());
-            }
-            segment.metadata.original_id = s.id.clone();
-            segment.metadata.max_length = s.max_length;
-            segment
-        }).collect();
+        let segments = parsed_to_segments(&parsed, new_file.id, project_id);
 
         if let Err(e) = segment_repo.bulk_insert_segments(&segments) {
             failed.push(BatchReimportError {
@@ -443,6 +426,13 @@ pub async fn batch_reimport_files(
             continue;
         }
 
+        // Resolution is project-wide, so it is deferred to one pass after the
+        // loop rather than run per file: a batch of N files would otherwise scan
+        // the project N times to reach the same end state.
+        if segments.iter().any(|s| s.speaker_raw.is_some()) {
+            projects_with_speakers.insert(project_id);
+        }
+
         successful.push(ImportResult {
             file_id: new_file.id.to_string(),
             filename,
@@ -450,6 +440,14 @@ pub async fn batch_reimport_files(
             source_lang: parsed.source_lang,
             target_lang: parsed.target_lang,
         });
+    }
+
+    // Re-attribute once per project that actually saw a speaker tag. A batch
+    // containing no speaker-bearing file issues no query at all.
+    for project_id in projects_with_speakers {
+        if let Err(e) = voice::resolve_speakers(&state.db, &project_id) {
+            log::warn!("Speaker alias resolution failed after batch reimport: {}", e);
+        }
     }
 
     Ok(BatchReimportResult {

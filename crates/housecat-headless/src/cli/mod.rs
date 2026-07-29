@@ -10,6 +10,7 @@ pub mod mt;
 pub mod qa;
 pub mod git;
 pub mod character;
+pub mod voice;
 pub mod context;
 pub mod prompt;
 pub mod db;
