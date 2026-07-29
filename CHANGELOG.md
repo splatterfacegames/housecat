@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Character voice
+
+- Model characters as owning ordered narrative phases, each carrying a character card and a distilled voice spec; segments are attributed to a speaker and a phase
+- Demote a 100% TM match that came from a different character or phase to `exact_out_of_voice`, shown with its original score rather than applied automatically — the same line from a character's earlier arc is the wrong voice
+- Mark phase boundaries explicitly, never by inference, recording who decided and why, and reporting exactly which segments were restamped
+- Read speaker tags from WebVTT voice spans, a configurable CSV column, common game-script conventions, and optionally PO `msgctxt`; an absent, malformed or ambiguous tag yields no speaker rather than a wrong one
+- Import SillyTavern V1/V2/V3 character cards as phases; existing file-based cards ingest into the database without being deleted
+- Drive all of it headlessly via `housecat-headless voice` or the eleven `voice_*` MCP tools
+- Revive the CSV parser, which was dead uncompiled code, and add a game-script parser
+- Fix: file export discarded everything a parser captured per segment, so exported subtitles carried entirely invented timecodes
+- Fix: every TM match badge in the app rendered `undefined%`, because the TypeScript type and the Rust payload disagreed on field names
+- Fix: deleting a character card group deleted the card files from disk
+
 ### Headless
 
 - Split the codebase into a cargo workspace: `housecat-core` holds all logic with no Tauri dependency, `src-tauri` is a thin desktop shell over it

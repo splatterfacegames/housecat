@@ -92,7 +92,26 @@ diagnostics go to stderr.
 1. 102% (context before + after match)
 2. 101% (context before match)
 3. 100% exact (Master TM prioritized)
-4. Fuzzy (75% default threshold)
+4. `exact_out_of_voice` — the same words from a different character or
+   narrative phase, demoted rather than dropped
+5. Fuzzy (75% default threshold)
+
+**Voice model:** a character owns ordered *phases*; segments carry
+`speaker_id` and `phase_id`, translation units carry portable
+`voice_character_key` / `voice_phase_key`. `models::character::VoiceScope::compare`
+is the single place that decides whether a unit is in voice — do not
+reimplement that rule anywhere else. Two invariants that are easy to break:
+
+- **Phase boundaries are never inferred.** `services::voice::mark_phase_boundary`
+  is the only writer of `character_phase_boundaries`, and nothing may derive a
+  boundary from segment text. There is a `no_heuristic_phase_detection` test.
+- **Few-shot examples never fall back to unscoped units.** A voice-neutral
+  example teaches neutral voice, which is the failure the feature exists to
+  prevent; returning fewer examples is correct.
+
+Voice is inert unless `ProjectSettings.voice.enabled` is set, and rows
+predating it are all NULL, so existing projects match exactly as before. See
+[MILESTONE-B-PLAN.md](MILESTONE-B-PLAN.md).
 
 ### Frontend Organization
 
@@ -152,10 +171,12 @@ User types in TargetEditor
 
 ## Database
 
-SQLite with 13 tables including FTS5 for concordance search. Key tables:
+SQLite with FTS5 for concordance search, currently at schema version 5. Key tables:
 - `translation_memories`, `translation_units` (TM system)
 - `projects`, `segments` (Project data)
 - `glossaries`, `glossary_entries` (Terminology)
+- `characters`, `character_phases`, `character_aliases`, `project_characters`,
+  `character_phase_boundaries` (Voice model)
 - `tu_fts` (Full-text search virtual table)
 
 Schema defined in `crates/housecat-core/src/db/schema.rs`, migrations in

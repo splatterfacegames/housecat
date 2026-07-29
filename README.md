@@ -14,6 +14,7 @@ Professional CAT tools increasingly push translators toward cloud storage and su
 
 - **Dual TM system** — a read-only Master TM (career corpus) alongside per-project working TMs, with client TMs quarantined and clearly marked in match results
 - **Match hierarchy** — 102%/101% context matches, exact matches, and fuzzy matching (default threshold 75%)
+- **Voice-aware matching** — characters have narrative *phases*, and a 100% match from the wrong phase is flagged rather than auto-applied, because the same line in a character's later arc is the wrong voice
 - **File formats** — XLIFF 1.2/2.0, SDLXLIFF, TMX, JSON (i18n), YAML, PO/POT, SRT, VTT, Markdown, Android XML, RESX, Java properties
 - **Machine translation** — pluggable providers: DeepL, OpenAI, local models via Ollama or LM Studio, and any OpenAI-compatible endpoint (vLLM, llama.cpp, LiteLLM, OpenRouter, ...)
 - **QA checks** — bracket balance, placeholder/tag integrity, number and punctuation consistency, and more
@@ -89,10 +90,10 @@ any of them.
 
 ### MCP server
 
-`housecat-headless mcp` speaks the Model Context Protocol over stdio, exposing 26
+`housecat-headless mcp` speaks the Model Context Protocol over stdio, exposing 37
 tools covering projects, segments, TM lookup, glossaries, QA, characters,
-prompts, pre-translation, MT, file import/export, and git checkpoints. Call
-`project_open` once and later tools may omit `project_id`.
+prompts, pre-translation, MT, file import/export, git checkpoints, and the voice
+model. Call `project_open` once and later tools may omit `project_id`.
 
 For Claude Desktop or any MCP client, register it as:
 
@@ -114,6 +115,35 @@ MT API keys are resolved from `--api-key`, then `HOUSECAT_DEEPL_API_KEY` /
 `HOUSECAT_OPENAI_API_KEY` / `HOUSECAT_OPENAI_COMPATIBLE_API_KEY`, then the OS
 credential store — the same entries the desktop app writes, so keys saved in
 Settings work headlessly with no extra setup.
+
+## Character voice
+
+A character's voice changes across a story. HouseCat models a character as
+owning several **phases**, each phase carrying a character card and a distilled
+voice spec, and a segment is attributed to a speaker and a phase.
+
+This changes what a translation memory match means. A 100% match whose
+translation unit came from a different phase is the same words in the wrong
+voice, so it is demoted to `exact_out_of_voice` and shown with its original
+score rather than applied automatically. Context matches at 101% and 102% are
+untouched — identical surrounding text means the same scene.
+
+Where a phase begins is **never inferred from the text**. Heuristic detection
+would drift and silently poison translations, so a boundary is always an
+explicit decision by a translator or an agent, recorded with who made it and
+why, and reversible. Marking one reports exactly which segments it restamped.
+
+Voice is off by default (`ProjectSettings.voice.enabled`), and a project with no
+character data matches exactly as it always did.
+
+Speaker tags are read from WebVTT `<v Speaker>` spans, a configurable CSV
+column, common game-script conventions (`Name: text`, `【Name】text`,
+`Name「text」`), and optionally PO `msgctxt`. A parser never guesses: an absent,
+malformed, or ambiguous tag yields no speaker rather than a wrong one.
+SillyTavern V1/V2/V3 character cards import as phases.
+
+Drive it headlessly with `housecat-headless voice --help`, or from an LLM with
+the `voice_*` MCP tools.
 
 ## LLM and MT endpoints
 
