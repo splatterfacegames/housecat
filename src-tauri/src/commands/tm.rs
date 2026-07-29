@@ -79,6 +79,7 @@ pub async fn find_tm_matches(
     preceding_source: Option<String>,
     following_source: Option<String>,
     fuzzy_threshold: Option<u8>,
+    segment_id: Option<String>,
 ) -> Result<Vec<TmMatch>, String> {
     let query = TmMatchQuery {
         source_text,
@@ -89,9 +90,13 @@ pub async fn find_tm_matches(
         preceding_source,
         following_source,
         fuzzy_threshold,
-        // The IPC surface is unchanged: the frontend sends no voice fields yet,
-        // so lookups stay exactly as they were. Wiring them is step B12/B15.
-        segment_id: None,
+        // Additive and optional. Omitting it — which every pre-Milestone-B
+        // caller does — gives a lookup with no voice scope, identical to
+        // before. Supplying it lets the engine demote a match that is the
+        // right words in the wrong voice. The scope is derived from the
+        // segment rather than accepted from the caller, so the frontend
+        // cannot assert a voice the database disagrees with.
+        segment_id,
         voice_scope: None,
     };
 

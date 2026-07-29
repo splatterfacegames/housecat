@@ -38,7 +38,8 @@ interface TmState {
     tmIds: string[],
     projectId: string,
     precedingSource?: string,
-    followingSource?: string
+    followingSource?: string,
+    segmentId?: string
   ) => Promise<void>;
   clearMatches: () => void;
   selectMatch: (index: number) => void;
@@ -146,7 +147,8 @@ export const useTmStore = create<TmState>()(
         tmIds,
         projectId,
         precedingSource,
-        followingSource
+        followingSource,
+        segmentId
       ) => {
         if (!sourceText.trim()) {
           set({ currentMatches: [] });
@@ -162,7 +164,9 @@ export const useTmStore = create<TmState>()(
             tmIds,
             projectId,
             precedingSource,
-            followingSource
+            followingSource,
+            undefined,
+            segmentId
           );
           set({ currentMatches: matches, isSearching: false });
         } catch (error) {

@@ -57,7 +57,10 @@ export function useTmLookup(options: UseTmLookupOptions = {}) {
         tmIds,
         currentProject.id,
         segmentContext?.previous?.source,
-        segmentContext?.next?.source
+        segmentContext?.next?.source,
+        // Lets the engine demote a match that is the right words in the wrong
+        // voice. Harmless for segments with no speaker.
+        currentSegment.id
       );
     }, debounceMs);
 

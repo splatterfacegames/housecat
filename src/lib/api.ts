@@ -453,7 +453,8 @@ export const tmApi = {
     projectId: string,
     precedingSource?: string,
     followingSource?: string,
-    fuzzyThreshold?: number
+    fuzzyThreshold?: number,
+    segmentId?: string
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
       const raw = await invoke<RawTmMatch[]>('find_tm_matches', {
@@ -465,6 +466,9 @@ export const tmApi = {
         precedingSource,
         followingSource,
         fuzzyThreshold,
+        // Lets the engine judge whether a match is in this segment's voice.
+        // Omitted, the lookup behaves exactly as it did before voice existed.
+        segmentId,
       });
       return raw.map(normalizeTmMatch);
     }
