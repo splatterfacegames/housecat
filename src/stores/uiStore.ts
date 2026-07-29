@@ -16,6 +16,7 @@ type ViewType =
   | 'tm'
   | 'glossary'
   | 'characters'
+  | 'voice'
   | 'prompts'
   | 'git'
   | 'qa';
@@ -70,6 +71,7 @@ interface UIState {
   addGlossaryTermModalOpen: boolean;
   checkpointModalOpen: boolean;
   propagationModalOpen: boolean;
+  phaseBoundaryModalOpen: boolean;
   jumpToSegmentModalOpen: boolean;
   searchSegmentModalOpen: boolean;
   batchQaModalOpen: boolean;
@@ -122,6 +124,8 @@ interface UIState {
   closeCheckpointModal: () => void;
   openPropagationModal: () => void;
   closePropagationModal: () => void;
+  openPhaseBoundaryModal: () => void;
+  closePhaseBoundaryModal: () => void;
   openJumpToSegmentModal: () => void;
   closeJumpToSegmentModal: () => void;
   openSearchSegmentModal: () => void;
@@ -197,6 +201,7 @@ export const useUIStore = create<UIState>()(
         addGlossaryTermModalOpen: false,
         checkpointModalOpen: false,
         propagationModalOpen: false,
+        phaseBoundaryModalOpen: false,
         jumpToSegmentModalOpen: false,
         searchSegmentModalOpen: false,
         batchQaModalOpen: false,
@@ -259,6 +264,11 @@ export const useUIStore = create<UIState>()(
         closeCheckpointModal: () => set({ checkpointModalOpen: false }),
         openPropagationModal: () => set({ propagationModalOpen: true }),
         closePropagationModal: () => set({ propagationModalOpen: false }),
+        // Marking a phase boundary restamps a range of segments, so the dialog
+        // lives at view level rather than inside a virtualized row that could
+        // unmount underneath it.
+        openPhaseBoundaryModal: () => set({ phaseBoundaryModalOpen: true }),
+        closePhaseBoundaryModal: () => set({ phaseBoundaryModalOpen: false }),
         openJumpToSegmentModal: () => set({ jumpToSegmentModalOpen: true }),
         closeJumpToSegmentModal: () => set({ jumpToSegmentModalOpen: false }),
         openSearchSegmentModal: () => set({ searchSegmentModalOpen: true }),

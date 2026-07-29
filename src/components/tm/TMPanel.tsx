@@ -24,6 +24,8 @@ import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
+import VoiceOverOffOutlinedIcon from '@mui/icons-material/VoiceOverOffOutlined';
+import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
 
 export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
@@ -206,11 +208,14 @@ interface MatchCardProps {
 function MatchCard({ match, index, onInsert }: MatchCardProps) {
   const [isHovered, setIsHovered] = useState(false);
 
+  const isOutOfVoice = match.match_type === 'exact_out_of_voice';
+  const restingBorder = isOutOfVoice ? 'var(--hc-warning)' : 'var(--hc-border)';
+
   return (
     <div
       style={{
         borderRadius: '16px',
-        border: `1px solid ${isHovered ? 'var(--hc-primary)' : 'var(--hc-border)'}`,
+        border: `1px solid ${isHovered ? 'var(--hc-primary)' : restingBorder}`,
         backgroundColor: 'var(--hc-bg-card)',
         boxShadow: isHovered ? '0 4px 12px rgba(0,0,0,0.1)' : 'none',
         transition: 'all 0.15s ease',
@@ -246,6 +251,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
             originalPercentage={match.original_percentage}
             penalty={match.penalty_applied}
           />
+          <VoiceScopeTag tu={match.tu} />
           {match.tu.metadata.filename && (
             <span style={{
               fontSize: '10px',
@@ -315,7 +321,16 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
   originalPercentage?: number | undefined;
   penalty?: number | undefined;
 }) {
+  // A 100% text match whose stored voice conflicts with this segment's
+  // speaker/phase. Demoted, not dropped: the translator must still see that the
+  // words match, so it stays in the list — but it must never read as a safe
+  // 100%, and it must never auto-apply.
+  const isOutOfVoice = type === 'exact_out_of_voice';
+
   const getColor = () => {
+    // Fixed, because the badge always draws white text on it and the rest of
+    // this scale is theme-independent too.
+    if (isOutOfVoice) return '#c2410c';
     if (percentage >= 100 && type === 'context_102') return 'var(--hc-match-102)';
     if (percentage >= 100 && type === 'context_101') return 'var(--hc-match-101)';
     if (percentage >= 100) return 'var(--hc-match-100)';
@@ -326,6 +341,7 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
   };
 
   const getLabel = () => {
+    if (isOutOfVoice) return `${originalPercentage ?? 100}% — wrong phase`;
     if (type === 'mt') return 'MT';
     if (type === 'context_102') return '102%';
     if (type === 'context_101') return '101%';
@@ -335,7 +351,10 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
   const isContextMatch = type === 'context_101' || type === 'context_102';
   const hasPenalty = penalty && penalty > 0 && originalPercentage;
 
-  const tooltip = hasPenalty
+  const tooltip = isOutOfVoice
+    ? `The source text matches exactly, but this translation was recorded in a different character or phase. ` +
+      `Scored ${percentage}% instead of ${originalPercentage ?? 100}%${penalty ? ` (-${penalty})` : ''}; it will never auto-apply.`
+    : hasPenalty
     ? `Original: ${originalPercentage}%, Penalty: -${penalty}%`
     : isContextMatch
     ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}`
@@ -357,10 +376,45 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
       title={tooltip}
     >
       {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
+      {isOutOfVoice && <VoiceOverOffOutlinedIcon sx={{ fontSize: 10 }} />}
       {getLabel()}
-      {hasPenalty && (
+      {!isOutOfVoice && hasPenalty && (
         <span style={{ opacity: 0.7, fontSize: '8px' }}>(-{penalty})</span>
       )}
+    </span>
+  );
+}
+
+/**
+ * The voice a stored translation unit was recorded in.
+ *
+ * Shown for any scoped TU, but it earns its place on an out-of-voice match:
+ * it is the answer to "wrong phase — whose, then?".
+ */
+function VoiceScopeTag({ tu }: { tu: TranslationUnit }) {
+  const characterKey = tu.voice_character_key;
+  if (!characterKey) return null;
+
+  const label = tu.voice_phase_key ? `${characterKey} / ${tu.voice_phase_key}` : characterKey;
+
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '3px',
+        fontSize: '10px',
+        fontFamily: 'var(--hc-font-mono)',
+        color: 'var(--hc-text-subtle)',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+        maxWidth: '160px',
+      }}
+      title={`Recorded in voice: ${label}`}
+    >
+      <RecordVoiceOverOutlinedIcon sx={{ fontSize: 11 }} />
+      {label}
     </span>
   );
 }

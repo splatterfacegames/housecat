@@ -46,4 +46,18 @@ impl Runtime {
     pub fn state(&self) -> &AppState {
         &self.state
     }
+
+    /// A runtime over an in-memory database, for tests in other modules of
+    /// this crate.
+    ///
+    /// Nothing built this way can reach the translator's real database at the
+    /// platform data directory: there is no path involved at all.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let db = Arc::new(Database::in_memory().expect("in-memory database"));
+        Self {
+            state: AppState { db: Arc::clone(&db) },
+            db,
+        }
+    }
 }

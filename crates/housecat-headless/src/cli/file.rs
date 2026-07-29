@@ -68,7 +68,12 @@ enum FileCommand {
 /// A file whose parser found no speaker leaves `speaker_raw` `None` on every
 /// segment, and a parser that recorded no properties leaves the map empty, so
 /// this is a no-op for every format that has no speaker convention.
-fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
+///
+/// Shared with the MCP shell (`mcp::server::file_import`) rather than copied:
+/// an agent importing a VTT must reach the same database state a human does,
+/// or the attribution work queue comes back empty for the one caller that
+/// cannot look at the file itself.
+pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> Vec<Segment> {
     parsed
         .segments
         .iter()
@@ -102,7 +107,10 @@ fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id: Uuid) -> V
 /// [`voice::resolve_speakers`]'s guarantee, and this call site adds nothing to
 /// it. Failure is reported but not fatal: the raw tags are already durable, and
 /// re-running resolution later fixes everything a failed pass missed.
-fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
+///
+/// Shared with the MCP shell. The warning goes to stderr, which is the only
+/// stream it may use there: stdout is the JSON-RPC transport.
+pub(crate) fn resolve_imported_speakers(db: &Database, project_id: &Uuid, segments: &[Segment]) {
     if !segments.iter().any(|s| s.speaker_raw.is_some()) {
         return;
     }
@@ -187,23 +195,12 @@ impl FileArgs {
                     .map_err(|e| anyhow::anyhow!("{}", e))?
                     .ok_or_else(|| anyhow::anyhow!("File not found"))?;
 
-                let parsed = ParsedFile {
-                    segments: segments.iter().map(|s| housecat_core::parser::ParsedSegment {
-                        speaker: None,
-                        id: s.metadata.original_id.clone(),
-                        source: s.source.clone(),
-                        target: s.target.clone(),
-                        state: None,
-                        notes: Vec::new(),
-                        context: s.metadata.resname.clone(),
-                        max_length: s.metadata.max_length,
-                        properties: std::collections::HashMap::new(),
-                    }).collect(),
-                    source_lang: None,
-                    target_lang: None,
-                    format: file_info.format,
-                    metadata: Default::default(),
-                };
+                // Core's projection, not a third copy of it: `save-all` below
+                // writes the same segments through the same function, and the
+                // two must not disagree about what a segment carries back out.
+                let parsed = housecat_core::parser::segments_to_parsed_file(
+                    &segments, file_info.format, &file_info.filename,
+                );
 
                 match format.as_str() {
                     "xliff" => XliffParser::new().write_file(&path, &parsed),
@@ -665,5 +662,276 @@ mod tests {
         assert_eq!(segments[0].metadata.resname.as_deref(), Some("scene-1"));
         assert_eq!(segments[0].metadata.original_id.as_deref(), Some("cue-1"));
         assert_eq!(segments[0].metadata.max_length, Some(40));
+    }
+
+    // ---------------------------------------------------------------
+    // The export half of the round trip
+    // ---------------------------------------------------------------
+
+    fn only_file_id(rt: &Runtime, project_id: &Uuid) -> Uuid {
+        ProjectRepository::new(&rt.db)
+            .list_files(project_id)
+            .expect("list files")[0]
+            .id
+    }
+
+    async fn export(rt: &Runtime, file_id: &Uuid, to: &Path, format: &str) -> String {
+        FileArgs {
+            cmd: FileCommand::Export {
+                file_id: file_id.to_string(),
+                output_path: to.to_string_lossy().into_owned(),
+                format: format.to_string(),
+            },
+        }
+        .run(rt)
+        .await
+        .expect("export failed");
+        fs::read_to_string(to).expect("exported file is not readable")
+    }
+
+    /// Import a VTT carrying `<v Speaker>` cues, export it, and check that both
+    /// halves of what the parser observed came back out.
+    ///
+    /// Export used to hardcode `speaker: None` and an empty property map, so
+    /// the timecodes were replaced by a synthesized 5-second ladder starting at
+    /// zero and every cue's real timing was lost. Nothing compensated for it:
+    /// the VTT writer's fallback is silent by construction, which is why a
+    /// lossy write-back looked like a working one.
+    #[tokio::test]
+    async fn vtt_speakers_and_timecodes_survive_the_export() {
+        let tmp = TempDir::new("vtt-export");
+        let rt = runtime();
+        let project_id = make_project(&rt, tmp.path());
+
+        let file = tmp.path().join("scene.vtt");
+        fs::write(&file, VTT_WITH_SPEAKERS).unwrap();
+        import(&rt, &project_id, &file).await;
+
+        let file_id = only_file_id(&rt, &project_id);
+        let out = tmp.path().join("exported.vtt");
+        let written = export(&rt, &file_id, &out, "vtt").await;
+
+        // The real timings, not the ladder the writer invents when the
+        // properties are missing.
+        assert!(
+            written.contains("00:00:01.000 --> 00:00:03.000")
+                && written.contains("00:00:03.500 --> 00:00:05.000")
+                && written.contains("00:00:05.500 --> 00:00:07.000")
+                && written.contains("00:00:07.500 --> 00:00:09.000"),
+            "cue timings did not survive the export:\n{written}",
+        );
+        assert!(
+            !written.contains("00:00:00.000 --> 00:00:04.000"),
+            "the export synthesized timecodes instead of using the stored ones:\n{written}",
+        );
+
+        // The voice spans are part of the cue text, which is stored verbatim,
+        // so they come back with it.
+        assert!(written.contains("<v Miyako>おはよう。"), "{written}");
+        assert!(written.contains("<v Miyako>またね。"), "{written}");
+
+        // And the file re-parses to exactly the same segments it was built
+        // from: same sources, same speakers, same timings.
+        let reparsed = housecat_core::parser::VttParser::new()
+            .parse_file(&out)
+            .expect("the exported VTT does not re-parse");
+        let original = housecat_core::parser::VttParser::new()
+            .parse_file(&file)
+            .expect("fixture does not parse");
+
+        assert_eq!(reparsed.segments.len(), original.segments.len());
+        for (before, after) in original.segments.iter().zip(reparsed.segments.iter()) {
+            assert_eq!(after.source, before.source, "cue text changed");
+            assert_eq!(after.speaker, before.speaker, "speaker changed");
+            assert_eq!(
+                after.properties.get("timecode_start"),
+                before.properties.get("timecode_start"),
+            );
+            assert_eq!(
+                after.properties.get("timecode_end"),
+                before.properties.get("timecode_end"),
+            );
+        }
+    }
+
+    /// The same trip for the dominant game-script deliverable: `ID, Speaker,
+    /// JP, EN` in a spreadsheet.
+    ///
+    /// The speaker column is opt-in, so this drives the parser directly rather
+    /// than through `file import` (which builds a bare `CsvParser`), and pushes
+    /// the result through the same database projection both shells use.
+    #[test]
+    fn csv_speaker_column_survives_the_database_projection() {
+        use housecat_core::models::FileFormat;
+        use housecat_core::parser::csv::{game_script_parser, CsvParser};
+        use housecat_core::parser::segments_to_parsed_file;
+
+        const GAME_SCRIPT: &str = "id,speaker,jp,en\r\n\
+SC01_0010,ミヤコ,\"あら、いらっしゃい。\",\r\n\
+SC01_0020,???,「……」,\r\n\
+SC01_0030,,ナレーション行です。,\r\n";
+
+        let parsed = game_script_parser()
+            .parse_bytes(GAME_SCRIPT.as_bytes())
+            .unwrap();
+
+        let segments = parsed_to_segments(&parsed, Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| s.speaker_raw.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("ミヤコ"), Some("???"), None],
+        );
+
+        // Back out again, through the projection export uses.
+        let exported = segments_to_parsed_file(&segments, FileFormat::Csv, "script.csv");
+        assert_eq!(
+            exported
+                .segments
+                .iter()
+                .map(|s| s.speaker.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("ミヤコ"), Some("???"), None],
+            "export dropped the speaker column",
+        );
+
+        // Every verbatim field the parser retained for byte-exact write-back
+        // is still there, so the untranslated columns are not reconstructed
+        // from guesses.
+        assert_eq!(
+            exported.segments[0].properties.get("csv_field_0").map(String::as_str),
+            Some("SC01_0010"),
+        );
+        assert_eq!(
+            exported.segments[0].properties.get("csv_field_1").map(String::as_str),
+            Some("ミヤコ"),
+        );
+        assert_eq!(
+            exported.segments[0].properties.get("csv_eol").map(String::as_str),
+            Some("\r\n"),
+        );
+
+        // Rendered with the same column map, the rows come back unchanged —
+        // including the CRLF terminators and the quoting of row 1.
+        let rendered = game_script_parser().render(&exported);
+        assert!(
+            rendered.contains("SC01_0010,ミヤコ,\"あら、いらっしゃい。\",\r\n"),
+            "the row was not reproduced verbatim:\n{rendered}",
+        );
+        assert!(rendered.contains("SC01_0020,???,「……」,\r\n"), "{rendered}");
+
+        let reparsed = game_script_parser().parse_bytes(rendered.as_bytes()).unwrap();
+        assert_eq!(reparsed.segments[0].speaker.as_deref(), Some("ミヤコ"));
+        assert_eq!(reparsed.segments[0].source, "あら、いらっしゃい。");
+        assert_eq!(reparsed.segments[1].speaker.as_deref(), Some("???"));
+        assert_eq!(reparsed.segments[2].speaker, None);
+
+        // A bare writer — what `write_file_by_format` builds — reads the column
+        // map off the file it was parsed with, so it does not clobber columns
+        // 0 and 1. The file-level metadata is not persisted in the database,
+        // which is why this is asserted on the parser's own round trip.
+        assert_eq!(CsvParser::new().render(&parsed), GAME_SCRIPT);
+    }
+
+    /// The regression that covers every existing user file: a file with no
+    /// speaker data anywhere exports byte-for-byte what it exported before the
+    /// export path learned about speakers and properties.
+    ///
+    /// The three format families are all represented: one that reads no
+    /// per-segment properties at all (XLIFF, JSON), and one that does (VTT).
+    /// For the first two the bytes are unchanged, character for character. For
+    /// VTT the timings are now the file's own instead of a synthesized ladder —
+    /// that is the properties fix working, and it is speaker-independent.
+    #[tokio::test]
+    async fn speakerless_export_is_unchanged() {
+        let tmp = TempDir::new("speakerless-export");
+        let rt = runtime();
+        let project_id = make_project(&rt, tmp.path());
+
+        let file = tmp.path().join("scene.vtt");
+        fs::write(&file, VTT_WITHOUT_SPEAKERS).unwrap();
+        import(&rt, &project_id, &file).await;
+        let file_id = only_file_id(&rt, &project_id);
+
+        // --- Formats that read no per-segment properties: byte-identical.
+        // These strings were captured from the exporter before this change.
+        let xliff = export(&rt, &file_id, &tmp.path().join("out.xlf"), "xliff").await;
+        assert_eq!(
+            xliff,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  \
+             <file datatype=\"plaintext\" original=\"scene.vtt\">\n    \
+             <body>\n      \
+             <trans-unit id=\"1\">\n        \
+             <source>おはよう。</source>\n        \
+             <target></target>\n      \
+             </trans-unit>\n      \
+             <trans-unit id=\"2\">\n        \
+             <source>The wind picked up.</source>\n        \
+             <target></target>\n      \
+             </trans-unit>\n      \
+             <trans-unit id=\"3\">\n        \
+             <source>またね。</source>\n        \
+             <target></target>\n      \
+             </trans-unit>\n      \
+             <trans-unit id=\"4\">\n        \
+             <source>Hello.\nHi.</source>\n        \
+             <target></target>\n      \
+             </trans-unit>\n    \
+             </body>\n  \
+             </file>\n\
+             </xliff>",
+        );
+
+        let json = export(&rt, &file_id, &tmp.path().join("out.json"), "json").await;
+        assert_eq!(
+            json,
+            "{\n  \"1\": \"おはよう。\",\n  \"2\": \"The wind picked up.\",\n  \
+             \"3\": \"またね。\",\n  \"4\": \"Hello.\\nHi.\"\n}",
+        );
+
+        // --- VTT: no speaker artifacts anywhere, and the cue text is exactly
+        // what went in.
+        let vtt = export(&rt, &file_id, &tmp.path().join("out.vtt"), "vtt").await;
+        assert!(
+            !vtt.contains("<v"),
+            "a speakerless file grew a voice span on export:\n{vtt}",
+        );
+        assert_eq!(
+            vtt,
+            "WEBVTT\n\n\
+             00:00:01.000 --> 00:00:03.000\nおはよう。\n\n\
+             00:00:03.500 --> 00:00:05.000\nThe wind picked up.\n\n\
+             00:00:05.500 --> 00:00:07.000\nまたね。\n\n\
+             00:00:07.500 --> 00:00:09.000\nHello.\nHi.\n\n",
+        );
+    }
+
+    /// Cross-format subtitle export must not leak one format's millisecond
+    /// separator into the other. Only reachable now that properties survive:
+    /// before, both writers always synthesized their own timecodes.
+    #[tokio::test]
+    async fn exporting_a_vtt_as_srt_writes_srt_timecodes() {
+        let tmp = TempDir::new("vtt-as-srt");
+        let rt = runtime();
+        let project_id = make_project(&rt, tmp.path());
+
+        let file = tmp.path().join("scene.vtt");
+        fs::write(&file, VTT_WITHOUT_SPEAKERS).unwrap();
+        import(&rt, &project_id, &file).await;
+        let file_id = only_file_id(&rt, &project_id);
+
+        let srt = export(&rt, &file_id, &tmp.path().join("out.srt"), "srt").await;
+        assert!(
+            srt.contains("00:00:01,000 --> 00:00:03,000"),
+            "SRT export did not use SRT timecodes:\n{srt}",
+        );
+        for line in srt.lines().filter(|l| l.contains("-->")) {
+            assert!(
+                !line.contains('.'),
+                "a WebVTT millisecond separator reached an SRT file: {line}",
+            );
+        }
     }
 }

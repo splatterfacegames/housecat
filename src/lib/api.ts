@@ -336,6 +336,65 @@ export const segmentApi = {
 // Translation Memory Commands
 // =============================================================================
 
+// =============================================================================
+// TM match normalization
+// =============================================================================
+//
+// `housecat_core::models::TmMatch` carries no `rename_all` and uses its own
+// field names: `score`, `original_score`, and match types spelled
+// `context_double` / `context_single`. The frontend's `TmMatch` type — and the
+// mock data the browser mode serves — use `match_percentage`,
+// `original_percentage` and `context_102` / `context_101`. This maps one onto
+// the other in the single place the Tauri payload arrives, so components see
+// one shape.
+//
+// `exact_out_of_voice` needs this to render at all: its demoted score lives in
+// `score` and the 100 it was demoted from lives in `original_score`.
+
+/** The wire shape of a TM match, exactly as the Rust struct serializes. */
+interface RawTmMatch extends Omit<Partial<TmMatch>, 'match_type'> {
+  tu: TmMatch['tu'];
+  /** Score after penalties, 0-102. */
+  score?: number;
+  /** Score before penalties, when one was applied. */
+  original_score?: number;
+  /** Raw discriminant; the Rust and TypeScript spellings differ. */
+  match_type: string;
+}
+
+const RAW_MATCH_TYPES: Record<string, TmMatch['match_type']> = {
+  context_double: 'context_102',
+  context_single: 'context_101',
+  contextdouble: 'context_102',
+  contextsingle: 'context_101',
+  exact: 'exact',
+  exact_out_of_voice: 'exact_out_of_voice',
+  fuzzy: 'fuzzy',
+  mt: 'mt',
+  machinetranslation: 'mt',
+  none: 'none',
+  nomatch: 'none',
+};
+
+function normalizeTmMatch(raw: RawTmMatch): TmMatch {
+  const percentage = raw.match_percentage ?? raw.score ?? 0;
+  const original = raw.original_percentage ?? raw.original_score;
+
+  const match: TmMatch = {
+    tu: raw.tu,
+    match_type: RAW_MATCH_TYPES[raw.match_type] ?? 'fuzzy',
+    match_percentage: percentage,
+  };
+
+  if (raw.diff !== undefined) match.diff = raw.diff;
+  if (raw.from_project_tm !== undefined) match.from_project_tm = raw.from_project_tm;
+  if (raw.tm_source !== undefined) match.tm_source = raw.tm_source;
+  if (original !== undefined) match.original_percentage = original;
+  if (raw.penalty_applied !== undefined) match.penalty_applied = raw.penalty_applied;
+
+  return match;
+}
+
 export const tmApi = {
   create: async (
     name: string,
@@ -397,7 +456,7 @@ export const tmApi = {
     fuzzyThreshold?: number
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
-      return invoke('find_tm_matches', {
+      const raw = await invoke<RawTmMatch[]>('find_tm_matches', {
         sourceText,
         sourceLang,
         targetLang,
@@ -407,6 +466,7 @@ export const tmApi = {
         followingSource,
         fuzzyThreshold,
       });
+      return raw.map(normalizeTmMatch);
     }
     await delay(150);
     // Return mock matches that roughly match the source

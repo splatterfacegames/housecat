@@ -15,6 +15,7 @@ import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
+import AltRouteOutlinedIcon from '@mui/icons-material/AltRouteOutlined';
 
 export interface ContextMenuPosition {
   x: number;
@@ -44,6 +45,11 @@ interface SegmentContextMenuProps {
   onClearTarget: () => void;
   /** Batch translate with MT */
   onBatchTranslate: () => void;
+  /**
+   * Open the dialog that marks a narrative phase boundary starting at this
+   * segment. Restamps a range, so it never runs straight from the menu.
+   */
+  onMarkPhaseBoundary: () => void;
 }
 
 interface MenuItemProps {
@@ -164,6 +170,7 @@ export function SegmentContextMenu({
   onConfirm,
   onClearTarget,
   onBatchTranslate,
+  onMarkPhaseBoundary,
 }: SegmentContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -195,7 +202,7 @@ export function SegmentContextMenu({
   // Adjust position to stay within viewport
   const adjustedPosition = position ? {
     x: Math.min(position.x, window.innerWidth - 220),
-    y: Math.min(position.y, window.innerHeight - 280),
+    y: Math.min(position.y, window.innerHeight - 330),
   } : null;
 
   if (!adjustedPosition) return null;
@@ -228,6 +235,16 @@ export function SegmentContextMenu({
         icon={<TranslateOutlinedIcon sx={{ fontSize: 18 }} />}
         label="Batch Translate (MT)"
         onClick={() => { onBatchTranslate(); onClose(); }}
+      />
+
+      <MenuDivider />
+
+      {/* Marks a narrative phase transition from this segment onward. Opens a
+          dialog because it restamps a range and must never be a stray click. */}
+      <MenuItem
+        icon={<AltRouteOutlinedIcon sx={{ fontSize: 18 }} />}
+        label="Mark phase boundary here…"
+        onClick={() => { onMarkPhaseBoundary(); onClose(); }}
       />
 
       <MenuDivider />

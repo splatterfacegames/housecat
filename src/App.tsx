@@ -18,7 +18,7 @@ import { TMView } from './components/views/TMView';
 import { GlossaryView } from './components/views/GlossaryView';
 import { GitView } from './components/views/GitView';
 import { PromptsView } from './components/prompts';
-import { CharacterCardsView } from './components/character';
+import { CharacterCardsView, VoiceView } from './components/character';
 import { ProjectContextView } from './components/context';
 
 // Auth
@@ -129,6 +129,8 @@ function App() {
         return <PromptsView />;
       case 'characters':
         return <CharacterCardsView />;
+      case 'voice':
+        return <VoiceView />;
       case 'git':
         return <GitView />;
       default:

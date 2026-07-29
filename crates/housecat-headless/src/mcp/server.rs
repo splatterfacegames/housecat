@@ -1346,14 +1346,15 @@ impl HousecatMcp {
     // -- files -------------------------------------------------------------
 
     async fn file_import(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use crate::cli::file::{parsed_to_segments, resolve_imported_speakers};
         use housecat_core::db::{ProjectRepository, SegmentRepository};
-        use housecat_core::models::{FileStats, ProjectFile, Segment, SegmentStatus};
-        use housecat_core::parser::detect_format;
+        use housecat_core::models::{FileStats, ProjectFile};
+        use housecat_core::parser::{detect_format, parse_file_by_format};
 
         let project_id = self.project_id(params, &["project_id"]).await?;
         let path = PathBuf::from(req_str(params, "file_path")?);
         let format = detect_format(&path);
-        let parsed = parse_file_by_format(&path, format)?;
+        let parsed = parse_file_by_format(&path, format).map_err(parser_error)?;
 
         let filename = path
             .file_name()
@@ -1401,27 +1402,20 @@ impl HousecatMcp {
         };
         project_repo.add_file(&project_file).map_err(internal)?;
 
-        let segments: Vec<Segment> = parsed
-            .segments
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let mut segment =
-                    Segment::new(project_file.id, project_id, i as u32, s.source.clone());
-                segment.target = s.target.clone();
-                if !s.target.is_empty() {
-                    segment.status = SegmentStatus::Translated;
-                }
-                segment.metadata.resname = s.context.clone();
-                segment.metadata.original_id = s.id.clone();
-                segment.metadata.max_length = s.max_length;
-                segment
-            })
-            .collect();
+        // The same projection the CLI and desktop imports use, so a file
+        // imported by an agent carries the speaker tags and the per-segment
+        // write-back properties a file imported by a human does.
+        let segments = parsed_to_segments(&parsed, project_file.id, project_id);
 
         SegmentRepository::new(&self.rt.db)
             .bulk_insert_segments(&segments)
             .map_err(internal)?;
+
+        // Without this an agent's import leaves every tag unattributed, and
+        // `voice_unattributed_speakers` — the tool built for exactly this
+        // moment — has nothing to report back. Warnings go to stderr; stdout
+        // is the transport.
+        resolve_imported_speakers(&self.rt.db, &project_id, &segments);
 
         Self::json_response(json!({
             "file_id": project_file.id.to_string(),
@@ -1827,42 +1821,17 @@ fn mark_boundary_request(
     })
 }
 
-/// Read a localization file with the parser matching its detected format.
+/// Map a parser failure onto the right JSON-RPC error class.
 ///
-/// The write side of this lives in `housecat_core::parser::write_file_by_format`;
-/// there is no read equivalent in core yet, so the dispatch is spelled out here.
-fn parse_file_by_format(
-    path: &std::path::Path,
-    format: housecat_core::models::FileFormat,
-) -> Result<housecat_core::parser::ParsedFile, ErrorData> {
-    use housecat_core::models::FileFormat;
-    use housecat_core::parser::{
-        AndroidXmlParser, BilingualParser, DocxParser, JsonI18nParser, MarkdownParser, PoParser,
-        PropertiesParser, ResxParser, SdlXliffParser, SrtParser, VttParser, XliffParser,
-        YamlParser,
-    };
-
-    let parsed = match format {
-        FileFormat::Xliff | FileFormat::Xliff2 => XliffParser::new().parse_file(path),
-        FileFormat::SdlXliff => SdlXliffParser::new().parse_file(path),
-        FileFormat::Docx => DocxParser::new().parse_file(path),
-        FileFormat::Json => JsonI18nParser::new().parse_file(path),
-        FileFormat::Srt => SrtParser::new().parse_file(path),
-        FileFormat::Vtt => VttParser::new().parse_file(path),
-        FileFormat::Markdown => MarkdownParser::new().parse_file(path),
-        FileFormat::Yaml => YamlParser::new().parse_file(path),
-        FileFormat::AndroidXml | FileFormat::Xml => AndroidXmlParser::new().parse_file(path),
-        FileFormat::Po => PoParser::new().parse_file(path),
-        FileFormat::Resx => ResxParser::new().parse_file(path),
-        FileFormat::Properties => PropertiesParser::new().parse_file(path),
-        other => {
-            return Err(invalid(format!(
-                "unsupported file format for import: {other:?}"
-            )))
-        }
-    };
-
-    parsed.map_err(internal)
+/// The dispatch table this shell used to carry its own copy of now lives in
+/// `housecat_core::parser::parse_file_by_format`, alongside the write side, so
+/// only the error translation is left here. A format core cannot read is the
+/// caller's mistake (`invalid`); anything else is ours (`internal`).
+fn parser_error(e: housecat_core::parser::ParserError) -> ErrorData {
+    match e {
+        housecat_core::parser::ParserError::Unsupported(message) => invalid(message),
+        other => internal(other),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2156,5 +2125,212 @@ mod tests {
         let good = Uuid::new_v4().to_string();
         assert!(parse_uuids(&[good.clone()]).is_ok());
         assert!(parse_uuids(&[good, "nope".into()]).is_err());
+    }
+
+    // -----------------------------------------------------------------
+    // file_import: the agent-facing import must reach the same state a
+    // human's does
+    // -----------------------------------------------------------------
+
+    /// A uniquely named directory removed when the test finishes.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            use std::time::{SystemTime, UNIX_EPOCH};
+
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock before unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "housecat-mcp-{}-{}-{}-{}",
+                tag,
+                std::process::id(),
+                nanos,
+                COUNTER.fetch_add(1, Ordering::Relaxed),
+            ));
+            std::fs::create_dir_all(&path).expect("could not create temp directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const VTT_WITH_SPEAKERS: &str = "WEBVTT\n\
+        \n\
+        1\n\
+        00:00:01.000 --> 00:00:03.000\n\
+        <v Miyako>おはよう。\n\
+        \n\
+        2\n\
+        00:00:03.500 --> 00:00:05.000\n\
+        The wind picked up.\n\
+        \n\
+        3\n\
+        00:00:05.500 --> 00:00:07.000\n\
+        <v Miyako>またね。\n";
+
+    /// An MCP server over an in-memory database, plus a project to import into.
+    fn server_with_project(dir: &std::path::Path) -> (HousecatMcp, Uuid) {
+        use housecat_core::db::ProjectRepository;
+        use housecat_core::models::{LanguageCode, Project};
+
+        let rt = Runtime::in_memory();
+        let project = Project::new(
+            "MCP Import".to_string(),
+            LanguageCode::new("ja").unwrap(),
+            LanguageCode::new("en").unwrap(),
+            dir.to_path_buf(),
+        );
+        ProjectRepository::new(&rt.db)
+            .create_project(&project)
+            .expect("create project");
+        (HousecatMcp::new(rt), project.id)
+    }
+
+    fn import_params(project_id: &Uuid, file: &std::path::Path) -> JsonObject {
+        let mut params = JsonObject::new();
+        params.insert("project_id".into(), json!(project_id.to_string()));
+        params.insert("file_path".into(), json!(file.to_string_lossy()));
+        params
+    }
+
+    fn imported_segments(
+        mcp: &HousecatMcp,
+        project_id: &Uuid,
+    ) -> Vec<housecat_core::models::Segment> {
+        use housecat_core::db::SegmentRepository;
+
+        let mut segments = SegmentRepository::new(&mcp.rt.db)
+            .list_segments_by_project(project_id)
+            .expect("list segments");
+        segments.sort_by_key(|s| s.index);
+        segments
+    }
+
+    /// `file_import` used to build its segments inline, dropping `speaker` and
+    /// `properties` and never resolving aliases — so a VTT imported by an agent
+    /// produced no speaker data at all and `voice_unattributed_speakers` came
+    /// back empty for the one caller that cannot open the file itself.
+    #[tokio::test]
+    async fn mcp_file_import_captures_speakers_and_properties() {
+        use housecat_core::db::CharacterRepository;
+        use housecat_core::models::{AttributionSource, Character, CharacterAlias};
+
+        let tmp = TempDir::new("vtt");
+        let (mcp, project_id) = server_with_project(tmp.path());
+
+        // The alias exists first, so this also proves resolution runs.
+        let char_repo = CharacterRepository::new(&mcp.rt.db);
+        let miyako = Character::new("miyako".to_string(), "Miyako".to_string());
+        char_repo.create_character(&miyako).unwrap();
+        char_repo
+            .add_alias(&CharacterAlias::new(miyako.id, None, "miyako".to_string()))
+            .unwrap();
+
+        let file = tmp.path().join("scene.vtt");
+        std::fs::write(&file, VTT_WITH_SPEAKERS).unwrap();
+
+        mcp.dispatch("file_import", &import_params(&project_id, &file))
+            .await
+            .expect("file_import failed");
+
+        let segments = imported_segments(&mcp, &project_id);
+        assert_eq!(segments.len(), 3);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| s.speaker_raw.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("Miyako"), None, Some("Miyako")],
+        );
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| s.speaker_id)
+                .collect::<Vec<_>>(),
+            vec![Some(miyako.id), None, Some(miyako.id)],
+            "the agent-facing import never ran alias resolution",
+        );
+        assert_eq!(segments[0].speaker_source, Some(AttributionSource::Alias));
+
+        // And the write-back context, without which export invents timings.
+        assert_eq!(
+            segments[0]
+                .metadata
+                .properties
+                .get("timecode_start")
+                .map(String::as_str),
+            Some("00:00:01.000"),
+        );
+    }
+
+    /// The shell's own dispatch copy knew nothing of CSV or TXT, so those files
+    /// failed at import with "unsupported file format". Core's table covers
+    /// them.
+    #[tokio::test]
+    async fn mcp_file_import_handles_formats_the_local_copy_lacked() {
+        let tmp = TempDir::new("csv");
+        let (mcp, project_id) = server_with_project(tmp.path());
+
+        let file = tmp.path().join("script.csv");
+        std::fs::write(&file, "source,target\nHello,\nGoodbye,\n").unwrap();
+
+        mcp.dispatch("file_import", &import_params(&project_id, &file))
+            .await
+            .expect("CSV import failed");
+
+        let segments = imported_segments(&mcp, &project_id);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].source, "Hello");
+    }
+
+    /// Round trip through the agent surface: import, then `file_export` back to
+    /// disk. Both halves go through core's projections, so what the parser
+    /// observed is what lands on disk.
+    #[tokio::test]
+    async fn mcp_round_trip_preserves_speaker_spans_and_timecodes() {
+        use housecat_core::db::ProjectRepository;
+
+        let tmp = TempDir::new("roundtrip");
+        let (mcp, project_id) = server_with_project(tmp.path());
+
+        let file = tmp.path().join("scene.vtt");
+        std::fs::write(&file, VTT_WITH_SPEAKERS).unwrap();
+        mcp.dispatch("file_import", &import_params(&project_id, &file))
+            .await
+            .expect("file_import failed");
+
+        let file_id = ProjectRepository::new(&mcp.rt.db)
+            .list_files(&project_id)
+            .unwrap()[0]
+            .id;
+        let out = tmp.path().join("exported.vtt");
+
+        let mut params = JsonObject::new();
+        params.insert("file_id".into(), json!(file_id.to_string()));
+        params.insert("output_path".into(), json!(out.to_string_lossy()));
+        mcp.dispatch("file_export", &params)
+            .await
+            .expect("file_export failed");
+
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("<v Miyako>おはよう。"), "{written}");
+        assert!(
+            written.contains("00:00:01.000 --> 00:00:03.000")
+                && written.contains("00:00:05.500 --> 00:00:07.000"),
+            "the export invented timings instead of using the file's own:\n{written}",
+        );
     }
 }

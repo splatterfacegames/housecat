@@ -10,6 +10,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useTmStore } from '../../stores/tmStore';
+import { useVoiceStore } from '../../stores/voiceStore';
 
 import { SegmentGrid } from '../editor/SegmentGrid';
 import { SourcePanel } from '../editor/SourcePanel';
@@ -19,6 +20,7 @@ import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
 import { MTPanel } from '../mt/MTPanel';
 import { PropagationDialog } from '../editor/PropagationDialog';
+import { MarkPhaseBoundaryDialog } from '../editor/MarkPhaseBoundaryDialog';
 import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
 import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
 import { BatchQaDialog } from '../qa/BatchQaDialog';
@@ -49,6 +51,8 @@ export function EditorView() {
     splitViewHorizontal,
     propagationModalOpen,
     closePropagationModal,
+    phaseBoundaryModalOpen,
+    closePhaseBoundaryModal,
     jumpToSegmentModalOpen,
     closeJumpToSegmentModal,
     searchSegmentModalOpen,
@@ -67,6 +71,7 @@ export function EditorView() {
     closeAddGlossaryTermModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
+  const setVoiceProjectId = useVoiceStore((s) => s.setProjectId);
 
   useEffect(() => {
     if (currentFile) {
@@ -75,6 +80,14 @@ export function EditorView() {
       loadProjectSegments(currentProject.id);
     }
   }, [currentFile, currentProject, loadSegments, loadProjectSegments]);
+
+  // The grid needs the character library and the project's phase boundaries in
+  // order to draw speaker chips and divider rows at all. Loading it here rather
+  // than in the Voice view means the editor never shows a segment attributed to
+  // a character it cannot name.
+  useEffect(() => {
+    setVoiceProjectId(currentProject?.id ?? null);
+  }, [currentProject?.id, setVoiceProjectId]);
 
   useEffect(() => {
     if (currentSegment && currentProject) {
@@ -244,6 +257,13 @@ export function EditorView() {
         onClose={closePropagationModal}
         sourceSegment={currentSegment}
         identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id) : []}
+      />
+
+      {/* Mark Phase Boundary Dialog — anchored to the current segment */}
+      <MarkPhaseBoundaryDialog
+        isOpen={phaseBoundaryModalOpen}
+        onClose={closePhaseBoundaryModal}
+        segment={currentSegment}
       />
 
       {/* Jump to Segment Dialog */}

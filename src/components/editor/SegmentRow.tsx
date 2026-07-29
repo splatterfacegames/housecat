@@ -15,9 +15,14 @@ import { highlightTags } from './TagRenderer';
 import { SourceText } from './SourceText';
 import { StatusIndicator } from './StatusIndicator';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
+import { SpeakerChip } from './SpeakerChip';
+import { PhaseBoundaryRow } from './PhaseBoundaryRow';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useHistoryStore } from '../../stores/historyStore';
+import { useVoiceStore } from '../../stores/voiceStore';
+import { toast } from '../ui/Toast';
+import type { BoundaryStatus } from '../../types/voice';
 
 // MUI Icons
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
@@ -28,6 +33,7 @@ import BookmarkIcon from '@mui/icons-material/Bookmark';
 import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
 import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import VoiceOverOffOutlinedIcon from '@mui/icons-material/VoiceOverOffOutlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -63,8 +69,20 @@ export const SegmentRow = memo(function SegmentRow({
     isBookmarked,
     toggleBookmark,
   } = useEditorStore();
-  const { openPropagationModal, openBatchTranslationModal } = useUIStore();
+  const { openPropagationModal, openBatchTranslationModal, openPhaseBoundaryModal } = useUIStore();
   const { openPanel: openHistoryPanel } = useHistoryStore();
+
+  // Voice model: the phase boundaries that start at this exact segment, plus
+  // the lookups the divider needs to name them. Boundaries are indexed by
+  // (file, effective ordinal) so this is a single map read per row.
+  const boundaryIndex = useVoiceStore((s) => s.boundaryIndex);
+  const charactersById = useVoiceStore((s) => s.charactersById);
+  const phasesById = useVoiceStore((s) => s.phasesById);
+  const isMarkingBoundary = useVoiceStore((s) => s.isMarking);
+  const confirmBoundary = useVoiceStore((s) => s.confirmBoundary);
+  const clearBoundary = useVoiceStore((s) => s.clearBoundary);
+
+  const boundariesHere = boundaryIndex[`${segment.file_id}:${segment.segment_number}`];
 
   // Context menu state
   const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
@@ -121,6 +139,36 @@ export const SegmentRow = memo(function SegmentRow({
     openBatchTranslationModal([segment.id]);
   }, [segment.id, openBatchTranslationModal]);
 
+  // Select first, then open: the dialog anchors to the *current* segment, and
+  // that must be the one whose menu was used.
+  const handleMarkPhaseBoundary = useCallback(() => {
+    selectSegmentById(segment.id).then(() => openPhaseBoundaryModal());
+  }, [segment.id, selectSegmentById, openPhaseBoundaryModal]);
+
+  const handleConfirmBoundary = useCallback((status: BoundaryStatus) => {
+    confirmBoundary(status)
+      .then((result) => {
+        toast.success(
+          `Confirmed. ${result.segments_restamped} segment${result.segments_restamped === 1 ? '' : 's'} restamped.`,
+          { title: 'Boundary confirmed' }
+        );
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to confirm boundary');
+      });
+  }, [confirmBoundary]);
+
+  const handleClearBoundary = useCallback((status: BoundaryStatus) => {
+    if (!window.confirm('Remove this phase boundary? The affected segments will be restamped.')) {
+      return;
+    }
+    clearBoundary(status.boundary.id, status.boundary.file_id)
+      .then(() => toast.success('Phase boundary removed'))
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : 'Failed to remove boundary');
+      });
+  }, [clearBoundary]);
+
   // Handle opening history panel
   const handleOpenHistory = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -134,6 +182,9 @@ export const SegmentRow = memo(function SegmentRow({
 
   // Check if segment has notes
   const hasNotes = segment.notes && segment.notes.length > 0;
+
+  // Whether there is anything to say about who speaks this line.
+  const hasSpeakerInfo = !!(segment.speaker_raw?.trim() || segment.speaker_id);
 
   // Check if segment is repeated (has identical source elsewhere)
   const isRepeated = identicalSegments.length > 0;
@@ -161,6 +212,21 @@ export const SegmentRow = memo(function SegmentRow({
 
   return (
     <>
+    {/* Phase boundary dividers, drawn immediately above the segment the phase
+        starts at. A boundary is only ever rendered where the backend says it
+        takes effect; the grid never infers one. */}
+    {boundariesHere?.map((status) => (
+      <PhaseBoundaryRow
+        key={status.boundary.id}
+        status={status}
+        characterName={charactersById[status.boundary.character_id]?.name ?? null}
+        phase={phasesById[status.boundary.phase_id] ?? null}
+        onConfirm={handleConfirmBoundary}
+        onClear={handleClearBoundary}
+        busy={isMarkingBoundary}
+      />
+    ))}
+
     <div
       onClick={onSelect}
       onContextMenu={handleContextMenu}
@@ -313,6 +379,13 @@ export const SegmentRow = memo(function SegmentRow({
           borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
       >
+        {/* Who is speaking. Absent attribution costs no vertical space, so
+            files with no speaker convention look exactly as they did before. */}
+        {hasSpeakerInfo && (
+          <div style={{ marginBottom: '4px', display: 'flex' }}>
+            <SpeakerChip segment={segment} />
+          </div>
+        )}
         <div
           style={{
             color: 'var(--hc-text)',
@@ -424,6 +497,7 @@ export const SegmentRow = memo(function SegmentRow({
       onConfirm={handleConfirm}
       onClearTarget={handleClearTarget}
       onBatchTranslate={handleBatchTranslate}
+      onMarkPhaseBoundary={handleMarkPhaseBoundary}
     />
     </>
   );
@@ -434,6 +508,13 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
     // Context matches (102%, 101%) - darker green shades
     if (type === 'context_102') return { backgroundColor: '#166534', color: 'white' };
     if (type === 'context_101') return { backgroundColor: '#15803d', color: 'white' };
+    // Out-of-voice exact: the words match, the voice does not. Deliberately
+    // not green — a translator must never read this as a safe 100%. Burnt
+    // orange is distinct from both the green exact tiers and the amber fuzzy
+    // tiers, and carries white text in either theme.
+    if (type === 'exact_out_of_voice') {
+      return { backgroundColor: '#c2410c', color: 'white' };
+    }
     // 100% match
     if (percentage >= 100) return { backgroundColor: '#16a34a', color: 'white' };
     // High fuzzy (90-99%)
@@ -445,6 +526,29 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
     // Low fuzzy
     return { backgroundColor: '#92400e', color: 'white' };
   };
+
+  // Out-of-voice exact match: demoted, not dropped. The score shown is the
+  // demoted one; the tooltip carries the reason.
+  if (type === 'exact_out_of_voice') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '3px',
+          padding: '4px 8px',
+          fontSize: '12px',
+          fontWeight: 600,
+          borderRadius: '9999px',
+          ...getColorStyle(),
+        }}
+        title="100% text match, wrong phase — this match is out of voice and will never auto-apply"
+      >
+        <VoiceOverOffOutlinedIcon sx={{ fontSize: 12 }} />
+        {percentage}%
+      </span>
+    );
+  }
 
   // MT badge with icon
   if (type === 'mt') {

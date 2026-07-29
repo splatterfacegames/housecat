@@ -70,6 +70,16 @@ impl VttParser {
         format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
     }
 
+    /// A stored timecode, spelled the WebVTT way.
+    ///
+    /// The mirror of `SrtParser::as_srt_timecode`: segment properties survive
+    /// the database round trip now, so a segment that came from an SRT file
+    /// carries `00:00:01,000`, and WebVTT requires a period. Only the
+    /// separator is touched; the value is otherwise passed through verbatim.
+    fn as_vtt_timecode(raw: &str) -> String {
+        raw.replace(',', ".")
+    }
+
     /// Extract the speaker from a cue's WebVTT voice span, if the cue carries
     /// one unambiguously.
     ///
@@ -328,10 +338,10 @@ impl BilingualParser for VttParser {
             
             // Get timecodes
             let start = segment.properties.get("timecode_start")
-                .cloned()
+                .map(|raw| Self::as_vtt_timecode(raw))
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000));
             let end = segment.properties.get("timecode_end")
-                .cloned()
+                .map(|raw| Self::as_vtt_timecode(raw))
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000 + 4000));
             
             // Get optional cue settings

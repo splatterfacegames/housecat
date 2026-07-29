@@ -477,28 +477,17 @@ pub async fn export_file(
         .map_err(|e| e.to_string())?
         .ok_or("File not found")?;
     
-    // Convert to ParsedFile
-    let parsed = ParsedFile {
-        segments: segments.iter().map(|s| housecat_core::parser::ParsedSegment {
-            speaker: None,
-            id: s.metadata.original_id.clone(),
-            source: s.source.clone(),
-            target: s.target.clone(),
-            state: None,
-            notes: Vec::new(),
-            context: s.metadata.resname.clone(),
-            max_length: s.metadata.max_length,
-            properties: std::collections::HashMap::new(),
-        }).collect(),
-        source_lang: None,
-        target_lang: None,
-        format: file_info.format,
-        metadata: housecat_core::parser::FileMetadata {
-            original_file: Some(file_info.filename),
-            ..Default::default()
-        },
-    };
-    
+    // Convert to ParsedFile.
+    //
+    // The projection is core's, not a copy: `save_project_files` below writes
+    // the same segments through `segments_to_parsed_file`, and two spellings of
+    // "database segment -> file segment" is how the speaker tags and per-segment
+    // properties one path preserved went missing on the other.
+    let parsed = housecat_core::parser::segments_to_parsed_file(
+        &segments, file_info.format, &file_info.filename,
+    );
+
+
     // Write file
     match format.as_str() {
         "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),

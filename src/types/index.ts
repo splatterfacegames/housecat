@@ -14,5 +14,25 @@ export type { ChatMessage, ChatSession, ChatContext, ChatRole, QuickActionType, 
 export type { TranslationPrompt, ModelTarget, CreatePromptInput, UpdatePromptInput } from './prompt';
 export { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from './prompt';
 export type { CharacterCard, CharacterCardGroup, VoiceProfile, CreateCharacterCardInput, UpdateCharacterCardInput } from './characterCard';
+export type {
+  DecidedBy,
+  CardFormat,
+  ExampleLine,
+  VoiceSpec,
+  Character,
+  CharacterPhase,
+  CharacterAlias,
+  PhaseBoundary,
+  ProjectCharacter,
+  UnattributedSpeaker,
+  AnchorStatus,
+  BoundaryStatus,
+  BoundaryResult,
+  ClearBoundaryResult,
+  MaterializeResult,
+  ResolveSpeakersResult,
+  ImportedCardResult,
+} from './voice';
+export { EMPTY_VOICE_SPEC, effectiveIdx, sortPhases, boundaryLabel } from './voice';
 export type { ProjectContext } from './projectContext';
 export { DEFAULT_PROJECT_CONTEXT, GENRE_SUGGESTIONS, AUDIENCE_SUGGESTIONS } from './projectContext';

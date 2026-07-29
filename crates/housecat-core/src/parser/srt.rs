@@ -35,8 +35,19 @@ impl SrtParser {
         let minutes = (ms % 3600000) / 60000;
         let seconds = (ms % 60000) / 1000;
         let millis = ms % 1000;
-        
+
         format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+    }
+
+    /// A stored timecode, spelled the SRT way.
+    ///
+    /// Segment properties survive the database round trip now, so a segment
+    /// that came from a WebVTT file carries `00:00:01.000` — the same instant,
+    /// written with WebVTT's millisecond separator. Exporting it as SRT must
+    /// not put that spelling in a file no SRT reader accepts. Only the
+    /// separator is touched; the value is otherwise passed through verbatim.
+    fn as_srt_timecode(raw: &str) -> String {
+        raw.replace('.', ",")
     }
 }
 
@@ -128,10 +139,10 @@ impl BilingualParser for SrtParser {
                 .unwrap_or((i + 1) as u32);
             
             let start = segment.properties.get("timecode_start")
-                .cloned()
+                .map(|raw| Self::as_srt_timecode(raw))
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000));
             let end = segment.properties.get("timecode_end")
-                .cloned()
+                .map(|raw| Self::as_srt_timecode(raw))
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000 + 4000));
             
             let text = if segment.target.is_empty() {
