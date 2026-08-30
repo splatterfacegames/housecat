@@ -75,6 +75,9 @@
   --hc-primary-hover: var(--hc-blue-900);
   --hc-primary-subtle: var(--hc-blue-100);
 
+  --hc-secondary: var(--hc-teal-500);
+  --hc-secondary-subtle: var(--hc-teal-100);
+
   --hc-success: var(--hc-green-500);
   --hc-success-subtle: var(--hc-green-100);
 
@@ -83,6 +86,25 @@
 
   --hc-danger: var(--hc-red-500);
   --hc-danger-subtle: var(--hc-red-100);
+
+  /* TM match quality */
+  --hc-match-102: var(--hc-green-700);
+  --hc-match-101: var(--hc-green-500);
+  --hc-match-100: var(--hc-green-400);
+  --hc-match-high: var(--hc-yellow-500);
+  --hc-match-mid: var(--hc-yellow-400);
+  --hc-match-low: var(--hc-red-400);
+  --hc-match-mt: var(--hc-purple-400);
+
+  --hc-info: var(--hc-blue-500);
+  --hc-info-container: var(--hc-blue-100);
+  --hc-primary-100: var(--hc-blue-100);
+  --hc-error: var(--hc-danger);
+  --hc-error-bg: var(--hc-danger-subtle);
+  --hc-error-subtle: var(--hc-danger-subtle);
+  --hc-error-container: var(--hc-danger-subtle);
+  --hc-success-container: var(--hc-success-subtle);
+  --hc-warning-container: var(--hc-warning-subtle);
 
   /* Background colors */
   --hc-bg-page: var(--hc-n20);
@@ -93,11 +115,18 @@
   --hc-bg-input-hover: var(--hc-n30);
   --hc-bg-hover: var(--hc-n20);
   --hc-bg-selected: var(--hc-blue-100);
+  --hc-bg: var(--hc-bg-page);
+  --hc-bg-surface: var(--hc-bg-card);
+  --hc-bg-secondary: var(--hc-n10);
+  --hc-bg-subtle: var(--hc-n20);
+  --hc-bg-tertiary: var(--hc-n30);
 
   /* Text colors */
   --hc-text: var(--hc-n800);
   --hc-text-subtle: var(--hc-n200);
   --hc-text-subtlest: var(--hc-n100);
+  --hc-text-muted: var(--hc-n200);
+  --hc-text-disabled: var(--hc-n100);
   --hc-text-inverse: var(--hc-n0);
   --hc-text-link: var(--hc-blue-800);
   --hc-text-link-hover: var(--hc-blue-900);

@@ -9,7 +9,7 @@
  * - Result summary
  */
 
-import { useState, useCallback, type CSSProperties } from 'react';
+import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
@@ -295,7 +295,7 @@ const errorItemStyle: CSSProperties = {
 
 export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogProps) {
   const { currentProject, currentFile, refreshStats } = useProjectStore();
-  const { tms } = useTmStore();
+  const { tms, loadTms } = useTmStore();
   const { loadSegments, loadProjectSegments } = useEditorStore();
 
   const [settings, setSettings] = useState<PreTranslationSettings>(DEFAULT_SETTINGS);
@@ -306,6 +306,12 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
 
   // Initialize selected TMs from project settings
   const projectTmIds = currentProject?.settings.tm_ids || [];
+
+  useEffect(() => {
+    if (isOpen) {
+      loadTms();
+    }
+  }, [isOpen, loadTms]);
 
   const handleClose = useCallback(() => {
     if (state === 'running') return; // Don't close while running

@@ -58,19 +58,22 @@ pub async fn import_file(
         .map_err(|e| e.to_string())?
         .ok_or("Project not found")?;
 
-    // Calculate relative path from project directory
-    // If file is inside project dir, store relative path. Otherwise store absolute path.
-    // PathBuf::join will correctly handle both - joining with absolute path returns that path.
+    // Files live inside the project directory so exports, checkpoints and git
+    // never touch the assets the translator imported from.
     let project_path = PathBuf::from(&project.path);
     let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
     let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
 
-    let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
-        // File is inside project directory - store relative path
-        rel.to_path_buf()
-    } else {
-        // File is outside project directory - store absolute path
-        canonical_file
+    let stored_path = match canonical_file.strip_prefix(&canonical_project) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => {
+            std::fs::create_dir_all(&project_path)
+                .map_err(|e| format!("Failed to create project directory: {}", e))?;
+            let destination = project_path.join(&filename);
+            std::fs::copy(&canonical_file, &destination)
+                .map_err(|e| format!("Failed to copy file into project: {}", e))?;
+            PathBuf::from(&filename)
+        }
     };
 
     let project_file = ProjectFile {

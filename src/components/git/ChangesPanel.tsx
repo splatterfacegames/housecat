@@ -8,6 +8,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
+import { errorMessage } from '../../lib/errors';
 import type { SegmentChange, ChangeSummary } from '../../types';
 import {
   ArrowPathIcon,
@@ -83,7 +84,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       );
       setSelectedIds(staged);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load changes');
+      setError(errorMessage(err, 'Failed to load changes'));
     } finally {
       setIsLoading(false);
     }
@@ -131,7 +132,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await gitApi.stageSegments(Array.from(selectedIds));
       await loadChanges();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to stage changes');
+      setError(errorMessage(err, 'Failed to stage changes'));
     }
   };
 
@@ -147,7 +148,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await gitApi.unstageSegments(stagedIds);
       await loadChanges();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to unstage changes');
+      setError(errorMessage(err, 'Failed to unstage changes'));
     }
   };
 
@@ -163,7 +164,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       try {
         await gitApi.stageSegments(Array.from(selectedIds));
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to stage changes');
+        setError(errorMessage(err, 'Failed to stage changes'));
         return;
       }
     }
@@ -177,7 +178,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await loadChanges();
       onCommitComplete?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to commit changes');
+      setError(errorMessage(err, 'Failed to commit changes'));
     } finally {
       setIsCommitting(false);
     }

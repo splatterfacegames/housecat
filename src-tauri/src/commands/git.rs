@@ -398,7 +398,7 @@ pub async fn git_commit_translation_changes(
         let file = file_map.get(file_id)
             .ok_or_else(|| "File not found".to_string())?;
 
-        let file_path = project_path.join(&file.relative_path);
+        let file_path = resolve_project_file(&project_path, &file.relative_path)?;
 
         // Export updated segments to file
         export_segments_to_file(&file_path, &file.format, segments)?;
@@ -410,7 +410,7 @@ pub async fn git_commit_translation_changes(
     // Stage all modified files
     for file_id in segments_by_file.keys() {
         if let Some(file) = file_map.get(file_id) {
-            let abs_path = project_path.join(&file.relative_path);
+            let abs_path = resolve_project_file(&project_path, &file.relative_path)?;
             repo.stage_file(&abs_path).map_err(|e| e.to_string())?;
         }
     }
@@ -427,6 +427,50 @@ pub async fn git_commit_translation_changes(
 // =========================================================
 // Helper Functions
 // =========================================================
+
+/// Collapse `.` and `..` components without touching the filesystem
+fn normalize(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Resolve a stored file path inside the project directory.
+///
+/// Older projects stored the absolute path of the imported asset. Writing to
+/// those would modify files the translator never asked us to touch, so they are
+/// rejected and must be re-imported.
+fn resolve_project_file(
+    project_path: &std::path::Path,
+    relative_path: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let resolved = project_path.join(relative_path);
+    let canonical_project = project_path
+        .canonicalize()
+        .unwrap_or_else(|_| normalize(project_path));
+    let canonical_resolved = resolved
+        .canonicalize()
+        .unwrap_or_else(|_| normalize(&resolved));
+
+    if canonical_resolved.starts_with(&canonical_project) {
+        Ok(resolved)
+    } else {
+        Err(format!(
+            "{} lives outside the project directory; re-import it so checkpoints stay inside the project",
+            relative_path.display()
+        ))
+    }
+}
 
 /// Parse file segments based on format
 fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
@@ -612,4 +656,31 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 
     let result = writer.into_inner().into_inner();
     String::from_utf8(result).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_paths_inside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("text.lua");
+        std::fs::write(&file, "local t = {}\nreturn t\n").unwrap();
+
+        let resolved =
+            resolve_project_file(dir.path(), std::path::Path::new("text.lua")).unwrap();
+        assert_eq!(std::fs::canonicalize(resolved).unwrap(), std::fs::canonicalize(file).unwrap());
+    }
+
+    #[test]
+    fn rejects_paths_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let asset = outside.path().join("original.lua");
+        std::fs::write(&asset, "local t = {}\nreturn t\n").unwrap();
+
+        assert!(resolve_project_file(project.path(), &asset).is_err());
+        assert!(resolve_project_file(project.path(), std::path::Path::new("../escape.lua")).is_err());
+    }
 }
