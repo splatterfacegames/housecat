@@ -594,18 +594,18 @@ function MTSettings() {
     width: '100%',
     padding: '8px 12px',
     fontSize: '14px',
-    backgroundColor: '#ffffff',
-    border: '1px solid #d1d5db',
+    backgroundColor: 'var(--hc-bg-card)',
+    border: '1px solid var(--hc-border)',
     borderRadius: '3px',
-    color: '#111827',
+    color: 'var(--hc-text)',
     outline: 'none',
   };
 
   const cardStyle: React.CSSProperties = {
     padding: '16px',
-    backgroundColor: '#f9fafb',
+    backgroundColor: 'var(--hc-bg-subtle)',
     borderRadius: '6px',
-    border: '1px solid #e5e7eb',
+    border: '1px solid var(--hc-border)',
     marginBottom: '12px',
   };
 
@@ -614,7 +614,7 @@ function MTSettings() {
       <p
         style={{
           fontSize: '14px',
-          color: '#6b7280',
+          color: 'var(--hc-text-subtle)',
           marginBottom: '20px',
         }}
       >
@@ -624,12 +624,12 @@ function MTSettings() {
       {/* Ollama - prioritized since it's local */}
       <div style={{
         ...cardStyle,
-        border: ollamaStatus.running ? '2px solid #10b981' : '1px solid #e5e7eb',
-        backgroundColor: ollamaStatus.running ? '#ecfdf5' : '#f9fafb',
+        border: ollamaStatus.running ? '2px solid var(--hc-success)' : '1px solid var(--hc-border)',
+        backgroundColor: ollamaStatus.running ? 'var(--hc-success-subtle)' : 'var(--hc-bg-subtle)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <h4 style={{ fontSize: '14px', fontWeight: 600, color: '#111827', margin: 0 }}>
+            <h4 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--hc-text)', margin: 0 }}>
               Ollama (Local)
             </h4>
             {ollamaStatus.checking ? (
@@ -671,7 +671,7 @@ function MTSettings() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Translation Model */}
             <div>
-              <label style={{ display: 'block', fontSize: '12px', color: '#6b7280', marginBottom: '6px' }}>
+              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
                 Translation Model
               </label>
               <select
@@ -692,14 +692,14 @@ function MTSettings() {
                   </option>
                 ))}
               </select>
-              <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+              <p style={{ fontSize: '11px', color: 'var(--hc-text-subtlest)', marginTop: '4px' }}>
                 Used for auto-translation (recommended: translategemma:12b)
               </p>
             </div>
 
             {/* Commit Message Model */}
             <div>
-              <label style={{ display: 'block', fontSize: '12px', color: '#6b7280', marginBottom: '6px' }}>
+              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
                 Commit Message Model
               </label>
               <select
@@ -720,21 +720,21 @@ function MTSettings() {
                   </option>
                 ))}
               </select>
-              <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
+              <p style={{ fontSize: '11px', color: 'var(--hc-text-subtlest)', marginTop: '4px' }}>
                 Used for generating commit messages (recommended: gemma4:e4b)
               </p>
             </div>
 
-            <p style={{ fontSize: '12px', color: '#6b7280' }}>
+            <p style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
               Endpoint: {ollamaStatus.endpoint} • {ollamaStatus.models.length} models available
             </p>
           </div>
         ) : ollamaStatus.running ? (
-          <p style={{ fontSize: '13px', color: '#6b7280' }}>
-            No models found. Run <code style={{ backgroundColor: '#e5e7eb', padding: '2px 6px', borderRadius: '3px' }}>ollama pull llama3.1</code> to download a model.
+          <p style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
+            No models found. Run <code style={{ backgroundColor: 'var(--hc-bg-tertiary)', padding: '2px 6px', borderRadius: '3px' }}>ollama pull llama3.1</code> to download a model.
           </p>
         ) : (
-          <p style={{ fontSize: '13px', color: '#6b7280' }}>
+          <p style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
             Start Ollama to enable local machine translation. Visit{' '}
             <a href="https://ollama.ai" target="_blank" rel="noopener noreferrer" style={{ color: '#1a73e8' }}>
               ollama.ai
@@ -748,7 +748,7 @@ function MTSettings() {
           style={{
             fontSize: '14px',
             fontWeight: 600,
-            color: '#111827',
+            color: 'var(--hc-text)',
             marginBottom: '12px',
           }}
         >
@@ -766,7 +766,7 @@ function MTSettings() {
           style={{
             fontSize: '14px',
             fontWeight: 600,
-            color: '#111827',
+            color: 'var(--hc-text)',
             marginBottom: '12px',
           }}
         >

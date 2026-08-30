@@ -10,7 +10,6 @@ import { useUIStore } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
 
 // MUI Icons
-import AppsIcon from '@mui/icons-material/Apps';
 import SearchIcon from '@mui/icons-material/Search';
 import AddIcon from '@mui/icons-material/Add';
 import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
@@ -18,7 +17,7 @@ import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
-  const { currentProject } = useProjectStore();
+  const { currentProject, closeProject } = useProjectStore();
   const { openNewProjectModal, openSettingsModal, openCommandPalette, openKeyboardShortcutsModal } =
     useUIStore();
   const modKey = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl';
@@ -43,16 +42,18 @@ export function Header() {
     >
       {/* Left section - fixed width */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* App switcher */}
+        {/* Logo — doubles as "back to all projects" while a project is open */}
         <button
-          className="icon-btn"
-          title="Apps"
+          type="button"
+          className="flex items-center gap-2 px-2"
+          onClick={currentProject ? closeProject : undefined}
+          title={currentProject ? 'Back to all projects' : 'HouseCat'}
+          style={{
+            background: 'none',
+            border: 'none',
+            cursor: currentProject ? 'pointer' : 'default',
+          }}
         >
-          <AppsIcon sx={{ fontSize: 22 }} />
-        </button>
-
-        {/* Logo */}
-        <div className="flex items-center gap-2 px-2">
           <div
             className="w-6 h-6 rounded flex items-center justify-center"
             style={{ backgroundColor: 'var(--hc-primary)' }}
@@ -67,7 +68,7 @@ export function Header() {
           >
             HouseCat
           </span>
-        </div>
+        </button>
 
         {/* Current project breadcrumb (when in a project) */}
         {currentProject && (

@@ -17,6 +17,7 @@ import { StatusIndicator } from './StatusIndicator';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { isUntranslated } from '../../lib/segmentStatus';
 
 // MUI Icons
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
@@ -127,7 +128,7 @@ export const SegmentRow = memo(function SegmentRow({
 
   // Check translation status
   const hasTranslation = segment.target && segment.target.trim() !== '';
-  const isUntranslated = segment.status === 'initial' && !hasTranslation;
+  const untranslated = isUntranslated(segment);
 
   // Status background color logic (M3 colors)
   // Priority: selected > notes > locked > approved > translated > repeated > untranslated > default
@@ -142,7 +143,7 @@ export const SegmentRow = memo(function SegmentRow({
     // Gray background for repeated segments (same source appears elsewhere)
     if (isRepeated) return { backgroundColor: 'rgba(107, 114, 128, 0.1)' };
     // Violet background for untranslated segments
-    if (isUntranslated) return { backgroundColor: 'rgba(139, 92, 246, 0.1)' };
+    if (untranslated) return { backgroundColor: 'rgba(139, 92, 246, 0.1)' };
     return { backgroundColor: 'var(--hc-bg-surface)' };
   };
 

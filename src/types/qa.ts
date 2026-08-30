@@ -1,62 +1,79 @@
 // QA (Quality Assurance) types
+//
+// These mirror `src-tauri/src/models/qa.rs` — the backend serializes its structs
+// verbatim over IPC, so field names and enum spellings must match exactly.
 
 export interface QaProfile {
   name: string;
   rules: QaRule[];
+  auto_check: boolean;
+  block_on_error: boolean;
+  block_on_warning: boolean;
 }
 
 export interface QaRule {
-  rule_type: QaRuleType;
-  enabled: boolean;
+  id: string;
+  name: string;
+  category: QaCategory;
   severity: QaSeverity;
-  options?: Record<string, unknown>;
+  enabled: boolean;
+  settings: QaRuleSettings;
 }
 
-export type QaRuleType =
-  | 'empty_target'
-  | 'empty_source'
-  | 'target_same_as_source'
-  | 'leading_whitespace'
-  | 'trailing_whitespace'
-  | 'double_spaces'
-  | 'punctuation_mismatch'
-  | 'number_mismatch'
-  | 'tag_mismatch'
-  | 'tag_order'
-  | 'length_check'
-  | 'glossary_compliance'
-  | 'repeated_words'
-  | 'capitalization'
-  | 'spelling'
-  | 'consistency';
+export interface QaRuleSettings {
+  max_length?: number | null;
+  min_length?: number | null;
+  max_length_ratio?: number | null;
+  pattern?: string | null;
+  pattern_description?: string | null;
+  check_number_format?: boolean | null;
+  punctuation_pairs?: [string, string][] | null;
+  ignore_patterns?: string[];
+  case_sensitive?: boolean | null;
+}
 
-export type QaSeverity = 'error' | 'warning' | 'info';
+export type QaCategory =
+  | 'consistency'
+  | 'terminology'
+  | 'formatting'
+  | 'punctuation'
+  | 'tags'
+  | 'spelling'
+  | 'length'
+  | 'completeness'
+  | 'custom_pattern';
+
+export type QaSeverity = 'note' | 'warning' | 'error';
 
 export interface QaResult {
   segment_id: string;
   issues: QaIssue[];
   passed: boolean;
+  max_severity?: QaSeverity | null;
 }
 
 export interface QaIssue {
-  rule_type: QaRuleType;
+  rule_id: string;
+  rule_name: string;
+  category: QaCategory;
   severity: QaSeverity;
   message: string;
-  source_highlight?: TextRange;
-  target_highlight?: TextRange;
-  suggestion?: string;
+  source_span?: TextSpan | null;
+  target_span?: TextSpan | null;
+  suggestion?: string | null;
+  auto_fixable: boolean;
 }
 
-export interface TextRange {
+export interface TextSpan {
   start: number;
   end: number;
 }
 
 export interface BatchQaResult {
   total_segments: number;
-  segments_with_issues: number;
-  total_errors: number;
-  total_warnings: number;
-  total_info: number;
+  segments_with_errors: number;
+  segments_with_warnings: number;
+  segments_passed: number;
   results: QaResult[];
+  category_summary: Record<string, number>;
 }

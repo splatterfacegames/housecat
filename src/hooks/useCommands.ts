@@ -48,7 +48,7 @@ export interface Command {
  */
 export function useCommands(): Command[] {
   const ui = useUIStore();
-  const { currentProject, currentFile } = useProjectStore();
+  const { currentProject, currentFile, closeProject } = useProjectStore();
   const editor = useEditorStore();
   const persistTheme = useSettingsStore((s) => s.setTheme);
   const theme = ui.theme;
@@ -174,6 +174,13 @@ export function useCommands(): Command[] {
         shortcut: 'Ctrl+Shift+S',
         keywords: ['commit', 'snapshot', 'save version'],
         run: ui.openCheckpointModal,
+      });
+      add({
+        id: 'project.close',
+        title: 'Close Project (back to all projects)',
+        group: 'Project',
+        keywords: ['leave', 'projects list', 'home', 'switch project'],
+        run: closeProject,
       });
       add({
         id: 'project.new-tm',
@@ -386,5 +393,5 @@ export function useCommands(): Command[] {
     });
 
     return commands;
-  }, [ui, editor, currentFile, hasProject, hasSegment, theme, persistTheme]);
+  }, [ui, editor, currentFile, closeProject, hasProject, hasSegment, theme, persistTheme]);
 }

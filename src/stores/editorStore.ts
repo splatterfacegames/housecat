@@ -7,10 +7,12 @@
 
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
-import type { Segment, SegmentStatus, SegmentWithContext, MatchType, BatchQaResult } from '../types';
+import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi } from '../lib/api';
+import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
+import { useSettingsStore } from './settingsStore';
 
 /** Coalesce the project stat refreshes triggered by rapid segment edits */
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -63,7 +65,7 @@ interface EditorState {
   error: string | null;
 
   // Filter state
-  filterStatus: SegmentStatus | 'all';
+  filterStatus: SegmentStatusFilter;
   filterMatchType: MatchFilter;
   filterQaIssues: boolean;
   searchQuery: string;
@@ -123,7 +125,7 @@ interface EditorState {
   clearAllTargets: () => Promise<{ cleared: number; skipped: number }>;
   
   // Filter actions
-  setFilterStatus: (status: SegmentStatus | 'all') => void;
+  setFilterStatus: (status: SegmentStatusFilter) => void;
   setFilterMatchType: (matchType: MatchFilter) => void;
   setFilterQaIssues: (enabled: boolean) => void;
   setSearchQuery: (query: string) => void;
@@ -309,7 +311,7 @@ export const useEditorStore = create<EditorState>()(
       nextUntranslated: async () => {
         const { currentSegmentIndex, filteredSegments } = get();
         const nextIndex = filteredSegments.findIndex(
-          (s, i) => i > currentSegmentIndex && s.status === 'initial'
+          (s, i) => i > currentSegmentIndex && isUntranslated(s)
         );
         if (nextIndex !== -1) {
           await get().selectSegment(nextIndex);
@@ -332,7 +334,8 @@ export const useEditorStore = create<EditorState>()(
         const { currentSegmentIndex, filteredSegments } = get();
         // Search backwards from current position
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
-          if (filteredSegments[i]?.status === 'initial') {
+          const candidate = filteredSegments[i];
+          if (candidate && isUntranslated(candidate)) {
             await get().selectSegment(i);
             return;
           }
@@ -405,8 +408,7 @@ export const useEditorStore = create<EditorState>()(
         if (!currentSegment || !isDirty) return;
 
         try {
-          const newStatus: SegmentStatus = 
-            editingTarget.trim() === '' ? 'initial' : 'draft';
+          const newStatus: SegmentStatus = 'draft';
           
           await segmentApi.updateTarget(
             currentSegment.id,
@@ -477,8 +479,17 @@ export const useEditorStore = create<EditorState>()(
 
           scheduleStatsRefresh();
 
-          // Move to next segment
-          await get().nextSegment();
+          // Move on: to the next untranslated segment when configured, else the
+          // next segment; fall back to the next segment when none is left.
+          const goToUntranslated =
+            useSettingsStore.getState().settings.go_to_next_untranslated_after_confirm;
+          const indexBefore = get().currentSegmentIndex;
+          if (goToUntranslated) {
+            await get().nextUntranslated();
+          }
+          if (get().currentSegmentIndex === indexBefore) {
+            await get().nextSegment();
+          }
         } catch (error) {
           set({
             error: error instanceof Error ? error.message : 'Failed to confirm segment',
@@ -763,7 +774,7 @@ export const useEditorStore = create<EditorState>()(
         const errors: string[] = [];
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
-            await segmentApi.updateTarget(targetId, '', 'initial');
+            await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS);
           } catch (err) {
             errors.push(`Failed to undo propagation on segment ${targetId}: ${errorText(err)}`);
           }
@@ -776,7 +787,7 @@ export const useEditorStore = create<EditorState>()(
         // Update local state
         const updatedSegments = segments.map(s => {
           if (lastPropagation.targetSegmentIds.includes(s.id)) {
-            return { ...s, target: '', status: 'initial' as SegmentStatus };
+            return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
           return s;
         });
@@ -788,7 +799,7 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
           lastPropagation: null,
           currentSegment: currentSegment && lastPropagation.targetSegmentIds.includes(currentSegment.id)
-            ? { ...currentSegment, target: '', status: 'initial' as SegmentStatus }
+            ? { ...currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : currentSegment,
         });
       },
@@ -956,7 +967,7 @@ export const useEditorStore = create<EditorState>()(
         
         for (const segment of segmentsToClear) {
           try {
-            await segmentApi.updateTarget(segment.id, '', 'initial');
+            await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS);
             clearedIds.add(segment.id);
             cleared++;
           } catch (err) {
@@ -972,7 +983,7 @@ export const useEditorStore = create<EditorState>()(
         // Update local state
         const updatedSegments = segments.map(s => {
           if (clearedIds.has(s.id)) {
-            return { ...s, target: '', status: 'initial' as SegmentStatus };
+            return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
           return s;
         });
@@ -984,7 +995,7 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
           editingTarget: currentSegment && clearedIds.has(currentSegment.id) ? '' : get().editingTarget,
           currentSegment: currentSegment && clearedIds.has(currentSegment.id)
-            ? { ...currentSegment, target: '', status: 'initial' as SegmentStatus }
+            ? { ...currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : currentSegment,
         });
         
@@ -1256,7 +1267,7 @@ export const useEditorStore = create<EditorState>()(
 // Helper function to apply filters
 function applyFilters(
   segments: Segment[],
-  status: SegmentStatus | 'all',
+  status: SegmentStatusFilter,
   matchType: MatchFilter,
   filterQaIssues: boolean,
   segmentsWithQaIssues: Set<string>,
@@ -1265,7 +1276,9 @@ function applyFilters(
   let filtered = segments;
 
   // Filter by status
-  if (status !== 'all') {
+  if (status === 'untranslated') {
+    filtered = filtered.filter(isUntranslated);
+  } else if (status !== 'all') {
     filtered = filtered.filter((s) => s.status === status);
   }
 

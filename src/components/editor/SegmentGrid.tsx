@@ -244,7 +244,7 @@ export function SegmentGrid() {
 
   const statuses = [
     { value: 'all', label: 'All Segments' },
-    { value: 'initial', label: 'Untranslated' },
+    { value: 'untranslated', label: 'Untranslated' },
     { value: 'draft', label: 'Draft' },
     { value: 'translated', label: 'Translated' },
     { value: 'reviewed', label: 'Reviewed' },
@@ -345,8 +345,11 @@ export function SegmentGrid() {
           <button
             onClick={() => {
               if (!filterQaIssues && currentProject?.id) {
-                // Load QA results when enabling filter
-                loadQaResults(currentProject.id);
+                // The filter reads the freshly loaded issue set, so wait for it
+                void loadQaResults(currentProject.id).then(() =>
+                  setFilterQaIssues(true)
+                );
+                return;
               }
               setFilterQaIssues(!filterQaIssues);
             }}

@@ -17,14 +17,19 @@ export interface Segment {
   modified_at: string;
 }
 
+/** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
 export type SegmentStatus =
-  | 'initial'
   | 'draft'
   | 'translated'
   | 'reviewed'
   | 'approved'
-  | 'rejected'
-  | 'locked';
+  | 'rejected';
+
+/**
+ * Status filter values. `untranslated` is not a stored status: a segment is
+ * untranslated when it is a draft with an empty target.
+ */
+export type SegmentStatusFilter = SegmentStatus | 'all' | 'untranslated';
 
 export interface MatchInfo {
   match_type: MatchType;

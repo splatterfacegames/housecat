@@ -47,7 +47,7 @@ interface FlattenedIssue {
 const SEVERITY_ORDER: Record<QaSeverity, number> = {
   error: 0,
   warning: 1,
-  info: 2,
+  note: 2,
 };
 
 // Styles
@@ -321,6 +321,18 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
     return issues;
   }, [result, segments]);
 
+  const severityTotals = useMemo(() => {
+    const totals = { error: 0, warning: 0, note: 0 };
+    flattenedIssues.forEach(({ issue }) => {
+      totals[issue.severity] += 1;
+    });
+    return totals;
+  }, [flattenedIssues]);
+
+  const segmentsWithIssues = result
+    ? Math.max(result.total_segments - result.segments_passed, 0)
+    : 0;
+
   // Filter and sort issues
   const displayedIssues = useMemo(() => {
     let filtered = flattenedIssues;
@@ -342,7 +354,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
           comparison = SEVERITY_ORDER[a.issue.severity] - SEVERITY_ORDER[b.issue.severity];
           break;
         case 'rule':
-          comparison = a.issue.rule_type.localeCompare(b.issue.rule_type);
+          comparison = a.issue.rule_name.localeCompare(b.issue.rule_name);
           break;
       }
 
@@ -405,22 +417,22 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                 <div style={summaryItemStyle}>
                   <ErrorOutlineIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-error)' }} />
                   <span style={{ fontSize: '14px' }}>
-                    <span style={{ ...summaryCountStyle, color: 'var(--hc-error)' }}>{result.total_errors}</span>
+                    <span style={{ ...summaryCountStyle, color: 'var(--hc-error)' }}>{severityTotals.error}</span>
                     <span style={summaryLabelStyle}>errors</span>
                   </span>
                 </div>
                 <div style={summaryItemStyle}>
                   <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} style={{ color: '#d97706' }} />
                   <span style={{ fontSize: '14px' }}>
-                    <span style={{ ...summaryCountStyle, color: '#d97706' }}>{result.total_warnings}</span>
+                    <span style={{ ...summaryCountStyle, color: '#d97706' }}>{severityTotals.warning}</span>
                     <span style={summaryLabelStyle}>warnings</span>
                   </span>
                 </div>
                 <div style={summaryItemStyle}>
                   <InfoOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
                   <span style={{ fontSize: '14px' }}>
-                    <span style={{ ...summaryCountStyle, color: 'var(--hc-primary)' }}>{result.total_info}</span>
-                    <span style={summaryLabelStyle}>info</span>
+                    <span style={{ ...summaryCountStyle, color: 'var(--hc-primary)' }}>{severityTotals.note}</span>
+                    <span style={summaryLabelStyle}>notes</span>
                   </span>
                 </div>
               </>
@@ -439,7 +451,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                 <option value="all">All issues</option>
                 <option value="error">Errors only</option>
                 <option value="warning">Warnings only</option>
-                <option value="info">Info only</option>
+                <option value="note">Notes only</option>
               </select>
             </div>
 
@@ -470,7 +482,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
         {result && (
           <div style={statsTextStyle}>
             Checked <span style={statsCountStyle}>{result.total_segments}</span> segments,
-            <span style={statsCountStyle}> {result.segments_with_issues}</span> with issues
+            <span style={statsCountStyle}> {segmentsWithIssues}</span> with issues
           </div>
         )}
 
@@ -480,7 +492,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             <RefreshOutlinedIcon sx={{ fontSize: 32 }} style={spinnerStyle} />
             <span style={{ fontSize: '18px' }}>Checking all segments...</span>
           </div>
-        ) : result && result.segments_with_issues === 0 ? (
+        ) : result && flattenedIssues.length === 0 ? (
           <div style={successContainerStyle}>
             <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={successIconStyle} />
             <span style={{ fontSize: '20px', fontWeight: 500 }}>All checks passed!</span>
@@ -558,7 +570,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                       <SeverityIcon severity={item.issue.severity} />
                     </div>
                     <div style={ruleCellStyle}>
-                      {item.issue.rule_type.replace(/_/g, ' ')}
+                      {item.issue.rule_name}
                     </div>
                     <div style={messageCellStyle}>
                       {item.issue.message}

@@ -17,6 +17,7 @@ import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
 import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
+import { CheckpointDialog } from '../git/CheckpointDialog';
 
 export function GlobalDialogs() {
   const { currentSegment, getIdenticalSegments } = useEditorStore();
@@ -39,6 +40,8 @@ export function GlobalDialogs() {
     closeKeyboardShortcutsModal,
     addGlossaryTermModalOpen,
     closeAddGlossaryTermModal,
+    checkpointModalOpen,
+    closeCheckpointModal,
   } = useUIStore();
 
   return (
@@ -63,6 +66,7 @@ export function GlobalDialogs() {
         isOpen={addGlossaryTermModalOpen}
         onClose={closeAddGlossaryTermModal}
       />
+      <CheckpointDialog isOpen={checkpointModalOpen} onClose={closeCheckpointModal} />
     </>
   );
 }
