@@ -15,6 +15,9 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
+import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined';
+import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { openDialog } from '../../lib/tauri';
 
@@ -63,12 +66,46 @@ const SUPPORTED_FORMATS: FileFormat[] = [
   {
     id: 'srt',
     name: 'Subtitles',
-    description: 'SRT subtitle files',
-    extensions: ['srt'],
+    description: 'SRT and WebVTT subtitle files',
+    extensions: ['srt', 'vtt'],
     Icon: SubtitlesOutlinedIcon,
     color: 'var(--hc-purple-500)',
   },
+  {
+    id: 'xlsx',
+    name: 'Spreadsheet',
+    description: 'Bilingual XLSX with source/target columns',
+    extensions: ['xlsx'],
+    Icon: TableChartOutlinedIcon,
+    color: 'var(--hc-success)',
+  },
+  {
+    id: 'lua',
+    name: 'Lua string table',
+    description: 'Game text tables (LÖVE, LocJAM kits)',
+    extensions: ['lua'],
+    Icon: SportsEsportsOutlinedIcon,
+    color: 'var(--hc-warning)',
+  },
+  {
+    id: 'keyvalue',
+    name: 'Key/value resources',
+    description: 'YAML, gettext PO, .properties, RESX',
+    extensions: ['yaml', 'yml', 'po', 'pot', 'properties', 'resx'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'markdown',
+    name: 'Markdown',
+    description: 'Documentation and content files',
+    extensions: ['md', 'markdown'],
+    Icon: TextSnippetOutlinedIcon,
+    color: 'var(--hc-secondary)',
+  },
 ];
+
+const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);
 
 export function ImportFileModal() {
   const { currentProject, importFile, isLoading, error } = useProjectStore();
@@ -96,15 +133,8 @@ export function ImportFileModal() {
         multiple: false,
         title: 'Select file to import',
         filters: [
-          {
-            name: 'All Supported Files',
-            extensions: ['xml', 'xliff', 'xlf', 'sdlxliff', 'docx', 'json', 'srt'],
-          },
-          { name: 'Android XML', extensions: ['xml'] },
-          { name: 'XLIFF', extensions: ['xliff', 'xlf', 'sdlxliff'] },
-          { name: 'Word Document', extensions: ['docx'] },
-          { name: 'JSON', extensions: ['json'] },
-          { name: 'Subtitles', extensions: ['srt'] },
+          { name: 'All Supported Files', extensions: ALL_EXTENSIONS },
+          ...SUPPORTED_FORMATS.map(f => ({ name: f.name, extensions: f.extensions })),
           { name: 'All Files', extensions: ['*'] },
         ],
       });

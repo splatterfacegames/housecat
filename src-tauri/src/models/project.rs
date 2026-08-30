@@ -255,6 +255,8 @@ pub enum FileFormat {
     Mif,
     /// Android resource XML (strings.xml)
     AndroidXml,
+    /// Lua string table (LÖVE / LocJAM game kits)
+    Lua,
     Unknown,
 }
 
@@ -283,6 +285,7 @@ impl FileFormat {
             "md" | "markdown" => Self::Markdown,
             "idml" => Self::Idml,
             "mif" => Self::Mif,
+            "lua" => Self::Lua,
             _ => Self::Unknown,
         }
     }
@@ -312,6 +315,68 @@ impl FileFormat {
         Self::from_extension(ext)
     }
 
+    /// Stable string identifier, used for storage and IPC payloads
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Xliff => "xliff",
+            Self::Xliff2 => "xliff2",
+            Self::SdlXliff => "sdlxliff",
+            Self::Tmx => "tmx",
+            Self::Tbx => "tbx",
+            Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
+            Self::Pptx => "pptx",
+            Self::Html => "html",
+            Self::Xml => "xml",
+            Self::Json => "json",
+            Self::Yaml => "yaml",
+            Self::Po => "po",
+            Self::Properties => "properties",
+            Self::Resx => "resx",
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Txt => "txt",
+            Self::Csv => "csv",
+            Self::Markdown => "markdown",
+            Self::Idml => "idml",
+            Self::Mif => "mif",
+            Self::AndroidXml => "android_xml",
+            Self::Lua => "lua",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse the identifier produced by [`FileFormat::as_str`]
+    pub fn from_id(s: &str) -> Self {
+        match s {
+            "xliff" => Self::Xliff,
+            "xliff2" => Self::Xliff2,
+            "sdlxliff" => Self::SdlXliff,
+            "tmx" => Self::Tmx,
+            "tbx" => Self::Tbx,
+            "docx" => Self::Docx,
+            "xlsx" => Self::Xlsx,
+            "pptx" => Self::Pptx,
+            "html" => Self::Html,
+            "xml" => Self::Xml,
+            "json" => Self::Json,
+            "yaml" => Self::Yaml,
+            "po" => Self::Po,
+            "properties" => Self::Properties,
+            "resx" => Self::Resx,
+            "srt" => Self::Srt,
+            "vtt" => Self::Vtt,
+            "txt" => Self::Txt,
+            "csv" => Self::Csv,
+            "markdown" => Self::Markdown,
+            "idml" => Self::Idml,
+            "mif" => Self::Mif,
+            "android_xml" | "androidxml" => Self::AndroidXml,
+            "lua" => Self::Lua,
+            _ => Self::Unknown,
+        }
+    }
+
     /// Get typical file extension
     pub fn extension(&self) -> &'static str {
         match self {
@@ -337,6 +402,7 @@ impl FileFormat {
             Self::Idml => "idml",
             Self::Mif => "mif",
             Self::AndroidXml => "xml",
+            Self::Lua => "lua",
             Self::Unknown => "txt",
         }
     }

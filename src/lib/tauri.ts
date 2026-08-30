@@ -17,6 +17,16 @@ export const isTauri = (): boolean => {
  */
 export const isBrowserMode = (): boolean => !isTauri();
 
+/**
+ * Guard the browser-mode substitutes, which exist for UI development only and
+ * must never stand in for native behaviour in a shipped build.
+ */
+function requireDevBuild(feature: string): void {
+  if (!import.meta.env.DEV) {
+    throw new Error(`${feature} require the desktop app.`);
+  }
+}
+
 // =============================================================================
 // Event API Wrappers
 // =============================================================================
@@ -62,6 +72,7 @@ interface SaveDialogOptions {
  */
 export async function openDialog(options?: OpenDialogOptions): Promise<string | string[] | null> {
   if (!isTauri()) {
+    requireDevBuild('File dialogs');
     // In browser mode, show a prompt with a fake path for testing
     const mockPath = window.prompt(
       `[Browser Mode] Enter a mock file path:\n\n` +
@@ -81,6 +92,7 @@ export async function openDialog(options?: OpenDialogOptions): Promise<string | 
  */
 export async function saveDialog(options?: SaveDialogOptions): Promise<string | null> {
   if (!isTauri()) {
+    requireDevBuild('File dialogs');
     const mockPath = window.prompt(
       `[Browser Mode] Enter a mock save path:\n\n` +
       `(In the desktop app, this would open a native save dialog)\n\n` +

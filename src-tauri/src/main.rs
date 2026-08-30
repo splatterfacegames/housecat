@@ -104,6 +104,7 @@ fn main() {
             housecat_lib::commands::reimport_file,
             housecat_lib::commands::export_file,
             housecat_lib::commands::import_tmx,
+            housecat_lib::commands::import_bilingual_to_tm,
             housecat_lib::commands::export_tmx,
             // MT commands
             housecat_lib::commands::translate_with_deepl,

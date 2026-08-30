@@ -577,38 +577,14 @@ fn is_importable_format(format: &crate::models::FileFormat) -> bool {
             | FileFormat::Po
             | FileFormat::Resx
             | FileFormat::Properties
+            | FileFormat::Lua
+            | FileFormat::Xlsx
     )
 }
 
 /// Convert FileFormat to string
 fn format_to_string(format: crate::models::FileFormat) -> String {
-    use crate::models::FileFormat;
-    match format {
-        FileFormat::Xliff => "xliff",
-        FileFormat::Xliff2 => "xliff2",
-        FileFormat::SdlXliff => "sdlxliff",
-        FileFormat::Tmx => "tmx",
-        FileFormat::Tbx => "tbx",
-        FileFormat::Docx => "docx",
-        FileFormat::Xlsx => "xlsx",
-        FileFormat::Pptx => "pptx",
-        FileFormat::Json => "json",
-        FileFormat::Yaml => "yaml",
-        FileFormat::Xml => "xml",
-        FileFormat::Html => "html",
-        FileFormat::Markdown => "markdown",
-        FileFormat::Txt => "txt",
-        FileFormat::Po => "po",
-        FileFormat::Resx => "resx",
-        FileFormat::Properties => "properties",
-        FileFormat::Srt => "srt",
-        FileFormat::Vtt => "vtt",
-        FileFormat::AndroidXml => "android_xml",
-        FileFormat::Csv => "csv",
-        FileFormat::Idml => "idml",
-        FileFormat::Mif => "mif",
-        FileFormat::Unknown => "unknown",
-    }.to_string()
+    format.as_str().to_string()
 }
 
 /// Branch information (internal use)

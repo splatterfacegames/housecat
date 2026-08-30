@@ -503,61 +503,11 @@ impl<'a> ProjectRepository<'a> {
 }
 
 fn format_to_str(format: &FileFormat) -> &'static str {
-    match format {
-        FileFormat::Xliff => "xliff",
-        FileFormat::Xliff2 => "xliff2",
-        FileFormat::SdlXliff => "sdlxliff",
-        FileFormat::Tmx => "tmx",
-        FileFormat::Tbx => "tbx",
-        FileFormat::Docx => "docx",
-        FileFormat::Xlsx => "xlsx",
-        FileFormat::Pptx => "pptx",
-        FileFormat::Html => "html",
-        FileFormat::Xml => "xml",
-        FileFormat::Json => "json",
-        FileFormat::Yaml => "yaml",
-        FileFormat::Po => "po",
-        FileFormat::Properties => "properties",
-        FileFormat::Resx => "resx",
-        FileFormat::Srt => "srt",
-        FileFormat::Vtt => "vtt",
-        FileFormat::Txt => "txt",
-        FileFormat::Csv => "csv",
-        FileFormat::Markdown => "markdown",
-        FileFormat::Idml => "idml",
-        FileFormat::Mif => "mif",
-        FileFormat::AndroidXml => "android_xml",
-        FileFormat::Unknown => "unknown",
-    }
+    format.as_str()
 }
 
 fn str_to_format(s: &str) -> FileFormat {
-    match s {
-        "xliff" => FileFormat::Xliff,
-        "xliff2" => FileFormat::Xliff2,
-        "sdlxliff" => FileFormat::SdlXliff,
-        "tmx" => FileFormat::Tmx,
-        "tbx" => FileFormat::Tbx,
-        "docx" => FileFormat::Docx,
-        "xlsx" => FileFormat::Xlsx,
-        "pptx" => FileFormat::Pptx,
-        "html" => FileFormat::Html,
-        "xml" => FileFormat::Xml,
-        "json" => FileFormat::Json,
-        "yaml" => FileFormat::Yaml,
-        "po" => FileFormat::Po,
-        "properties" => FileFormat::Properties,
-        "resx" => FileFormat::Resx,
-        "srt" => FileFormat::Srt,
-        "vtt" => FileFormat::Vtt,
-        "txt" => FileFormat::Txt,
-        "csv" => FileFormat::Csv,
-        "markdown" => FileFormat::Markdown,
-        "idml" => FileFormat::Idml,
-        "mif" => FileFormat::Mif,
-        "android_xml" | "androidxml" => FileFormat::AndroidXml,
-        _ => FileFormat::Unknown,
-    }
+    FileFormat::from_id(s)
 }
 
 #[cfg(test)]

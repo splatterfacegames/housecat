@@ -11,7 +11,7 @@ use crate::parser::{
     BilingualParser, TmParser, detect_format,
     XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
-    PoParser, ResxParser, PropertiesParser,
+    PoParser, ResxParser, PropertiesParser, LuaTableParser, XlsxParser,
     ParsedFile,
 };
 use crate::git::GitRepo;
@@ -171,6 +171,12 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         FileFormat::Properties => {
             PropertiesParser::new().parse_file(path).map_err(|e| e.to_string())
         }
+        FileFormat::Lua => {
+            LuaTableParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Xlsx => {
+            XlsxParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
         FileFormat::Xml => {
             // Check if it's an Android XML by path heuristics
             if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
@@ -295,7 +301,7 @@ pub async fn export_file(
         .ok_or("File not found")?;
     
     // Convert to ParsedFile
-    let parsed = ParsedFile {
+    let mut parsed = ParsedFile {
         segments: segments.iter().map(|s| crate::parser::ParsedSegment {
             id: s.metadata.original_id.clone(),
             source: s.source.clone(),
@@ -314,7 +320,24 @@ pub async fn export_file(
             ..Default::default()
         },
     };
-    
+
+    // Formats that rewrite strings in place need the imported file as a template,
+    // so untranslated lines and non-translatable fields survive the export.
+    if matches!(format.as_str(), "lua") {
+        if let Some(project) = project_repo
+            .get_project(&file_info.project_id)
+            .map_err(|e| e.to_string())?
+        {
+            let source_path = PathBuf::from(&project.path).join(&file_info.relative_path);
+            if let Ok(template) = std::fs::read_to_string(&source_path) {
+                parsed.metadata.properties.insert(
+                    crate::parser::lua_table::TEMPLATE_KEY.to_string(),
+                    template,
+                );
+            }
+        }
+    }
+
     // Write file
     match format.as_str() {
         "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
@@ -328,6 +351,8 @@ pub async fn export_file(
         "po" | "pot" => PoParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "resx" | "resw" => ResxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         "properties" => PropertiesParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "lua" => LuaTableParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+        "xlsx" => XlsxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }
 }
@@ -419,6 +444,78 @@ pub async fn import_tmx(
         message: format!("Import complete: {} units added", total),
     });
     
+    Ok(total)
+}
+
+/// Import any supported bilingual file (spreadsheet, XLIFF, PO, ...) into a TM.
+///
+/// Rows without a translation are skipped, so a partially translated
+/// spreadsheet can be used to pre-translate a project.
+#[tauri::command]
+pub async fn import_bilingual_to_tm(
+    state: State<'_, AppState>,
+    window: Window,
+    tm_id: String,
+    file_path: String,
+) -> Result<usize, String> {
+    let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(&file_path);
+
+    let repo = crate::db::TmRepository::new(&state.db);
+    let tm = repo
+        .get_tm(&tm_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("TM not found")?;
+
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: 0,
+        total: 0,
+        percentage: 0,
+        message: "Parsing file...".to_string(),
+    });
+
+    let parsed = parse_file_by_format(&path, detect_format(&path))?;
+
+    let source_lang = crate::models::LanguageCode::new_unchecked(
+        parsed.source_lang.as_deref().unwrap_or(tm.source_lang.as_str()),
+    );
+    let target_lang = crate::models::LanguageCode::new_unchecked(
+        parsed.target_lang.as_deref().unwrap_or(tm.target_lang.as_str()),
+    );
+
+    let tus: Vec<crate::models::TranslationUnit> = parsed
+        .segments
+        .iter()
+        .filter(|s| !s.source.trim().is_empty() && !s.target.trim().is_empty())
+        .map(|s| {
+            crate::models::TranslationUnit::new(
+                tm_uuid,
+                source_lang.clone(),
+                target_lang.clone(),
+                s.source.clone(),
+                s.target.clone(),
+            )
+        })
+        .collect();
+
+    let total = tus.len();
+    if total == 0 {
+        return Err("No translated rows found in file".to_string());
+    }
+
+    let mut inserted = 0;
+    for chunk in tus.chunks(500) {
+        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
+        inserted += chunk.len();
+
+        let _ = window.emit("tm-import-progress", TmImportProgress {
+            processed: inserted,
+            total,
+            percentage: ((inserted as f64 / total as f64) * 100.0) as u8,
+            message: format!("Inserted {} of {} units...", inserted, total),
+        });
+    }
+
     Ok(total)
 }
 
