@@ -201,7 +201,7 @@ pub async fn git_get_uncommitted_changes(
         let mut file_targets: HashMap<String, String> = HashMap::new();
         for (idx, seg) in file_segments.iter().enumerate() {
             let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
-            file_targets.insert(key, seg.target.clone());
+            file_targets.insert(key, effective_text(&seg.target, &seg.source));
         }
 
         // Compare each DB segment with file segment
@@ -211,8 +211,8 @@ pub async fn git_get_uncommitted_changes(
 
             let file_target = file_targets.get(&key).cloned().unwrap_or_default();
 
-            // Check if target differs
-            if db_seg.target != file_target {
+            // Check if what we would write differs from what is on disk
+            if effective_text(&db_seg.target, &db_seg.source) != file_target {
                 files_with_changes.insert(file.id.to_string());
 
                 changes.push(SegmentChange {
@@ -322,7 +322,7 @@ pub async fn git_get_staged_segments(
                 let mut targets = HashMap::new();
                 for (idx, fs) in file_segments.iter().enumerate() {
                     let key = fs.id.clone().unwrap_or_else(|| idx.to_string());
-                    targets.insert(key, fs.target.clone());
+                    targets.insert(key, effective_text(&fs.target, &fs.source));
                 }
                 e.insert(targets);
             }
@@ -427,6 +427,18 @@ pub async fn git_commit_translation_changes(
 // =========================================================
 // Helper Functions
 // =========================================================
+
+/// The text a writer puts on disk for a segment: the target, or the source
+/// when the segment is untranslated. Monolingual formats (Lua tables, JSON,
+/// YAML, ...) parse back with an empty target, so comparing raw targets would
+/// report every translated segment as changed forever.
+fn effective_text(target: &str, source: &str) -> String {
+    if target.is_empty() {
+        source.to_string()
+    } else {
+        target.to_string()
+    }
+}
 
 /// Collapse `.` and `..` components without touching the filesystem
 fn normalize(path: &std::path::Path) -> PathBuf {
@@ -661,6 +673,21 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monolingual_files_compare_against_the_written_text() {
+        // A Lua table parses back with an empty target, so the translated value
+        // arrives as the source; comparing raw targets would keep reporting a
+        // committed segment as changed.
+        assert_eq!(
+            effective_text("", "それはできない。"),
+            effective_text("それはできない。", "I can't do that.")
+        );
+        assert_ne!(
+            effective_text("", "I can't do that."),
+            effective_text("それはできない。", "I can't do that.")
+        );
+    }
 
     #[test]
     fn resolves_paths_inside_the_project() {

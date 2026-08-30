@@ -156,6 +156,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   void _handleStage;
   void _handleUnstage;
 
+  const hasChanges = (changeSummary?.changes.length ?? 0) > 0;
+
   const handleCommit = async () => {
     if (!currentProject || !commitMessage.trim() || isCommitting) return;
 
@@ -310,7 +312,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
           <button
             onClick={() => setShowCommitDialog(true)}
-            disabled={selectedIds.size === 0}
+            disabled={!hasChanges}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -318,15 +320,15 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               padding: '8px 16px',
               fontSize: '13px',
               fontWeight: 500,
-              backgroundColor: selectedIds.size > 0 ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
-              color: selectedIds.size > 0 ? 'white' : 'var(--hc-text-subtle)',
+              backgroundColor: hasChanges ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
+              color: hasChanges ? 'white' : 'var(--hc-text-subtle)',
               border: 'none',
               borderRadius: '6px',
-              cursor: selectedIds.size > 0 ? 'pointer' : 'not-allowed',
+              cursor: hasChanges ? 'pointer' : 'not-allowed',
             }}
           >
             <PlusCircleIcon style={{ width: '16px', height: '16px' }} />
-            Commit Selected
+            {selectedIds.size > 0 ? 'Commit Selected' : 'Commit All'}
           </button>
         </div>
       )}

@@ -10,6 +10,17 @@ import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi } from '../lib/api';
 import { getMissingTags } from '../lib/tagUtils';
+import { useProjectStore } from './projectStore';
+
+/** Coalesce the project stat refreshes triggered by rapid segment edits */
+let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const scheduleStatsRefresh = (): void => {
+  if (statsRefreshTimer) clearTimeout(statsRefreshTimer);
+  statsRefreshTimer = setTimeout(() => {
+    statsRefreshTimer = null;
+    void useProjectStore.getState().refreshStats();
+  }, 400);
+};
 
 /** Human-readable text for a thrown value */
 const errorText = (err: unknown): string =>
@@ -422,6 +433,8 @@ export const useEditorStore = create<EditorState>()(
               status: newStatus,
             },
           }));
+
+          scheduleStatsRefresh();
         } catch (error) {
           set({
             error: error instanceof Error ? error.message : 'Failed to save segment',
@@ -461,7 +474,9 @@ export const useEditorStore = create<EditorState>()(
               status: 'reviewed' as SegmentStatus,
             },
           }));
-          
+
+          scheduleStatsRefresh();
+
           // Move to next segment
           await get().nextSegment();
         } catch (error) {
