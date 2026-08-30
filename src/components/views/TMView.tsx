@@ -20,7 +20,10 @@ import { TMImportModal } from '../tm/TMImportModal';
 export function TMView() {
   const { tms, loadTms, deleteTm, isLoading } = useTmStore();
   const { openNewTmModal } = useUIStore();
-  const [selectedTm, setSelectedTm] = useState<TranslationMemory | null>(null);
+  const [selectedTmId, setSelectedTmId] = useState<string | null>(null);
+  // Derived from the store so counts stay live after an import
+  const selectedTm: TranslationMemory | null =
+    tms.find((tm) => tm.id === selectedTmId) ?? null;
   const [searchQuery, setSearchQuery] = useState('');
   const [importModalOpen, setImportModalOpen] = useState(false);
 
@@ -38,8 +41,8 @@ export function TMView() {
   const handleDelete = async (id: string) => {
     if (confirm('Are you sure you want to delete this translation memory?')) {
       await deleteTm(id);
-      if (selectedTm?.id === id) {
-        setSelectedTm(null);
+      if (selectedTmId === id) {
+        setSelectedTmId(null);
       }
     }
   };
@@ -181,7 +184,7 @@ export function TMView() {
               {filteredTms.map((tm) => (
                 <button
                   key={tm.id}
-                  onClick={() => setSelectedTm(tm)}
+                  onClick={() => setSelectedTmId(tm.id)}
                   style={{
                     width: '100%',
                     textAlign: 'left',

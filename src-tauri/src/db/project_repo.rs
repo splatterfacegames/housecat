@@ -1,6 +1,6 @@
 //! Project repository
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::models::{
@@ -61,17 +61,67 @@ impl<'a> ProjectRepository<'a> {
                 Self::row_to_project,
             )
             .optional()?;
-        Ok(result)
+        match result {
+            Some(mut project) => {
+                project.stats = Self::compute_stats(&conn, &project.id)?;
+                Ok(Some(project))
+            }
+            None => Ok(None),
+        }
     }
 
     /// List all projects
     pub fn list_projects(&self) -> DbResult<Vec<Project>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM projects ORDER BY modified_at DESC")?;
-        let projects = stmt
+        let mut projects = stmt
             .query_map([], Self::row_to_project)?
             .collect::<Result<Vec<_>, _>>()?;
+        for project in &mut projects {
+            project.stats = Self::compute_stats(&conn, &project.id)?;
+        }
         Ok(projects)
+    }
+
+    /// Derive project statistics from the segments currently stored for it.
+    ///
+    /// The `projects.stats` column is only a snapshot taken at import time, so counters
+    /// there go stale as soon as a segment is translated.
+    fn compute_stats(conn: &Connection, project_id: &Uuid) -> DbResult<ProjectStats> {
+        let mut stmt = conn.prepare(
+            "SELECT status, locked, source, target FROM segments WHERE project_id = ?",
+        )?;
+        let rows = stmt.query_map([project_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+
+        let mut stats = ProjectStats::default();
+        for row in rows {
+            let (status, locked, source, target) = row?;
+            stats.total_segments += 1;
+            stats.total_words += source.split_whitespace().count() as u32;
+            stats.total_chars += source.chars().count() as u32;
+            if locked != 0 {
+                stats.locked_segments += 1;
+            }
+            match status.as_str() {
+                "reviewed" => stats.reviewed_segments += 1,
+                "approved" => stats.approved_segments += 1,
+                _ => {}
+            }
+            let is_translated = target.as_deref().is_some_and(|t| !t.trim().is_empty());
+            if is_translated {
+                stats.translated_segments += 1;
+                stats.translated_words += source.split_whitespace().count() as u32;
+            }
+        }
+        stats.recalculate_progress();
+        Ok(stats)
     }
 
     /// Update project

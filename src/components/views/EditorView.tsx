@@ -36,7 +36,7 @@ export function EditorView() {
     loadProjectSegments,
     currentSegment,
     segmentContext,
-    filteredSegments,
+    segments,
     getIdenticalSegments,
   } = useEditorStore();
   const {
@@ -101,7 +101,7 @@ export function EditorView() {
     }
   };
 
-  if (filteredSegments.length === 0) {
+  if (segments.length === 0) {
     return (
       <div
         style={{
@@ -124,7 +124,7 @@ export function EditorView() {
             No segments found
           </p>
           <p style={{ fontSize: '16px', marginTop: '8px' }}>
-            Check your filters or import a file
+            Import a file to start translating
           </p>
         </div>
       </div>

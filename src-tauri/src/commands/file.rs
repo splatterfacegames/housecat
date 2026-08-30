@@ -133,7 +133,7 @@ pub async fn import_file(
     })
 }
 
-fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
+pub(crate) fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
     match format {
         FileFormat::Xliff | FileFormat::Xliff2 => {
             XliffParser::new().parse_file(path).map_err(|e| e.to_string())
@@ -338,21 +338,29 @@ pub async fn export_file(
         }
     }
 
-    // Write file
-    match format.as_str() {
-        "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "json" => JsonI18nParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "srt" => SrtParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "vtt" => VttParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "po" | "pot" => PoParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "resx" | "resw" => ResxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "properties" => PropertiesParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "lua" => LuaTableParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "xlsx" => XlsxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+    write_parsed_file(&path, format.as_str(), &parsed)
+}
+
+/// Serialize a parsed file with the writer matching `format`
+pub(crate) fn write_parsed_file(
+    path: &PathBuf,
+    format: &str,
+    parsed: &ParsedFile,
+) -> Result<(), String> {
+    match format {
+        "xliff" => XliffParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "sdlxliff" => SdlXliffParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "json" => JsonI18nParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "srt" => SrtParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "vtt" => VttParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "markdown" | "md" => MarkdownParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "yaml" | "yml" => YamlParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "po" | "pot" => PoParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "resx" | "resw" => ResxParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "properties" => PropertiesParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "lua" => LuaTableParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "xlsx" => XlsxParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }
 }

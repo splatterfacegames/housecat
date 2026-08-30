@@ -13,6 +13,7 @@ import { useState, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
+import { useEditorStore } from '../../stores/editorStore';
 import { projectApi } from '../../lib/api';
 import type { PreTranslationSettings, PreTranslationResult } from '../../types';
 
@@ -293,8 +294,9 @@ const errorItemStyle: CSSProperties = {
 };
 
 export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogProps) {
-  const { currentProject } = useProjectStore();
+  const { currentProject, currentFile, refreshStats } = useProjectStore();
   const { tms } = useTmStore();
+  const { loadSegments, loadProjectSegments } = useEditorStore();
 
   const [settings, setSettings] = useState<PreTranslationSettings>(DEFAULT_SETTINGS);
   const [selectedTmIds, setSelectedTmIds] = useState<string[]>([]);
@@ -331,11 +333,26 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
       const result = await projectApi.pretranslate(currentProject.id, tmIds, settings);
       setResult(result);
       setState('complete');
+      if (currentFile) {
+        await loadSegments(currentFile.id);
+      } else {
+        await loadProjectSegments(currentProject.id);
+      }
+      await refreshStats();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Pre-translation failed');
       setState('settings');
     }
-  }, [currentProject, selectedTmIds, projectTmIds, settings]);
+  }, [
+    currentProject,
+    currentFile,
+    selectedTmIds,
+    projectTmIds,
+    settings,
+    loadSegments,
+    loadProjectSegments,
+    refreshStats,
+  ]);
 
   const toggleTm = useCallback((tmId: string) => {
     setSelectedTmIds(prev =>

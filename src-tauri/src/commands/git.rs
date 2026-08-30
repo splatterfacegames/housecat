@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, MergeResult, UntrackedFile, VersionDiff};
 use crate::models::FileFormat;
-use crate::parser::{BilingualParser, ParsedSegment, XliffParser, SdlXliffParser};
+use crate::parser::ParsedSegment;
 
 use super::AppState;
 
@@ -430,19 +430,8 @@ pub async fn git_commit_translation_changes(
 
 /// Parse file segments based on format
 fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
-    match format {
-        FileFormat::Xliff | FileFormat::Xliff2 => {
-            let parser = XliffParser::new();
-            let parsed = parser.parse_file(path).map_err(|e| e.to_string())?;
-            Ok(parsed.segments)
-        }
-        FileFormat::SdlXliff => {
-            let parser = SdlXliffParser::new();
-            let parsed = parser.parse_file(path).map_err(|e| e.to_string())?;
-            Ok(parsed.segments)
-        }
-        _ => Err(format!("Unsupported format for commit: {:?}", format)),
-    }
+    let parsed = super::file::parse_file_by_format(path, *format)?;
+    Ok(parsed.segments)
 }
 
 /// Export segments to file (update targets in place)
@@ -470,7 +459,8 @@ fn export_segments_to_file(
         FileFormat::Xliff | FileFormat::Xliff2 | FileFormat::SdlXliff => {
             update_xliff_targets(&content, &updates)?
         }
-        _ => return Err(format!("Unsupported format for export: {:?}", format)),
+        // Every other format round-trips through its own parser/writer pair
+        _ => return rewrite_via_parser(path, format, &content, &updates),
     };
 
     // Write back
@@ -478,6 +468,33 @@ fn export_segments_to_file(
         .map_err(|e| format!("Failed to write file: {}", e))?;
 
     Ok(())
+}
+
+/// Rewrite a non-XLIFF file by re-parsing it, applying the new targets and
+/// serializing it with the writer for its format.
+fn rewrite_via_parser(
+    path: &PathBuf,
+    format: &FileFormat,
+    content: &str,
+    updates: &HashMap<String, &str>,
+) -> Result<(), String> {
+    let mut parsed = super::file::parse_file_by_format(path, *format)?;
+
+    for (idx, segment) in parsed.segments.iter_mut().enumerate() {
+        let key = segment.id.clone().unwrap_or_else(|| idx.to_string());
+        if let Some(target) = updates.get(&key) {
+            segment.target = (*target).to_string();
+        }
+    }
+
+    if *format == FileFormat::Lua {
+        parsed.metadata.properties.insert(
+            crate::parser::lua_table::TEMPLATE_KEY.to_string(),
+            content.to_string(),
+        );
+    }
+
+    super::file::write_parsed_file(path, format.as_str(), &parsed)
 }
 
 /// Update target elements in XLIFF content

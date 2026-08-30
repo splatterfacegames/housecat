@@ -239,6 +239,9 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
           transform: 'translate(-50%, -50%)',
           width: '100%',
           maxWidth: '520px',
+          maxHeight: 'calc(100vh - 48px)',
+          display: 'flex',
+          flexDirection: 'column',
           backgroundColor: 'var(--hc-bg-card)',
           borderRadius: '3px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
@@ -297,7 +300,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
         </div>
 
         {/* Content */}
-        <div style={{ padding: '24px' }}>
+        <div style={{ padding: '24px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
           {/* Source file info */}
           <div
             style={{
