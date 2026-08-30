@@ -257,7 +257,7 @@ pub async fn list_ollama_models(endpoint: &str) -> MtResult<Vec<OllamaModel>> {
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
-        .map_err(|e| MtError::Network(e))?;
+        .map_err(MtError::Network)?;
 
     let url = format!("{}/api/tags", endpoint);
     let response = client.get(&url).send().await?;

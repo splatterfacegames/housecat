@@ -11,7 +11,7 @@ use crate::parser::{
     BilingualParser, TmParser, detect_format,
     XliffParser, SdlXliffParser, TmxParser, DocxParser, JsonI18nParser,
     SrtParser, VttParser, MarkdownParser, YamlParser, AndroidXmlParser,
-    PoParser, ResxParser, PropertiesParser,
+    PoParser, ResxParser, PropertiesParser, LuaTableParser, XlsxParser,
     ParsedFile,
 };
 use crate::git::GitRepo;
@@ -58,19 +58,22 @@ pub async fn import_file(
         .map_err(|e| e.to_string())?
         .ok_or("Project not found")?;
 
-    // Calculate relative path from project directory
-    // If file is inside project dir, store relative path. Otherwise store absolute path.
-    // PathBuf::join will correctly handle both - joining with absolute path returns that path.
+    // Files live inside the project directory so exports, checkpoints and git
+    // never touch the assets the translator imported from.
     let project_path = PathBuf::from(&project.path);
     let canonical_file = path.canonicalize().unwrap_or_else(|_| path.clone());
     let canonical_project = project_path.canonicalize().unwrap_or_else(|_| project_path.clone());
 
-    let stored_path = if let Ok(rel) = canonical_file.strip_prefix(&canonical_project) {
-        // File is inside project directory - store relative path
-        rel.to_path_buf()
-    } else {
-        // File is outside project directory - store absolute path
-        canonical_file
+    let stored_path = match canonical_file.strip_prefix(&canonical_project) {
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => {
+            std::fs::create_dir_all(&project_path)
+                .map_err(|e| format!("Failed to create project directory: {}", e))?;
+            let destination = project_path.join(&filename);
+            std::fs::copy(&canonical_file, &destination)
+                .map_err(|e| format!("Failed to copy file into project: {}", e))?;
+            PathBuf::from(&filename)
+        }
     };
 
     let project_file = ProjectFile {
@@ -89,8 +92,22 @@ pub async fn import_file(
         },
     };
     
-    // Save project file
+    // Save project file, replacing any earlier import of the same path
     let project_repo = ProjectRepository::new(&state.db);
+    let segment_repo = SegmentRepository::new(&state.db);
+    for existing in project_repo
+        .list_files(&project_uuid)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|f| f.relative_path == project_file.relative_path)
+    {
+        segment_repo
+            .delete_segments_by_file(&existing.id)
+            .map_err(|e| e.to_string())?;
+        project_repo
+            .delete_file(&existing.id)
+            .map_err(|e| e.to_string())?;
+    }
     project_repo.add_file(&project_file).map_err(|e| e.to_string())?;
     
     // Create segments
@@ -109,15 +126,15 @@ pub async fn import_file(
     }).collect();
     
     // Save segments
-    let segment_repo = SegmentRepository::new(&state.db);
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
 
     // Stage the file in git so it's no longer shown as untracked
     // Get project to find its path
     if let Some(project) = project_repo.get_project(&project_uuid).ok().flatten() {
         if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
-            // Stage the imported file
-            if let Err(e) = repo.stage_file(&path) {
+            // Stage the project's copy of the imported file
+            let staged_path = PathBuf::from(&project.path).join(&project_file.relative_path);
+            if let Err(e) = repo.stage_file(&staged_path) {
                 // Log but don't fail - staging is nice-to-have
                 eprintln!("Warning: Failed to stage imported file in git: {}", e);
             }
@@ -133,7 +150,7 @@ pub async fn import_file(
     })
 }
 
-fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
+pub(crate) fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
     match format {
         FileFormat::Xliff | FileFormat::Xliff2 => {
             XliffParser::new().parse_file(path).map_err(|e| e.to_string())
@@ -171,12 +188,18 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
         FileFormat::Properties => {
             PropertiesParser::new().parse_file(path).map_err(|e| e.to_string())
         }
+        FileFormat::Lua => {
+            LuaTableParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
+        FileFormat::Xlsx => {
+            XlsxParser::new().parse_file(path).map_err(|e| e.to_string())
+        }
         FileFormat::Xml => {
             // Check if it's an Android XML by path heuristics
             if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
                 AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
             } else {
-                Err(format!("Generic XML format not supported. Use XLIFF or Android strings.xml"))
+                Err("Generic XML format not supported. Use XLIFF or Android strings.xml".to_string())
             }
         }
         _ => Err(format!("Unsupported file format: {:?}", format)),
@@ -295,7 +318,7 @@ pub async fn export_file(
         .ok_or("File not found")?;
     
     // Convert to ParsedFile
-    let parsed = ParsedFile {
+    let mut parsed = ParsedFile {
         segments: segments.iter().map(|s| crate::parser::ParsedSegment {
             id: s.metadata.original_id.clone(),
             source: s.source.clone(),
@@ -314,20 +337,47 @@ pub async fn export_file(
             ..Default::default()
         },
     };
-    
-    // Write file
-    match format.as_str() {
-        "xliff" => XliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "sdlxliff" => SdlXliffParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "json" => JsonI18nParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "srt" => SrtParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "vtt" => VttParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "markdown" | "md" => MarkdownParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "yaml" | "yml" => YamlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "po" | "pot" => PoParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "resx" | "resw" => ResxParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
-        "properties" => PropertiesParser::new().write_file(&path, &parsed).map_err(|e| e.to_string()),
+
+    // Formats that rewrite strings in place need the imported file as a template,
+    // so untranslated lines and non-translatable fields survive the export.
+    if matches!(format.as_str(), "lua") {
+        if let Some(project) = project_repo
+            .get_project(&file_info.project_id)
+            .map_err(|e| e.to_string())?
+        {
+            let source_path = PathBuf::from(&project.path).join(&file_info.relative_path);
+            if let Ok(template) = std::fs::read_to_string(&source_path) {
+                parsed.metadata.properties.insert(
+                    crate::parser::lua_table::TEMPLATE_KEY.to_string(),
+                    template,
+                );
+            }
+        }
+    }
+
+    write_parsed_file(&path, format.as_str(), &parsed)
+}
+
+/// Serialize a parsed file with the writer matching `format`
+pub(crate) fn write_parsed_file(
+    path: &PathBuf,
+    format: &str,
+    parsed: &ParsedFile,
+) -> Result<(), String> {
+    match format {
+        "xliff" => XliffParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "sdlxliff" => SdlXliffParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "json" => JsonI18nParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "srt" => SrtParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "vtt" => VttParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "markdown" | "md" => MarkdownParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "yaml" | "yml" => YamlParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "android_xml" | "androidxml" | "xml" => AndroidXmlParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "po" | "pot" => PoParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "resx" | "resw" => ResxParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "properties" => PropertiesParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "lua" => LuaTableParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
+        "xlsx" => XlsxParser::new().write_file(path, parsed).map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported export format: {}", format)),
     }
 }
@@ -419,6 +469,78 @@ pub async fn import_tmx(
         message: format!("Import complete: {} units added", total),
     });
     
+    Ok(total)
+}
+
+/// Import any supported bilingual file (spreadsheet, XLIFF, PO, ...) into a TM.
+///
+/// Rows without a translation are skipped, so a partially translated
+/// spreadsheet can be used to pre-translate a project.
+#[tauri::command]
+pub async fn import_bilingual_to_tm(
+    state: State<'_, AppState>,
+    window: Window,
+    tm_id: String,
+    file_path: String,
+) -> Result<usize, String> {
+    let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(&file_path);
+
+    let repo = crate::db::TmRepository::new(&state.db);
+    let tm = repo
+        .get_tm(&tm_uuid)
+        .map_err(|e| e.to_string())?
+        .ok_or("TM not found")?;
+
+    let _ = window.emit("tm-import-progress", TmImportProgress {
+        processed: 0,
+        total: 0,
+        percentage: 0,
+        message: "Parsing file...".to_string(),
+    });
+
+    let parsed = parse_file_by_format(&path, detect_format(&path))?;
+
+    let source_lang = crate::models::LanguageCode::new_unchecked(
+        parsed.source_lang.as_deref().unwrap_or(tm.source_lang.as_str()),
+    );
+    let target_lang = crate::models::LanguageCode::new_unchecked(
+        parsed.target_lang.as_deref().unwrap_or(tm.target_lang.as_str()),
+    );
+
+    let tus: Vec<crate::models::TranslationUnit> = parsed
+        .segments
+        .iter()
+        .filter(|s| !s.source.trim().is_empty() && !s.target.trim().is_empty())
+        .map(|s| {
+            crate::models::TranslationUnit::new(
+                tm_uuid,
+                source_lang.clone(),
+                target_lang.clone(),
+                s.source.clone(),
+                s.target.clone(),
+            )
+        })
+        .collect();
+
+    let total = tus.len();
+    if total == 0 {
+        return Err("No translated rows found in file".to_string());
+    }
+
+    let mut inserted = 0;
+    for chunk in tus.chunks(500) {
+        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
+        inserted += chunk.len();
+
+        let _ = window.emit("tm-import-progress", TmImportProgress {
+            processed: inserted,
+            total,
+            percentage: ((inserted as f64 / total as f64) * 100.0) as u8,
+            message: format!("Inserted {} of {} units...", inserted, total),
+        });
+    }
+
     Ok(total)
 }
 

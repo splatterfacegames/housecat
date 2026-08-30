@@ -178,8 +178,8 @@ impl GitRepo {
         // Build graph nodes with visualization info
         let graph_nodes: Vec<VisualGraphNode> = commits
             .iter()
-            .enumerate()
-            .map(|(_row, commit)| {
+            
+            .map(|commit| {
                 let is_merge = commit.parent_ids.len() > 1;
                 let column = *commit_columns.get(&commit.id).unwrap_or(&0);
                 let branch_name = branch_tips.get(&commit.id).cloned();
@@ -284,7 +284,7 @@ pub type GraphEdge = Connection;
 
 fn git_time_to_rfc3339(time: &Time) -> String {
     DateTime::from_timestamp(time.seconds(), 0)
-        .unwrap_or_else(|| Utc::now())
+        .unwrap_or_else(Utc::now)
         .to_rfc3339()
 }
 

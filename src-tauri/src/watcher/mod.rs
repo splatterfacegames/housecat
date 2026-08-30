@@ -280,30 +280,5 @@ fn is_importable_file(path: &Path) -> bool {
 
 /// Convert FileFormat to string for serialization
 fn format_to_string(format: FileFormat) -> String {
-    match format {
-        FileFormat::Xliff => "xliff".to_string(),
-        FileFormat::Xliff2 => "xliff2".to_string(),
-        FileFormat::SdlXliff => "sdlxliff".to_string(),
-        FileFormat::Tmx => "tmx".to_string(),
-        FileFormat::Tbx => "tbx".to_string(),
-        FileFormat::Docx => "docx".to_string(),
-        FileFormat::Xlsx => "xlsx".to_string(),
-        FileFormat::Pptx => "pptx".to_string(),
-        FileFormat::Json => "json".to_string(),
-        FileFormat::Yaml => "yaml".to_string(),
-        FileFormat::Xml => "xml".to_string(),
-        FileFormat::Html => "html".to_string(),
-        FileFormat::Markdown => "markdown".to_string(),
-        FileFormat::Txt => "txt".to_string(),
-        FileFormat::Po => "po".to_string(),
-        FileFormat::Resx => "resx".to_string(),
-        FileFormat::Properties => "properties".to_string(),
-        FileFormat::Srt => "srt".to_string(),
-        FileFormat::Vtt => "vtt".to_string(),
-        FileFormat::AndroidXml => "android_xml".to_string(),
-        FileFormat::Csv => "csv".to_string(),
-        FileFormat::Idml => "idml".to_string(),
-        FileFormat::Mif => "mif".to_string(),
-        FileFormat::Unknown => "unknown".to_string(),
-    }
+    format.as_str().to_string()
 }

@@ -317,8 +317,8 @@ impl SdlXliffParser {
                             current_text.clear();
                         }
                         // Inline tags
-                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" => {
-                            if self.preserve_tags && (in_source || in_target) {
+                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it"
+                            if self.preserve_tags && (in_source || in_target) => {
                                 current_text.push('<');
                                 current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
                                 for attr in e.attributes().flatten() {
@@ -330,7 +330,6 @@ impl SdlXliffParser {
                                 }
                                 current_text.push('>');
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -439,13 +438,12 @@ impl SdlXliffParser {
                             }
                             in_note = false;
                         }
-                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" => {
-                            if self.preserve_tags && (in_source || in_target) {
+                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it"
+                            if self.preserve_tags && (in_source || in_target) => {
                                 current_text.push_str("</");
                                 current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
                                 current_text.push('>');
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -669,7 +667,7 @@ mod tests {
         assert_eq!(result.source_lang, Some("en-US".to_string()));
         assert_eq!(result.target_lang, Some("ja-JP".to_string()));
         assert_eq!(result.format, FileFormat::SdlXliff);
-        assert!(result.segments.len() >= 1);
+        assert!(!result.segments.is_empty());
     }
 
     const SDLXLIFF_WITH_MRK: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -693,6 +691,6 @@ mod tests {
         assert_eq!(result.source_lang, Some("en".to_string()));
         assert_eq!(result.target_lang, Some("de".to_string()));
         // Should extract segments from mrk elements
-        assert!(result.segments.len() >= 1);
+        assert!(!result.segments.is_empty());
     }
 }

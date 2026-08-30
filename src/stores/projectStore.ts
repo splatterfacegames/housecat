@@ -28,6 +28,7 @@ interface ProjectState {
     path: string
   ) => Promise<Project>;
   openProject: (id: string) => Promise<void>;
+  refreshStats: () => Promise<void>;
   closeProject: () => void;
   updateProject: (project: Project) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
@@ -164,6 +165,26 @@ export const useProjectStore = create<ProjectState>()(
             error: error instanceof Error ? error.message : 'Failed to delete project',
             isLoading: false,
           });
+        }
+      },
+
+      // Re-read progress counters for the open project
+      refreshStats: async () => {
+        const { currentProject } = get();
+        if (!currentProject) return;
+        try {
+          const stats = await projectApi.getStats(currentProject.id);
+          set((state) => ({
+            currentProject:
+              state.currentProject && state.currentProject.id === currentProject.id
+                ? { ...state.currentProject, stats }
+                : state.currentProject,
+            projects: state.projects.map((p) =>
+              p.id === currentProject.id ? { ...p, stats } : p
+            ),
+          }));
+        } catch {
+          // Progress display is non-critical; keep the previous counters
         }
       },
 

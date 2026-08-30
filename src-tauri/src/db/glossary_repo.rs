@@ -53,7 +53,7 @@ impl<'a> GlossaryRepository<'a> {
             .query_row(
                 "SELECT * FROM glossaries WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_glossary(row),
+                Self::row_to_glossary,
             )
             .optional()?;
         Ok(result)
@@ -64,7 +64,7 @@ impl<'a> GlossaryRepository<'a> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM glossaries ORDER BY name")?;
         let glossaries = stmt
-            .query_map([], |row| Self::row_to_glossary(row))?
+            .query_map([], Self::row_to_glossary)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(glossaries)
     }
@@ -80,7 +80,7 @@ impl<'a> GlossaryRepository<'a> {
             "SELECT * FROM glossaries WHERE source_lang = ? AND target_lang = ? ORDER BY name",
         )?;
         let glossaries = stmt
-            .query_map([source_lang, target_lang], |row| Self::row_to_glossary(row))?
+            .query_map([source_lang, target_lang], Self::row_to_glossary)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(glossaries)
     }
@@ -154,7 +154,7 @@ impl<'a> GlossaryRepository<'a> {
 
         // Update entry count
         conn.execute(
-            "UPDATE glossaries SET entry_count = entry_count + 1, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE glossaries SET entry_count = entry_count + 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             [entry.glossary_id.to_string()],
         )?;
 
@@ -168,7 +168,7 @@ impl<'a> GlossaryRepository<'a> {
             .query_row(
                 "SELECT * FROM glossary_entries WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_entry(row),
+                Self::row_to_entry,
             )
             .optional()?;
         Ok(result)
@@ -181,7 +181,7 @@ impl<'a> GlossaryRepository<'a> {
             "SELECT * FROM glossary_entries WHERE glossary_id = ? ORDER BY source_term",
         )?;
         let entries = stmt
-            .query_map([glossary_id.to_string()], |row| Self::row_to_entry(row))?
+            .query_map([glossary_id.to_string()], Self::row_to_entry)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
     }
@@ -218,7 +218,7 @@ impl<'a> GlossaryRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
         let entries = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_entry(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_entry)?
             .collect::<Result<Vec<_>, _>>()?;
         
         Ok(entries)
@@ -247,7 +247,7 @@ impl<'a> GlossaryRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
         
         let entries = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_entry(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_entry)?
             .collect::<Result<Vec<_>, _>>()?;
         
         // Filter to entries that match in text
@@ -333,7 +333,7 @@ impl<'a> GlossaryRepository<'a> {
 
         // Update entry count
         conn.execute(
-            "UPDATE glossaries SET entry_count = entry_count - 1, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE glossaries SET entry_count = entry_count - 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             [glossary_id],
         )?;
 
@@ -351,12 +351,8 @@ impl<'a> GlossaryRepository<'a> {
             description: row.get(2)?,
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(3)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(4)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(6)?),
             entry_count: row.get::<_, i64>(7)? as u32,
             subject: row.get(8)?,
             client_id: row
@@ -393,12 +389,8 @@ impl<'a> GlossaryRepository<'a> {
             notes: row.get(14)?,
             case_sensitive: row.get(15)?,
             exact_match: row.get(16)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(17)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(18)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(17)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(18)?),
         })
     }
 }

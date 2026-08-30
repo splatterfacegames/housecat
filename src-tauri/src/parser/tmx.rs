@@ -12,6 +12,12 @@ use super::{ParsedTm, ParsedTu, ParserError, ParserResult, TmMetadata, TmParser}
 /// TMX 1.4b parser
 pub struct TmxParser;
 
+impl Default for TmxParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TmxParser {
     pub fn new() -> Self {
         Self
@@ -40,7 +46,12 @@ impl TmParser for TmxParser {
 
         loop {
             match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(ref e)) => {
+                Ok(Event::Empty(ref e)) if e.name().as_ref() == b"seg" => {
+                    if let (Some(ref mut tu), Some(ref lang)) = (&mut current_tu, &current_lang) {
+                        tu.segments.push((lang.clone(), String::new()));
+                    }
+                }
+                Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                     match e.name().as_ref() {
                         b"header" => {
                             for attr in e.attributes().flatten() {
@@ -82,7 +93,7 @@ impl TmParser for TmxParser {
                             }
                             
                             current_tu = Some(TempTu {
-                                segments: std::collections::HashMap::new(),
+                                segments: Vec::new(),
                                 creation_date,
                                 created_by,
                                 change_date,
@@ -107,41 +118,21 @@ impl TmParser for TmxParser {
                     match e.name().as_ref() {
                         b"tu" => {
                             if let Some(tu) = current_tu.take() {
-                                // Convert to ParsedTu
-                                if let Some(src_lang) = &metadata.src_lang {
-                                    if let Some(source) = tu.segments.get(src_lang) {
-                                        // Find target (first non-source language)
-                                        for (lang, text) in &tu.segments {
-                                            if lang != src_lang {
-                                                units.push(ParsedTu {
-                                                    source: source.clone(),
-                                                    target: text.clone(),
-                                                    source_lang: src_lang.clone(),
-                                                    target_lang: lang.clone(),
-                                                    creation_date: tu.creation_date.clone(),
-                                                    created_by: tu.created_by.clone(),
-                                                    change_date: tu.change_date.clone(),
-                                                    properties: tu.properties.clone(),
-                                                });
-                                                break;
-                                            }
-                                        }
-                                    }
-                                } else if tu.segments.len() >= 2 {
-                                    // No source lang specified, take first two
-                                    let langs: Vec<_> = tu.segments.keys().collect();
-                                    if langs.len() >= 2 {
-                                        units.push(ParsedTu {
-                                            source: tu.segments[langs[0]].clone(),
-                                            target: tu.segments[langs[1]].clone(),
-                                            source_lang: langs[0].clone(),
-                                            target_lang: langs[1].clone(),
-                                            creation_date: tu.creation_date.clone(),
-                                            created_by: tu.created_by.clone(),
-                                            change_date: tu.change_date.clone(),
-                                            properties: tu.properties.clone(),
-                                        });
-                                    }
+                                if let Some((source_idx, target_idx)) =
+                                    pick_source_target(&tu.segments, metadata.src_lang.as_deref())
+                                {
+                                    let (source_lang, source) = &tu.segments[source_idx];
+                                    let (target_lang, target) = &tu.segments[target_idx];
+                                    units.push(ParsedTu {
+                                        source: source.clone(),
+                                        target: target.clone(),
+                                        source_lang: source_lang.clone(),
+                                        target_lang: target_lang.clone(),
+                                        creation_date: tu.creation_date.clone(),
+                                        created_by: tu.created_by.clone(),
+                                        change_date: tu.change_date.clone(),
+                                        properties: tu.properties.clone(),
+                                    });
                                 }
                             }
                         }
@@ -150,7 +141,7 @@ impl TmParser for TmxParser {
                         }
                         b"seg" => {
                             if let (Some(ref mut tu), Some(ref lang)) = (&mut current_tu, &current_lang) {
-                                tu.segments.insert(lang.clone(), current_text.clone());
+                                tu.segments.push((lang.clone(), current_text.clone()));
                             }
                             in_seg = false;
                         }
@@ -266,9 +257,46 @@ impl TmParser for TmxParser {
     }
 }
 
+/// Pick which `tuv` elements act as source and target.
+///
+/// The header `srclang` selects the source when it matches a `tuv` language
+/// (case-insensitively, and `*all*` means "unspecified"); otherwise the first
+/// `tuv` in document order is the source. The target is the first `tuv` in a
+/// different language.
+fn pick_source_target(segments: &[(String, String)], src_lang: Option<&str>) -> Option<(usize, usize)> {
+    if segments.len() < 2 {
+        return None;
+    }
+
+    let source_idx = src_lang
+        .filter(|lang| !lang.eq_ignore_ascii_case("*all*"))
+        .and_then(|lang| {
+            segments
+                .iter()
+                .position(|(seg_lang, _)| lang_matches(seg_lang, lang))
+        })
+        .unwrap_or(0);
+
+    let source_lang = &segments[source_idx].0;
+    let target_idx = segments
+        .iter()
+        .position(|(lang, _)| !lang_matches(lang, source_lang))?;
+
+    Some((source_idx, target_idx))
+}
+
+/// Compare TMX language codes, tolerating case and `en` vs `en-US` differences.
+fn lang_matches(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let base = |lang: &str| lang.split(['-', '_']).next().unwrap_or(lang).to_ascii_lowercase();
+    base(a) == base(b)
+}
+
 /// Temporary TU for parsing
 struct TempTu {
-    segments: std::collections::HashMap<String, String>,
+    segments: Vec<(String, String)>,
     creation_date: Option<String>,
     created_by: Option<String>,
     change_date: Option<String>,
@@ -298,5 +326,87 @@ mod tests {
         assert_eq!(result.units.len(), 1);
         assert_eq!(result.units[0].source, "Hello");
         assert_eq!(result.units[0].target, "こんにちは");
+        assert_eq!(result.units[0].source_lang, "en");
+        assert_eq!(result.units[0].target_lang, "ja");
+    }
+
+    #[test]
+    fn test_srclang_selects_source_regardless_of_tuv_order() {
+        let tmx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <header srclang="en-GB"/>
+  <body>
+    <tu>
+      <tuv xml:lang="ja"><seg>こんにちは</seg></tuv>
+      <tuv xml:lang="en-US"><seg>Hello</seg></tuv>
+    </tu>
+  </body>
+</tmx>"#;
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units[0].source, "Hello");
+        assert_eq!(result.units[0].target, "こんにちは");
+    }
+
+    #[test]
+    fn test_without_srclang_first_tuv_is_source() {
+        let tmx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <body>
+    <tu>
+      <tuv xml:lang="en"><seg>Hello</seg></tuv>
+      <tuv xml:lang="ja"><seg>こんにちは</seg></tuv>
+    </tu>
+  </body>
+</tmx>"#;
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units[0].source, "Hello");
+        assert_eq!(result.units[0].target, "こんにちは");
+    }
+
+    #[test]
+    fn test_empty_target_segment_is_preserved() {
+        let tmx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <header srclang="en"/>
+  <body>
+    <tu>
+      <tuv xml:lang="en"><seg>Untranslated</seg></tuv>
+      <tuv xml:lang="ja"><seg/></tuv>
+    </tu>
+  </body>
+</tmx>"#;
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units.len(), 1);
+        assert_eq!(result.units[0].source, "Untranslated");
+        assert_eq!(result.units[0].target, "");
+    }
+
+    #[test]
+    fn test_roundtrip_write_then_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.tmx");
+        let tm = ParsedTm {
+            units: vec![ParsedTu {
+                source: "Hello & <goodbye>".to_string(),
+                target: "こんにちは".to_string(),
+                source_lang: "en".to_string(),
+                target_lang: "ja".to_string(),
+                creation_date: None,
+                created_by: None,
+                change_date: None,
+                properties: Default::default(),
+            }],
+            source_lang: Some("en".to_string()),
+            target_lang: Some("ja".to_string()),
+            metadata: TmMetadata::default(),
+        };
+
+        let parser = TmxParser::new();
+        parser.write_file(&path, &tm).unwrap();
+        let reparsed = parser.parse_file(&path).unwrap();
+
+        assert_eq!(reparsed.units.len(), 1);
+        assert_eq!(reparsed.units[0].source, "Hello & <goodbye>");
+        assert_eq!(reparsed.units[0].target, "こんにちは");
     }
 }

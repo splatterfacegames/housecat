@@ -47,7 +47,8 @@ impl Segmenter {
                 .map(|a| regex::escape(a))
                 .collect::<Vec<_>>()
                 .join("|");
-            Regex::new(&format!(r"(?i)(?:{})\.\s*$", pattern)).ok()
+            // The abbreviation must be a whole word, otherwise "a test." matches "St".
+            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«\x22'])(?:{})\.\s*$", pattern)).ok()
         } else {
             None
         };

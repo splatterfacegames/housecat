@@ -147,7 +147,7 @@ impl BilingualParser for VttParser {
             let mut cue_id: Option<String> = None;
             let timecode_line: Option<&str>;
             
-            if let Some(_) = timecode_re.captures(line) {
+            if timecode_re.captures(line).is_some() {
                 // This line is a timecode
                 timecode_line = Some(line);
             } else if i + 1 < lines.len() {
@@ -175,15 +175,14 @@ impl BilingualParser for VttParser {
                     let settings = tc_line
                         .split("-->")
                         .nth(1)
-                        .map(|s| {
+                        .and_then(|s| {
                             let parts: Vec<&str> = s.trim().splitn(2, char::is_whitespace).collect();
                             if parts.len() > 1 {
                                 Some(parts[1].to_string())
                             } else {
                                 None
                             }
-                        })
-                        .flatten();
+                        });
                     
                     // Collect cue text (all lines until empty line or end)
                     i += 1;

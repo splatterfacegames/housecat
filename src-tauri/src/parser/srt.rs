@@ -75,14 +75,10 @@ impl BilingualParser for SrtParser {
             
             // Second line is timecode
             let timecode_line = lines[1];
-            let timecodes = if let Some(caps) = timecode_re.captures(timecode_line) {
-                Some((
+            let timecodes = timecode_re.captures(timecode_line).map(|caps| (
                     caps.get(1).unwrap().as_str().to_string(),
                     caps.get(2).unwrap().as_str().to_string(),
-                ))
-            } else {
-                None
-            };
+                ));
             
             // Rest is subtitle text
             let text = lines[2..].join("\n");

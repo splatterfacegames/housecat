@@ -7,6 +7,7 @@
 
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
+import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
 import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
@@ -15,6 +16,9 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
+import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined';
+import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { openDialog } from '../../lib/tauri';
 
@@ -63,15 +67,51 @@ const SUPPORTED_FORMATS: FileFormat[] = [
   {
     id: 'srt',
     name: 'Subtitles',
-    description: 'SRT subtitle files',
-    extensions: ['srt'],
+    description: 'SRT and WebVTT subtitle files',
+    extensions: ['srt', 'vtt'],
     Icon: SubtitlesOutlinedIcon,
     color: 'var(--hc-purple-500)',
   },
+  {
+    id: 'xlsx',
+    name: 'Spreadsheet',
+    description: 'Bilingual XLSX with source/target columns',
+    extensions: ['xlsx'],
+    Icon: TableChartOutlinedIcon,
+    color: 'var(--hc-success)',
+  },
+  {
+    id: 'lua',
+    name: 'Lua string table',
+    description: 'Game text tables (LÖVE, LocJAM kits)',
+    extensions: ['lua'],
+    Icon: SportsEsportsOutlinedIcon,
+    color: 'var(--hc-warning)',
+  },
+  {
+    id: 'keyvalue',
+    name: 'Key/value resources',
+    description: 'YAML, gettext PO, .properties, RESX',
+    extensions: ['yaml', 'yml', 'po', 'pot', 'properties', 'resx'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'markdown',
+    name: 'Markdown',
+    description: 'Documentation and content files',
+    extensions: ['md', 'markdown'],
+    Icon: TextSnippetOutlinedIcon,
+    color: 'var(--hc-secondary)',
+  },
 ];
 
+const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);
+
 export function ImportFileModal() {
-  const { currentProject, importFile, isLoading, error } = useProjectStore();
+  const { currentProject, importFile, selectFile, refreshStats, isLoading, error } =
+    useProjectStore();
+  const { loadSegments } = useEditorStore();
   const { closeImportFileModal, addNotification } = useUIStore();
 
   const [selectedFile, setSelectedFile] = useState<string>('');
@@ -96,15 +136,8 @@ export function ImportFileModal() {
         multiple: false,
         title: 'Select file to import',
         filters: [
-          {
-            name: 'All Supported Files',
-            extensions: ['xml', 'xliff', 'xlf', 'sdlxliff', 'docx', 'json', 'srt'],
-          },
-          { name: 'Android XML', extensions: ['xml'] },
-          { name: 'XLIFF', extensions: ['xliff', 'xlf', 'sdlxliff'] },
-          { name: 'Word Document', extensions: ['docx'] },
-          { name: 'JSON', extensions: ['json'] },
-          { name: 'Subtitles', extensions: ['srt'] },
+          { name: 'All Supported Files', extensions: ALL_EXTENSIONS },
+          ...SUPPORTED_FORMATS.map(f => ({ name: f.name, extensions: f.extensions })),
           { name: 'All Files', extensions: ['*'] },
         ],
       });
@@ -123,6 +156,14 @@ export function ImportFileModal() {
 
     try {
       const result = await importFile(selectedFile);
+      const imported = useProjectStore
+        .getState()
+        .files.find((f) => f.filename === result.filename);
+      if (imported) {
+        selectFile(imported);
+        await loadSegments(imported.id);
+      }
+      await refreshStats();
       addNotification({
         type: 'success',
         title: 'File imported successfully',
@@ -183,6 +224,9 @@ export function ImportFileModal() {
           transform: 'translate(-50%, -50%)',
           width: '100%',
           maxWidth: '520px',
+          maxHeight: 'calc(100vh - 48px)',
+          display: 'flex',
+          flexDirection: 'column',
           backgroundColor: 'var(--hc-bg-card)',
           borderRadius: '3px',
           boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
@@ -241,7 +285,7 @@ export function ImportFileModal() {
         </div>
 
         {/* Content */}
-        <div style={{ padding: '24px' }}>
+        <div style={{ padding: '24px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
           {/* Error message */}
           {error && (
             <div

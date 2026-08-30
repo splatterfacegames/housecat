@@ -319,11 +319,16 @@ impl QaEngine {
         ];
         let pairs = rule.settings.punctuation_pairs.as_ref().unwrap_or(&default_pairs);
 
-        for (open, close) in pairs {
-            let source_open = segment.source.matches(*open).count();
-            let source_close = segment.source.matches(*close).count();
-            let target_open = segment.target.matches(*open).count();
-            let target_close = segment.target.matches(*close).count();
+        for (open, close) in group_bracket_pairs(pairs) {
+            let count = |text: &str, variants: &[char]| {
+                text.chars().filter(|c| variants.contains(c)).count()
+            };
+            let source_open = count(&segment.source, &open);
+            let source_close = count(&segment.source, &close);
+            let target_open = count(&segment.target, &open);
+            let target_close = count(&segment.target, &close);
+            let open = open[0];
+            let close = close[0];
 
             // Check if brackets are balanced in source but not in target
             if source_open == source_close && target_open != target_close {
@@ -625,7 +630,7 @@ impl QaEngine {
             .collect();
 
         // Normalize numbers for comparison (remove formatting)
-        let normalize = |n: &str| n.replace(',', "").replace('.', "");
+        let normalize = |n: &str| n.replace([',', '.'], "");
         
         let source_normalized: Vec<String> = source_nums.iter().map(|n| normalize(n)).collect();
         let target_normalized: Vec<String> = target_nums.iter().map(|n| normalize(n)).collect();
@@ -714,8 +719,10 @@ impl QaEngine {
                 let source_upper = s.is_uppercase();
                 let target_upper = t.is_uppercase();
                 
-                // Only flag if source starts with uppercase but target doesn't
-                if source_upper && !target_upper && t.is_alphabetic() {
+                // Only flag if source starts with uppercase and the target starts
+                // with a cased character that is lowercase; caseless scripts such
+                // as Japanese cannot mismatch.
+                if source_upper && !target_upper && t.is_lowercase() {
                     Some(QaIssue {
                         rule_id: rule.id.clone(),
                         rule_name: rule.name.clone(),
@@ -1076,11 +1083,65 @@ impl QaEngine {
     }
 }
 
+/// Bracket variants that are considered interchangeable between languages, so a
+/// Japanese target using `（）` still matches an English source using `()`.
+const BRACKET_CLASSES: &[(&[char], &[char])] = &[
+    (&['(', '（', '﹙', '｟'], &[')', '）', '﹚', '｠']),
+    (&['[', '［', '【', '〔', '〖'], &[']', '］', '】', '〕', '〗']),
+    (&['{', '｛'], &['}', '｝']),
+    (&['<', '＜', '〈', '《'], &['>', '＞', '〉', '》']),
+    (&['「', '『'], &['」', '』']),
+];
+
+/// Collapse configured bracket pairs into equivalence classes, so each class is
+/// counted once with all of its interchangeable variants.
+fn group_bracket_pairs(pairs: &[(char, char)]) -> Vec<(Vec<char>, Vec<char>)> {
+    let mut groups: Vec<(Vec<char>, Vec<char>)> = Vec::new();
+    let mut class_of_group: Vec<Option<usize>> = Vec::new();
+
+    for (open, close) in pairs {
+        let class = BRACKET_CLASSES
+            .iter()
+            .position(|(opens, _)| opens.contains(open));
+
+        let existing = class.and_then(|class| {
+            class_of_group
+                .iter()
+                .position(|group_class| *group_class == Some(class))
+        });
+
+        match existing {
+            Some(idx) => {
+                let (opens, closes) = &mut groups[idx];
+                if !opens.contains(open) {
+                    opens.push(*open);
+                }
+                if !closes.contains(close) {
+                    closes.push(*close);
+                }
+            }
+            None => {
+                let mut opens = vec![*open];
+                let mut closes = vec![*close];
+                if let Some(class) = class {
+                    let (class_opens, class_closes) = BRACKET_CLASSES[class];
+                    opens.extend(class_opens.iter().copied().filter(|c| c != open));
+                    closes.extend(class_closes.iter().copied().filter(|c| c != close));
+                }
+                groups.push((opens, closes));
+                class_of_group.push(class);
+            }
+        }
+    }
+
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn make_segment(source: &str, target: &str) -> Segment {
+    fn make_segment(source: &str) -> Segment {
         Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string())
     }
 
@@ -1093,7 +1154,7 @@ mod tests {
     #[test]
     fn test_empty_target() {
         let engine = QaEngine::new(QaProfile::default());
-        let segment = make_segment("Hello", "");
+        let segment = make_segment("Hello");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
     }
@@ -1112,6 +1173,27 @@ mod tests {
         let segment = make_segment_with_target("Hello (world)", "こんにちは（世界");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
+    }
+
+    #[test]
+    fn test_fullwidth_brackets_match_ascii_source() {
+        let engine = QaEngine::new(QaProfile::default());
+        let segment = make_segment_with_target("Hello (world)", "こんにちは（世界）");
+        let result = engine.check_segment(&segment);
+        assert!(!result.has_errors(), "{:?}", result.issues);
+        assert!(!result.has_warnings(), "{:?}", result.issues);
+    }
+
+    #[test]
+    fn test_caseless_target_is_not_a_capitalization_mismatch() {
+        let engine = QaEngine::new(QaProfile::default());
+        let segment = make_segment_with_target("Hello world", "こんにちは世界");
+        let result = engine.check_segment(&segment);
+        assert!(
+            !result.issues.iter().any(|i| i.rule_id == "capitalization"),
+            "{:?}",
+            result.issues
+        );
     }
 
     #[test]

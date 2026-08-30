@@ -249,8 +249,10 @@ impl PartOfSpeech {
 /// Term status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum TermStatus {
     /// Term is approved for use
+    #[default]
     Approved,
     /// Term is pending approval
     Pending,
@@ -260,11 +262,6 @@ pub enum TermStatus {
     Forbidden,
 }
 
-impl Default for TermStatus {
-    fn default() -> Self {
-        Self::Approved
-    }
-}
 
 /// Result of term matching
 #[derive(Debug, Clone, Serialize, Deserialize)]

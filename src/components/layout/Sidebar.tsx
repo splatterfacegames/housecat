@@ -21,7 +21,6 @@ import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutl
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 
 interface FileContextMenuPosition {
   x: number;

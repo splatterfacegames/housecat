@@ -1,6 +1,6 @@
 //! Project repository
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::models::{
@@ -58,20 +58,70 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM projects WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_project(row),
+                Self::row_to_project,
             )
             .optional()?;
-        Ok(result)
+        match result {
+            Some(mut project) => {
+                project.stats = Self::compute_stats(&conn, &project.id)?;
+                Ok(Some(project))
+            }
+            None => Ok(None),
+        }
     }
 
     /// List all projects
     pub fn list_projects(&self) -> DbResult<Vec<Project>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM projects ORDER BY modified_at DESC")?;
-        let projects = stmt
-            .query_map([], |row| Self::row_to_project(row))?
+        let mut projects = stmt
+            .query_map([], Self::row_to_project)?
             .collect::<Result<Vec<_>, _>>()?;
+        for project in &mut projects {
+            project.stats = Self::compute_stats(&conn, &project.id)?;
+        }
         Ok(projects)
+    }
+
+    /// Derive project statistics from the segments currently stored for it.
+    ///
+    /// The `projects.stats` column is only a snapshot taken at import time, so counters
+    /// there go stale as soon as a segment is translated.
+    fn compute_stats(conn: &Connection, project_id: &Uuid) -> DbResult<ProjectStats> {
+        let mut stmt = conn.prepare(
+            "SELECT status, locked, source, target FROM segments WHERE project_id = ?",
+        )?;
+        let rows = stmt.query_map([project_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+
+        let mut stats = ProjectStats::default();
+        for row in rows {
+            let (status, locked, source, target) = row?;
+            stats.total_segments += 1;
+            stats.total_words += source.split_whitespace().count() as u32;
+            stats.total_chars += source.chars().count() as u32;
+            if locked != 0 {
+                stats.locked_segments += 1;
+            }
+            match status.as_str() {
+                "reviewed" => stats.reviewed_segments += 1,
+                "approved" => stats.approved_segments += 1,
+                _ => {}
+            }
+            let is_translated = target.as_deref().is_some_and(|t| !t.trim().is_empty());
+            if is_translated {
+                stats.translated_segments += 1;
+                stats.translated_words += source.split_whitespace().count() as u32;
+            }
+        }
+        stats.recalculate_progress();
+        Ok(stats)
     }
 
     /// Update project
@@ -140,7 +190,7 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM project_files WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_file(row),
+                Self::row_to_file,
             )
             .optional()?;
         Ok(result)
@@ -153,7 +203,7 @@ impl<'a> ProjectRepository<'a> {
             "SELECT * FROM project_files WHERE project_id = ? ORDER BY filename",
         )?;
         let files = stmt
-            .query_map([project_id.to_string()], |row| Self::row_to_file(row))?
+            .query_map([project_id.to_string()], Self::row_to_file)?
             .collect::<Result<Vec<_>, _>>()?;
 
         // If no files found, try to reconstruct from segments
@@ -213,15 +263,13 @@ impl<'a> ProjectRepository<'a> {
                 if let Ok(file) = conn.query_row(
                     "SELECT * FROM project_files WHERE id = ?",
                     [&file_id],
-                    |row| Self::row_to_file(row),
+                    Self::row_to_file,
                 ) {
                     files.push(file);
                 }
             } else {
                 // Create a new project file entry
-                let imported_at_dt = chrono::DateTime::parse_from_rfc3339(&imported_at)
-                    .unwrap_or_else(|_| chrono::Utc::now().into())
-                    .with_timezone(&chrono::Utc);
+                let imported_at_dt = crate::db::parse_datetime(&imported_at);
 
                 let file = ProjectFile {
                     id: file_uuid,
@@ -308,7 +356,7 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM clients WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_client(row),
+                Self::row_to_client,
             )
             .optional()?;
         Ok(result)
@@ -319,7 +367,7 @@ impl<'a> ProjectRepository<'a> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM clients ORDER BY name")?;
         let clients = stmt
-            .query_map([], |row| Self::row_to_client(row))?
+            .query_map([], Self::row_to_client)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(clients)
     }
@@ -465,12 +513,8 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(2)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(3)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(4)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
             path: std::path::PathBuf::from(row.get::<_, String>(6)?),
             settings,
             stats,
@@ -489,12 +533,8 @@ impl<'a> ProjectRepository<'a> {
             filename: row.get(2)?,
             format: str_to_format(&row.get::<_, String>(3)?),
             relative_path: std::path::PathBuf::from(row.get::<_, String>(4)?),
-            imported_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            imported_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(6)?),
             stats,
         })
     }
@@ -505,9 +545,7 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             email: row.get(2)?,
             notes: row.get(3)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(4)?),
             rate_per_word: row.get(5)?,
             currency: row.get(6)?,
         })
@@ -515,61 +553,11 @@ impl<'a> ProjectRepository<'a> {
 }
 
 fn format_to_str(format: &FileFormat) -> &'static str {
-    match format {
-        FileFormat::Xliff => "xliff",
-        FileFormat::Xliff2 => "xliff2",
-        FileFormat::SdlXliff => "sdlxliff",
-        FileFormat::Tmx => "tmx",
-        FileFormat::Tbx => "tbx",
-        FileFormat::Docx => "docx",
-        FileFormat::Xlsx => "xlsx",
-        FileFormat::Pptx => "pptx",
-        FileFormat::Html => "html",
-        FileFormat::Xml => "xml",
-        FileFormat::Json => "json",
-        FileFormat::Yaml => "yaml",
-        FileFormat::Po => "po",
-        FileFormat::Properties => "properties",
-        FileFormat::Resx => "resx",
-        FileFormat::Srt => "srt",
-        FileFormat::Vtt => "vtt",
-        FileFormat::Txt => "txt",
-        FileFormat::Csv => "csv",
-        FileFormat::Markdown => "markdown",
-        FileFormat::Idml => "idml",
-        FileFormat::Mif => "mif",
-        FileFormat::AndroidXml => "android_xml",
-        FileFormat::Unknown => "unknown",
-    }
+    format.as_str()
 }
 
 fn str_to_format(s: &str) -> FileFormat {
-    match s {
-        "xliff" => FileFormat::Xliff,
-        "xliff2" => FileFormat::Xliff2,
-        "sdlxliff" => FileFormat::SdlXliff,
-        "tmx" => FileFormat::Tmx,
-        "tbx" => FileFormat::Tbx,
-        "docx" => FileFormat::Docx,
-        "xlsx" => FileFormat::Xlsx,
-        "pptx" => FileFormat::Pptx,
-        "html" => FileFormat::Html,
-        "xml" => FileFormat::Xml,
-        "json" => FileFormat::Json,
-        "yaml" => FileFormat::Yaml,
-        "po" => FileFormat::Po,
-        "properties" => FileFormat::Properties,
-        "resx" => FileFormat::Resx,
-        "srt" => FileFormat::Srt,
-        "vtt" => FileFormat::Vtt,
-        "txt" => FileFormat::Txt,
-        "csv" => FileFormat::Csv,
-        "markdown" => FileFormat::Markdown,
-        "idml" => FileFormat::Idml,
-        "mif" => FileFormat::Mif,
-        "android_xml" | "androidxml" => FileFormat::AndroidXml,
-        _ => FileFormat::Unknown,
-    }
+    FileFormat::from_id(s)
 }
 
 #[cfg(test)]

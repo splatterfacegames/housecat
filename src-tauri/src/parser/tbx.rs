@@ -10,6 +10,12 @@ use super::{ParsedTermEntry, ParsedTermbase, ParserError, ParserResult, Termbase
 /// TBX parser (basic support)
 pub struct TbxParser;
 
+impl Default for TbxParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TbxParser {
     pub fn new() -> Self {
         Self

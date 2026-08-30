@@ -283,7 +283,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const charCount = editingTarget.length;
 
   // Max length check
-  const maxLength = segment.metadata?.max_length;
+  // The backend serializes an absent limit as null, which compares as 0
+  const maxLength = typeof segment.metadata?.max_length === 'number' ? segment.metadata.max_length : undefined;
   const isOverLimit = maxLength !== undefined && charCount > maxLength;
 
   // Get status badge color

@@ -243,15 +243,17 @@ pub struct TmMatch {
     /// The matched TU
     pub tu: TranslationUnit,
     /// Match score (0-102) - after penalties applied
+    #[serde(rename = "match_percentage")]
     pub score: u8,
     /// Match type
     pub match_type: TmMatchType,
     /// Differences for fuzzy matches
+    #[serde(rename = "diff")]
     pub differences: Option<DiffResult>,
     /// Whether from project TM (vs master)
     pub from_project_tm: bool,
     /// Original score before penalties (if penalty applied)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "original_percentage", skip_serializing_if = "Option::is_none")]
     pub original_score: Option<u8>,
     /// Total penalty applied
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,8 +279,10 @@ pub enum TmSourceType {
 #[serde(rename_all = "snake_case")]
 pub enum TmMatchType {
     /// Both preceding and following context match (102%)
+    #[serde(rename = "context_102")]
     ContextDouble,
     /// Preceding context matches (101%)
+    #[serde(rename = "context_101")]
     ContextSingle,
     /// Exact text match (100%)
     Exact,

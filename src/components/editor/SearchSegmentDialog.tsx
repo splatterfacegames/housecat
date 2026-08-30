@@ -33,7 +33,7 @@ interface SearchMatch {
   segmentIndex: number;
   segmentId: string;
   segmentNumber: number;
-  resname?: string;
+  resname?: string | undefined;
   matchInSource: boolean;
   matchInTarget: boolean;
   sourceText: string;

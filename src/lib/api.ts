@@ -96,9 +96,22 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 export const isBrowserMode = (): boolean => !isTauri();
 
 /**
- * Simulate network delay for realistic mock behavior
+ * Simulate network delay for realistic mock behavior.
+ *
+ * Every mock branch awaits this first, which makes it the single place where
+ * mock data is gated: a release build has no browser-mode story, so serving
+ * fabricated projects, segments or TM matches there would be a silent lie.
  */
-const delay = (ms: number = 100) => new Promise(resolve => setTimeout(resolve, ms));
+const delay = (ms: number = 100): Promise<void> => {
+  if (!import.meta.env.DEV) {
+    return Promise.reject(
+      new Error(
+        'HouseCat could not reach its backend. Mock data is only available in development builds.'
+      )
+    );
+  }
+  return new Promise(resolve => setTimeout(resolve, ms));
+};
 
 // =============================================================================
 // Project Commands
@@ -473,6 +486,15 @@ export const tmApi = {
   importTmx: async (tmId: string, filePath: string): Promise<number> => {
     if (isTauri()) {
       return invoke('import_tmx', { tmId, filePath });
+    }
+    await delay(1000);
+    return 150; // Mock: imported 150 entries
+  },
+
+  /** Import any supported bilingual file (spreadsheet, XLIFF, PO, ...) into a TM */
+  importBilingual: async (tmId: string, filePath: string): Promise<number> => {
+    if (isTauri()) {
+      return invoke('import_bilingual_to_tm', { tmId, filePath });
     }
     await delay(1000);
     return 150; // Mock: imported 150 entries

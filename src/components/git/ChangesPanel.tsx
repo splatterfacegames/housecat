@@ -8,6 +8,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
+import { errorMessage } from '../../lib/errors';
 import type { SegmentChange, ChangeSummary } from '../../types';
 import {
   ArrowPathIcon,
@@ -83,7 +84,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       );
       setSelectedIds(staged);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load changes');
+      setError(errorMessage(err, 'Failed to load changes'));
     } finally {
       setIsLoading(false);
     }
@@ -131,7 +132,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await gitApi.stageSegments(Array.from(selectedIds));
       await loadChanges();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to stage changes');
+      setError(errorMessage(err, 'Failed to stage changes'));
     }
   };
 
@@ -147,7 +148,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await gitApi.unstageSegments(stagedIds);
       await loadChanges();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to unstage changes');
+      setError(errorMessage(err, 'Failed to unstage changes'));
     }
   };
 
@@ -155,15 +156,26 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   void _handleStage;
   void _handleUnstage;
 
-  const handleCommit = async () => {
-    if (!currentProject || !commitMessage.trim()) return;
+  const hasChanges = (changeSummary?.changes.length ?? 0) > 0;
+  const commitCount =
+    selectedIds.size > 0 ? selectedIds.size : (changeSummary?.changes.length ?? 0);
 
-    // Stage selected segments first
-    if (selectedIds.size > 0) {
+  const handleCommit = async () => {
+    if (!currentProject || !commitMessage.trim() || isCommitting) return;
+
+    setError(null);
+
+    // Stage the selected segments, falling back to every listed change
+    const toStage =
+      selectedIds.size > 0
+        ? Array.from(selectedIds)
+        : (changeSummary?.changes ?? []).filter(c => !c.staged).map(c => c.segment_id);
+
+    if (toStage.length > 0) {
       try {
-        await gitApi.stageSegments(Array.from(selectedIds));
+        await gitApi.stageSegments(toStage);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to stage changes');
+        setError(errorMessage(err, 'Failed to stage changes'));
         return;
       }
     }
@@ -177,7 +189,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       await loadChanges();
       onCommitComplete?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to commit changes');
+      setError(errorMessage(err, 'Failed to commit changes'));
     } finally {
       setIsCommitting(false);
     }
@@ -302,7 +314,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
           <button
             onClick={() => setShowCommitDialog(true)}
-            disabled={selectedIds.size === 0}
+            disabled={!hasChanges}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -310,15 +322,15 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               padding: '8px 16px',
               fontSize: '13px',
               fontWeight: 500,
-              backgroundColor: selectedIds.size > 0 ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
-              color: selectedIds.size > 0 ? 'white' : 'var(--hc-text-subtle)',
+              backgroundColor: hasChanges ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
+              color: hasChanges ? 'white' : 'var(--hc-text-subtle)',
               border: 'none',
               borderRadius: '6px',
-              cursor: selectedIds.size > 0 ? 'pointer' : 'not-allowed',
+              cursor: hasChanges ? 'pointer' : 'not-allowed',
             }}
           >
             <PlusCircleIcon style={{ width: '16px', height: '16px' }} />
-            Commit Selected
+            {selectedIds.size > 0 ? 'Commit Selected' : 'Commit All'}
           </button>
         </div>
       )}
@@ -438,7 +450,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 fontSize: '13px',
                 color: '#6b7280',
               }}>
-                {selectedIds.size} segment{selectedIds.size !== 1 ? 's' : ''} will be committed
+                {commitCount} segment{commitCount !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 

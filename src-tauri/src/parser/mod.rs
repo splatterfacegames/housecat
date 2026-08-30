@@ -14,6 +14,8 @@ pub mod android_xml;
 pub mod po;
 pub mod resx;
 pub mod properties;
+pub mod lua_table;
+pub mod xlsx;
 pub mod common;
 
 pub use common::*;
@@ -31,3 +33,5 @@ pub use android_xml::AndroidXmlParser;
 pub use po::PoParser;
 pub use resx::ResxParser;
 pub use properties::PropertiesParser;
+pub use lua_table::LuaTableParser;
+pub use xlsx::XlsxParser;

@@ -61,7 +61,11 @@ impl GitRepo {
     /// Get diff between HEAD and working directory
     pub fn get_working_diff(&self) -> GitResult<VersionDiff> {
         let head = self.repo.head()?.peel_to_tree()?;
-        let diff = self.repo.diff_tree_to_workdir_with_index(Some(&head), None)?;
+        let mut options = git2::DiffOptions::new();
+        options.include_untracked(true).recurse_untracked_dirs(true);
+        let diff = self
+            .repo
+            .diff_tree_to_workdir_with_index(Some(&head), Some(&mut options))?;
 
         let mut files = Vec::new();
 

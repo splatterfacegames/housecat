@@ -251,10 +251,15 @@ export function TMImportModal({
     try {
       const selected = await openDialog({
         multiple: false,
-        filters: [{
-          name: 'TMX Files',
-          extensions: ['tmx'],
-        }],
+        filters: [
+          {
+            name: 'Translation Memory & Bilingual Files',
+            extensions: ['tmx', 'xlsx', 'xliff', 'xlf', 'sdlxliff', 'po', 'properties', 'resx', 'yaml', 'yml', 'lua'],
+          },
+          { name: 'TMX', extensions: ['tmx'] },
+          { name: 'Spreadsheet', extensions: ['xlsx'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
       });
 
       if (selected && typeof selected === 'string') {
@@ -278,7 +283,10 @@ export function TMImportModal({
     setError(null);
 
     try {
-      const count = await tmApi.importTmx(tmId, filePath);
+      const isTmx = filePath.toLowerCase().endsWith('.tmx');
+      const count = isTmx
+        ? await tmApi.importTmx(tmId, filePath)
+        : await tmApi.importBilingual(tmId, filePath);
       setState('complete');
       toast.success(`Imported ${count} translation units`);
       onImportComplete?.(count);
@@ -286,7 +294,7 @@ export function TMImportModal({
       console.error('Import error:', err);
       setError(typeof err === 'string' ? err : 'Import failed');
       setState('error');
-      toast.error('Failed to import TMX file');
+      toast.error('Failed to import file');
     }
   }, [filePath, tmId, onImportComplete]);
 
@@ -304,7 +312,7 @@ export function TMImportModal({
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
-      title={`Import TMX to "${tmName}"`}
+      title={`Import into "${tmName}"`}
       size="md"
       closeOnOverlayClick={state !== 'importing'}
       closeOnEscape={state !== 'importing'}
@@ -397,9 +405,9 @@ export function TMImportModal({
               <div style={dropzoneContentStyle}>
                 <UploadFileOutlinedIcon sx={{ fontSize: 48 }} style={iconStyle} />
                 <div>
-                  <p style={fileNameStyle}>Select TMX File</p>
+                  <p style={fileNameStyle}>Select File</p>
                   <p style={helpTextStyle}>
-                    Click to browse for a .tmx file
+                    TMX, spreadsheet (.xlsx), XLIFF, PO and other bilingual files
                   </p>
                 </div>
               </div>

@@ -319,10 +319,10 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
     if (percentage >= 100 && type === 'context_102') return 'var(--hc-match-102)';
     if (percentage >= 100 && type === 'context_101') return 'var(--hc-match-101)';
     if (percentage >= 100) return 'var(--hc-match-100)';
-    if (percentage >= 90) return 'var(--hc-secondary)';
-    if (percentage >= 80) return 'var(--hc-secondary-700)';
     if (type === 'mt') return 'var(--hc-match-mt)';
-    return 'var(--hc-secondary-600)';
+    if (percentage >= 90) return 'var(--hc-match-high)';
+    if (percentage >= 80) return 'var(--hc-match-mid)';
+    return 'var(--hc-match-low)';
   };
 
   const getLabel = () => {

@@ -145,8 +145,10 @@ fn count_words(text: &str) -> u32 {
 /// Segment status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum SegmentStatus {
     /// Not yet translated
+    #[default]
     Draft,
     /// Has translation but not reviewed
     Translated,
@@ -158,11 +160,6 @@ pub enum SegmentStatus {
     Rejected,
 }
 
-impl Default for SegmentStatus {
-    fn default() -> Self {
-        Self::Draft
-    }
-}
 
 impl SegmentStatus {
     /// Get display name
@@ -194,6 +191,7 @@ pub struct MatchInfo {
     /// Match type
     pub match_type: MatchType,
     /// Match percentage (0-102)
+    #[serde(rename = "match_percentage", alias = "score")]
     pub score: u8,
     /// Source TM ID
     pub tm_id: Uuid,
@@ -210,16 +208,20 @@ pub struct MatchInfo {
 #[serde(rename_all = "lowercase")]
 pub enum MatchType {
     /// 102% - both preceding and following context match
+    #[serde(rename = "context_102", alias = "contextdouble")]
     ContextDouble,
     /// 101% - preceding context matches
+    #[serde(rename = "context_101", alias = "contextsingle")]
     ContextSingle,
     /// 100% - exact text match
     Exact,
     /// 75-99% - fuzzy match
     Fuzzy,
     /// Machine translation
+    #[serde(rename = "mt", alias = "machinetranslation")]
     MachineTranslation,
     /// No match found
+    #[serde(rename = "none", alias = "nomatch")]
     NoMatch,
 }
 

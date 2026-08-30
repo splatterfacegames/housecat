@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::{BranchInfo, CommitGraph, CommitInfo, ExtensionAnalysis, GitRepo, MergeResult, UntrackedFile, VersionDiff};
 use crate::models::FileFormat;
-use crate::parser::{BilingualParser, ParsedSegment, XliffParser, SdlXliffParser};
+use crate::parser::ParsedSegment;
 
 use super::AppState;
 
@@ -201,7 +201,7 @@ pub async fn git_get_uncommitted_changes(
         let mut file_targets: HashMap<String, String> = HashMap::new();
         for (idx, seg) in file_segments.iter().enumerate() {
             let key = seg.id.clone().unwrap_or_else(|| idx.to_string());
-            file_targets.insert(key, seg.target.clone());
+            file_targets.insert(key, effective_text(&seg.target, &seg.source));
         }
 
         // Compare each DB segment with file segment
@@ -211,8 +211,8 @@ pub async fn git_get_uncommitted_changes(
 
             let file_target = file_targets.get(&key).cloned().unwrap_or_default();
 
-            // Check if target differs
-            if db_seg.target != file_target {
+            // Check if what we would write differs from what is on disk
+            if effective_text(&db_seg.target, &db_seg.source) != file_target {
                 files_with_changes.insert(file.id.to_string());
 
                 changes.push(SegmentChange {
@@ -315,16 +315,16 @@ pub async fn git_get_staged_segments(
             .ok_or_else(|| "File not found".to_string())?;
 
         // Parse file if not cached
-        if !file_cache.contains_key(&seg.file_id) {
+        if let std::collections::hash_map::Entry::Vacant(e) = file_cache.entry(seg.file_id) {
             let file_path = project_path.join(&file.relative_path);
             if file_path.exists() {
                 let file_segments = parse_file_segments(&file_path, &file.format)?;
                 let mut targets = HashMap::new();
                 for (idx, fs) in file_segments.iter().enumerate() {
                     let key = fs.id.clone().unwrap_or_else(|| idx.to_string());
-                    targets.insert(key, fs.target.clone());
+                    targets.insert(key, effective_text(&fs.target, &fs.source));
                 }
-                file_cache.insert(seg.file_id, targets);
+                e.insert(targets);
             }
         }
 
@@ -398,7 +398,7 @@ pub async fn git_commit_translation_changes(
         let file = file_map.get(file_id)
             .ok_or_else(|| "File not found".to_string())?;
 
-        let file_path = project_path.join(&file.relative_path);
+        let file_path = resolve_project_file(&project_path, &file.relative_path)?;
 
         // Export updated segments to file
         export_segments_to_file(&file_path, &file.format, segments)?;
@@ -410,7 +410,7 @@ pub async fn git_commit_translation_changes(
     // Stage all modified files
     for file_id in segments_by_file.keys() {
         if let Some(file) = file_map.get(file_id) {
-            let abs_path = project_path.join(&file.relative_path);
+            let abs_path = resolve_project_file(&project_path, &file.relative_path)?;
             repo.stage_file(&abs_path).map_err(|e| e.to_string())?;
         }
     }
@@ -428,21 +428,68 @@ pub async fn git_commit_translation_changes(
 // Helper Functions
 // =========================================================
 
+/// The text a writer puts on disk for a segment: the target, or the source
+/// when the segment is untranslated. Monolingual formats (Lua tables, JSON,
+/// YAML, ...) parse back with an empty target, so comparing raw targets would
+/// report every translated segment as changed forever.
+///
+/// Escape sequences are decoded so both sides of a comparison sit on the same
+/// side of the writer's escaping: a target holding the two characters `\n`
+/// round-trips through the file as a real newline, and the two must compare
+/// equal or the segment stays dirty no matter how often it is committed.
+fn effective_text(target: &str, source: &str) -> String {
+    let text = if target.is_empty() { source } else { target };
+    crate::parser::lua_table::LuaTableParser::unescape(text)
+}
+
+/// Collapse `.` and `..` components without touching the filesystem
+fn normalize(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Resolve a stored file path inside the project directory.
+///
+/// Older projects stored the absolute path of the imported asset. Writing to
+/// those would modify files the translator never asked us to touch, so they are
+/// rejected and must be re-imported.
+fn resolve_project_file(
+    project_path: &std::path::Path,
+    relative_path: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let resolved = project_path.join(relative_path);
+    let canonical_project = project_path
+        .canonicalize()
+        .unwrap_or_else(|_| normalize(project_path));
+    let canonical_resolved = resolved
+        .canonicalize()
+        .unwrap_or_else(|_| normalize(&resolved));
+
+    if canonical_resolved.starts_with(&canonical_project) {
+        Ok(resolved)
+    } else {
+        Err(format!(
+            "{} lives outside the project directory; re-import it so checkpoints stay inside the project",
+            relative_path.display()
+        ))
+    }
+}
+
 /// Parse file segments based on format
 fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
-    match format {
-        FileFormat::Xliff | FileFormat::Xliff2 => {
-            let parser = XliffParser::new();
-            let parsed = parser.parse_file(path).map_err(|e| e.to_string())?;
-            Ok(parsed.segments)
-        }
-        FileFormat::SdlXliff => {
-            let parser = SdlXliffParser::new();
-            let parsed = parser.parse_file(path).map_err(|e| e.to_string())?;
-            Ok(parsed.segments)
-        }
-        _ => Err(format!("Unsupported format for commit: {:?}", format)),
-    }
+    let parsed = super::file::parse_file_by_format(path, *format)?;
+    Ok(parsed.segments)
 }
 
 /// Export segments to file (update targets in place)
@@ -470,7 +517,8 @@ fn export_segments_to_file(
         FileFormat::Xliff | FileFormat::Xliff2 | FileFormat::SdlXliff => {
             update_xliff_targets(&content, &updates)?
         }
-        _ => return Err(format!("Unsupported format for export: {:?}", format)),
+        // Every other format round-trips through its own parser/writer pair
+        _ => return rewrite_via_parser(path, format, &content, &updates),
     };
 
     // Write back
@@ -478,6 +526,33 @@ fn export_segments_to_file(
         .map_err(|e| format!("Failed to write file: {}", e))?;
 
     Ok(())
+}
+
+/// Rewrite a non-XLIFF file by re-parsing it, applying the new targets and
+/// serializing it with the writer for its format.
+fn rewrite_via_parser(
+    path: &PathBuf,
+    format: &FileFormat,
+    content: &str,
+    updates: &HashMap<String, &str>,
+) -> Result<(), String> {
+    let mut parsed = super::file::parse_file_by_format(path, *format)?;
+
+    for (idx, segment) in parsed.segments.iter_mut().enumerate() {
+        let key = segment.id.clone().unwrap_or_else(|| idx.to_string());
+        if let Some(target) = updates.get(&key) {
+            segment.target = (*target).to_string();
+        }
+    }
+
+    if *format == FileFormat::Lua {
+        parsed.metadata.properties.insert(
+            crate::parser::lua_table::TEMPLATE_KEY.to_string(),
+            content.to_string(),
+        );
+    }
+
+    super::file::write_parsed_file(path, format.as_str(), &parsed)
 }
 
 /// Update target elements in XLIFF content
@@ -595,4 +670,56 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 
     let result = writer.into_inner().into_inner();
     String::from_utf8(result).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_targets_match_their_written_form() {
+        // A target holding the two characters `\n` is written as an escape and
+        // parses back as a real newline; both must compare equal.
+        assert_eq!(
+            effective_text(r"一行目\n二行目", "first"),
+            effective_text("", "一行目\n二行目")
+        );
+    }
+
+    #[test]
+    fn monolingual_files_compare_against_the_written_text() {
+        // A Lua table parses back with an empty target, so the translated value
+        // arrives as the source; comparing raw targets would keep reporting a
+        // committed segment as changed.
+        assert_eq!(
+            effective_text("", "それはできない。"),
+            effective_text("それはできない。", "I can't do that.")
+        );
+        assert_ne!(
+            effective_text("", "I can't do that."),
+            effective_text("それはできない。", "I can't do that.")
+        );
+    }
+
+    #[test]
+    fn resolves_paths_inside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("text.lua");
+        std::fs::write(&file, "local t = {}\nreturn t\n").unwrap();
+
+        let resolved =
+            resolve_project_file(dir.path(), std::path::Path::new("text.lua")).unwrap();
+        assert_eq!(std::fs::canonicalize(resolved).unwrap(), std::fs::canonicalize(file).unwrap());
+    }
+
+    #[test]
+    fn rejects_paths_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let asset = outside.path().join("original.lua");
+        std::fs::write(&asset, "local t = {}\nreturn t\n").unwrap();
+
+        assert!(resolve_project_file(project.path(), &asset).is_err());
+        assert!(resolve_project_file(project.path(), std::path::Path::new("../escape.lua")).is_err());
+    }
 }

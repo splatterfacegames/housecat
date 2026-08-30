@@ -1,0 +1,420 @@
+//! Lua string-table parser
+//!
+//! Handles the localization format used by LÖVE/MoonScript games (LocJAM kits
+//! among them), where all translatable text lives in a Lua table:
+//!
+//! ```lua
+//! local t = {}
+//!
+//! t[1] = "I can't do that."  -- {TEXT, input.moon}
+//! t.glyph_duration = 0.1
+//!
+//! return t
+//! ```
+//!
+//! Keys are preserved so a translated file drops straight back into the game.
+//! Trailing comments carry the speaker tag and defining source file, which are
+//! kept as segment context.
+
+use std::path::Path;
+
+use regex::Regex;
+
+use super::common::*;
+use crate::models::FileFormat;
+
+/// Key under which the original file is carried through a round trip so export
+/// can rewrite strings in place instead of regenerating the file.
+pub const TEMPLATE_KEY: &str = "lua_template";
+
+/// Characters that form a valid escape sequence after a backslash.
+fn is_escape_char(c: char) -> bool {
+    matches!(c, 'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | '\\' | '"' | '\'') || c.is_ascii_digit()
+}
+
+pub struct LuaTableParser {
+    entry_pattern: Regex,
+}
+
+impl LuaTableParser {
+    pub fn new() -> Self {
+        Self {
+            // t[12] = "text"  -- {TAG, file.moon}
+            entry_pattern: Regex::new(
+                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*\[\s*(?<key>-?\d+)\s*\]\s*=\s*)"(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#,
+            )
+            .expect("valid entry pattern"),
+        }
+    }
+
+    /// Decode a Lua double-quoted string body.
+    pub fn unescape(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut chars = value.chars();
+
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('a') => out.push('\u{7}'),
+                Some('b') => out.push('\u{8}'),
+                Some('f') => out.push('\u{c}'),
+                Some('v') => out.push('\u{b}'),
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        }
+
+        out
+    }
+
+    /// Encode text as the body of a Lua double-quoted string.
+    ///
+    /// Newlines become `\n` escapes so an entry always stays on one line.
+    /// Escape sequences already written out by hand — translators routinely type
+    /// `\n` for a line break when working in a spreadsheet — are passed through
+    /// rather than doubled, so they reach the game as escapes.
+    pub fn escape(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut chars = value.chars().peekable();
+
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.peek() {
+                    Some(&next) if is_escape_char(next) => {
+                        out.push('\\');
+                        out.push(next);
+                        chars.next();
+                    }
+                    _ => out.push_str("\\\\"),
+                },
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                _ => out.push(c),
+            }
+        }
+
+        out
+    }
+
+    /// Split a `{TAG, file.moon}` comment into its tag and defining file.
+    fn parse_comment(comment: &str) -> (Option<String>, Option<String>) {
+        let trimmed = comment.trim();
+        let inner = trimmed
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .unwrap_or(trimmed);
+
+        let mut parts = inner.splitn(2, ',');
+        let tag = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let file = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        (tag, file)
+    }
+
+    fn parse_str(&self, content: &str) -> ParsedFile {
+        let mut segments = Vec::new();
+
+        for (index, line) in content.lines().enumerate() {
+            let Some(caps) = self.entry_pattern.captures(line) else {
+                continue;
+            };
+
+            let key = caps["key"].to_string();
+            let source = Self::unescape(&caps["value"]);
+            let comment = caps.name("comment").map(|m| m.as_str().to_string());
+            let (tag, origin) = comment
+                .as_deref()
+                .map(Self::parse_comment)
+                .unwrap_or((None, None));
+
+            let mut properties = std::collections::HashMap::new();
+            properties.insert("line".to_string(), (index + 1).to_string());
+            if let Some(ref tag) = tag {
+                properties.insert("tag".to_string(), tag.clone());
+            }
+            if let Some(ref origin) = origin {
+                properties.insert("origin_file".to_string(), origin.clone());
+            }
+
+            let mut notes = Vec::new();
+            if let Some(ref tag) = tag {
+                notes.push(format!("Tag: {}", tag));
+            }
+            if let Some(ref origin) = origin {
+                notes.push(format!("Defined in: {}", origin));
+            }
+
+            // Context shown in the editor: "TAG, file.moon" when available.
+            let context = match (&tag, &origin) {
+                (Some(tag), Some(origin)) => Some(format!("{}, {}", tag, origin)),
+                (Some(tag), None) => Some(tag.clone()),
+                _ => None,
+            };
+
+            segments.push(ParsedSegment {
+                id: Some(key),
+                source,
+                target: String::new(),
+                state: None,
+                notes,
+                context,
+                max_length: None,
+                properties,
+            });
+        }
+
+        let mut metadata = FileMetadata::default();
+        metadata
+            .properties
+            .insert(TEMPLATE_KEY.to_string(), content.to_string());
+
+        ParsedFile {
+            segments,
+            source_lang: None,
+            target_lang: None,
+            format: FileFormat::Lua,
+            metadata,
+        }
+    }
+
+    /// Rewrite the strings of `template` with the translated text of `file`,
+    /// leaving every other line (comments, non-string fields) untouched.
+    fn render_with_template(&self, template: &str, file: &ParsedFile) -> String {
+        let translations: std::collections::HashMap<&str, &str> = file
+            .segments
+            .iter()
+            .filter_map(|s| {
+                let key = s.id.as_deref()?;
+                let text = if s.target.is_empty() {
+                    s.source.as_str()
+                } else {
+                    s.target.as_str()
+                };
+                Some((key, text))
+            })
+            .collect();
+
+        let mut out = String::with_capacity(template.len());
+        let ends_with_newline = template.ends_with('\n');
+        let line_count = template.lines().count();
+
+        for (index, line) in template.lines().enumerate() {
+            match self.entry_pattern.captures(line) {
+                Some(caps) => match translations.get(&caps["key"]) {
+                    Some(text) => {
+                        out.push_str(&caps["indent"]);
+                        out.push_str(&caps["lhs"]);
+                        out.push('"');
+                        out.push_str(&Self::escape(text));
+                        out.push('"');
+                        out.push_str(&caps["trailing"]);
+                    }
+                    None => out.push_str(line),
+                },
+                None => out.push_str(line),
+            }
+            if index + 1 < line_count || ends_with_newline {
+                out.push('\n');
+            }
+        }
+
+        out
+    }
+
+    /// Build a Lua table file from scratch, used when no template is available.
+    fn render_standalone(&self, file: &ParsedFile) -> String {
+        let mut out = String::from("local t = {}\n\n");
+
+        for segment in &file.segments {
+            let Some(key) = segment.id.as_deref() else {
+                continue;
+            };
+            let text = if segment.target.is_empty() {
+                &segment.source
+            } else {
+                &segment.target
+            };
+            out.push_str(&format!("t[{}] = \"{}\"", key, Self::escape(text)));
+            if let Some(ref context) = segment.context {
+                out.push_str(&format!("  -- {{{}}}", context));
+            }
+            out.push('\n');
+        }
+
+        out.push_str("\nreturn t\n");
+        out
+    }
+}
+
+impl Default for LuaTableParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BilingualParser for LuaTableParser {
+    fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
+        let data = std::fs::read(path)?;
+        let mut parsed = self.parse_bytes(&data)?;
+        parsed.metadata.original_file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
+        Ok(parsed)
+    }
+
+    fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
+        let content = String::from_utf8(data.to_vec())
+            .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {}", e)))?;
+        Ok(self.parse_str(&content))
+    }
+
+    fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        let output = match file.metadata.properties.get(TEMPLATE_KEY) {
+            Some(template) => self.render_with_template(template, file),
+            None => self.render_standalone(file),
+        };
+        std::fs::write(path, output)?;
+        Ok(())
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["lua"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"-- header comment
+local t = {}
+
+t.glyph_duration = 0.1
+
+t[1] = "I can't do that."  -- {TEXT, input.moon}
+t[10] = "Here it is."  -- {INES, rooms/present.moon}
+t[99] = "He said \"hi\".\nThen left."  -- {LEE, rooms/present.moon}
+t[100] = "no comment here"
+
+return t
+"#;
+
+    fn parse(content: &str) -> ParsedFile {
+        LuaTableParser::new().parse_bytes(content.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn parses_entries_and_skips_other_statements() {
+        let parsed = parse(SAMPLE);
+        assert_eq!(parsed.segments.len(), 4);
+        assert_eq!(
+            parsed.segments.iter().map(|s| s.id.clone().unwrap()).collect::<Vec<_>>(),
+            vec!["1", "10", "99", "100"]
+        );
+        assert_eq!(parsed.segments[0].source, "I can't do that.");
+        assert!(parsed.segments.iter().all(|s| s.target.is_empty()));
+    }
+
+    #[test]
+    fn decodes_escapes() {
+        let parsed = parse(SAMPLE);
+        assert_eq!(parsed.segments[2].source, "He said \"hi\".\nThen left.");
+    }
+
+    #[test]
+    fn keeps_tag_and_origin_as_context() {
+        let parsed = parse(SAMPLE);
+        assert_eq!(parsed.segments[1].context.as_deref(), Some("INES, rooms/present.moon"));
+        assert_eq!(parsed.segments[1].properties.get("tag").map(String::as_str), Some("INES"));
+        assert_eq!(
+            parsed.segments[1].properties.get("origin_file").map(String::as_str),
+            Some("rooms/present.moon")
+        );
+        assert!(parsed.segments[3].context.is_none());
+    }
+
+    #[test]
+    fn export_rewrites_strings_and_preserves_everything_else() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parse(SAMPLE);
+        parsed.segments[0].target = "それはできない。".to_string();
+        parsed.segments[2].target = "「やあ」と言って\n去った。".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("text_translated.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+
+        assert!(written.contains(r#"t[1] = "それはできない。"  -- {TEXT, input.moon}"#));
+        // Newlines stay escaped so each entry remains a single line.
+        assert!(written.contains(r#"t[99] = "「やあ」と言って\n去った。"  -- {LEE, rooms/present.moon}"#));
+        // Untranslated entries keep their source text.
+        assert!(written.contains(r#"t[10] = "Here it is.""#));
+        assert!(written.contains("t.glyph_duration = 0.1"));
+        assert!(written.starts_with("-- header comment\n"));
+        assert!(written.ends_with("return t\n"));
+    }
+
+    #[test]
+    fn hand_written_escapes_survive_export() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parse(SAMPLE);
+        // Typed as two characters in a spreadsheet, meant as a line break.
+        parsed.segments[0].target = r"一行目\n二行目".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+
+        assert!(written.contains(r#"t[1] = "一行目\n二行目""#), "{}", written);
+    }
+
+    #[test]
+    fn export_round_trips_through_the_parser() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parse(SAMPLE);
+        parsed.segments[0].target = "テスト \"引用\" \\ 終わり".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments.len(), parsed.segments.len());
+        assert_eq!(reparsed.segments[0].source, "テスト \"引用\" \\ 終わり");
+        assert_eq!(reparsed.segments[2].source, parsed.segments[2].source);
+    }
+
+    #[test]
+    fn writes_a_valid_table_without_a_template() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parse(SAMPLE);
+        parsed.metadata.properties.clear();
+        parsed.segments[0].target = "はい".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+
+        assert!(written.starts_with("local t = {}\n"));
+        assert!(written.contains(r#"t[1] = "はい"  -- {TEXT, input.moon}"#));
+        assert!(written.ends_with("return t\n"));
+        assert_eq!(parser.parse_bytes(written.as_bytes()).unwrap().segments.len(), 4);
+    }
+}
