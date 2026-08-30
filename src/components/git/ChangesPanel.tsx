@@ -157,6 +157,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   void _handleUnstage;
 
   const hasChanges = (changeSummary?.changes.length ?? 0) > 0;
+  const commitCount =
+    selectedIds.size > 0 ? selectedIds.size : (changeSummary?.changes.length ?? 0);
 
   const handleCommit = async () => {
     if (!currentProject || !commitMessage.trim() || isCommitting) return;
@@ -448,7 +450,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 fontSize: '13px',
                 color: '#6b7280',
               }}>
-                {selectedIds.size} segment{selectedIds.size !== 1 ? 's' : ''} will be committed
+                {commitCount} segment{commitCount !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 

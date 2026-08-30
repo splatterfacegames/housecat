@@ -432,12 +432,14 @@ pub async fn git_commit_translation_changes(
 /// when the segment is untranslated. Monolingual formats (Lua tables, JSON,
 /// YAML, ...) parse back with an empty target, so comparing raw targets would
 /// report every translated segment as changed forever.
+///
+/// Escape sequences are decoded so both sides of a comparison sit on the same
+/// side of the writer's escaping: a target holding the two characters `\n`
+/// round-trips through the file as a real newline, and the two must compare
+/// equal or the segment stays dirty no matter how often it is committed.
 fn effective_text(target: &str, source: &str) -> String {
-    if target.is_empty() {
-        source.to_string()
-    } else {
-        target.to_string()
-    }
+    let text = if target.is_empty() { source } else { target };
+    crate::parser::lua_table::LuaTableParser::unescape(text)
 }
 
 /// Collapse `.` and `..` components without touching the filesystem
@@ -673,6 +675,16 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_targets_match_their_written_form() {
+        // A target holding the two characters `\n` is written as an escape and
+        // parses back as a real newline; both must compare equal.
+        assert_eq!(
+            effective_text(r"一行目\n二行目", "first"),
+            effective_text("", "一行目\n二行目")
+        );
+    }
 
     #[test]
     fn monolingual_files_compare_against_the_written_text() {
