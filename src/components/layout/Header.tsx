@@ -19,7 +19,9 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
   const { currentProject } = useProjectStore();
-  const { openNewProjectModal, openSettingsModal } = useUIStore();
+  const { openNewProjectModal, openSettingsModal, openCommandPalette, openKeyboardShortcutsModal } =
+    useUIStore();
+  const modKey = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl';
   const { user, logout } = useAuthStore();
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -86,43 +88,48 @@ export function Header() {
         )}
       </div>
 
-      {/* Center section - Search */}
+      {/* Center section - command palette trigger */}
       <div style={{ flex: 1, display: 'flex', justifyContent: 'center', padding: '0 32px' }}>
-        <div style={{ position: 'relative', width: '100%', maxWidth: '400px' }}>
-          <SearchIcon
-            sx={{ fontSize: 18 }}
+        <button
+          type="button"
+          onClick={openCommandPalette}
+          title={`Command palette (${modKey}K)`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            width: '100%',
+            maxWidth: '400px',
+            padding: '8px 12px',
+            fontSize: '14px',
+            textAlign: 'left',
+            backgroundColor: 'var(--hc-n0)',
+            border: '1px solid var(--hc-n40)',
+            borderRadius: '4px',
+            color: 'var(--hc-text-subtle)',
+            cursor: 'pointer',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.borderColor = 'var(--hc-primary)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.borderColor = 'var(--hc-n40)';
+          }}
+        >
+          <SearchIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-n200)' }} />
+          <span style={{ flex: 1 }}>Search or run a command</span>
+          <span
             style={{
-              position: 'absolute',
-              left: '12px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-n200)',
-              pointerEvents: 'none',
-            }}
-          />
-          <input
-            type="text"
-            placeholder="Search"
-            style={{
-              width: '100%',
-              padding: '8px 12px 8px 38px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-n0)',
-              border: '1px solid var(--hc-n40)',
+              padding: '1px 6px',
+              fontSize: '11px',
+              border: '1px solid var(--hc-border)',
               borderRadius: '4px',
-              color: 'var(--hc-text)',
-              outline: 'none',
+              color: 'var(--hc-text-muted)',
             }}
-            onFocus={(e) => {
-              e.target.style.borderColor = 'var(--hc-primary)';
-              e.target.style.boxShadow = '0 0 0 1px var(--hc-primary)';
-            }}
-            onBlur={(e) => {
-              e.target.style.borderColor = 'var(--hc-n40)';
-              e.target.style.boxShadow = 'none';
-            }}
-          />
-        </div>
+          >
+            {modKey}K
+          </span>
+        </button>
       </div>
 
       {/* Right section - fixed width */}
@@ -142,7 +149,7 @@ export function Header() {
         </button>
 
         {/* Help */}
-        <button className="icon-btn" title="Help">
+        <button className="icon-btn" title="Keyboard shortcuts" onClick={openKeyboardShortcutsModal}>
           <HelpOutlineOutlinedIcon sx={{ fontSize: 22 }} />
         </button>
 

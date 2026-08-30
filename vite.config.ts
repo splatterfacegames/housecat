@@ -26,8 +26,9 @@ export default defineConfig({
   },
   envPrefix: ['VITE_', 'TAURI_'],
   test: {
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
+    environment: 'jsdom',
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    setupFiles: ['./src/test/setup.ts'],
   },
   build: {
     // Tauri uses Chromium on Windows and WebKit on macOS and Linux
