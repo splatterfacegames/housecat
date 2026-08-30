@@ -64,11 +64,13 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
 
         // Version 2: Add staged column to segments for commit flow
         2 => {
-            println!("Migration 2: Adding staged column to segments table");
-            tx.execute_batch(r#"
-                ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
-            "#)?;
-            println!("Migration 2: Successfully added staged column");
+            // A database created from the current schema already has the column;
+            // only databases created before it need the ALTER.
+            if !column_exists(&tx, "segments", "staged")? {
+                tx.execute_batch(r#"
+                    ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
+                "#)?;
+            }
         },
 
         _ => {
@@ -81,7 +83,7 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
     
     // Record migration
     tx.execute(
-        "INSERT INTO schema_version (version) VALUES (?)",
+        "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
         [version],
     )?;
     
@@ -89,6 +91,16 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
     
     log::info!("Applied migration version {}", version);
     Ok(())
+}
+
+/// Whether `table` already has a column named `column`
+fn column_exists(conn: &Connection, table: &str, column: &str) -> MigrationResult<bool> {
+    let count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 /// Migration definition for future use
@@ -124,5 +136,39 @@ mod tests {
         let conn = db.get().unwrap();
         let version = get_version(&conn).unwrap();
         assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn migrating_a_freshly_created_schema_succeeds() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert!(column_exists(&conn, "segments", "staged").unwrap());
+    }
+
+    #[test]
+    fn migration_2_adds_staged_when_missing() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch("ALTER TABLE segments DROP COLUMN staged;").unwrap();
+        assert!(!column_exists(&conn, "segments", "staged").unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert!(column_exists(&conn, "segments", "staged").unwrap());
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+
+        migrate(&mut conn).unwrap();
+        migrate(&mut conn).unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
     }
 }
