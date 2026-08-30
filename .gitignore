@@ -58,3 +58,6 @@ user-data/
 
 # Test artifacts
 test-output/
+
+# Tauri generated per-platform capability schemas
+src-tauri/gen/schemas/*-schema.json
