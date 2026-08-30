@@ -13,6 +13,9 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
+import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined';
+import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
+import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import { saveDialog } from '../../lib/tauri';
@@ -23,33 +26,83 @@ interface ExportFormat {
   name: string;
   description: string;
   extension: string;
+  /** Source extensions this format is the natural round-trip target for */
+  sourceExtensions: string[];
   Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
   color: string;
 }
 
 const EXPORT_FORMATS: ExportFormat[] = [
   {
-    id: 'android_xml',
-    name: 'Android XML',
-    description: 'Export as strings.xml for Android',
-    extension: 'xml',
-    Icon: PhoneAndroidOutlinedIcon,
-    color: 'var(--hc-success)',
-  },
-  {
     id: 'xliff',
     name: 'XLIFF',
     description: 'Industry standard bilingual format',
     extension: 'xliff',
+    sourceExtensions: ['xliff', 'xlf', 'sdlxliff'],
     Icon: CodeOutlinedIcon,
     color: 'var(--hc-primary)',
+  },
+  {
+    id: 'android_xml',
+    name: 'Android XML',
+    description: 'Export as strings.xml for Android',
+    extension: 'xml',
+    sourceExtensions: ['xml'],
+    Icon: PhoneAndroidOutlinedIcon,
+    color: 'var(--hc-success)',
   },
   {
     id: 'json',
     name: 'JSON',
     description: 'Localization JSON file',
     extension: 'json',
+    sourceExtensions: ['json'],
     Icon: CodeOutlinedIcon,
+    color: 'var(--hc-warning)',
+  },
+  {
+    id: 'yaml',
+    name: 'YAML',
+    description: 'Rails/i18n YAML file',
+    extension: 'yaml',
+    sourceExtensions: ['yaml', 'yml'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-warning)',
+  },
+  {
+    id: 'po',
+    name: 'gettext PO',
+    description: 'GNU gettext catalogue',
+    extension: 'po',
+    sourceExtensions: ['po', 'pot'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'properties',
+    name: 'Java properties',
+    description: 'Escaped .properties resource bundle',
+    extension: 'properties',
+    sourceExtensions: ['properties'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'resx',
+    name: 'RESX',
+    description: '.NET resource file',
+    extension: 'resx',
+    sourceExtensions: ['resx', 'resw'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'lua',
+    name: 'Lua string table',
+    description: 'Game text table, original file preserved',
+    extension: 'lua',
+    sourceExtensions: ['lua'],
+    Icon: SportsEsportsOutlinedIcon,
     color: 'var(--hc-warning)',
   },
   {
@@ -57,18 +110,45 @@ const EXPORT_FORMATS: ExportFormat[] = [
     name: 'Subtitles',
     description: 'SRT subtitle file',
     extension: 'srt',
+    sourceExtensions: ['srt'],
     Icon: SubtitlesOutlinedIcon,
     color: 'var(--hc-purple-500)',
   },
+  {
+    id: 'vtt',
+    name: 'WebVTT',
+    description: 'WebVTT subtitle file',
+    extension: 'vtt',
+    sourceExtensions: ['vtt'],
+    Icon: SubtitlesOutlinedIcon,
+    color: 'var(--hc-purple-500)',
+  },
+  {
+    id: 'markdown',
+    name: 'Markdown',
+    description: 'Documentation and content files',
+    extension: 'md',
+    sourceExtensions: ['md', 'markdown'],
+    Icon: TextSnippetOutlinedIcon,
+    color: 'var(--hc-secondary)',
+  },
+  {
+    id: 'xlsx',
+    name: 'Spreadsheet',
+    description: 'Bilingual XLSX for review or handoff',
+    extension: 'xlsx',
+    sourceExtensions: ['xlsx'],
+    Icon: TableChartOutlinedIcon,
+    color: 'var(--hc-success)',
+  },
 ];
-
 interface ExportFileModalProps {
   fileId: string;
   filename: string;
   onClose: () => void;
 }
 
-// Default format is Android XML - verified to exist
+// XLIFF is the safe default for a file whose extension we don't recognize
 const DEFAULT_FORMAT: ExportFormat = EXPORT_FORMATS[0]!;
 
 export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalProps) {
@@ -77,24 +157,15 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   const [isExporting, setIsExporting] = useState(false);
   const [outputPath, setOutputPath] = useState<string>('');
 
-  // Detect best format based on original filename
+  // Round-trip by default: preselect the format matching the imported file
   useEffect(() => {
     const ext = filename.split('.').pop()?.toLowerCase() || '';
-    const name = filename.toLowerCase();
-
-    if (ext === 'xml' || name.includes('strings')) {
-      const format = EXPORT_FORMATS.find(f => f.id === 'android_xml');
-      if (format) setSelectedFormat(format);
-    } else if (ext === 'xliff' || ext === 'xlf') {
-      const format = EXPORT_FORMATS.find(f => f.id === 'xliff');
-      if (format) setSelectedFormat(format);
-    } else if (ext === 'json') {
-      const format = EXPORT_FORMATS.find(f => f.id === 'json');
-      if (format) setSelectedFormat(format);
-    } else if (ext === 'srt') {
-      const format = EXPORT_FORMATS.find(f => f.id === 'srt');
-      if (format) setSelectedFormat(format);
-    }
+    const match =
+      EXPORT_FORMATS.find(f => f.sourceExtensions.includes(ext)) ??
+      (filename.toLowerCase().includes('strings')
+        ? EXPORT_FORMATS.find(f => f.id === 'android_xml')
+        : undefined);
+    setSelectedFormat(match ?? DEFAULT_FORMAT);
   }, [filename]);
 
   const handleSelectPath = async () => {

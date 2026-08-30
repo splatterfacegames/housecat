@@ -1,0 +1,86 @@
+# HouseCat
+
+A local-first Computer-Assisted Translation (CAT) tool for independent translators and
+localizers, built with Tauri 2, React 19 and Rust.
+
+Projects, translation memories and glossaries live in SQLite databases on your own disk.
+Nothing is uploaded anywhere, master TMs are never written into client deliverables, and
+projects can be versioned with the embedded git implementation.
+
+- [PRD.md](PRD.md) — product requirements and philosophy
+- [TDD.md](TDD.md) — technical design
+- [docs/game-localization.md](docs/game-localization.md) — walkthrough: localizing a LÖVE/LocJAM game kit
+
+## Features
+
+- Segment editor with fuzzy/exact/context (100/101/102%) TM matching and concordance search
+- Dual TM model: protected master TM, per-project TM, quarantined client TMs
+- Glossary/termbase with term highlighting, QA engine (tags, numbers, punctuation, terminology)
+- Machine translation via DeepL, OpenAI or a local Ollama instance
+- Project version control (commit, branch, diff) with libgit2
+- File formats: XLIFF 1.2/2.0, SDLXLIFF, TMX, TBX, gettext PO, Java `.properties`, RESX,
+  JSON/YAML i18n, SRT/VTT, Markdown, DOCX, CSV, bilingual XLSX, and Lua string tables
+
+## Requirements
+
+- Node.js 20+
+- Rust 1.82+ (stable)
+- Platform dependencies for Tauri 2 — see the
+  [Tauri prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
+
+  ```bash
+  sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+      librsvg2-dev build-essential curl wget file libssl-dev pkg-config
+  ```
+
+## Development
+
+```bash
+npm install
+npm run tauri:dev      # desktop app with hot reload
+npm run dev            # frontend only, in a browser (see "Browser mode" below)
+```
+
+Checks (all of these run in CI):
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+```
+
+### Browser mode
+
+`npm run dev` serves the UI without a Rust backend, so API calls fall back to in-memory
+fixtures. This exists for styling and layout work only: the fallbacks are compiled out of
+production builds and throw instead of returning fabricated data, so a shipped build can
+never quietly show mock projects or TM matches.
+
+## Building a release
+
+```bash
+npm run tauri:build
+```
+
+Bundles are written to `src-tauri/target/release/bundle/` (`.msi`/`.exe` on Windows,
+`.dmg`/`.app` on macOS, `.deb`/`.AppImage`/`.rpm` on Linux). Bundles are unsigned by
+default; set `bundle.windows.certificateThumbprint` and `bundle.macOS.signingIdentity` in
+`src-tauri/tauri.conf.json` to sign them.
+
+## Layout
+
+```
+src/               React frontend (components, Zustand stores, lib/api.ts IPC bindings)
+src-tauri/src/     Rust backend
+  commands/        Tauri IPC handlers
+  core/            TM engine, fuzzy matching, segmentation, QA
+  db/              SQLite repositories (FTS5-backed search)
+  parser/          File format parsers
+  git/             Version control
+  mt/              Machine translation providers
+```
+
+See [CLAUDE.md](CLAUDE.md) for conventions when extending any of these.
+
