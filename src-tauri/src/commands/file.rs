@@ -92,8 +92,22 @@ pub async fn import_file(
         },
     };
     
-    // Save project file
+    // Save project file, replacing any earlier import of the same path
     let project_repo = ProjectRepository::new(&state.db);
+    let segment_repo = SegmentRepository::new(&state.db);
+    for existing in project_repo
+        .list_files(&project_uuid)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|f| f.relative_path == project_file.relative_path)
+    {
+        segment_repo
+            .delete_segments_by_file(&existing.id)
+            .map_err(|e| e.to_string())?;
+        project_repo
+            .delete_file(&existing.id)
+            .map_err(|e| e.to_string())?;
+    }
     project_repo.add_file(&project_file).map_err(|e| e.to_string())?;
     
     // Create segments
@@ -112,15 +126,15 @@ pub async fn import_file(
     }).collect();
     
     // Save segments
-    let segment_repo = SegmentRepository::new(&state.db);
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
 
     // Stage the file in git so it's no longer shown as untracked
     // Get project to find its path
     if let Some(project) = project_repo.get_project(&project_uuid).ok().flatten() {
         if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
-            // Stage the imported file
-            if let Err(e) = repo.stage_file(&path) {
+            // Stage the project's copy of the imported file
+            let staged_path = PathBuf::from(&project.path).join(&project_file.relative_path);
+            if let Err(e) = repo.stage_file(&staged_path) {
                 // Log but don't fail - staging is nice-to-have
                 eprintln!("Warning: Failed to stage imported file in git: {}", e);
             }

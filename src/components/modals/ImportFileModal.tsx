@@ -7,6 +7,7 @@
 
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
+import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
 import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
@@ -108,7 +109,9 @@ const SUPPORTED_FORMATS: FileFormat[] = [
 const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);
 
 export function ImportFileModal() {
-  const { currentProject, importFile, isLoading, error } = useProjectStore();
+  const { currentProject, importFile, selectFile, refreshStats, isLoading, error } =
+    useProjectStore();
+  const { loadSegments } = useEditorStore();
   const { closeImportFileModal, addNotification } = useUIStore();
 
   const [selectedFile, setSelectedFile] = useState<string>('');
@@ -153,6 +156,14 @@ export function ImportFileModal() {
 
     try {
       const result = await importFile(selectedFile);
+      const imported = useProjectStore
+        .getState()
+        .files.find((f) => f.filename === result.filename);
+      if (imported) {
+        selectFile(imported);
+        await loadSegments(imported.id);
+      }
+      await refreshStats();
       addNotification({
         type: 'success',
         title: 'File imported successfully',

@@ -31,7 +31,7 @@ interface ImportToast {
 }
 
 export function NewFilesNotification() {
-  const { currentProject, importFile } = useProjectStore();
+  const { currentProject, files, importFile } = useProjectStore();
   const [toasts, setToasts] = useState<ImportToast[]>([]);
   const importingRef = useRef<Set<string>>(new Set());
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -115,16 +115,20 @@ export function NewFilesNotification() {
 
     try {
       const untracked = await gitApi.getUntrackedFiles(currentProject.path);
+      const known = new Set(
+        files.map((f) => f.relative_path.split(/[/\\]/).pop() || f.filename)
+      );
 
-      // Auto-import each file
+      // Auto-import each file the project doesn't already track
       for (const file of untracked) {
+        if (known.has(file.filename)) continue;
         autoImport(file);
       }
     } catch (error) {
       // Silently fail - project may not be a git repo
       console.debug('[AutoImport] Error checking untracked files:', error);
     }
-  }, [currentProject?.path, autoImport]);
+  }, [currentProject?.path, files, autoImport]);
 
   // Set up polling
   useEffect(() => {

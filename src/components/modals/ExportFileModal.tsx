@@ -20,6 +20,7 @@ import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import { saveDialog } from '../../lib/tauri';
 import { fileApi } from '../../lib/api';
+import { errorMessage } from '../../lib/errors';
 
 interface ExportFormat {
   id: string;
@@ -156,6 +157,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>(DEFAULT_FORMAT);
   const [isExporting, setIsExporting] = useState(false);
   const [outputPath, setOutputPath] = useState<string>('');
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Round-trip by default: preselect the format matching the imported file
   useEffect(() => {
@@ -168,7 +170,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
     setSelectedFormat(match ?? DEFAULT_FORMAT);
   }, [filename]);
 
-  const handleSelectPath = async () => {
+  const handleSelectPath = async (): Promise<string | null> => {
     try {
       const baseName = filename.replace(/\.[^/.]+$/, '');
       const selected = await saveDialog({
@@ -184,33 +186,40 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
       });
       if (selected) {
         setOutputPath(selected);
+        return selected;
       }
+      return null;
     } catch (error) {
       console.error('Failed to open save dialog:', error);
+      setExportError(errorMessage(error, 'Failed to open the save dialog'));
+      return null;
     }
   };
 
   const handleExport = async () => {
-    if (!outputPath) {
-      // If no path selected, prompt for one
-      await handleSelectPath();
-      return;
-    }
+    if (isExporting) return;
 
+    // Prompt for a destination first, then export in the same click
+    const destination = outputPath || (await handleSelectPath());
+    if (!destination) return;
+
+    setExportError(null);
     setIsExporting(true);
     try {
-      await fileApi.export(fileId, outputPath, selectedFormat.id);
+      await fileApi.export(fileId, destination, selectedFormat.id);
       addNotification({
         type: 'success',
         title: 'Export successful',
-        message: `File exported to ${outputPath.split(/[/\\]/).pop()}`,
+        message: `File exported to ${destination.split(/[/\\]/).pop()}`,
       });
       onClose();
     } catch (err) {
+      const message = errorMessage(err, 'Unknown error occurred');
+      setExportError(message);
       addNotification({
         type: 'error',
         title: 'Export failed',
-        message: err instanceof Error ? err.message : 'Unknown error occurred',
+        message,
       });
     } finally {
       setIsExporting(false);
@@ -489,6 +498,23 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
             </button>
           </div>
         </div>
+
+        {exportError && (
+          <div
+            role="alert"
+            style={{
+              margin: '0 24px 16px',
+              padding: '12px',
+              borderRadius: '6px',
+              fontSize: '13px',
+              color: 'var(--hc-error)',
+              backgroundColor: 'var(--hc-error-bg)',
+              border: '1px solid var(--hc-error)',
+            }}
+          >
+            {exportError}
+          </div>
+        )}
 
         {/* Footer */}
         <div

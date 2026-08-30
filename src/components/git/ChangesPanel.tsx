@@ -157,12 +157,19 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   void _handleUnstage;
 
   const handleCommit = async () => {
-    if (!currentProject || !commitMessage.trim()) return;
+    if (!currentProject || !commitMessage.trim() || isCommitting) return;
 
-    // Stage selected segments first
-    if (selectedIds.size > 0) {
+    setError(null);
+
+    // Stage the selected segments, falling back to every listed change
+    const toStage =
+      selectedIds.size > 0
+        ? Array.from(selectedIds)
+        : (changeSummary?.changes ?? []).filter(c => !c.staged).map(c => c.segment_id);
+
+    if (toStage.length > 0) {
       try {
-        await gitApi.stageSegments(Array.from(selectedIds));
+        await gitApi.stageSegments(toStage);
       } catch (err) {
         setError(errorMessage(err, 'Failed to stage changes'));
         return;
