@@ -24,6 +24,7 @@ import { AuthModal } from './components/auth/AuthModal';
 // Modals
 import { SettingsModal } from './components/modals/SettingsModal';
 import { NewProjectModal } from './components/modals/NewProjectModal';
+import { NewTmModal } from './components/modals/NewTmModal';
 import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
 
@@ -35,6 +36,7 @@ function App() {
     currentView,
     settingsModalOpen,
     newProjectModalOpen,
+    newTmModalOpen,
     importFileModalOpen,
     exportFileModalOpen,
     exportFileContext,
@@ -169,6 +171,7 @@ function App() {
       {/* Modals */}
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
+      {newTmModalOpen && <NewTmModal />}
       {importFileModalOpen && <ImportFileModal />}
       {exportFileModalOpen && exportFileContext && (
         <ExportFileModal
