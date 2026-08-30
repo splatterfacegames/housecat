@@ -645,6 +645,6 @@ mod tests {
         let dir = tempdir().unwrap();
         GitRepo::init(dir.path()).unwrap();
         let repo = GitRepo::open(dir.path()).unwrap();
-        assert!(repo.list_branches().unwrap().len() > 0);
+        assert!(!repo.list_branches().unwrap().is_empty());
     }
 }

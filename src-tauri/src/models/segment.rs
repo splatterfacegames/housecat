@@ -145,8 +145,10 @@ fn count_words(text: &str) -> u32 {
 /// Segment status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum SegmentStatus {
     /// Not yet translated
+    #[default]
     Draft,
     /// Has translation but not reviewed
     Translated,
@@ -158,11 +160,6 @@ pub enum SegmentStatus {
     Rejected,
 }
 
-impl Default for SegmentStatus {
-    fn default() -> Self {
-        Self::Draft
-    }
-}
 
 impl SegmentStatus {
     /// Get display name

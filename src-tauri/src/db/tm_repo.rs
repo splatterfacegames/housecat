@@ -55,7 +55,7 @@ impl<'a> TmRepository<'a> {
             .query_row(
                 "SELECT * FROM translation_memories WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_tm(row),
+                Self::row_to_tm,
             )
             .optional()?;
         Ok(result)
@@ -66,7 +66,7 @@ impl<'a> TmRepository<'a> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM translation_memories ORDER BY name")?;
         let tms = stmt
-            .query_map([], |row| Self::row_to_tm(row))?
+            .query_map([], Self::row_to_tm)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(tms)
     }
@@ -78,7 +78,7 @@ impl<'a> TmRepository<'a> {
             "SELECT * FROM translation_memories WHERE tm_type = ? ORDER BY name",
         )?;
         let tms = stmt
-            .query_map([tm_type_to_str(&tm_type)], |row| Self::row_to_tm(row))?
+            .query_map([tm_type_to_str(&tm_type)], Self::row_to_tm)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(tms)
     }
@@ -155,7 +155,7 @@ impl<'a> TmRepository<'a> {
 
         // Update TM entry count
         conn.execute(
-            "UPDATE translation_memories SET entry_count = entry_count + 1, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE translation_memories SET entry_count = entry_count + 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             [tu.tm_id.to_string()],
         )?;
 
@@ -169,7 +169,7 @@ impl<'a> TmRepository<'a> {
             .query_row(
                 "SELECT * FROM translation_units WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_tu(row),
+                Self::row_to_tu,
             )
             .optional()?;
         Ok(result)
@@ -211,7 +211,7 @@ impl<'a> TmRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
         let tus = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_tu)?
             .collect::<Result<Vec<_>, _>>()?;
         
         Ok(tus)
@@ -256,7 +256,7 @@ impl<'a> TmRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
         let tus = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_tu)?
             .collect::<Result<Vec<_>, _>>()?;
         
         Ok(tus)
@@ -305,7 +305,7 @@ impl<'a> TmRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
         let tus = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_tu)?
             .collect::<Result<Vec<_>, _>>()?;
         
         Ok(tus)
@@ -350,7 +350,7 @@ impl<'a> TmRepository<'a> {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
         let tus = stmt
-            .query_map(param_refs.as_slice(), |row| Self::row_to_tu(row))?
+            .query_map(param_refs.as_slice(), Self::row_to_tu)?
             .collect::<Result<Vec<_>, _>>()?;
         
         Ok(tus)
@@ -392,7 +392,7 @@ impl<'a> TmRepository<'a> {
         conn.execute(
             r#"
             UPDATE translation_units 
-            SET usage_count = usage_count + 1, last_used_at = datetime('now')
+            SET usage_count = usage_count + 1, last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
             WHERE id = ?
             "#,
             [id.to_string()],
@@ -418,7 +418,7 @@ impl<'a> TmRepository<'a> {
 
         // Update TM entry count
         conn.execute(
-            "UPDATE translation_memories SET entry_count = entry_count - 1, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE translation_memories SET entry_count = entry_count - 1, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             [tm_id],
         )?;
 
@@ -474,7 +474,7 @@ impl<'a> TmRepository<'a> {
         // Update TM entry counts
         let tm_id = tus[0].tm_id.to_string();
         tx.execute(
-            "UPDATE translation_memories SET entry_count = entry_count + ?, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE translation_memories SET entry_count = entry_count + ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![tus.len() as i64, tm_id],
         )?;
 
@@ -494,12 +494,8 @@ impl<'a> TmRepository<'a> {
             tm_type: str_to_tm_type(&row.get::<_, String>(3)?),
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(4)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(5)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(7)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(6)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(7)?),
             entry_count: row.get::<_, i64>(8)? as u32,
             client_id: row
                 .get::<_, Option<String>>(9)?
@@ -525,16 +521,11 @@ impl<'a> TmRepository<'a> {
             context_prev: row.get(8)?,
             context_next: row.get(9)?,
             context_prev_hash: row.get::<_, Option<i64>>(10)?.map(|h| h as u64),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(11)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(12)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            last_used_at: row
-                .get::<_, Option<String>>(13)?
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc)),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(11)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(12)?),
+            last_used_at: crate::db::parse_datetime_opt(
+                row.get::<_, Option<String>>(13)?.as_deref(),
+            ),
             usage_count: row.get::<_, i64>(14)? as u32,
             created_by: row.get(15)?,
             origin: row.get(16)?,

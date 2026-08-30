@@ -57,7 +57,7 @@ impl<'a> SegmentRepository<'a> {
             .query_row(
                 "SELECT * FROM segments WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_segment(row),
+                Self::row_to_segment,
             )
             .optional()?;
         Ok(result)
@@ -95,7 +95,7 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE project_id = ? ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string()], |row| Self::row_to_segment(row))?
+            .query_map([project_id.to_string()], Self::row_to_segment)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -107,7 +107,7 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE project_id = ? AND status = ? ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string(), status_to_str(&status).to_string()], |row| Self::row_to_segment(row))?
+            .query_map([project_id.to_string(), status_to_str(&status).to_string()], Self::row_to_segment)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -126,7 +126,7 @@ impl<'a> SegmentRepository<'a> {
             .query_row(
                 "SELECT * FROM segments WHERE file_id = ? AND idx = ?",
                 params![segment.file_id.to_string(), segment.index.saturating_sub(1)],
-                |row| Self::row_to_segment(row),
+                Self::row_to_segment,
             )
             .optional()?;
         
@@ -135,7 +135,7 @@ impl<'a> SegmentRepository<'a> {
             .query_row(
                 "SELECT * FROM segments WHERE file_id = ? AND idx = ?",
                 params![segment.file_id.to_string(), segment.index + 1],
-                |row| Self::row_to_segment(row),
+                Self::row_to_segment,
             )
             .optional()?;
 
@@ -148,7 +148,7 @@ impl<'a> SegmentRepository<'a> {
         conn.execute(
             r#"
             UPDATE segments 
-            SET target = ?, status = ?, modified_at = datetime('now')
+            SET target = ?, status = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
             WHERE id = ?
             "#,
             params![target, status_to_str(&status), id.to_string()],
@@ -161,7 +161,7 @@ impl<'a> SegmentRepository<'a> {
         let conn = self.db.get()?;
         let match_info_json = match_info.map(|m| serde_json::to_string(m).unwrap_or_default());
         conn.execute(
-            "UPDATE segments SET match_info = ?, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE segments SET match_info = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![match_info_json, id.to_string()],
         )?;
         Ok(())
@@ -180,7 +180,7 @@ impl<'a> SegmentRepository<'a> {
         conn.execute(
             r#"
             UPDATE segments 
-            SET target = ?, status = ?, match_info = ?, modified_at = datetime('now')
+            SET target = ?, status = ?, match_info = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
             WHERE id = ?
             "#,
             params![target, status_to_str(&status), match_info_json, id.to_string()],
@@ -192,7 +192,7 @@ impl<'a> SegmentRepository<'a> {
     pub fn set_segment_locked(&self, id: &Uuid, locked: bool) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute(
-            "UPDATE segments SET locked = ?, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE segments SET locked = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![locked, id.to_string()],
         )?;
         Ok(())
@@ -202,7 +202,7 @@ impl<'a> SegmentRepository<'a> {
     pub fn update_segment_status(&self, id: &Uuid, status: SegmentStatus) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute(
-            "UPDATE segments SET status = ?, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE segments SET status = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![status_to_str(&status), id.to_string()],
         )?;
         Ok(())
@@ -227,7 +227,7 @@ impl<'a> SegmentRepository<'a> {
         
         let new_notes_json = serde_json::to_string(&notes).unwrap_or_default();
         conn.execute(
-            "UPDATE segments SET notes = ?, modified_at = datetime('now') WHERE id = ?",
+            "UPDATE segments SET notes = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
             params![new_notes_json, id.to_string()],
         )?;
         
@@ -305,7 +305,7 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE project_id = ? AND source = ? AND id != ? ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string(), source.to_string(), exclude_id.to_string()], |row| Self::row_to_segment(row))?
+            .query_map([project_id.to_string(), source.to_string(), exclude_id.to_string()], Self::row_to_segment)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -404,7 +404,7 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE project_id = ? AND staged = 1 ORDER BY file_id, idx",
         )?;
         let segments = stmt
-            .query_map([project_id.to_string()], |row| Self::row_to_segment(row))?
+            .query_map([project_id.to_string()], Self::row_to_segment)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(segments)
     }
@@ -439,26 +439,8 @@ impl<'a> SegmentRepository<'a> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        // Parse datetimes with fallback for SQLite's datetime format
-        let created_at_str: String = row.get("created_at")?;
-        let created_at = chrono::DateTime::parse_from_rfc3339(&created_at_str)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .or_else(|_| {
-                // Try SQLite datetime format: "YYYY-MM-DD HH:MM:SS"
-                chrono::NaiveDateTime::parse_from_str(&created_at_str, "%Y-%m-%d %H:%M:%S")
-                    .map(|dt| dt.and_utc())
-            })
-            .unwrap_or_else(|_| chrono::Utc::now());
-
-        let modified_at_str: String = row.get("modified_at")?;
-        let modified_at = chrono::DateTime::parse_from_rfc3339(&modified_at_str)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .or_else(|_| {
-                // Try SQLite datetime format: "YYYY-MM-DD HH:MM:SS"
-                chrono::NaiveDateTime::parse_from_str(&modified_at_str, "%Y-%m-%d %H:%M:%S")
-                    .map(|dt| dt.and_utc())
-            })
-            .unwrap_or_else(|_| chrono::Utc::now());
+        let created_at = crate::db::parse_datetime(&row.get::<_, String>("created_at")?);
+        let modified_at = crate::db::parse_datetime(&row.get::<_, String>("modified_at")?);
 
         Ok(Segment {
             id: Uuid::parse_str(&row.get::<_, String>("id")?).map_err(|e| {

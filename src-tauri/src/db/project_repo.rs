@@ -58,7 +58,7 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM projects WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_project(row),
+                Self::row_to_project,
             )
             .optional()?;
         Ok(result)
@@ -69,7 +69,7 @@ impl<'a> ProjectRepository<'a> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM projects ORDER BY modified_at DESC")?;
         let projects = stmt
-            .query_map([], |row| Self::row_to_project(row))?
+            .query_map([], Self::row_to_project)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(projects)
     }
@@ -140,7 +140,7 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM project_files WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_file(row),
+                Self::row_to_file,
             )
             .optional()?;
         Ok(result)
@@ -153,7 +153,7 @@ impl<'a> ProjectRepository<'a> {
             "SELECT * FROM project_files WHERE project_id = ? ORDER BY filename",
         )?;
         let files = stmt
-            .query_map([project_id.to_string()], |row| Self::row_to_file(row))?
+            .query_map([project_id.to_string()], Self::row_to_file)?
             .collect::<Result<Vec<_>, _>>()?;
 
         // If no files found, try to reconstruct from segments
@@ -213,15 +213,13 @@ impl<'a> ProjectRepository<'a> {
                 if let Ok(file) = conn.query_row(
                     "SELECT * FROM project_files WHERE id = ?",
                     [&file_id],
-                    |row| Self::row_to_file(row),
+                    Self::row_to_file,
                 ) {
                     files.push(file);
                 }
             } else {
                 // Create a new project file entry
-                let imported_at_dt = chrono::DateTime::parse_from_rfc3339(&imported_at)
-                    .unwrap_or_else(|_| chrono::Utc::now().into())
-                    .with_timezone(&chrono::Utc);
+                let imported_at_dt = crate::db::parse_datetime(&imported_at);
 
                 let file = ProjectFile {
                     id: file_uuid,
@@ -308,7 +306,7 @@ impl<'a> ProjectRepository<'a> {
             .query_row(
                 "SELECT * FROM clients WHERE id = ?",
                 [id.to_string()],
-                |row| Self::row_to_client(row),
+                Self::row_to_client,
             )
             .optional()?;
         Ok(result)
@@ -319,7 +317,7 @@ impl<'a> ProjectRepository<'a> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare("SELECT * FROM clients ORDER BY name")?;
         let clients = stmt
-            .query_map([], |row| Self::row_to_client(row))?
+            .query_map([], Self::row_to_client)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(clients)
     }
@@ -465,12 +463,8 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             source_lang: LanguageCode::new_unchecked(&row.get::<_, String>(2)?),
             target_lang: LanguageCode::new_unchecked(&row.get::<_, String>(3)?),
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(4)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
             path: std::path::PathBuf::from(row.get::<_, String>(6)?),
             settings,
             stats,
@@ -489,12 +483,8 @@ impl<'a> ProjectRepository<'a> {
             filename: row.get(2)?,
             format: str_to_format(&row.get::<_, String>(3)?),
             relative_path: std::path::PathBuf::from(row.get::<_, String>(4)?),
-            imported_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(5)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-            modified_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(6)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            imported_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
+            modified_at: crate::db::parse_datetime(&row.get::<_, String>(6)?),
             stats,
         })
     }
@@ -505,9 +495,7 @@ impl<'a> ProjectRepository<'a> {
             name: row.get(1)?,
             email: row.get(2)?,
             notes: row.get(3)?,
-            created_at: chrono::DateTime::parse_from_rfc3339(&row.get::<_, String>(4)?)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: crate::db::parse_datetime(&row.get::<_, String>(4)?),
             rate_per_word: row.get(5)?,
             currency: row.get(6)?,
         })

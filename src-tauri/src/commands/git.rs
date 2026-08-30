@@ -315,7 +315,7 @@ pub async fn git_get_staged_segments(
             .ok_or_else(|| "File not found".to_string())?;
 
         // Parse file if not cached
-        if !file_cache.contains_key(&seg.file_id) {
+        if let std::collections::hash_map::Entry::Vacant(e) = file_cache.entry(seg.file_id) {
             let file_path = project_path.join(&file.relative_path);
             if file_path.exists() {
                 let file_segments = parse_file_segments(&file_path, &file.format)?;
@@ -324,7 +324,7 @@ pub async fn git_get_staged_segments(
                     let key = fs.id.clone().unwrap_or_else(|| idx.to_string());
                     targets.insert(key, fs.target.clone());
                 }
-                file_cache.insert(seg.file_id, targets);
+                e.insert(targets);
             }
         }
 

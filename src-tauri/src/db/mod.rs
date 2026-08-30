@@ -5,12 +5,14 @@
 pub mod schema;
 pub mod migrations;
 pub mod connection;
+pub mod datetime;
 pub mod tm_repo;
 pub mod glossary_repo;
 pub mod project_repo;
 pub mod segment_repo;
 
 pub use connection::*;
+pub use datetime::{parse_datetime, parse_datetime_opt};
 pub use schema::*;
 pub use tm_repo::TmRepository;
 pub use glossary_repo::GlossaryRepository;

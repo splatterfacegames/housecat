@@ -116,8 +116,8 @@ impl XliffParser {
                             current_text.clear();
                         }
                         // Handle inline tags
-                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" | b"mrk" => {
-                            if self.preserve_tags && (in_source || in_target) {
+                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" | b"mrk"
+                            if self.preserve_tags && (in_source || in_target) => {
                                 // Reconstruct tag
                                 current_text.push('<');
                                 current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
@@ -130,7 +130,6 @@ impl XliffParser {
                                 }
                                 current_text.push('>');
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -163,13 +162,12 @@ impl XliffParser {
                             }
                             in_note = false;
                         }
-                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" | b"mrk" => {
-                            if self.preserve_tags && (in_source || in_target) {
+                        b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it" | b"mrk"
+                            if self.preserve_tags && (in_source || in_target) => {
                                 current_text.push_str("</");
                                 current_text.push_str(&String::from_utf8_lossy(e.name().as_ref()));
                                 current_text.push('>');
                             }
-                        }
                         _ => {}
                     }
                 }

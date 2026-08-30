@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS translation_memories (
     tm_type TEXT NOT NULL CHECK (tm_type IN ('master', 'project', 'reference')),
     source_lang TEXT NOT NULL,
     target_lang TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     entry_count INTEGER NOT NULL DEFAULT 0,
     client_id TEXT,
     FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE SET NULL
@@ -40,8 +40,8 @@ CREATE TABLE IF NOT EXISTS translation_units (
     context_prev TEXT,
     context_next TEXT,
     context_prev_hash INTEGER,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_used_at TEXT,
     usage_count INTEGER NOT NULL DEFAULT 0,
     created_by TEXT,
@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS glossaries (
     description TEXT,
     source_lang TEXT NOT NULL,
     target_lang TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     entry_count INTEGER NOT NULL DEFAULT 0,
     subject TEXT,
     client_id TEXT,
@@ -121,8 +121,8 @@ CREATE TABLE IF NOT EXISTS glossary_entries (
     notes TEXT,
     case_sensitive INTEGER NOT NULL DEFAULT 0,
     exact_match INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     FOREIGN KEY (glossary_id) REFERENCES glossaries(id) ON DELETE CASCADE
 );
 
@@ -138,8 +138,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     source_lang TEXT NOT NULL,
     target_lang TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     path TEXT NOT NULL,
     settings TEXT NOT NULL, -- JSON
     stats TEXT NOT NULL DEFAULT '{}', -- JSON
@@ -159,8 +159,8 @@ CREATE TABLE IF NOT EXISTS project_files (
     filename TEXT NOT NULL,
     format TEXT NOT NULL,
     relative_path TEXT NOT NULL,
-    imported_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     stats TEXT NOT NULL DEFAULT '{}', -- JSON
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -184,8 +184,8 @@ CREATE TABLE IF NOT EXISTS segments (
     match_info TEXT, -- JSON
     notes TEXT, -- JSON array
     metadata TEXT, -- JSON
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     modified_by TEXT,
     FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -205,7 +205,7 @@ CREATE TABLE IF NOT EXISTS clients (
     name TEXT NOT NULL,
     email TEXT,
     notes TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     rate_per_word REAL,
     currency TEXT
 );
@@ -227,8 +227,8 @@ CREATE TABLE IF NOT EXISTS voice_profiles (
     avoided_terms TEXT, -- JSON array
     grammatical_person TEXT,
     voice_preference TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    modified_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 -- ============================================================
@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS style_references (
     project_ids TEXT, -- JSON array
     tm_ids TEXT, -- JSON array
     max_examples INTEGER NOT NULL DEFAULT 5,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 -- ============================================================
@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS mt_configs (
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 -- ============================================================
@@ -304,7 +304,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 INSERT OR IGNORE INTO schema_version (version) VALUES (1);

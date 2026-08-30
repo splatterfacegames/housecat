@@ -108,14 +108,14 @@ impl PropertiesParser {
     }
 
     /// Encode key for properties format
+    ///
+    /// Every space is escaped: an unescaped space ends the key.
     fn encode_key(s: &str) -> String {
         let mut result = String::with_capacity(s.len() * 2);
-        let mut first = true;
         
         for c in s.chars() {
             match c {
-                ' ' if first => result.push_str("\\ "),
-                ' ' => result.push(' '),
+                ' ' => result.push_str("\\ "),
                 '=' => result.push_str("\\="),
                 ':' => result.push_str("\\:"),
                 '\\' => result.push_str("\\\\"),
@@ -129,7 +129,6 @@ impl PropertiesParser {
                 }
                 _ => result.push(c),
             }
-            first = false;
         }
         
         result
@@ -379,9 +378,21 @@ colon.key:Value with colon separator
     fn test_key_encoding() {
         let key = "key with spaces=and:special#chars";
         let encoded = PropertiesParser::encode_key(key);
-        assert!(encoded.contains("\\ ")); // First space escaped
+        assert!(encoded.contains("\\ "));
+        assert!(!encoded.contains("s ")); // No unescaped space survives
         assert!(encoded.contains("\\="));
         assert!(encoded.contains("\\:"));
         assert!(encoded.contains("\\#"));
+    }
+
+    #[test]
+    fn test_key_encoding_round_trip() {
+        let parser = PropertiesParser::new();
+        let key = "key with spaces=and:special#chars";
+        let line = format!("{}=value\n", PropertiesParser::encode_key(key));
+        let result = parser.parse_bytes(line.as_bytes()).unwrap();
+        assert_eq!(result.segments.len(), 1);
+        assert_eq!(result.segments[0].context.as_deref(), Some(key));
+        assert_eq!(result.segments[0].source, "value");
     }
 }

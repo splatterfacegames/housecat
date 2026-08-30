@@ -400,7 +400,7 @@ pub async fn pretranslate_project(
                 if let Err(e) = segment_repo.update_segment_with_match(
                     &segment.id,
                     &best_match.tu.target,
-                    target_status.clone(),
+                    target_status,
                     Some(match_info),
                 ) {
                     result.errors.push(format!("Segment {}: {}", segment.index, e));

@@ -48,13 +48,12 @@ impl DocxParser {
                         b"w:t" => {
                             in_text = true;
                         }
-                        b"w:p" => {
+                        b"w:p"
                             // New paragraph
-                            if !current_paragraph.is_empty() {
+                            if !current_paragraph.is_empty() => {
                                 texts.push(current_paragraph.clone());
                                 current_paragraph.clear();
                             }
-                        }
                         _ => {}
                     }
                 }

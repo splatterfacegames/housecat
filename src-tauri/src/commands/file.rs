@@ -176,7 +176,7 @@ fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile
             if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
                 AndroidXmlParser::new().parse_file(path).map_err(|e| e.to_string())
             } else {
-                Err(format!("Generic XML format not supported. Use XLIFF or Android strings.xml"))
+                Err("Generic XML format not supported. Use XLIFF or Android strings.xml".to_string())
             }
         }
         _ => Err(format!("Unsupported file format: {:?}", format)),

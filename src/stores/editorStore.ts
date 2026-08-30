@@ -11,6 +11,10 @@ import type { Segment, SegmentStatus, SegmentWithContext, MatchType, BatchQaResu
 import { segmentApi, qaApi } from '../lib/api';
 import { getMissingTags } from '../lib/tagUtils';
 
+/** Human-readable text for a thrown value */
+const errorText = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
 
@@ -694,7 +698,7 @@ export const useEditorStore = create<EditorState>()(
           try {
             await segmentApi.updateTarget(targetId, translatedText, targetStatus);
           } catch (err) {
-            errors.push(`Failed to propagate to segment ${targetId}`);
+            errors.push(`Failed to propagate to segment ${targetId}: ${errorText(err)}`);
           }
         }
 
@@ -746,7 +750,7 @@ export const useEditorStore = create<EditorState>()(
           try {
             await segmentApi.updateTarget(targetId, '', 'initial');
           } catch (err) {
-            errors.push(`Failed to undo propagation on segment ${targetId}`);
+            errors.push(`Failed to undo propagation on segment ${targetId}: ${errorText(err)}`);
           }
         }
 
@@ -824,7 +828,9 @@ export const useEditorStore = create<EditorState>()(
               updatedSegmentIds.add(targetSegment.id);
               propagated++;
             } catch (err) {
-              errors.push(`Failed to propagate to segment ${targetSegment.segment_number + 1}`);
+              errors.push(
+                `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`
+              );
             }
           }
         }
@@ -887,7 +893,7 @@ export const useEditorStore = create<EditorState>()(
             confirmedIds.add(segment.id);
             confirmed++;
           } catch (err) {
-            errors.push(`Failed to confirm segment ${segment.segment_number + 1}`);
+            errors.push(`Failed to confirm segment ${segment.segment_number + 1}: ${errorText(err)}`);
             skipped++;
           }
         }
@@ -939,7 +945,7 @@ export const useEditorStore = create<EditorState>()(
             clearedIds.add(segment.id);
             cleared++;
           } catch (err) {
-            errors.push(`Failed to clear segment ${segment.segment_number + 1}`);
+            errors.push(`Failed to clear segment ${segment.segment_number + 1}: ${errorText(err)}`);
             skipped++;
           }
         }

@@ -45,9 +45,9 @@ impl AndroidXmlParser {
         
         // Now escape properly
         let mut result = String::with_capacity(text.len());
-        let mut chars = text.chars().peekable();
+        let chars = text.chars().peekable();
         
-        while let Some(c) = chars.next() {
+        for c in chars {
             match c {
                 '\'' => result.push_str("\\'"),
                 '"' => result.push_str("\\\""),
@@ -251,7 +251,7 @@ impl BilingualParser for AndroidXmlParser {
                     }
                 }
                 Ok(Event::CData(ref e)) if in_string && current_translatable => {
-                    let content = String::from_utf8_lossy(&e).trim().to_string();
+                    let content = String::from_utf8_lossy(e).trim().to_string();
                     
                     if !content.is_empty() {
                         let mut properties = HashMap::new();
@@ -334,7 +334,7 @@ impl BilingualParser for AndroidXmlParser {
         writer
             .get_mut()
             .write_all(b"\n")
-            .map_err(|e| ParserError::Io(e))?;
+            .map_err(ParserError::Io)?;
 
         // Start resources element
         let resources_start = BytesStart::new("resources");

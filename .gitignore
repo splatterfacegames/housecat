@@ -11,7 +11,6 @@ dist-ssr/
 # Tauri
 src-tauri/target/
 src-tauri/WixTools/
-src-tauri/Cargo.lock
 
 # IDE
 .idea/
@@ -56,3 +55,6 @@ debug/
 *.hcbackup
 data/
 user-data/
+
+# Test artifacts
+test-output/

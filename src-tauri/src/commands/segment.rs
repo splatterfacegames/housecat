@@ -206,7 +206,7 @@ pub async fn find_in_project(
         if settings.case_sensitive {
             Regex::new(&settings.find_text)
         } else {
-            Regex::new(&format!("(?i){}", &settings.find_text))
+            Regex::new(&format!("(?i){}", settings.find_text))
         }
     } else {
         let escaped = regex::escape(&settings.find_text);
@@ -288,7 +288,7 @@ pub async fn replace_in_project(
         if settings.case_sensitive {
             Regex::new(&settings.find_text)
         } else {
-            Regex::new(&format!("(?i){}", &settings.find_text))
+            Regex::new(&format!("(?i){}", settings.find_text))
         }
     } else {
         let escaped = regex::escape(&settings.find_text);
@@ -324,7 +324,7 @@ pub async fn replace_in_project(
             let new_target = pattern.replace_all(&segment.target, &settings.replace_text).to_string();
             
             // Update the segment
-            segment_repo.update_segment_target(&segment.id, &new_target, segment.status.clone())
+            segment_repo.update_segment_target(&segment.id, &new_target, segment.status)
                 .map_err(|e| e.to_string())?;
             
             segment_modified = true;
