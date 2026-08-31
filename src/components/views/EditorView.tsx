@@ -37,13 +37,15 @@ export function EditorView() {
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
+  // Keyed on ids: the project object is replaced whenever its stats refresh,
+  // and reloading segments here would reset the selection mid-edit.
   useEffect(() => {
     if (currentFile) {
       loadSegments(currentFile.id);
     } else if (currentProject) {
       loadProjectSegments(currentProject.id);
     }
-  }, [currentFile, currentProject, loadSegments, loadProjectSegments]);
+  }, [currentFile?.id, currentProject?.id, loadSegments, loadProjectSegments]);
 
   useEffect(() => {
     if (currentSegment && currentProject) {
@@ -60,7 +62,7 @@ export function EditorView() {
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentProject, segmentContext, findMatches, clearMatches]);
+  }, [currentSegment?.id, currentProject?.id, segmentContext, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {
