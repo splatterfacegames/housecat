@@ -7,6 +7,7 @@ pub mod segment;
 pub mod translation_unit;
 pub mod glossary;
 pub mod voice_profile;
+pub mod character_card;
 pub mod language;
 pub mod qa;
 pub mod mt;
@@ -23,6 +24,7 @@ pub use segment::*;
 pub use translation_unit::*;
 pub use glossary::*;
 pub use voice_profile::*;
+pub use character_card::*;
 pub use language::*;
 pub use qa::*;
 pub use mt::{

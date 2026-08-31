@@ -1,0 +1,332 @@
+//! Character card commands
+//!
+//! Cards describe how a character speaks. Editing a card is always inert: it
+//! records a revision and reports how many translated lines predate it, but only
+//! `request_character_rework` — an explicit user action — queues anything.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use uuid::Uuid;
+
+use crate::db::CharacterRepository;
+use crate::models::{
+    CharacterCard, CharacterCardData, CharacterCardRevision, ReworkAssignee, ReworkRequest,
+    ReworkStatus, SpeakerMapping, StaleSegment,
+};
+use crate::parser::{
+    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardSpec,
+};
+
+use super::AppState;
+
+/// Result of saving a card: the saved card plus how many lines it leaves behind.
+///
+/// `stale_segment_count` is informational — the frontend offers the user the
+/// choice of queueing those lines and does nothing otherwise.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SaveCardResult {
+    pub card: CharacterCard,
+    pub stale_segment_count: u32,
+}
+
+#[tauri::command]
+pub async fn list_character_cards(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<CharacterCard>, String> {
+    let project_id = parse_id(&project_id)?;
+    CharacterRepository::new(&state.db)
+        .list_cards(&project_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_character_card(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<Option<CharacterCard>, String> {
+    let card_id = parse_id(&card_id)?;
+    CharacterRepository::new(&state.db)
+        .get_card(&card_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_character_card(
+    state: State<'_, AppState>,
+    project_id: String,
+    name: String,
+) -> Result<CharacterCard, String> {
+    let project_id = parse_id(&project_id)?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("A character card needs a name".to_string());
+    }
+
+    let card = CharacterCard::new(project_id, name);
+    CharacterRepository::new(&state.db)
+        .create_card(&card)
+        .map_err(|e| e.to_string())?;
+    Ok(card)
+}
+
+#[tauri::command]
+pub async fn save_character_card(
+    state: State<'_, AppState>,
+    card_id: String,
+    data: CharacterCardData,
+    avatar_path: Option<String>,
+    note: Option<String>,
+) -> Result<SaveCardResult, String> {
+    let card_id = parse_id(&card_id)?;
+    if data.name.trim().is_empty() {
+        return Err("A character card needs a name".to_string());
+    }
+
+    let repo = CharacterRepository::new(&state.db);
+    let card = repo
+        .save_card(&card_id, &data, avatar_path.as_deref(), note.as_deref())
+        .map_err(|e| e.to_string())?;
+    let stale_segment_count = repo
+        .list_stale_segments(&card_id)
+        .map_err(|e| e.to_string())?
+        .len() as u32;
+
+    Ok(SaveCardResult {
+        card,
+        stale_segment_count,
+    })
+}
+
+#[tauri::command]
+pub async fn delete_character_card(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<(), String> {
+    let card_id = parse_id(&card_id)?;
+    CharacterRepository::new(&state.db)
+        .delete_card(&card_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_character_card_revisions(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<Vec<CharacterCardRevision>, String> {
+    let card_id = parse_id(&card_id)?;
+    CharacterRepository::new(&state.db)
+        .list_revisions(&card_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Import a SillyTavern card from a `.json` or `.png` file
+#[tauri::command]
+pub async fn import_character_card(
+    state: State<'_, AppState>,
+    project_id: String,
+    path: String,
+) -> Result<CharacterCard, String> {
+    let project_id = parse_id(&project_id)?;
+    let path = PathBuf::from(&path);
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {:?}: {}", path, e))?;
+
+    let data = if is_png(&bytes) {
+        extract_card_from_png(&bytes).map_err(|e| e.to_string())?
+    } else {
+        let text = String::from_utf8(bytes)
+            .map_err(|_| "Card files must be UTF-8 JSON or a PNG card".to_string())?;
+        parse_card_json(&text).map_err(|e| e.to_string())?
+    };
+
+    let mut card = CharacterCard::new(project_id, data.name.clone());
+    card.data = data;
+    // A PNG card is its own portrait, so the imported file doubles as the avatar.
+    if is_png_path(&path) {
+        card.avatar_path = Some(path.to_string_lossy().to_string());
+    }
+
+    CharacterRepository::new(&state.db)
+        .create_card(&card)
+        .map_err(|e| e.to_string())?;
+    Ok(card)
+}
+
+/// Export a card as SillyTavern JSON, or as a PNG when the card has an avatar
+/// to embed it in.
+#[tauri::command]
+pub async fn export_character_card(
+    state: State<'_, AppState>,
+    card_id: String,
+    path: String,
+    spec: Option<String>,
+) -> Result<String, String> {
+    let card_id = parse_id(&card_id)?;
+    let card = CharacterRepository::new(&state.db)
+        .get_card(&card_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "That character card no longer exists".to_string())?;
+
+    let spec = match spec.as_deref() {
+        None | Some("v3") => CardSpec::V3,
+        Some("v2") => CardSpec::V2,
+        Some(other) => return Err(format!("Unknown card spec '{}'", other)),
+    };
+
+    let destination = PathBuf::from(&path);
+    if is_png_path(&destination) {
+        let avatar = card
+            .avatar_path
+            .as_ref()
+            .ok_or_else(|| {
+                "This card has no avatar image, so it can only be exported as JSON".to_string()
+            })?;
+        let png = std::fs::read(avatar)
+            .map_err(|e| format!("Could not read the avatar at {}: {}", avatar, e))?;
+        let out = embed_card_in_png(&png, &card.data).map_err(|e| e.to_string())?;
+        std::fs::write(&destination, out).map_err(|e| e.to_string())?;
+    } else {
+        let json = to_card_json(&card.data, spec).map_err(|e| e.to_string())?;
+        std::fs::write(&destination, json).map_err(|e| e.to_string())?;
+    }
+
+    Ok(destination.to_string_lossy().to_string())
+}
+
+/// Speakers found in the project's imported text, with their card links
+#[tauri::command]
+pub async fn list_project_speakers(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<SpeakerMapping>, String> {
+    let project_id = parse_id(&project_id)?;
+    CharacterRepository::new(&state.db)
+        .list_speakers(&project_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_speaker_card(
+    state: State<'_, AppState>,
+    project_id: String,
+    speaker: String,
+    card_id: Option<String>,
+) -> Result<(), String> {
+    let project_id = parse_id(&project_id)?;
+    let card_id = card_id.as_deref().map(parse_id).transpose()?;
+    CharacterRepository::new(&state.db)
+        .set_speaker_link(&project_id, &speaker, card_id.as_ref())
+        .map_err(|e| e.to_string())
+}
+
+/// The card for a segment's speaker, for the editor's character panel
+#[tauri::command]
+pub async fn get_segment_character_card(
+    state: State<'_, AppState>,
+    segment_id: String,
+) -> Result<Option<CharacterCard>, String> {
+    let segment_id = parse_id(&segment_id)?;
+    CharacterRepository::new(&state.db)
+        .card_for_segment(&segment_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Translated lines by this character last edited before the card's current revision
+#[tauri::command]
+pub async fn list_stale_character_segments(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<Vec<StaleSegment>, String> {
+    let card_id = parse_id(&card_id)?;
+    CharacterRepository::new(&state.db)
+        .list_stale_segments(&card_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Queue lines for rework against a card. Only ever called from an explicit
+/// user action; nothing is translated or rewritten here.
+#[tauri::command]
+pub async fn request_character_rework(
+    state: State<'_, AppState>,
+    card_id: String,
+    segment_ids: Vec<String>,
+    note: Option<String>,
+) -> Result<u32, String> {
+    let card_id = parse_id(&card_id)?;
+    let segment_ids = segment_ids
+        .iter()
+        .map(|id| parse_id(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    CharacterRepository::new(&state.db)
+        .create_rework_requests(&card_id, &segment_ids, note.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_rework_requests(
+    state: State<'_, AppState>,
+    project_id: String,
+    status: Option<String>,
+) -> Result<Vec<ReworkRequest>, String> {
+    let project_id = parse_id(&project_id)?;
+    let status = match status.as_deref() {
+        None => None,
+        Some(status) => Some(
+            ReworkStatus::parse(status)
+                .ok_or_else(|| format!("Unknown rework status '{}'", status))?,
+        ),
+    };
+    CharacterRepository::new(&state.db)
+        .list_rework_requests(&project_id, status)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_rework_request(
+    state: State<'_, AppState>,
+    request_id: String,
+    status: String,
+    assignee: Option<String>,
+) -> Result<(), String> {
+    let request_id = parse_id(&request_id)?;
+    let status = ReworkStatus::parse(&status)
+        .ok_or_else(|| format!("Unknown rework status '{}'", status))?;
+    let assignee = match assignee.as_deref() {
+        None => ReworkAssignee::Unassigned,
+        Some(assignee) => ReworkAssignee::parse(assignee)
+            .ok_or_else(|| format!("Unknown rework assignee '{}'", assignee))?,
+    };
+    CharacterRepository::new(&state.db)
+        .update_rework_request(&request_id, status, assignee)
+        .map_err(|e| e.to_string())
+}
+
+fn parse_id(id: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(id).map_err(|e| format!("Invalid id '{}': {}", id, e))
+}
+
+fn is_png_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_paths_are_detected_case_insensitively() {
+        assert!(is_png_path(&PathBuf::from("/tmp/ines.PNG")));
+        assert!(is_png_path(&PathBuf::from("/tmp/ines.png")));
+        assert!(!is_png_path(&PathBuf::from("/tmp/ines.json")));
+        assert!(!is_png_path(&PathBuf::from("/tmp/ines")));
+    }
+
+    #[test]
+    fn ids_are_validated_before_hitting_the_database() {
+        assert!(parse_id("not-a-uuid").is_err());
+        assert!(parse_id(&Uuid::new_v4().to_string()).is_ok());
+    }
+}

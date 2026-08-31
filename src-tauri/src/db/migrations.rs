@@ -73,6 +73,11 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
             }
         },
 
+        // Version 3: Character cards, card revisions, speaker links, rework queue
+        3 => {
+            tx.execute_batch(CHARACTER_CARD_TABLES)?;
+        },
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -103,6 +108,63 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> MigrationResul
     Ok(count > 0)
 }
 
+/// Tables introduced in version 3. Written with IF NOT EXISTS so a database
+/// created from the current schema and one created before it converge.
+const CHARACTER_CARD_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS character_cards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    data TEXT NOT NULL,
+    avatar_path TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
+
+CREATE TABLE IF NOT EXISTS character_card_revisions (
+    card_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (card_id, revision),
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS speaker_card_links (
+    project_id TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, speaker),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rework_requests (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    card_revision INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'done', 'dismissed')),
+    assignee TEXT NOT NULL DEFAULT 'unassigned' CHECK (assignee IN ('unassigned', 'human', 'ai')),
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    resolved_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_rework_project ON rework_requests(project_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rework_open
+    ON rework_requests(segment_id, card_id) WHERE status IN ('pending', 'in_progress');
+"#;
+
 /// Migration definition for future use
 #[derive(Debug)]
 pub struct Migration {
@@ -122,6 +184,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 2,
         description: "Add staged column for commit flow",
         sql: "ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;",
+    },
+    Migration {
+        version: 3,
+        description: "Character cards, revisions, speaker links and rework queue",
+        sql: CHARACTER_CARD_TABLES,
     },
 ];
 
@@ -159,6 +226,37 @@ mod tests {
         migrate(&mut conn).unwrap();
 
         assert!(column_exists(&conn, "segments", "staged").unwrap());
+    }
+
+    #[test]
+    fn migration_3_creates_character_card_tables_on_an_older_database() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch(
+            "DROP TABLE rework_requests;
+             DROP TABLE speaker_card_links;
+             DROP TABLE character_card_revisions;
+             DROP TABLE character_cards;
+             DELETE FROM schema_version WHERE version >= 3;",
+        )
+        .unwrap();
+        assert!(!table_exists(&conn, "character_cards").unwrap());
+
+        migrate(&mut conn).unwrap();
+
+        assert!(table_exists(&conn, "character_cards").unwrap());
+        assert!(table_exists(&conn, "character_card_revisions").unwrap());
+        assert!(table_exists(&conn, "speaker_card_links").unwrap());
+        assert!(table_exists(&conn, "rework_requests").unwrap());
+    }
+
+    fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
+        let count: i32 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     #[test]
