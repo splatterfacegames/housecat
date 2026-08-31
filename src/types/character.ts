@@ -84,6 +84,28 @@ export interface SaveCardResult {
 
 export type CardSpec = 'v2' | 'v3';
 
+/**
+ * Prompt-ready voice reference for a segment's speaker. Null from the backend
+ * when the line has no mapped card, or the card says nothing about the voice.
+ */
+export interface VoiceContext {
+  card_id: string;
+  character_name: string;
+  card_revision: number;
+  brief: string;
+}
+
+export type VoiceVerdict = 'in_voice' | 'off_voice' | 'unclear';
+
+/** Advisory only: never stored on the segment, never changes review state. */
+export interface VoiceConsistencyResult {
+  verdict: VoiceVerdict;
+  rationale: string;
+  character_name: string;
+  card_revision: number;
+  checked_by: string;
+}
+
 export function emptyCardData(name = ''): CharacterCardData {
   return {
     name,

@@ -14,6 +14,7 @@ type ViewType =
   | 'project-settings'
   | 'tm'
   | 'glossary'
+  | 'characters'
   | 'git'
   | 'qa';
 

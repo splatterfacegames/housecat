@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
@@ -13,8 +14,9 @@ use uuid::Uuid;
 use crate::db::CharacterRepository;
 use crate::models::{
     CharacterCard, CharacterCardData, CharacterCardRevision, ReworkAssignee, ReworkRequest,
-    ReworkStatus, SpeakerMapping, StaleSegment,
+    ReworkStatus, SpeakerMapping, StaleSegment, VoiceConsistencyResult, VoiceVerdict,
 };
+use crate::mt::ollama;
 use crate::parser::{
     embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardSpec,
 };
@@ -195,6 +197,35 @@ pub async fn export_character_card(
     Ok(destination.to_string_lossy().to_string())
 }
 
+/// A card's avatar as a data URL.
+///
+/// The webview cannot read arbitrary local paths, so the image is handed over
+/// inline rather than through the asset protocol.
+#[tauri::command]
+pub async fn read_character_avatar(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<Option<String>, String> {
+    let card_id = parse_id(&card_id)?;
+    let card = CharacterRepository::new(&state.db)
+        .get_card(&card_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "That character card no longer exists".to_string())?;
+
+    let Some(path) = card.avatar_path else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        // A missing or unreadable avatar is not worth failing the card view over.
+        Err(_) => return Ok(None),
+    };
+    let mime = image_mime(&path)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Some(format!("data:{};base64,{}", mime, encoded)))
+}
+
 /// Speakers found in the project's imported text, with their card links
 #[tauri::command]
 pub async fn list_project_speakers(
@@ -231,6 +262,104 @@ pub async fn get_segment_character_card(
     CharacterRepository::new(&state.db)
         .card_for_segment(&segment_id)
         .map_err(|e| e.to_string())
+}
+
+/// Prompt-ready voice reference for a segment's speaker.
+///
+/// `None` when the segment has no speaker tag, the speaker has no card, or the
+/// card says nothing about how the character speaks — so a caller can only send
+/// card context when there is real context to send.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VoiceContext {
+    pub card_id: Uuid,
+    pub character_name: String,
+    pub card_revision: u32,
+    pub brief: String,
+}
+
+#[tauri::command]
+pub async fn get_segment_voice_context(
+    state: State<'_, AppState>,
+    segment_id: String,
+) -> Result<Option<VoiceContext>, String> {
+    let segment_id = parse_id(&segment_id)?;
+    let card = CharacterRepository::new(&state.db)
+        .card_for_segment(&segment_id)
+        .map_err(|e| e.to_string())?;
+
+    Ok(card.and_then(|card| {
+        if !card.data.is_substantive() {
+            return None;
+        }
+        Some(VoiceContext {
+            card_id: card.id,
+            character_name: card.data.name.clone(),
+            card_revision: card.revision,
+            brief: card.data.voice_brief(),
+        })
+    }))
+}
+
+/// Ask a local model whether a translated line sounds like the character.
+///
+/// Opt-in and advisory: the verdict is returned to the caller and never stored
+/// on the segment, and neither the translation nor its review state is touched.
+#[tauri::command]
+pub async fn check_voice_consistency(
+    state: State<'_, AppState>,
+    segment_id: String,
+    source: String,
+    target: String,
+    endpoint: Option<String>,
+    model: Option<String>,
+) -> Result<VoiceConsistencyResult, String> {
+    let segment_id = parse_id(&segment_id)?;
+    let card = CharacterRepository::new(&state.db)
+        .card_for_segment(&segment_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "This line's speaker is not linked to a character card".to_string())?;
+
+    if !card.data.is_substantive() {
+        return Err(format!(
+            "The card for {} has nothing to check against yet — fill in the description, personality or example dialogue first",
+            card.data.name
+        ));
+    }
+    if target.trim().is_empty() {
+        return Err("This line has no translation to check".to_string());
+    }
+
+    let endpoint = endpoint.unwrap_or_else(|| "http://localhost:11434".to_string());
+    let model = model.unwrap_or_else(|| "llama3.2".to_string());
+
+    let prompt = build_voice_check_prompt(&card.data.voice_brief(), &source, &target);
+    let reply = ollama::complete(
+        &endpoint,
+        &model,
+        "You review localized game dialogue for character consistency. \
+         Answer with 'IN VOICE' or 'OFF VOICE' on the first line, then one \
+         sentence of justification.",
+        &prompt,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(VoiceConsistencyResult {
+        verdict: VoiceVerdict::from_reply(&reply),
+        rationale: reply,
+        character_name: card.data.name,
+        card_revision: card.revision,
+        checked_by: format!("ollama:{}", model),
+    })
+}
+
+fn build_voice_check_prompt(voice_brief: &str, source: &str, target: &str) -> String {
+    format!(
+        "Character reference:\n{}\n\nSource line:\n{}\n\nTranslated line:\n{}\n\n\
+         Does the translated line read as something this character would say? \
+         Judge voice and register only, not translation accuracy.",
+        voice_brief, source, target
+    )
 }
 
 /// Translated lines by this character last edited before the card's current revision
@@ -307,6 +436,20 @@ fn parse_id(id: &str) -> Result<Uuid, String> {
     Uuid::parse_str(id).map_err(|e| format!("Invalid id '{}': {}", id, e))
 }
 
+fn image_mime(path: &Path) -> Result<&'static str, String> {
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => Ok("image/png"),
+        "jpg" | "jpeg" => Ok("image/jpeg"),
+        "webp" => Ok("image/webp"),
+        "gif" => Ok("image/gif"),
+        other => Err(format!("'{}' is not a supported avatar image type", other)),
+    }
+}
+
 fn is_png_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
@@ -322,6 +465,14 @@ mod tests {
         assert!(is_png_path(&PathBuf::from("/tmp/ines.png")));
         assert!(!is_png_path(&PathBuf::from("/tmp/ines.json")));
         assert!(!is_png_path(&PathBuf::from("/tmp/ines")));
+    }
+
+    #[test]
+    fn avatar_mime_types_cover_the_common_image_formats() {
+        assert_eq!(image_mime(&PathBuf::from("a.PNG")).unwrap(), "image/png");
+        assert_eq!(image_mime(&PathBuf::from("a.jpeg")).unwrap(), "image/jpeg");
+        assert_eq!(image_mime(&PathBuf::from("a.webp")).unwrap(), "image/webp");
+        assert!(image_mime(&PathBuf::from("a.txt")).is_err());
     }
 
     #[test]

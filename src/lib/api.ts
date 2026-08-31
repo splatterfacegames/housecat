@@ -51,6 +51,8 @@ import type {
   ReworkStatus,
   ReworkAssignee,
   CardSpec,
+  VoiceContext,
+  VoiceConsistencyResult,
 } from '../types';
 import { emptyCardData } from '../types';
 
@@ -1010,7 +1012,8 @@ export const mtApi = {
     sourceLang: string,
     targetLang: string,
     model?: string,
-    glossaryHints?: GlossaryHint[]
+    glossaryHints?: GlossaryHint[],
+    characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
       return invoke('translate_with_openai', {
@@ -1020,6 +1023,7 @@ export const mtApi = {
         targetLang,
         model,
         glossaryHints,
+        characterContext,
       });
     }
     await delay(700);
@@ -1035,7 +1039,8 @@ export const mtApi = {
     sourceLang: string,
     targetLang: string,
     endpoint?: string,
-    model?: string
+    model?: string,
+    characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
       return invoke('translate_with_ollama', {
@@ -1044,6 +1049,7 @@ export const mtApi = {
         targetLang,
         endpoint,
         model,
+        characterContext,
       });
     }
     await delay(400);
@@ -1345,6 +1351,15 @@ export const characterApi = {
     throw new Error('Exporting character cards requires the desktop app');
   },
 
+  /** Avatar as a data URL; the webview cannot load local paths directly. */
+  readAvatar: async (cardId: string): Promise<string | null> => {
+    if (isTauri()) {
+      return invoke('read_character_avatar', { cardId });
+    }
+    await delay();
+    return null;
+  },
+
   listSpeakers: async (projectId: string): Promise<SpeakerMapping[]> => {
     if (isTauri()) {
       return invoke('list_project_speakers', { projectId });
@@ -1372,6 +1387,49 @@ export const characterApi = {
     }
     await delay();
     return mockCharacterCards[0] ?? null;
+  },
+
+  /** Voice reference for a segment's speaker, or null when there is nothing to send. */
+  getVoiceContext: async (segmentId: string): Promise<VoiceContext | null> => {
+    if (isTauri()) {
+      return invoke('get_segment_voice_context', { segmentId });
+    }
+    await delay();
+    const card = mockCharacterCards[0];
+    if (!card) return null;
+    return {
+      card_id: card.id,
+      character_name: card.data.name,
+      card_revision: card.revision,
+      brief: card.data.personality,
+    };
+  },
+
+  checkVoiceConsistency: async (
+    segmentId: string,
+    source: string,
+    target: string,
+    endpoint?: string,
+    model?: string
+  ): Promise<VoiceConsistencyResult> => {
+    if (isTauri()) {
+      return invoke('check_voice_consistency', {
+        segmentId,
+        source,
+        target,
+        endpoint,
+        model,
+      });
+    }
+    await delay(600);
+    const card = mockCharacterCards[0];
+    return {
+      verdict: 'in_voice',
+      rationale: 'IN VOICE — mock verdict; run the desktop app for a real check.',
+      character_name: card?.data.name ?? 'Unknown',
+      card_revision: card?.revision ?? 1,
+      checked_by: 'mock',
+    };
   },
 
   listStaleSegments: async (cardId: string): Promise<StaleSegment[]> => {

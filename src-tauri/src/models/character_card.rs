@@ -229,6 +229,56 @@ impl ReworkAssignee {
     }
 }
 
+/// Whether a translated line reads like the character the card describes.
+///
+/// The verdict is advisory: it is never written to the segment and never changes
+/// its review state. `checked_by` records which model produced it so a
+/// translator can weigh it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceConsistencyResult {
+    pub verdict: VoiceVerdict,
+    pub rationale: String,
+    pub character_name: String,
+    pub card_revision: u32,
+    pub checked_by: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceVerdict {
+    InVoice,
+    OffVoice,
+    Unclear,
+}
+
+impl VoiceVerdict {
+    /// Read a verdict out of free-form model output.
+    ///
+    /// Models rarely answer with a bare label, so the first recognised keyword
+    /// wins and anything unrecognised stays `Unclear` rather than guessing.
+    pub fn from_reply(reply: &str) -> Self {
+        let lowered = reply.to_lowercase();
+        let in_voice = lowered.find("in voice").or_else(|| lowered.find("in_voice"));
+        let off_voice = lowered
+            .find("off voice")
+            .or_else(|| lowered.find("off_voice"))
+            .or_else(|| lowered.find("out of character"));
+
+        match (in_voice, off_voice) {
+            (Some(a), Some(b)) => {
+                if a <= b {
+                    VoiceVerdict::InVoice
+                } else {
+                    VoiceVerdict::OffVoice
+                }
+            }
+            (Some(_), None) => VoiceVerdict::InVoice,
+            (None, Some(_)) => VoiceVerdict::OffVoice,
+            (None, None) => VoiceVerdict::Unclear,
+        }
+    }
+}
+
 /// Speaker tag carried by a segment, as produced by the game-text parsers.
 ///
 /// The Lua parser stores `{TAG, defining/file.moon}` comments in
@@ -251,6 +301,28 @@ pub fn speaker_from_resname(resname: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdicts_are_read_from_prose_replies() {
+        assert_eq!(
+            VoiceVerdict::from_reply("IN VOICE — she is always this curt."),
+            VoiceVerdict::InVoice
+        );
+        assert_eq!(
+            VoiceVerdict::from_reply("This is off voice; far too polite."),
+            VoiceVerdict::OffVoice
+        );
+        assert_eq!(
+            VoiceVerdict::from_reply("The line reads out of character."),
+            VoiceVerdict::OffVoice
+        );
+        // A reply that mentions both is taken at its first, i.e. leading, verdict.
+        assert_eq!(
+            VoiceVerdict::from_reply("In voice, not off voice."),
+            VoiceVerdict::InVoice
+        );
+        assert_eq!(VoiceVerdict::from_reply("Hard to say."), VoiceVerdict::Unclear);
+    }
 
     #[test]
     fn voice_brief_skips_empty_sections() {

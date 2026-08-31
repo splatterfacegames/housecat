@@ -1,0 +1,271 @@
+/**
+ * Character Card Store
+ *
+ * Cards are per-character voice references used by AI translation and
+ * proofreading. Saving a card is deliberately inert: it snapshots a revision
+ * and reports how many translated lines predate it, but never rewrites,
+ * retranslates or queues anything on its own. Queuing happens only through
+ * `requestRework`, which the user triggers explicitly.
+ */
+
+import { create } from 'zustand';
+import { devtools } from 'zustand/middleware';
+import type {
+  CharacterCard,
+  CharacterCardData,
+  CharacterCardRevision,
+  ReworkAssignee,
+  ReworkRequest,
+  ReworkStatus,
+  SpeakerMapping,
+  StaleSegment,
+  CardSpec,
+} from '../types';
+import { characterApi } from '../lib/api';
+
+interface CharacterState {
+  cards: CharacterCard[];
+  speakers: SpeakerMapping[];
+  revisions: CharacterCardRevision[];
+  staleSegments: StaleSegment[];
+  reworkRequests: ReworkRequest[];
+  selectedCardId: string | null;
+  /** Stale count reported by the last save, shown as an opt-in prompt. */
+  pendingStaleCount: number | null;
+  isLoading: boolean;
+  isSaving: boolean;
+  error: string | null;
+
+  loadCards: (projectId: string) => Promise<void>;
+  selectCard: (cardId: string | null) => Promise<void>;
+  createCard: (projectId: string, name: string) => Promise<CharacterCard | null>;
+  saveCard: (
+    cardId: string,
+    data: CharacterCardData,
+    avatarPath?: string | null,
+    note?: string
+  ) => Promise<number | null>;
+  deleteCard: (cardId: string) => Promise<void>;
+  importCard: (projectId: string, path: string) => Promise<CharacterCard | null>;
+  exportCard: (cardId: string, path: string, spec: CardSpec) => Promise<string | null>;
+  setSpeakerCard: (
+    projectId: string,
+    speaker: string,
+    cardId: string | null
+  ) => Promise<void>;
+  loadStaleSegments: (cardId: string) => Promise<void>;
+  requestRework: (
+    cardId: string,
+    segmentIds: string[],
+    note?: string
+  ) => Promise<number | null>;
+  loadReworkRequests: (projectId: string, status?: ReworkStatus) => Promise<void>;
+  updateReworkRequest: (
+    requestId: string,
+    status: ReworkStatus,
+    assignee?: ReworkAssignee
+  ) => Promise<void>;
+  dismissStalePrompt: () => void;
+  clearError: () => void;
+}
+
+export const useCharacterStore = create<CharacterState>()(
+  devtools(
+    (set, get) => ({
+      cards: [],
+      speakers: [],
+      revisions: [],
+      staleSegments: [],
+      reworkRequests: [],
+      selectedCardId: null,
+      pendingStaleCount: null,
+      isLoading: false,
+      isSaving: false,
+      error: null,
+
+      loadCards: async (projectId) => {
+        set({ isLoading: true, error: null });
+        try {
+          const [cards, speakers] = await Promise.all([
+            characterApi.list(projectId),
+            characterApi.listSpeakers(projectId),
+          ]);
+          const { selectedCardId } = get();
+          set({
+            cards,
+            speakers,
+            isLoading: false,
+            selectedCardId:
+              selectedCardId && cards.some((c) => c.id === selectedCardId)
+                ? selectedCardId
+                : (cards[0]?.id ?? null),
+          });
+        } catch (error) {
+          set({ error: String(error), isLoading: false });
+        }
+      },
+
+      selectCard: async (cardId) => {
+        set({
+          selectedCardId: cardId,
+          revisions: [],
+          staleSegments: [],
+          pendingStaleCount: null,
+        });
+        if (!cardId) return;
+        try {
+          const revisions = await characterApi.listRevisions(cardId);
+          set({ revisions });
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      createCard: async (projectId, name) => {
+        set({ error: null });
+        try {
+          const card = await characterApi.create(projectId, name);
+          set((state) => ({
+            cards: [...state.cards, card],
+            selectedCardId: card.id,
+            revisions: [],
+            staleSegments: [],
+            pendingStaleCount: null,
+          }));
+          return card;
+        } catch (error) {
+          set({ error: String(error) });
+          return null;
+        }
+      },
+
+      saveCard: async (cardId, data, avatarPath, note) => {
+        set({ isSaving: true, error: null });
+        try {
+          const result = await characterApi.save(cardId, data, avatarPath, note);
+          const revisions = await characterApi.listRevisions(cardId);
+          set((state) => ({
+            cards: state.cards.map((c) => (c.id === cardId ? result.card : c)),
+            revisions,
+            isSaving: false,
+            pendingStaleCount:
+              result.stale_segment_count > 0 ? result.stale_segment_count : null,
+          }));
+          return result.stale_segment_count;
+        } catch (error) {
+          set({ error: String(error), isSaving: false });
+          return null;
+        }
+      },
+
+      deleteCard: async (cardId) => {
+        try {
+          await characterApi.delete(cardId);
+          set((state) => {
+            const cards = state.cards.filter((c) => c.id !== cardId);
+            return {
+              cards,
+              speakers: state.speakers.map((s) =>
+                s.card_id === cardId ? { ...s, card_id: null } : s
+              ),
+              selectedCardId:
+                state.selectedCardId === cardId
+                  ? (cards[0]?.id ?? null)
+                  : state.selectedCardId,
+              revisions: state.selectedCardId === cardId ? [] : state.revisions,
+              staleSegments: state.selectedCardId === cardId ? [] : state.staleSegments,
+            };
+          });
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      importCard: async (projectId, path) => {
+        set({ error: null });
+        try {
+          const card = await characterApi.import(projectId, path);
+          set((state) => ({
+            cards: [...state.cards.filter((c) => c.id !== card.id), card],
+            selectedCardId: card.id,
+          }));
+          return card;
+        } catch (error) {
+          set({ error: String(error) });
+          return null;
+        }
+      },
+
+      exportCard: async (cardId, path, spec) => {
+        set({ error: null });
+        try {
+          return await characterApi.export(cardId, path, spec);
+        } catch (error) {
+          set({ error: String(error) });
+          return null;
+        }
+      },
+
+      setSpeakerCard: async (projectId, speaker, cardId) => {
+        try {
+          await characterApi.setSpeakerCard(projectId, speaker, cardId);
+          set((state) => ({
+            speakers: state.speakers.map((s) =>
+              s.speaker === speaker ? { ...s, card_id: cardId } : s
+            ),
+          }));
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      loadStaleSegments: async (cardId) => {
+        try {
+          const staleSegments = await characterApi.listStaleSegments(cardId);
+          set({ staleSegments });
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      requestRework: async (cardId, segmentIds, note) => {
+        if (segmentIds.length === 0) return 0;
+        try {
+          const queued = await characterApi.requestRework(cardId, segmentIds, note);
+          set({ pendingStaleCount: null });
+          return queued;
+        } catch (error) {
+          set({ error: String(error) });
+          return null;
+        }
+      },
+
+      loadReworkRequests: async (projectId, status) => {
+        try {
+          const reworkRequests = await characterApi.listReworkRequests(projectId, status);
+          set({ reworkRequests });
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      updateReworkRequest: async (requestId, status, assignee = 'unassigned') => {
+        try {
+          await characterApi.updateReworkRequest(requestId, status, assignee);
+          set((state) => ({
+            reworkRequests: state.reworkRequests.map((r) =>
+              r.id === requestId ? { ...r, status, assignee } : r
+            ),
+          }));
+        } catch (error) {
+          set({ error: String(error) });
+        }
+      },
+
+      dismissStalePrompt: () => set({ pendingStaleCount: null }),
+
+      clearError: () => set({ error: null }),
+    }),
+    { name: 'character-store' }
+  )
+);
