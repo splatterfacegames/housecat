@@ -88,7 +88,9 @@ export const useSettingsStore = create<SettingsState>()(
         set({ isLoading: true, error: null });
         try {
           const settings = await settingsApi.get();
-          set({ settings, isLoading: false });
+          // Merged over the defaults so a payload from an older build cannot
+          // turn a setting into `undefined`
+          set({ settings: { ...defaultSettings, ...settings }, isLoading: false });
         } catch (error) {
           // Use defaults if loading fails
           set({

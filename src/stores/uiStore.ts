@@ -79,6 +79,9 @@ interface UIState {
   commandPaletteOpen: boolean;
   /** Ids of recently run commands, most recent first */
   recentCommandIds: string[];
+
+  /** Bumped whenever a checkpoint lands, so history views can reload */
+  checkpointRevision: number;
   
   // Editor UI state
   showSourcePreview: boolean;
@@ -142,6 +145,8 @@ interface UIState {
   closeCommandPalette: () => void;
   toggleCommandPalette: () => void;
   recordCommandUse: (id: string) => void;
+
+  notifyCheckpointCreated: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -210,6 +215,7 @@ export const useUIStore = create<UIState>()(
         
         commandPaletteOpen: false,
         recentCommandIds: [],
+        checkpointRevision: 0,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -282,6 +288,8 @@ export const useUIStore = create<UIState>()(
         openCommandPalette: () => set({ commandPaletteOpen: true }),
         closeCommandPalette: () => set({ commandPaletteOpen: false }),
         toggleCommandPalette: () => set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
+        notifyCheckpointCreated: () =>
+          set((state) => ({ checkpointRevision: state.checkpointRevision + 1 })),
         recordCommandUse: (id) =>
           set((state) => ({
             recentCommandIds: [id, ...state.recentCommandIds.filter((c) => c !== id)].slice(0, 8),

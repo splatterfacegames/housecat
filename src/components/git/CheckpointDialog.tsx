@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
+import { useUIStore } from '../../stores/uiStore';
 import { gitApi } from '../../lib/api';
 import type { ChangeSummary } from '../../types';
 
@@ -73,6 +74,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 export function CheckpointDialog({ isOpen, onClose }: CheckpointDialogProps) {
   const { currentProject } = useProjectStore();
+  const notifyCheckpointCreated = useUIStore((s) => s.notifyCheckpointCreated);
   const [message, setMessage] = useState('');
   const [summary, setSummary] = useState<ChangeSummary | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -140,6 +142,7 @@ export function CheckpointDialog({ isOpen, onClose }: CheckpointDialogProps) {
         trimmed
       );
       setCommitted(commitId);
+      notifyCheckpointCreated();
       setSummary({ ...(summary as ChangeSummary), changes: [] });
     } catch (err) {
       setError(errorMessage(err, 'Failed to create the checkpoint'));

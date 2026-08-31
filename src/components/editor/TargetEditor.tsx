@@ -41,7 +41,6 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     insertMatch,
     nextSegment,
     previousSegment,
-    nextUntranslated,
     pushHistory,
     lockSegment,
   } = useEditorStore();
@@ -164,53 +163,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     }, 0);
   }, [editingTarget, setEditingTarget, maybePushHistory]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts owned by the textarea. Anything the document-level
+  // handler in useKeyboardShortcuts already runs for input fields (confirm,
+  // segment navigation, copy source, TM match insertion, ...) must not be
+  // repeated here: both handlers would fire and the action would run twice.
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    // Ctrl/Cmd + Enter: Confirm segment
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      confirmSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Shift + C: Copy source
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') {
-      e.preventDefault();
-      copySourceToTarget();
-      return;
-    }
-
-    // Ctrl/Cmd + Down: Next segment
-    if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowDown') {
-      e.preventDefault();
-      nextSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Up: Previous segment
-    if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowUp') {
-      e.preventDefault();
-      previousSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Shift + Down: Next untranslated
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'ArrowDown') {
-      e.preventDefault();
-      nextUntranslated();
-      return;
-    }
-
-    // Ctrl/Cmd + 1-9: Insert TM match
-    if ((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '9') {
-      e.preventDefault();
-      const matchIndex = parseInt(e.key) - 1;
-      if (currentMatches[matchIndex]) {
-        insertMatch(currentMatches[matchIndex].tu.target);
-      }
-      return;
-    }
-
     // F8: Insert next missing tag
     if (e.key === 'F8') {
       e.preventDefault();
@@ -266,7 +223,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [confirmSegment, copySourceToTarget, nextSegment, previousSegment, nextUntranslated, insertMatch, currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
+  }, [currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {
