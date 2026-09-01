@@ -714,6 +714,44 @@ export const glossaryApi = {
     if (idx >= 0) mockGlossaryEntries.splice(idx, 1);
   },
 
+  /**
+   * Import entries through the same CRUD contract used by the native backend.
+   * The current backend exposes entry CRUD rather than a bulk command, so the
+   * native path persists each entry and then applies the optional fields.
+   */
+  importEntries: async (entries: GlossaryEntry[]): Promise<GlossaryEntry[]> => {
+    if (isTauri()) {
+      const imported: GlossaryEntry[] = [];
+      for (const entry of entries) {
+        const added = await glossaryApi.addEntry(
+          entry.glossary_id,
+          entry.source_term,
+          entry.target_term
+        );
+        const persisted = { ...entry, id: added.id };
+        if (
+          persisted.notes !== undefined ||
+          persisted.definition !== undefined ||
+          persisted.domain !== undefined
+        ) {
+          await glossaryApi.updateEntry(persisted);
+        }
+        imported.push(persisted);
+      }
+      return imported;
+    }
+    await delay();
+    for (const entry of entries) {
+      const idx = mockGlossaryEntries.findIndex(e => e.id === entry.id);
+      if (idx >= 0) {
+        mockGlossaryEntries[idx] = entry;
+      } else {
+        mockGlossaryEntries.push(entry);
+      }
+    }
+    return entries;
+  },
+
   findMatchingTerms: async (
     text: string,
     glossaryIds: string[]
@@ -1166,6 +1204,7 @@ export const mtApi = {
     targetLang: string,
     endpoint?: string,
     model?: string,
+    glossaryHints?: GlossaryHint[],
     characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
@@ -1175,6 +1214,7 @@ export const mtApi = {
         targetLang,
         endpoint,
         model,
+        glossaryHints,
         characterContext,
       }, { notification: 'interactive' });
     }

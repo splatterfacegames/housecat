@@ -91,7 +91,7 @@ pub enum Formality {
 }
 
 /// Glossary hint for MT
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlossaryHint {
     pub source: String,
     pub target: String,

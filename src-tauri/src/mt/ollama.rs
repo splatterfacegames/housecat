@@ -32,7 +32,7 @@ impl OllamaProvider {
         self
     }
 
-    fn build_prompt(&self, request: &TranslationRequest) -> String {
+    pub(crate) fn build_prompt(&self, request: &TranslationRequest) -> String {
         let mut prompt = format!(
             "Translate the following text from {} to {}.\n\n",
             request.source_lang, request.target_lang

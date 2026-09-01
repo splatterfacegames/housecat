@@ -1,0 +1,76 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GlossaryEntry } from '../types';
+
+const mocks = vi.hoisted(() => ({
+  addEntry: vi.fn(),
+  updateEntry: vi.fn(),
+  deleteEntry: vi.fn(),
+  importEntries: vi.fn(),
+}));
+
+vi.mock('../lib/api', () => ({
+  glossaryApi: mocks,
+}));
+
+import { useGlossaryStore } from './glossaryStore';
+
+const entry: GlossaryEntry = {
+  id: 'entry-1',
+  glossary_id: 'glossary-1',
+  source_term: 'Hello',
+  target_term: 'こんにちは',
+  notes: 'Use the established term',
+  case_sensitive: false,
+  match_type: 'exact',
+  status: 'approved',
+  created_at: '2026-09-01T00:00:00Z',
+  modified_at: '2026-09-01T00:00:00Z',
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useGlossaryStore.setState({
+    glossaries: [{
+      id: 'glossary-1',
+      name: 'Test glossary',
+      source_lang: 'EN',
+      target_lang: 'JA',
+      entry_count: 0,
+      created_at: '2026-09-01T00:00:00Z',
+      modified_at: '2026-09-01T00:00:00Z',
+    }],
+    entries: [entry],
+    selectedGlossaryId: 'glossary-1',
+    isLoading: false,
+    error: null,
+    contentRevision: 0,
+  });
+  mocks.addEntry.mockResolvedValue(entry);
+  mocks.updateEntry.mockResolvedValue(undefined);
+  mocks.deleteEntry.mockResolvedValue(undefined);
+  mocks.importEntries.mockResolvedValue([entry]);
+});
+
+describe('glossary content revision', () => {
+  it('advances after every successful entry mutation and import', async () => {
+    await useGlossaryStore.getState().addEntryToGlossary('glossary-1', 'Hello', 'こんにちは');
+    expect(useGlossaryStore.getState().contentRevision).toBe(1);
+
+    await useGlossaryStore.getState().updateEntry(entry);
+    expect(useGlossaryStore.getState().contentRevision).toBe(2);
+
+    await useGlossaryStore.getState().deleteEntry(entry.id);
+    expect(useGlossaryStore.getState().contentRevision).toBe(3);
+
+    await useGlossaryStore.getState().importEntries([entry]);
+    expect(useGlossaryStore.getState().contentRevision).toBe(4);
+  });
+
+  it('does not advance when an entry mutation fails', async () => {
+    mocks.updateEntry.mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(useGlossaryStore.getState().updateEntry(entry)).rejects.toThrow('write failed');
+
+    expect(useGlossaryStore.getState().contentRevision).toBe(0);
+  });
+});

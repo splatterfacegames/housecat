@@ -11,6 +11,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useGlossaryStore } from '../../stores/glossaryStore';
 import { hasOwnedMtResult, useMtStore } from '../../stores/mtStore';
 import {
   setMtApiConfiguration,
@@ -70,6 +71,7 @@ type MtRequestIdentityPayload = {
     revision: number;
   };
   glossaryIds: string[];
+  glossaryRevision: number;
   includeVoice: boolean;
   context: unknown[] | null;
   glossaryHints: unknown[][];
@@ -138,6 +140,22 @@ function glossaryHintIdentity(glossaryHints: GlossaryHint[]): unknown[][] {
   ]);
 }
 
+function glossaryHintsFromEntries(entries: Array<{
+  source_term: string;
+  target_term: string;
+  notes?: string;
+}>): GlossaryHint[] {
+  return entries.map((entry) => ({
+    source: entry.source_term,
+    target: entry.target_term,
+    ...(entry.notes === undefined ? {} : { notes: entry.notes }),
+  }));
+}
+
+function sameGlossaryHints(left: GlossaryHint[], right: GlossaryHint[]): boolean {
+  return JSON.stringify(glossaryHintIdentity(left)) === JSON.stringify(glossaryHintIdentity(right));
+}
+
 function mtRequestIdentity(
   segment: Segment,
   project: Project,
@@ -146,6 +164,7 @@ function mtRequestIdentity(
   context: VoiceContext | null,
   includeVoice: boolean,
   glossaryIds: string[],
+  glossaryRevision: number,
   glossaryHints: GlossaryHint[] = []
 ): string {
   const payload: MtRequestIdentityPayload = {
@@ -160,6 +179,7 @@ function mtRequestIdentity(
       revision: settings.configurationRevision,
     },
     glossaryIds: [...glossaryIds],
+    glossaryRevision,
     includeVoice,
     context: includeVoice ? contextIdentity(context) : null,
     glossaryHints: glossaryHintIdentity(glossaryHints),
@@ -177,7 +197,8 @@ function mtRequestBaseIdentity(
   settings: MtRequestSettings,
   context: VoiceContext | null,
   includeVoice: boolean,
-  glossaryIds: string[]
+  glossaryIds: string[],
+  glossaryRevision: number
 ): string {
   return mtRequestIdentity(
     segment,
@@ -187,6 +208,7 @@ function mtRequestBaseIdentity(
     context,
     includeVoice,
     glossaryIds,
+    glossaryRevision,
     []
   );
 }
@@ -342,6 +364,7 @@ export function MTPanel() {
 
   const { currentSegment, editingTarget, insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
+  const glossaryContentRevision = useGlossaryStore((state) => state.contentRevision);
 
   // Character voice context: opt-in, and only offered when the line's speaker
   // is mapped to a card that actually describes a voice.
@@ -385,6 +408,8 @@ export function MTPanel() {
   const acceptedTranslationBaseIdentityRef = useRef<string | null>(null);
   const acceptedTranslationGenerationRef = useRef<number | null>(null);
   const acceptedGlossaryHintsRef = useRef<GlossaryHint[]>([]);
+  const acceptedGlossaryRevisionRef = useRef<number | null>(null);
+  const acceptedGlossarySnapshotVerifiedRef = useRef(false);
   const translationErrorIdentityRef = useRef<string | null>(null);
   const translationErrorGenerationRef = useRef<number | null>(null);
   const voiceResultGenerationRef = useRef<number | null>(null);
@@ -413,7 +438,8 @@ export function MTPanel() {
         requestSettings,
         voiceContext,
         useVoiceContext,
-        currentProject.settings.glossary_ids ?? []
+        currentProject.settings.glossary_ids ?? [],
+        glossaryContentRevision
       )
     : '';
 
@@ -440,6 +466,8 @@ export function MTPanel() {
     acceptedTranslationBaseIdentityRef.current = null;
     acceptedTranslationGenerationRef.current = null;
     acceptedGlossaryHintsRef.current = [];
+    acceptedGlossaryRevisionRef.current = null;
+    acceptedGlossarySnapshotVerifiedRef.current = false;
     translationErrorIdentityRef.current = null;
     translationErrorGenerationRef.current = null;
   }
@@ -460,6 +488,9 @@ export function MTPanel() {
       acceptedTranslationBaseIdentityRef.current = persistedIdentity.baseIdentity;
       acceptedTranslationGenerationRef.current = translationGenerationRef.current;
       acceptedGlossaryHintsRef.current = persistedIdentity.glossaryHints.map((hint) => ({ ...hint }));
+      acceptedGlossaryRevisionRef.current = glossaryContentRevision;
+      acceptedGlossarySnapshotVerifiedRef.current =
+        (currentProject?.settings.glossary_ids ?? []).length === 0;
     }
   }
 
@@ -483,6 +514,9 @@ export function MTPanel() {
       acceptedTranslationIdentityRef.current === resultIdentity &&
       acceptedTranslationBaseIdentityRef.current === latestTranslationBaseIdentity &&
       acceptedTranslationGenerationRef.current === translationGenerationRef.current &&
+      acceptedGlossaryRevisionRef.current === glossaryContentRevision &&
+      (acceptedGlossarySnapshotVerifiedRef.current ||
+        (currentProject?.settings.glossary_ids ?? []).length === 0) &&
       liveSegment &&
       currentProject &&
       resultIdentity === mtRequestIdentity(
@@ -493,6 +527,7 @@ export function MTPanel() {
         voiceContext,
         useVoiceContext,
         currentProject.settings.glossary_ids ?? [],
+        glossaryContentRevision,
         acceptedGlossaryHintsRef.current
       )
   );
@@ -730,6 +765,7 @@ export function MTPanel() {
     const requestedVoiceContext = voiceContext ? { ...voiceContext } : null;
     const requestedUseVoiceContext = useVoiceContext;
     const requestedGlossaryIds = [...(currentProject.settings.glossary_ids ?? [])];
+    const requestedGlossaryRevision = glossaryContentRevision;
     const requestedBaseIdentity = mtRequestBaseIdentity(
       requestedSegment,
       requestedProject,
@@ -737,8 +773,23 @@ export function MTPanel() {
       requestedSettings,
       requestedVoiceContext,
       requestedUseVoiceContext,
-      requestedGlossaryIds
+      requestedGlossaryIds,
+      requestedGlossaryRevision
     );
+    // Starting a new translation invalidates the previous completed result
+    // until this request has passed the live glossary snapshot check. This is
+    // especially important when a refresh fails or observes a changed match:
+    // the old result must not remain insertable while the new request settles.
+    const previousResultIdentity = latestResultIdentityRef.current;
+    acceptedTranslationIdentityRef.current = null;
+    acceptedTranslationBaseIdentityRef.current = null;
+    acceptedTranslationGenerationRef.current = null;
+    acceptedGlossaryHintsRef.current = [];
+    acceptedGlossaryRevisionRef.current = null;
+    acceptedGlossarySnapshotVerifiedRef.current = false;
+    if (previousResultIdentity) {
+      setResultOwnership(previousResultIdentity, false, panelOwnerToken);
+    }
     const lifecycleGeneration = beginTranslationRequest(panelOwnerToken);
     activeTranslationIdentityRef.current = requestedBaseIdentity;
     const isCurrentRequest = () =>
@@ -763,28 +814,13 @@ export function MTPanel() {
             requestedSegment.source,
             glossaryIds
           );
-          glossaryHints = entries.map(e => ({
-            source: e.source_term,
-            target: e.target_term,
-            ...(e.notes !== undefined ? { notes: e.notes } : {}),
-          }));
+          glossaryHints = glossaryHintsFromEntries(entries);
         } catch {
           // Glossary hints are optional, continue without them
         }
       }
 
       if (!isCurrentRequest()) return;
-
-      const requestedResultIdentity = mtRequestIdentity(
-        requestedSegment,
-        requestedProject,
-        requestedProvider,
-        requestedSettings,
-        requestedVoiceContext,
-        requestedUseVoiceContext,
-        requestedGlossaryIds,
-        glossaryHints
-      );
 
       const characterContext =
         requestedUseVoiceContext && requestedVoiceContext
@@ -830,6 +866,7 @@ export function MTPanel() {
             requestedProject.target_lang,
             requestedApiKeys.ollamaEndpoint,
             requestedApiKeys.ollamaModel,
+            glossaryHints,
             characterContext
           );
           break;
@@ -838,11 +875,46 @@ export function MTPanel() {
           throw new Error(`Unknown provider: ${requestedProvider}`);
       }
 
+      // A provider response is only eligible for insertion after a second,
+      // current glossary lookup. This closes the window where a glossary can
+      // change while the provider is running and prevents request-time hints
+      // from authorizing a stale result. Lookup failures remain silent and
+      // leave the result unowned.
+      if (requestedGlossaryIds.length) {
+        let currentGlossaryHints: GlossaryHint[];
+        try {
+          const currentEntries = await glossaryApi.findMatchingTerms(
+            requestedSegment.source,
+            requestedGlossaryIds
+          );
+          currentGlossaryHints = glossaryHintsFromEntries(currentEntries);
+        } catch {
+          return;
+        }
+        if (!sameGlossaryHints(glossaryHints, currentGlossaryHints)) {
+          return;
+        }
+        glossaryHints = currentGlossaryHints;
+      }
+
       if (isCurrentRequest()) {
+        const requestedResultIdentity = mtRequestIdentity(
+          requestedSegment,
+          requestedProject,
+          requestedProvider,
+          requestedSettings,
+          requestedVoiceContext,
+          requestedUseVoiceContext,
+          requestedGlossaryIds,
+          requestedGlossaryRevision,
+          glossaryHints
+        );
         acceptedTranslationIdentityRef.current = requestedResultIdentity;
         acceptedTranslationBaseIdentityRef.current = requestedBaseIdentity;
         acceptedTranslationGenerationRef.current = requestedGeneration;
         acceptedGlossaryHintsRef.current = glossaryHints.map((hint) => ({ ...hint }));
+        acceptedGlossaryRevisionRef.current = requestedGlossaryRevision;
+        acceptedGlossarySnapshotVerifiedRef.current = true;
         setResult(response, requestedSegment.source, requestedResultIdentity);
       }
     } catch (error) {
@@ -863,12 +935,14 @@ export function MTPanel() {
     provider,
     apiKeys,
     configurationRevision,
+    glossaryContentRevision,
     voiceContext,
     useVoiceContext,
     panelOwnerToken,
     setResult,
     setTranslating,
     setError,
+    setResultOwnership,
   ]);
 
   const handleInsert = useCallback(() => {

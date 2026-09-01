@@ -13,6 +13,8 @@ interface GlossaryState {
   glossaries: Glossary[];
   entries: GlossaryEntry[];
   selectedGlossaryId: string | null;
+  /** Monotonic generation for glossary content that can affect MT matches. */
+  contentRevision: number;
   isLoading: boolean;
   error: string | null;
 
@@ -25,7 +27,18 @@ interface GlossaryState {
   deleteGlossary: (id: string) => Promise<void>;
   selectGlossary: (id: string | null) => Promise<void>;
   addEntry: (sourceTerm: string, targetTerm: string) => Promise<void>;
+  addEntryToGlossary: (
+    glossaryId: string,
+    sourceTerm: string,
+    targetTerm: string
+  ) => Promise<GlossaryEntry>;
+  updateEntry: (entry: GlossaryEntry) => Promise<void>;
   deleteEntry: (id: string) => Promise<void>;
+  importEntries: (entries: GlossaryEntry[]) => Promise<void>;
+}
+
+function nextContentRevision(set: (updater: (state: GlossaryState) => Partial<GlossaryState>) => void) {
+  set((state) => ({ contentRevision: state.contentRevision + 1 }));
 }
 
 export const useGlossaryStore = create<GlossaryState>()(
@@ -34,6 +47,7 @@ export const useGlossaryStore = create<GlossaryState>()(
       glossaries: [],
       entries: [],
       selectedGlossaryId: null,
+      contentRevision: 0,
       isLoading: false,
       error: null,
 
@@ -71,6 +85,7 @@ export const useGlossaryStore = create<GlossaryState>()(
               state.selectedGlossaryId === id ? null : state.selectedGlossaryId,
             entries: state.selectedGlossaryId === id ? [] : state.entries,
           }));
+          nextContentRevision(set);
         } catch (error) {
           set({ error: String(error) });
         }
@@ -87,41 +102,105 @@ export const useGlossaryStore = create<GlossaryState>()(
         }
       },
 
-      addEntry: async (sourceTerm, targetTerm) => {
-        const { selectedGlossaryId } = get();
-        if (!selectedGlossaryId) return;
+      addEntryToGlossary: async (glossaryId, sourceTerm, targetTerm) => {
         try {
           const entry = await glossaryApi.addEntry(
-            selectedGlossaryId,
+            glossaryId,
             sourceTerm,
             targetTerm
           );
           set((state) => ({
             entries: [...state.entries, entry],
             glossaries: state.glossaries.map((g) =>
-              g.id === selectedGlossaryId
+              g.id === glossaryId
                 ? { ...g, entry_count: g.entry_count + 1 }
                 : g
             ),
           }));
+          nextContentRevision(set);
+          return entry;
         } catch (error) {
           set({ error: String(error) });
+          throw error;
+        }
+      },
+
+      addEntry: async (sourceTerm, targetTerm) => {
+        const { selectedGlossaryId } = get();
+        if (!selectedGlossaryId) return;
+        try {
+          await get().addEntryToGlossary(selectedGlossaryId, sourceTerm, targetTerm);
+        } catch {
+          // The mutation action has already recorded the failure in the store.
+        }
+      },
+
+      updateEntry: async (entry) => {
+        try {
+          await glossaryApi.updateEntry(entry);
+          set((state) => ({
+            entries: state.entries.map((current) =>
+              current.id === entry.id ? entry : current
+            ),
+          }));
+          nextContentRevision(set);
+        } catch (error) {
+          set({ error: String(error) });
+          throw error;
         }
       },
 
       deleteEntry: async (id) => {
         try {
+          const existingEntry = get().entries.find((entry) => entry.id === id);
           await glossaryApi.deleteEntry(id);
           set((state) => ({
             entries: state.entries.filter((e) => e.id !== id),
             glossaries: state.glossaries.map((g) =>
-              g.id === state.selectedGlossaryId
+              g.id === existingEntry?.glossary_id
                 ? { ...g, entry_count: Math.max(0, g.entry_count - 1) }
                 : g
             ),
           }));
+          nextContentRevision(set);
         } catch (error) {
           set({ error: String(error) });
+        }
+      },
+
+      importEntries: async (entries) => {
+        if (entries.length === 0) return;
+        try {
+          const importedEntries = await glossaryApi.importEntries(entries);
+          const resolvedEntries = importedEntries ?? entries;
+          set((state) => {
+            const existingIds = new Set(state.entries.map((entry) => entry.id));
+            const importedById = new Map(resolvedEntries.map((entry) => [entry.id, entry]));
+            const importedIds = new Set(importedById.keys());
+            const nextEntries = [
+              ...state.entries.filter((entry) => !importedIds.has(entry.id)),
+              ...importedById.values(),
+            ];
+            const counts = new Map<string, number>();
+            for (const entry of importedById.values()) {
+              if (!existingIds.has(entry.id)) {
+                counts.set(entry.glossary_id, (counts.get(entry.glossary_id) ?? 0) + 1);
+              }
+            }
+            return {
+              entries: nextEntries,
+              glossaries: state.glossaries.map((glossary) => {
+                const importedCount = counts.get(glossary.id);
+                return importedCount === undefined
+                  ? glossary
+                  : { ...glossary, entry_count: glossary.entry_count + importedCount };
+              }),
+            };
+          });
+          nextContentRevision(set);
+        } catch (error) {
+          set({ error: String(error) });
+          throw error;
         }
       },
     }),
