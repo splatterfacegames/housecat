@@ -38,16 +38,12 @@ impl DeepLProvider {
         let source_lang = map_language_code(&request.source_lang, "deepl");
         let target_lang = map_language_code(&request.target_lang, "deepl");
         let mut form = vec![("text", request.text.clone()), ("target_lang", target_lang)];
-        if !source_lang.is_empty() && source_lang != "AUTO" {
-            form.push(("source_lang", source_lang));
-        }
+        if !source_lang.is_empty() && source_lang != "AUTO" { form.push(("source_lang", source_lang)); }
         if let Some(formality) = request.formality {
             let value = match formality { Formality::Formal => "more", Formality::Informal => "less", Formality::Default => "default" };
             form.push(("formality", value.to_string()));
         }
-        if let Some(context) = &request.context {
-            form.push(("context", context.clone()));
-        }
+        if let Some(context) = &request.context { form.push(("context", context.clone())); }
         form
     }
 }
@@ -61,33 +57,7 @@ impl MtProvider for DeepLProvider {
     async fn translate(&self, request: &TranslationRequest) -> MtResult<TranslationResponse> {
         let url = format!("{}/translate", self.base_url());
         
-        let source_lang = map_language_code(&request.source_lang, "deepl");
-        let target_lang = map_language_code(&request.target_lang, "deepl");
-
-        let mut form = vec![
-            ("text", request.text.clone()),
-            ("target_lang", target_lang),
-        ];
-
-        // Source lang is optional for auto-detect
-        if !source_lang.is_empty() && source_lang != "AUTO" {
-            form.push(("source_lang", source_lang));
-        }
-
-        // Formality
-        if let Some(formality) = request.formality {
-            let formality_str = match formality {
-                Formality::Formal => "more",
-                Formality::Informal => "less",
-                Formality::Default => "default",
-            };
-            form.push(("formality", formality_str.to_string()));
-        }
-
-        // Context
-        if let Some(ref context) = request.context {
-            form.push(("context", context.clone()));
-        }
+        let form = self.translate_form(request);
 
         let response = self.client
             .post(&url)

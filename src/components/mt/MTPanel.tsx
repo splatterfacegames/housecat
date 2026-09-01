@@ -8,7 +8,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useMtStore } from '../../stores/mtStore';
@@ -30,6 +30,8 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
+import { errorMessage } from '../../lib/errorMessage';
+import { shouldApplyVoiceContext } from './voiceContext';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
@@ -73,19 +75,24 @@ export function MTPanel() {
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
 
   const segmentId = currentSegment?.id;
+  const latestSegmentId = useRef<string | undefined>(segmentId);
+  latestSegmentId.current = segmentId;
 
   useEffect(() => {
+    const requestedSegmentId = segmentId;
     setVoiceResult(null);
     setVoiceError(null);
+    setVoiceContext(null);
     if (!segmentId) {
-      setVoiceContext(null);
       return;
     }
     let cancelled = false;
     characterApi
       .getVoiceContext(segmentId)
       .then((context) => {
-        if (!cancelled) setVoiceContext(context);
+        if (shouldApplyVoiceContext(requestedSegmentId!, latestSegmentId.current, cancelled)) {
+          setVoiceContext(context);
+        }
       })
       .catch(() => {
         if (!cancelled) setVoiceContext(null);
@@ -109,7 +116,7 @@ export function MTPanel() {
       );
       setVoiceResult(result);
     } catch (error) {
-      setVoiceError(error instanceof Error ? error.message : 'Voice check failed');
+      setVoiceError(errorMessage(error, 'Voice check failed'));
     } finally {
       setIsCheckingVoice(false);
     }
@@ -197,7 +204,7 @@ export function MTPanel() {
       setTranslating(false);
     } catch (error) {
       setTranslating(false);
-      setError(error instanceof Error ? error.message : 'Translation failed');
+      setError(errorMessage(error, 'Translation failed'));
     }
   }, [
     currentSegment,
