@@ -89,6 +89,9 @@ impl BilingualParser for SrtParser {
             
             let mut properties = std::collections::HashMap::new();
             if let Some((start, end)) = timecodes {
+                if Self::parse_timecode(&start).is_none() || Self::parse_timecode(&end).is_none() {
+                    continue;
+                }
                 properties.insert("timecode_start".to_string(), start);
                 properties.insert("timecode_end".to_string(), end);
             }

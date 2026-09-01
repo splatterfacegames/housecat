@@ -94,7 +94,7 @@ impl YamlParser {
     }
 
     /// Rebuild YAML structure with translated values
-    fn rebuild_yaml(&self, original: &Value, segments: &[ParsedSegment]) -> Value {
+    pub fn rebuild_yaml(&self, original: &Value, segments: &[ParsedSegment]) -> Value {
         // Create a map of key paths to translated values
         let translations: HashMap<String, String> = segments
             .iter()
@@ -108,7 +108,7 @@ impl YamlParser {
         self.rebuild_value(original, "", &translations)
     }
 
-    fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
+    pub fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
         match value {
             Value::String(_) => {
                 if let Some(translated) = translations.get(path) {
@@ -222,7 +222,11 @@ impl BilingualParser for YamlParser {
                     self.set_value_at_path(&mut root, key_path, Value::String(text.clone()));
                 }
             }
-            
+
+            // Run the same recursive rebuild used by callers that retain the
+            // original YAML tree, ensuring nested values follow one path.
+            root = self.rebuild_yaml(&root, &file.segments);
+
             let yaml_str = serde_yaml::to_string(&root)
                 .map_err(|e| ParserError::InvalidFormat(format!("YAML write error: {}", e)))?;
             write!(output, "{}", yaml_str)?;

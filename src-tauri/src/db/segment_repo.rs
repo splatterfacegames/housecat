@@ -12,6 +12,8 @@ pub struct SegmentRepository<'a> {
     db: &'a Database,
 }
 
+pub type SegmentContext = (Option<Segment>, Segment, Option<Segment>);
+
 impl<'a> SegmentRepository<'a> {
     pub fn new(db: &'a Database) -> Self {
         Self { db }
@@ -113,7 +115,7 @@ impl<'a> SegmentRepository<'a> {
     }
 
     /// Get segment with context (preceding and following)
-    pub fn get_segment_with_context(&self, id: &Uuid) -> DbResult<Option<(Option<Segment>, Segment, Option<Segment>)>> {
+    pub fn get_segment_with_context(&self, id: &Uuid) -> DbResult<Option<SegmentContext>> {
         let segment = match self.get_segment(id)? {
             Some(s) => s,
             None => return Ok(None),

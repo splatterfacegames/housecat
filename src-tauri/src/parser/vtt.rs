@@ -57,12 +57,6 @@ impl VttParser {
         format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
     }
 
-    /// Strip VTT formatting tags for plain text
-    fn strip_vtt_tags(text: &str) -> String {
-        // Remove VTT formatting tags like <v Speaker>, <c.classname>, <i>, <b>, etc.
-        let tag_re = Regex::new(r"<[^>]+>").unwrap();
-        tag_re.replace_all(text, "").to_string()
-    }
 }
 
 impl Default for VttParser {
@@ -170,6 +164,10 @@ impl BilingualParser for VttParser {
                 if let Some(caps) = timecode_re.captures(tc_line) {
                     let start = caps.get(1).unwrap().as_str().to_string();
                     let end = caps.get(2).unwrap().as_str().to_string();
+                    if Self::parse_timecode(&start).is_none() || Self::parse_timecode(&end).is_none() {
+                        i += 1;
+                        continue;
+                    }
                     
                     // Extract optional cue settings (position, align, etc.)
                     let settings = tc_line

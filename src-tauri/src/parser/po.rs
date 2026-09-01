@@ -203,21 +203,21 @@ impl BilingualParser for PoParser {
             }
             
             // Comments
-            if line.starts_with('#') {
-                if line.starts_with("#.") {
+            if let Some(stripped) = line.strip_prefix('#') {
+                if let Some(comment) = stripped.strip_prefix('.') {
                     // Extracted comment
-                    current_comments.push(line[2..].trim().to_string());
-                } else if line.starts_with("#:") {
+                    current_comments.push(comment.trim().to_string());
+                } else if let Some(reference) = stripped.strip_prefix(':') {
                     // Reference
-                    current_references.push(line[2..].trim().to_string());
-                } else if line.starts_with("#,") {
+                    current_references.push(reference.trim().to_string());
+                } else if let Some(flags) = stripped.strip_prefix(',') {
                     // Flags
-                    for flag in line[2..].split(',') {
+                    for flag in flags.split(',') {
                         current_flags.push(flag.trim().to_string());
                     }
                 } else if line.starts_with("# ") || line == "#" {
                     // Translator comment
-                    current_comments.push(line[1..].trim().to_string());
+                    current_comments.push(stripped.trim().to_string());
                 }
                 continue;
             }
@@ -333,8 +333,8 @@ impl BilingualParser for PoParser {
             if first_segment.source.is_empty() {
                 // This is the header entry
                 for line in first_segment.target.lines() {
-                    if line.starts_with("Language:") {
-                        target_lang = Some(line[9..].trim().to_string());
+                    if let Some(language) = line.strip_prefix("Language:") {
+                        target_lang = Some(language.trim().to_string());
                     }
                 }
             }

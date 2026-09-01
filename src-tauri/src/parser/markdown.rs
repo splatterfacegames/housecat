@@ -2,7 +2,6 @@
 //!
 //! Extracts translatable text from Markdown files while preserving
 //! structure and formatting. Segments by paragraph/heading.
-
 use std::path::Path;
 use std::fs::File;
 use std::io::Write;
@@ -12,38 +11,6 @@ use regex::Regex;
 
 use crate::models::FileFormat;
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
-
-/// Segment type in Markdown
-#[derive(Debug, Clone, PartialEq)]
-enum SegmentType {
-    Heading(u8),      // Level 1-6
-    Paragraph,
-    ListItem,
-    BlockQuote,
-    CodeBlock,        // Usually not translated
-    TableCell,
-    FrontMatter,      // YAML front matter
-}
-
-impl SegmentType {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Heading(1) => "h1",
-            Self::Heading(2) => "h2",
-            Self::Heading(3) => "h3",
-            Self::Heading(4) => "h4",
-            Self::Heading(5) => "h5",
-            Self::Heading(6) => "h6",
-            Self::Heading(_) => "heading",
-            Self::Paragraph => "paragraph",
-            Self::ListItem => "list-item",
-            Self::BlockQuote => "blockquote",
-            Self::CodeBlock => "code",
-            Self::TableCell => "table-cell",
-            Self::FrontMatter => "frontmatter",
-        }
-    }
-}
 
 /// Markdown parser
 pub struct MarkdownParser {
@@ -232,8 +199,6 @@ impl BilingualParser for MarkdownParser {
                     if let Some(caps) = blockquote_re.captures(lines[i]) {
                         quote_lines.push(caps.get(1).unwrap().as_str());
                         i += 1;
-                    } else if lines[i].trim().is_empty() {
-                        break;
                     } else {
                         break;
                     }
@@ -401,7 +366,10 @@ impl BilingualParser for MarkdownParser {
                     // For now, just output as-is
                     write!(output, "| {} ", text)?;
                 }
-                Some("paragraph") | _ => {
+                Some("paragraph") => {
+                    writeln!(output, "{}\n", text)?;
+                }
+                _ => {
                     writeln!(output, "{}\n", text)?;
                 }
             }

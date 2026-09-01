@@ -116,13 +116,7 @@ pub fn map_language_code(lang: &str, provider: &str) -> String {
                         "PT-PT".to_string()
                     }
                 }
-                "ZH" => {
-                    if lang.to_uppercase().contains("HANS") || lang.to_uppercase().contains("CN") {
-                        "ZH".to_string()
-                    } else {
-                        "ZH".to_string() // DeepL doesn't distinguish
-                    }
-                }
+                "ZH" => "ZH".to_string(),
                 _ => base,
             }
         }

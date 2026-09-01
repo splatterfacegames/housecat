@@ -418,14 +418,8 @@ export const tmApi = {
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
       return invoke('find_tm_matches', {
-        sourceText,
-        sourceLang,
-        targetLang,
-        tmIds,
-        projectId,
-        precedingSource,
-        followingSource,
-        fuzzyThreshold,
+        request: { sourceText, sourceLang, targetLang, tmIds, projectId,
+          precedingSource, followingSource, fuzzyThreshold },
       });
     }
     await delay(150);
@@ -448,14 +442,8 @@ export const tmApi = {
   ): Promise<TranslationUnit> => {
     if (isTauri()) {
       return invoke('add_tu_to_tm', {
-        tmId,
-        source,
-        target,
-        sourceLang,
-        targetLang,
-        contextPrev,
-        contextNext,
-        sourceFile,
+        request: { tmId, source, target, sourceLang, targetLang,
+          contextPrev, contextNext, sourceFile },
       });
     }
     await delay();

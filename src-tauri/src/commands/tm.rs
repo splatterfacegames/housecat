@@ -1,5 +1,6 @@
 //! Translation Memory commands
 
+use serde::Deserialize;
 use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
@@ -9,6 +10,32 @@ use crate::db::TmRepository;
 use crate::models::{LanguageCode, TmMatch, TmType, TranslationMemory, TranslationUnit};
 
 use super::AppState;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindTmMatchesRequest {
+    source_text: String,
+    source_lang: String,
+    target_lang: String,
+    tm_ids: Vec<String>,
+    project_id: String,
+    preceding_source: Option<String>,
+    following_source: Option<String>,
+    fuzzy_threshold: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddTuToTmRequest {
+    tm_id: String,
+    source: String,
+    target: String,
+    source_lang: String,
+    target_lang: String,
+    context_prev: Option<String>,
+    context_next: Option<String>,
+    source_file: Option<String>,
+}
 
 #[tauri::command]
 pub async fn create_tm(
@@ -69,68 +96,54 @@ pub async fn delete_tm(
 #[tauri::command]
 pub async fn find_tm_matches(
     state: State<'_, AppState>,
-    source_text: String,
-    source_lang: String,
-    target_lang: String,
-    tm_ids: Vec<String>,
-    project_id: String,
-    preceding_source: Option<String>,
-    following_source: Option<String>,
-    fuzzy_threshold: Option<u8>,
+    request: FindTmMatchesRequest,
 ) -> Result<Vec<TmMatch>, String> {
-    let source = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
-    let target = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
+    let source = LanguageCode::new(&request.source_lang).map_err(|e| e.to_string())?;
+    let target = LanguageCode::new(&request.target_lang).map_err(|e| e.to_string())?;
     
-    let tm_uuids: Result<Vec<Uuid>, _> = tm_ids.iter()
+    let tm_uuids: Result<Vec<Uuid>, _> = request.tm_ids.iter()
         .map(|id| Uuid::parse_str(id))
         .collect();
     let tm_uuids = tm_uuids.map_err(|e| e.to_string())?;
     
-    let project_uuid = Uuid::parse_str(&project_id).map_err(|e| e.to_string())?;
+    let project_uuid = Uuid::parse_str(&request.project_id).map_err(|e| e.to_string())?;
     
     let config = TmEngineConfig {
-        fuzzy_threshold: fuzzy_threshold.unwrap_or(75),
+        fuzzy_threshold: request.fuzzy_threshold.unwrap_or(75),
         ..Default::default()
     };
     
     let engine = TmEngine::new(Arc::clone(&state.db), config);
     
     let context = TmContext {
-        preceding_source,
-        following_source,
+        preceding_source: request.preceding_source,
+        following_source: request.following_source,
         project_id: project_uuid,
         include_project_tm: true,
-        fuzzy_threshold,
+        fuzzy_threshold: request.fuzzy_threshold,
         max_results: Some(10),
     };
     
-    engine.find_matches(&source_text, &source, &target, &tm_uuids, &context)
+    engine.find_matches(&request.source_text, &source, &target, &tm_uuids, &context)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn add_tu_to_tm(
     state: State<'_, AppState>,
-    tm_id: String,
-    source: String,
-    target: String,
-    source_lang: String,
-    target_lang: String,
-    context_prev: Option<String>,
-    context_next: Option<String>,
-    source_file: Option<String>,
+    request: AddTuToTmRequest,
 ) -> Result<TranslationUnit, String> {
-    let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
-    let src_lang = LanguageCode::new(&source_lang).map_err(|e| e.to_string())?;
-    let tgt_lang = LanguageCode::new(&target_lang).map_err(|e| e.to_string())?;
+    let tm_uuid = Uuid::parse_str(&request.tm_id).map_err(|e| e.to_string())?;
+    let src_lang = LanguageCode::new(&request.source_lang).map_err(|e| e.to_string())?;
+    let tgt_lang = LanguageCode::new(&request.target_lang).map_err(|e| e.to_string())?;
 
     let mut tu = TranslationUnit::with_context(
-        tm_uuid, src_lang, tgt_lang, source, target, context_prev, context_next
+        tm_uuid, src_lang, tgt_lang, request.source, request.target, request.context_prev, request.context_next
     );
 
     // Set the source filename in metadata
-    if source_file.is_some() {
-        tu.metadata.filename = source_file;
+    if request.source_file.is_some() {
+        tu.metadata.filename = request.source_file;
     }
 
     let repo = TmRepository::new(&state.db);

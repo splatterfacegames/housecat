@@ -1,7 +1,7 @@
 //! Git/version control commands
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -487,14 +487,14 @@ fn resolve_project_file(
 }
 
 /// Parse file segments based on format
-fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
+fn parse_file_segments(path: &Path, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
     let parsed = super::file::parse_file_by_format(path, *format)?;
     Ok(parsed.segments)
 }
 
 /// Export segments to file (update targets in place)
 fn export_segments_to_file(
-    path: &PathBuf,
+    path: &Path,
     format: &FileFormat,
     segments: &[crate::models::Segment],
 ) -> Result<(), String> {
@@ -531,7 +531,7 @@ fn export_segments_to_file(
 /// Rewrite a non-XLIFF file by re-parsing it, applying the new targets and
 /// serializing it with the writer for its format.
 fn rewrite_via_parser(
-    path: &PathBuf,
+    path: &Path,
     format: &FileFormat,
     content: &str,
     updates: &HashMap<String, &str>,
