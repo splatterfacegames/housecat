@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-const tag = process.env.RELEASE_TAG ?? '';
+const tag = process.env.RELEASE_TAG || process.argv[2] || '';
 const semver = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 if (!semver.test(tag)) {
   console.error(`Release tag must be strict SemVer with a v prefix: ${tag}`);
