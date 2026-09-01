@@ -150,7 +150,7 @@ pub async fn import_file(
     })
 }
 
-pub(crate) fn parse_file_by_format(path: &PathBuf, format: FileFormat) -> Result<ParsedFile, String> {
+pub(crate) fn parse_file_by_format(path: &Path, format: FileFormat) -> Result<ParsedFile, String> {
     match format {
         FileFormat::Xliff | FileFormat::Xliff2 => {
             XliffParser::new().parse_file(path).map_err(|e| e.to_string())
@@ -360,7 +360,7 @@ pub async fn export_file(
 
 /// Serialize a parsed file with the writer matching `format`
 pub(crate) fn write_parsed_file(
-    path: &PathBuf,
+    path: &Path,
     format: &str,
     parsed: &ParsedFile,
 ) -> Result<(), String> {

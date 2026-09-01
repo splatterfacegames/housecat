@@ -44,7 +44,7 @@ pub enum SdlConfirmation {
 }
 
 impl SdlConfirmation {
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "Draft" => Self::Draft,
             "Translated" => Self::Translated,
@@ -89,7 +89,7 @@ pub enum TranslationOrigin {
 }
 
 impl TranslationOrigin {
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "interactive" | "manual" => Self::Interactive,
             "tm" | "translation-memory" | "translationmemory" => Self::TranslationMemory,
