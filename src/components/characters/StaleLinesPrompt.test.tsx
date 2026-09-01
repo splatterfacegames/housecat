@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyCardData, type CharacterCard, type StaleSegment } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
 import { StaleLinesPrompt } from './StaleLinesPrompt';
@@ -23,7 +23,17 @@ const staleSegment: StaleSegment = {
   modified_at: '2020-01-01T00:00:00Z',
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((promiseResolve) => {
+    resolve = promiseResolve;
+  });
+  return { promise, resolve };
+}
+
 describe('StaleLinesPrompt project scope', () => {
+  afterEach(cleanup);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     useCharacterStore.setState({
@@ -62,5 +72,23 @@ describe('StaleLinesPrompt project scope', () => {
       (screen.getByPlaceholderText('Why this rework is needed (optional)') as HTMLInputElement)
         .value
     ).toBe('');
+  });
+
+  it('ignores a deferred review completion after the project changes', async () => {
+    const review = deferred<void>();
+    useCharacterStore.setState({
+      loadStaleSegments: vi.fn().mockReturnValue(review.promise),
+    });
+    const { rerender } = render(
+      <StaleLinesPrompt card={card} count={1} projectId="project-a" />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    rerender(<StaleLinesPrompt card={card} count={1} projectId="project-b" />);
+    review.resolve();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Review affected lines' })).toBeTruthy());
+
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByPlaceholderText('Why this rework is needed (optional)')).toBeNull();
   });
 });

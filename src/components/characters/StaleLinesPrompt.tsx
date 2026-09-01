@@ -8,7 +8,7 @@
  * decided when the queue is worked, not here.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CharacterCard } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
 
@@ -29,8 +29,10 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [queued, setQueued] = useState<number | null>(null);
   const [note, setNote] = useState('');
+  const interactionGeneration = useRef(0);
 
   useEffect(() => {
+    interactionGeneration.current += 1;
     setExpanded(false);
     setSelected(new Set());
     setQueued(null);
@@ -38,7 +40,9 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
   }, [card.id, card.revision, projectId]);
 
   const handleReview = async () => {
+    const generation = ++interactionGeneration.current;
     await loadStaleSegments(card.id, projectId);
+    if (interactionGeneration.current !== generation) return;
     const segments = useCharacterStore.getState().staleSegments;
     setSelected(new Set(segments.map((s) => s.segment_id)));
     setExpanded(true);
@@ -54,13 +58,20 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
   };
 
   const handleQueue = async () => {
+    const generation = ++interactionGeneration.current;
     const result = await requestRework(
       card.id,
       [...selected],
       note.trim() || undefined,
       projectId
     );
+    if (interactionGeneration.current !== generation) return;
     if (result !== null) setQueued(result);
+  };
+
+  const handleDismiss = () => {
+    interactionGeneration.current += 1;
+    dismissStalePrompt();
   };
 
   if (queued !== null) {
@@ -108,7 +119,7 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
           <button onClick={handleReview} className="btn btn-primary">
             Review affected lines
           </button>
-          <button onClick={dismissStalePrompt} className="btn btn-secondary">
+          <button onClick={handleDismiss} className="btn btn-secondary">
             Leave them alone
           </button>
         </div>
@@ -195,7 +206,7 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
             >
               Request rework for {selected.size} line{selected.size === 1 ? '' : 's'}
             </button>
-            <button onClick={dismissStalePrompt} className="btn btn-secondary">
+            <button onClick={handleDismiss} className="btn btn-secondary">
               Cancel
             </button>
           </div>

@@ -9,6 +9,16 @@ import {
   type StaleSegment,
 } from '../types';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+  return { promise, resolve, reject };
+}
+
 const card = (id: string): CharacterCard => ({
   id, project_id: 'project', data: emptyCardData(id), avatar_path: null,
   revision: 1, created_at: '2026-01-01T00:00:00Z', modified_at: '2026-01-01T00:00:00Z',
@@ -16,8 +26,23 @@ const card = (id: string): CharacterCard => ({
 
 describe('characterStore import safety', () => {
   beforeEach(() => {
-    useCharacterStore.setState({ revisions: [], staleSegments: [], pendingStaleCount: null });
     vi.restoreAllMocks();
+    useCharacterStore.setState({
+      cards: [],
+      speakers: [],
+      revisions: [],
+      staleSegments: [],
+      reworkRequests: [],
+      selectedCardId: null,
+      activeProjectId: null,
+      projectGeneration: 0,
+      requestGeneration: 0,
+      pendingStaleCount: null,
+      queuedReworkCount: null,
+      isLoading: false,
+      isSaving: false,
+      error: null,
+    });
   });
 
   it('loads revisions belonging to an imported card immediately', async () => {
@@ -126,5 +151,109 @@ describe('characterStore import safety', () => {
     expect(state.pendingStaleCount).toBeNull();
     expect(state.queuedReworkCount).toBeNull();
     expect(state.reworkRequests).toEqual([]);
+  });
+
+  it('ignores delayed revisions from an earlier project generation, including ABA', async () => {
+    const projectA = 'project-a';
+    const projectB = 'project-b';
+    const shared = { ...card('shared-card'), project_id: projectA };
+    const revisionA: CharacterCardRevision = {
+      card_id: shared.id,
+      revision: 1,
+      data: shared.data,
+      note: 'project A',
+      created_at: shared.created_at,
+    };
+    const revisionRequest = deferred<CharacterCardRevision[]>();
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockReturnValue(revisionRequest.promise);
+
+    await useCharacterStore.getState().loadCards(projectA);
+    const selecting = useCharacterStore.getState().selectCard(shared.id);
+    await Promise.resolve();
+    await useCharacterStore.getState().loadCards(projectB);
+    await useCharacterStore.getState().loadCards(projectA);
+
+    revisionRequest.resolve([revisionA]);
+    await selecting;
+
+    expect(useCharacterStore.getState().activeProjectId).toBe(projectA);
+    expect(useCharacterStore.getState().revisions).toEqual([]);
+  });
+
+  it('accepts only the latest concurrent revision request in one project', async () => {
+    const shared = card('shared-card');
+    const first = deferred<CharacterCardRevision[]>();
+    const second = deferred<CharacterCardRevision[]>();
+    const firstRevision: CharacterCardRevision = {
+      card_id: shared.id,
+      revision: 1,
+      data: shared.data,
+      note: 'first',
+      created_at: shared.created_at,
+    };
+    const secondRevision: CharacterCardRevision = {
+      ...firstRevision,
+      revision: 2,
+      note: 'second',
+    };
+    let revisionCall = 0;
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockImplementation(() => {
+      revisionCall += 1;
+      return revisionCall === 1 ? first.promise : second.promise;
+    });
+
+    await useCharacterStore.getState().loadCards('project');
+    const selectingFirst = useCharacterStore.getState().selectCard(shared.id);
+    const selectingSecond = useCharacterStore.getState().selectCard(shared.id);
+    await Promise.resolve();
+    second.resolve([secondRevision]);
+    await selectingSecond;
+    first.resolve([firstRevision]);
+    await selectingFirst;
+
+    expect(useCharacterStore.getState().revisions).toEqual([secondRevision]);
+  });
+
+  it('ignores delayed unlink mutation after a different project loads and keeps unrelated requests', async () => {
+    const projectA = 'project-a';
+    const projectB = 'project-b';
+    const shared = { ...card('shared-card'), project_id: projectA };
+    const unrelated = { ...card('unrelated-card'), project_id: projectA };
+    const unlinkRequest = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation(async (projectId) => [
+      { project_id: projectId, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+    ]);
+    vi.spyOn(characterApi, 'unlink').mockReturnValue(unlinkRequest.promise);
+
+    await useCharacterStore.getState().loadCards(projectB);
+    const unlinking = useCharacterStore.getState().deleteCard(shared.id, projectB, 'unlink');
+    await Promise.resolve();
+    await useCharacterStore.getState().loadCards(projectA);
+    const unrelatedRequest: ReworkRequest = {
+      id: 'unrelated-request',
+      project_id: projectA,
+      segment_id: 'unrelated-segment',
+      card_id: unrelated.id,
+      card_revision: 1,
+      status: 'pending',
+      assignee: 'unassigned',
+      note: null,
+      created_at: '2026-01-01T00:00:00Z',
+      resolved_at: null,
+    };
+    useCharacterStore.setState({ reworkRequests: [unrelatedRequest] });
+
+    unlinkRequest.resolve();
+    await unlinking;
+
+    expect(useCharacterStore.getState().activeProjectId).toBe(projectA);
+    expect(useCharacterStore.getState().cards).toEqual([shared]);
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe(shared.id);
+    expect(useCharacterStore.getState().reworkRequests).toEqual([unrelatedRequest]);
   });
 });
