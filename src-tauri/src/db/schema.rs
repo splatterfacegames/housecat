@@ -249,6 +249,17 @@ CREATE TABLE IF NOT EXISTS character_cards (
 
 CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
 
+CREATE TABLE IF NOT EXISTS project_character_cards (
+    project_id TEXT NOT NULL,
+    character_card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, character_card_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
+    ON project_character_cards(character_card_id);
+
 CREATE TABLE IF NOT EXISTS character_card_revisions (
     card_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
