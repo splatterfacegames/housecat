@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+libc = "0.2"
 # Tauri
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
@@ -45,6 +46,7 @@ quick-xml = { version = "0.36", features = ["serialize"] }
 
 # ZIP handling (DOCX, packages)
 zip = "2.2"
+fs2 = "0.4"
 
 # String similarity / fuzzy matching
 strsim = "0.11"

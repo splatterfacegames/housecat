@@ -367,6 +367,17 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 INSERT OR IGNORE INTO schema_version (version) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS restore_journal (
+    restore_id TEXT PRIMARY KEY,
+    token TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    row_ids TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    publish_path TEXT,
+    publish_state TEXT NOT NULL DEFAULT 'not_started'
+);
 "#;
 
 /// Current schema version

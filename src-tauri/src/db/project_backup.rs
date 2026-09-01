@@ -1,0 +1,2018 @@
+//! Self-contained project backup and restore archives.
+
+use fs2::FileExt;
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    path::{Path, PathBuf},
+};
+use thiserror::Error;
+use uuid::Uuid;
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+use super::{Database, DbError};
+
+const TABLES: &[(&str, &str)] = &[
+    (
+        "clients",
+        "id IN (SELECT client_id FROM projects WHERE id = ?1 UNION SELECT client_id FROM translation_memories WHERE id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1) UNION SELECT client_id FROM glossaries WHERE id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1))",
+    ),
+    ("projects", "id = ?1"),
+    ("project_files", "project_id = ?1"),
+    ("segments", "project_id = ?1"),
+    (
+        "translation_memories",
+        "id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1)",
+    ),
+    (
+        "translation_units",
+        "tm_id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1)",
+    ),
+    ("project_tm_links", "project_id = ?1"),
+    (
+        "glossaries",
+        "id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1)",
+    ),
+    (
+        "glossary_entries",
+        "glossary_id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1)",
+    ),
+    ("project_glossary_links", "project_id = ?1"),
+    ("character_cards", "project_id = ?1"),
+    (
+        "character_card_revisions",
+        "card_id IN (SELECT id FROM character_cards WHERE project_id = ?1)",
+    ),
+    ("speaker_card_links", "project_id = ?1"),
+    ("rework_requests", "project_id = ?1"),
+];
+
+#[derive(Debug, Error)]
+pub enum ProjectBackupError {
+    #[error("database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("database connection: {0}")]
+    Connection(#[from] DbError),
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("archive: {0}")]
+    Archive(#[from] zip::result::ZipError),
+    #[error("serialization: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("project {0} was not found")]
+    NotFound(Uuid),
+    #[error("invalid backup archive: {0}")]
+    Invalid(String),
+}
+
+pub type ProjectBackupResult<T> = Result<T, ProjectBackupError>;
+
+struct RestoreCleanup {
+    temp: Option<PathBuf>,
+    destination: Option<PathBuf>,
+    marker: Option<PathBuf>,
+    committed: bool,
+    owner_token: Option<String>,
+    reservation: Option<PathBuf>,
+    destination_lock: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingRestore {
+    restore_id: String,
+    token: String,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    publish_path: Option<String>,
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl Drop for RestoreCleanup {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Some(path) = self.temp.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        if let Some(path) = self.destination.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        if let Some(path) = self.marker.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(path) = self.reservation.take() {
+            remove_owned_reservation(&path, self.owner_token.as_deref().unwrap_or_default());
+        }
+        if let Some(path) = self.destination_lock.take() {
+            remove_owned_reservation(&path, self.owner_token.as_deref().unwrap_or_default());
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ArchiveTable {
+    name: String,
+    rows: Vec<BTreeMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ManifestAsset {
+    table: String,
+    row_id: String,
+    member: String,
+    restored_path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ArchiveManifest {
+    format: u32,
+    project_id: String,
+    assets: Vec<ManifestAsset>,
+}
+
+/// Write the selected project and all project-owned/link-owned data to a zip archive.
+pub fn backup_project(
+    db: &Database,
+    project_id: Uuid,
+    destination: &Path,
+) -> ProjectBackupResult<()> {
+    let mut conn = db.get()?;
+    let read_tx = conn.transaction()?;
+    let id = project_id.to_string();
+    let mut tables = Vec::new();
+    for (name, predicate) in TABLES {
+        tables.push(ArchiveTable {
+            name: (*name).into(),
+            rows: dump_rows(&read_tx, name, predicate, &id)?,
+        });
+    }
+    if tables
+        .iter()
+        .find(|table| table.name == "projects")
+        .map(|table| table.rows.is_empty())
+        .unwrap_or(true)
+    {
+        return Err(ProjectBackupError::NotFound(project_id));
+    }
+    let mut assets: Vec<(PathBuf, ManifestAsset)> = Vec::new();
+    if let Some(project) = read_json_row(&id, &read_tx, "projects")? {
+        if let Some(root) = project.get("path").and_then(|v| v.as_str()) {
+            let mut used = HashSet::new();
+            for (source, row_id, relative, prefix, table) in asset_paths(&read_tx, &id, root)? {
+                let restored = if prefix == "files" {
+                    relative.to_string_lossy().replace('\\', "/")
+                } else {
+                    format!("avatars/{}", relative.to_string_lossy().replace('\\', "/"))
+                };
+                let mut restored_path = restored.clone();
+                if !used.insert(restored_path.clone()) {
+                    restored_path = format!(
+                        "{}-{}",
+                        restored,
+                        &blake3::hash(row_id.as_bytes()).to_hex()[..12]
+                    );
+                    if !used.insert(restored_path.clone()) {
+                        return Err(ProjectBackupError::Invalid(
+                            "duplicate asset identity".into(),
+                        ));
+                    }
+                }
+                let member = if prefix == "files" {
+                    format!("assets/files/{}", restored_path)
+                } else {
+                    format!("assets/{}", restored_path)
+                };
+                assets.push((
+                    source,
+                    ManifestAsset {
+                        table: table.into(),
+                        row_id,
+                        member,
+                        restored_path,
+                    },
+                ));
+            }
+        }
+    }
+    // Duplicate source relative paths are made unique deterministically and
+    // the archived DB rows are rewritten to the exact restored paths.
+    if let Some(table) = tables.iter_mut().find(|t| t.name == "project_files") {
+        for row in &mut table.rows {
+            if let Some(id) = row.get("id").and_then(|v| v.as_str()) {
+                if let Some(asset) = assets
+                    .iter()
+                    .find(|(_, a)| a.table == "project_files" && a.row_id == id)
+                {
+                    row.insert("relative_path".into(), asset.1.restored_path.clone().into());
+                }
+            }
+        }
+    }
+    validate_archive_destination(db, destination)?;
+    let temp = destination.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    let temp_guard = TempFileGuard(temp.clone());
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    zip.start_file("manifest.json", options)?;
+    zip.write_all(
+        serde_json::to_string_pretty(&ArchiveManifest {
+            format: 2,
+            project_id: id.clone(),
+            assets: assets
+                .iter()
+                .map(|(_, asset)| ManifestAsset {
+                    table: asset.table.clone(),
+                    row_id: asset.row_id.clone(),
+                    member: asset.member.clone(),
+                    restored_path: asset.restored_path.clone(),
+                })
+                .collect(),
+        })?
+        .as_bytes(),
+    )?;
+    for table in tables {
+        zip.start_file(format!("{}.json", table.name), options)?;
+        zip.write_all(serde_json::to_vec(&table)?.as_slice())?;
+    }
+    for (source, asset) in assets {
+        let mut bytes = Vec::new();
+        let mut input = File::open(&source)?;
+        std::io::Read::read_to_end(&mut input, &mut bytes)?;
+        if bytes.is_empty() {
+            return Err(ProjectBackupError::Invalid(format!(
+                "required asset is empty: {}",
+                source.display()
+            )));
+        }
+        zip.start_file(asset.member, options)?;
+        zip.write_all(&bytes)?;
+    }
+    read_tx.commit()?;
+    zip.finish()?;
+    if destination.exists() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(ProjectBackupError::Invalid(
+            "backup destination already exists".into(),
+        ));
+    }
+    // hard_link is a no-replace publish primitive on supported local filesystems;
+    // unlike rename it cannot clobber a destination created after validation.
+    if let Err(error) = std::fs::hard_link(&temp, destination) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(ProjectBackupError::Io(error));
+    }
+    if let Err(error) = std::fs::remove_file(&temp) {
+        let _ = std::fs::remove_file(destination);
+        return Err(ProjectBackupError::Io(error));
+    }
+    std::mem::forget(temp_guard);
+    Ok(())
+}
+
+fn read_json_row(
+    id: &str,
+    conn: &Connection,
+    table: &str,
+) -> ProjectBackupResult<Option<BTreeMap<String, serde_json::Value>>> {
+    Ok(dump_rows(conn, table, "id = ?1", id)?.into_iter().next())
+}
+
+fn asset_paths(
+    conn: &Connection,
+    id: &str,
+    root: &str,
+) -> ProjectBackupResult<Vec<(PathBuf, String, PathBuf, &'static str, &'static str)>> {
+    let mut paths = Vec::new();
+    for row in dump_rows(conn, "project_files", "project_id = ?1", id)? {
+        let row_id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has invalid id".into()))?;
+        let raw = row
+            .get("relative_path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ProjectBackupError::Invalid("project file has missing or non-string path".into())
+            })?;
+        let path = safe_relative(raw)
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has unsafe path".into()))?;
+        let source = Path::new(root).join(&path);
+        if !source.is_file() {
+            return Err(ProjectBackupError::Invalid(format!(
+                "project asset is missing: {}",
+                source.display()
+            )));
+        }
+        paths.push((source, row_id.to_owned(), path, "files", "project_files"));
+    }
+    for row in dump_rows(conn, "character_cards", "project_id = ?1", id)? {
+        let row_id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("character card has invalid id".into()))?;
+        if let Some(raw) = row.get("avatar_path").filter(|v| !v.is_null()) {
+            let value = raw
+                .as_str()
+                .ok_or_else(|| ProjectBackupError::Invalid("avatar path is not a string".into()))?;
+            let path = PathBuf::from(value);
+            if !path.is_file() {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "avatar asset is missing: {}",
+                    path.display()
+                )));
+            }
+            let relative = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|value| safe_relative(value.to_string_lossy().as_ref()))
+                .or_else(|| {
+                    path.file_name()
+                        .and_then(|value| safe_relative(value.to_string_lossy().as_ref()))
+                })
+                .ok_or_else(|| {
+                    ProjectBackupError::Invalid(format!("unsafe avatar path: {}", path.display()))
+                })?;
+            paths.push((
+                path,
+                row_id.to_owned(),
+                relative,
+                "avatars",
+                "character_cards",
+            ));
+        }
+    }
+    Ok(paths)
+}
+
+fn safe_relative(value: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(value);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Restore a project archive in one transaction. ID collisions are rejected to
+/// avoid replacing rows or cascading into another project/shared TM.
+pub fn restore_project(db: &Database, archive: &Path) -> ProjectBackupResult<Uuid> {
+    restore_project_to(db, archive, None)
+}
+
+/// Restore an archive, rewriting the project path and extracting portable assets
+/// under `portable_path` rather than retaining the source machine's absolute path.
+pub fn restore_project_to(
+    db: &Database,
+    archive: &Path,
+    portable_path: Option<&Path>,
+) -> ProjectBackupResult<Uuid> {
+    if portable_path.is_some() && db.path() != Path::new(":memory:") {
+        recover_pending_restores(db)?;
+    }
+    validate_archive_source(db, archive)?;
+    let file = File::open(archive)?;
+    let mut zip = ZipArchive::new(file)?;
+    let mut manifest = String::new();
+    zip.by_name("manifest.json")?
+        .read_to_string(&mut manifest)?;
+    let archive_manifest: ArchiveManifest = serde_json::from_str(&manifest)
+        .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if archive_manifest.format != 2 {
+        return Err(ProjectBackupError::Invalid(
+            "unsupported manifest format".into(),
+        ));
+    }
+    let project_id: Uuid = archive_manifest
+        .project_id
+        .parse()
+        .map_err(|_| ProjectBackupError::Invalid("manifest has invalid project_id".into()))?;
+    for asset in &archive_manifest.assets {
+        if (asset.table != "project_files" && asset.table != "character_cards")
+            || asset.row_id.is_empty()
+            || !asset.member.starts_with("assets/")
+            || safe_relative(asset.member.strip_prefix("assets/").unwrap_or("")).is_none()
+            || safe_relative(&asset.restored_path).is_none()
+            || zip.by_name(&asset.member).is_err()
+        {
+            return Err(ProjectBackupError::Invalid(format!(
+                "missing or unsafe asset member: {}",
+                asset.member
+            )));
+        }
+    }
+    let mut conn = db.get()?;
+    // Reject ID collisions before creating any durable restore state.
+    let collision: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if collision {
+        return Err(ProjectBackupError::Invalid("project ID collision".into()));
+    }
+    let mut decoded = Vec::new();
+    for (name, _) in TABLES {
+        let mut entry = zip.by_name(&format!("{}.json", name))?;
+        let mut bytes = String::new();
+        entry.read_to_string(&mut bytes)?;
+        decoded.push((
+            (*name).to_string(),
+            serde_json::from_str::<ArchiveTable>(&bytes)?,
+        ));
+    }
+    validate_archive_ownership(&decoded, project_id)?;
+    validate_manifest_assets(&archive_manifest.assets, &decoded, &mut zip)?;
+    let row_ids = decoded
+        .iter()
+        .flat_map(|(table, t)| {
+            t.rows.iter().filter_map(|r| {
+                r.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| (table.clone(), id.to_owned()))
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut cleanup = if let Some(destination) = portable_path {
+        if destination.exists() {
+            return Err(ProjectBackupError::Invalid(
+                "restore destination must not exist".into(),
+            ));
+        }
+        let restore_id = Uuid::new_v4();
+        let token = Uuid::new_v4().to_string();
+        let root = db
+            .path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(".housecat-restores");
+        std::fs::create_dir_all(&root)?;
+        let temp = root.join(restore_id.to_string());
+        std::fs::create_dir(&temp)?;
+        std::fs::write(temp.join(".housecat-restore-owner"), &token)?;
+        let result: ProjectBackupResult<()> = (|| {
+            for declared in &archive_manifest.assets {
+                let mut entry = zip.by_name(&declared.member)?;
+                let relative = declared.member.strip_prefix("assets/").unwrap();
+                let mut parts = relative.splitn(2, '/');
+                let Some(kind) = parts.next() else {
+                    continue;
+                };
+                let Some(asset) = parts.next().and_then(safe_relative) else {
+                    return Err(ProjectBackupError::Invalid("unsafe asset path".into()));
+                };
+                if kind != "files" && kind != "avatars" {
+                    return Err(ProjectBackupError::Invalid("unknown asset type".into()));
+                }
+                let target = if kind == "files" {
+                    temp.join(&asset)
+                } else {
+                    temp.join(kind).join(asset)
+                };
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                std::io::copy(&mut entry, &mut output)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(error);
+        }
+        let mut guard = RestoreCleanup {
+            temp: Some(temp.clone()),
+            destination: None,
+            marker: None,
+            committed: false,
+            owner_token: None,
+            reservation: None,
+            destination_lock: None,
+        };
+        // A marker makes the post-commit publication recoverable if the
+        // process dies between the SQL commit and directory publication.
+        let marker = root.join(format!("{}.json", restore_id));
+        let publish_path = destination
+            .parent()
+            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
+            .join(format!(".housecat-restore-publish-{}", restore_id));
+        let pending = PendingRestore {
+            restore_id: restore_id.to_string(),
+            token: token.clone(),
+            destination: Some(destination.to_string_lossy().to_string()),
+            publish_path: Some(publish_path.to_string_lossy().to_string()),
+        };
+        let mut marker_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)?;
+        serde_json::to_writer(&mut marker_file, &pending)?;
+        guard.marker = Some(marker);
+        guard.owner_token = Some(token.clone());
+        // Acquire the destination reservation before inserting the journal so
+        // every failure is covered by RestoreCleanup and cannot leave stale
+        // recovery state behind.
+        let reservation = reservation_path(db, destination, &restore_id.to_string())?;
+        acquire_owned_lock(&reservation, &token)?;
+        guard.reservation = Some(reservation);
+        let destination_lock = destination_lock_path(db, destination)?;
+        acquire_owned_lock(&destination_lock, &token)?;
+        guard.destination_lock = Some(destination_lock);
+        guard
+    } else {
+        RestoreCleanup {
+            temp: None,
+            destination: None,
+            marker: None,
+            committed: false,
+            owner_token: None,
+            reservation: None,
+            destination_lock: None,
+        }
+    };
+    let read_conn = &conn;
+    for (name, table) in &decoded {
+        let key = match name.as_str() {
+            "projects"
+            | "project_files"
+            | "segments"
+            | "translation_memories"
+            | "translation_units"
+            | "glossaries"
+            | "glossary_entries"
+            | "character_cards"
+            | "character_card_revisions"
+            | "clients" => table
+                .rows
+                .iter()
+                .filter_map(|row| row.get("id"))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        for value in key {
+            let id = value.as_str().unwrap_or_default();
+            let exists: bool = read_conn.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE id=?1)",
+                    quote_identifier(name)?
+                ),
+                [id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "collision in {} for {}",
+                    name, id
+                )));
+            }
+        }
+    }
+    let tx = conn.transaction()?;
+    // Parents first, then children; foreign keys remain enabled throughout.
+    for (name, mut table) in decoded {
+        if table.name != name || !TABLES.iter().any(|(allowed, _)| *allowed == name) {
+            return Err(ProjectBackupError::Invalid(format!(
+                "unsupported archive table: {}",
+                table.name
+            )));
+        }
+        if name == "projects" {
+            if let Some(path) = portable_path {
+                if let Some(row) = table.rows.first_mut() {
+                    row.insert("path".into(), path.to_string_lossy().into_owned().into());
+                }
+            }
+        }
+        if name == "character_cards" {
+            if let Some(path) = portable_path {
+                for row in &mut table.rows {
+                    if row.get("avatar_path").is_some_and(|v| !v.is_null()) {
+                        let row_id = row.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                            ProjectBackupError::Invalid("character card has invalid id".into())
+                        })?;
+                        let asset = archive_manifest
+                            .assets
+                            .iter()
+                            .find(|a| a.table == "character_cards" && a.row_id == row_id)
+                            .ok_or_else(|| {
+                                ProjectBackupError::Invalid(
+                                    "manifest missing character card avatar".into(),
+                                )
+                            })?;
+                        row.insert(
+                            "avatar_path".into(),
+                            path.join(&asset.restored_path)
+                                .to_string_lossy()
+                                .into_owned()
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        for row in table.rows {
+            let columns: Vec<_> = row.keys().map(String::as_str).collect();
+            let allowed_columns = table_columns(&tx, &name)?;
+            if columns
+                .iter()
+                .any(|column| !allowed_columns.iter().any(|allowed| allowed == column))
+            {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "unsupported column in {}",
+                    name
+                )));
+            }
+            let placeholders = (1..=columns.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                name,
+                columns
+                    .iter()
+                    .map(|column| quote_identifier(column).unwrap())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                placeholders
+            );
+            let values = columns
+                .iter()
+                .map(|c| json_to_sql(row.get(*c).unwrap()))
+                .collect::<Result<Vec<_>, _>>()?;
+            tx.execute(&sql, params_from_iter(values))?;
+        }
+    }
+    // The journal is part of the same transaction as every restored row.  Any
+    // FK, schema, or non-project identity collision rolls back both data and
+    // the recovery record together.
+    if let Some(id) = cleanup
+        .marker
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+    {
+        let token = cleanup.owner_token.as_deref().unwrap_or_default();
+        let destination = portable_path
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        tx.execute(
+            "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?, cleanup.marker.as_ref().and_then(|marker| marker.file_stem()).and_then(|_| portable_path.and_then(|p| p.parent())).map(|parent| parent.join(format!(".housecat-restore-publish-{}", id)).to_string_lossy().to_string())],
+        )?;
+    }
+    if let Err(error) = tx.commit() {
+        return Err(ProjectBackupError::Database(error));
+    }
+    cleanup.committed = true;
+    let restore_id = cleanup
+        .marker
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+    if let Some(id) = &restore_id {
+        conn.execute(
+            "UPDATE restore_journal SET state='publishing' WHERE restore_id=?1",
+            [id],
+        )?;
+    }
+    if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
+        let reservation = cleanup
+            .reservation
+            .take()
+            .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
+        let publish_path = cleanup
+            .marker
+            .as_ref()
+            .and_then(|_| portable_path.and_then(|p| p.parent()))
+            .map(|parent| {
+                parent.join(format!(
+                    ".housecat-restore-publish-{}",
+                    restore_id.as_deref().unwrap_or_default()
+                ))
+            });
+        if let Some(id) = &restore_id {
+            conn.execute(
+                "UPDATE restore_journal SET publish_state='copying' WHERE restore_id=?1",
+                [id],
+            )?;
+        }
+        if let Err(error) = publish_staged(&temp, destination, publish_path.as_deref()) {
+            if let Some(id) = &restore_id {
+                // Keep the journal state and the path rewrite in one transaction.  A
+                // failed publication must never leave a committed project pointing at
+                // the final destination while the journal says it is recoverable.
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
+                    [id],
+                )?;
+                tx.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id])?;
+                tx.commit()?;
+            }
+            return Err(ProjectBackupError::Io(error));
+        }
+        if let Some(token) = cleanup.owner_token.as_deref() {
+            remove_owned_reservation(&reservation, token);
+        }
+        cleanup.destination = Some(destination.to_path_buf());
+    }
+    if let Some(marker) = cleanup.marker.take() {
+        std::fs::remove_file(marker)?;
+    }
+    if let Some(id) = restore_id {
+        conn.execute("DELETE FROM restore_journal WHERE restore_id=?1", [id])?;
+    }
+    if let Some(destination) = cleanup.destination.as_ref() {
+        std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
+    }
+    if let Some(lock) = cleanup.destination_lock.take() {
+        remove_owned_reservation(&lock, cleanup.owner_token.as_deref().unwrap_or_default());
+    }
+    Ok(project_id)
+}
+
+/// Finish or roll back a post-commit restore interrupted during publication.
+pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupResult<()> {
+    let pending: PendingRestore = serde_json::from_slice(&std::fs::read(marker)?)
+        .map_err(|_| ProjectBackupError::Invalid("corrupt pending restore marker".into()))?;
+    let root = marker
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
+        .canonicalize()?;
+    let mut conn = db.get()?;
+    let journal: Option<(String, String, String, String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT token,project_id,destination,row_ids,state,publish_path FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+    let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
+        journal
+    else {
+        let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
+        // A crash can leave the marker before the journal insert.  Only remove
+        // a reservation when its contents prove it belongs to this marker.
+        if let Some(destination) = pending.destination.as_deref() {
+            let destination = PathBuf::from(destination);
+            if let Ok(reservation) = reservation_path(db, &destination, &pending.restore_id) {
+                remove_owned_reservation(&reservation, &pending.token);
+            }
+            if let Ok(lock) = destination_lock_path(db, &destination) {
+                remove_owned_reservation(&lock, &pending.token);
+            }
+        }
+        let _ = std::fs::remove_file(marker);
+        return Ok(());
+    };
+    if token != pending.token {
+        return Err(ProjectBackupError::Invalid(
+            "pending restore token mismatch".into(),
+        ));
+    }
+    let destination = PathBuf::from(destination_text);
+    let publish_path = journal_publish_path
+        .or_else(|| pending.publish_path.clone())
+        .map(PathBuf::from);
+    if let (Some(marked), Some(recorded)) = (&pending.publish_path, &publish_path) {
+        if marked != &recorded.to_string_lossy() {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore publish path mismatch".into(),
+            ));
+        }
+    }
+    if let Some(marked_destination) = pending.destination.as_deref() {
+        if marked_destination != destination.to_string_lossy() {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore destination mismatch".into(),
+            ));
+        }
+    }
+    let staging = root.join(&pending.restore_id);
+    let reservation = reservation_path(db, &destination, &pending.restore_id)?;
+    // Cross-device publication builds an unjournaled sibling until its owner
+    // sentinel is present, then atomically renames it to publish_path. Remove
+    // only the deterministic work path for this authenticated restore.
+    if let Some(path) = &publish_path {
+        let incomplete = path.with_extension(format!(
+            "incomplete-{}",
+            blake3::hash(token.trim().as_bytes()).to_hex()
+        ));
+        if incomplete.exists() {
+            let owned = std::fs::read_to_string(incomplete.join(".housecat-restore-owner"))
+                .ok()
+                .is_some_and(|value| value.trim() == token);
+            if owned || !incomplete.join(".housecat-restore-owner").exists() {
+                let _ = std::fs::remove_dir_all(incomplete);
+            }
+        }
+    }
+    // The destination may be user-selected outside the controlled staging root;
+    // it is only ever removed after the journal proves this restore owns it.
+    let exists: bool = db.get()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+        [&project_id],
+        |r| r.get(0),
+    )?;
+    if !exists && state != "rolling_back" {
+        let _ = std::fs::remove_dir_all(&staging);
+        remove_owned_reservation(&reservation, &token);
+        if let Ok(lock) = destination_lock_path(db, &destination) {
+            remove_owned_reservation(&lock, &token);
+        }
+        conn.execute(
+            "DELETE FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
+        let _ = std::fs::remove_file(marker);
+        return Ok(());
+    }
+    if destination.exists() || state == "rolling_back" {
+        if state == "conflict" {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore destination conflict; remove competitor before retry".into(),
+            ));
+        }
+        if state == "publishing"
+            && !staging.exists()
+            && !destination.join(".housecat-restore-owner").exists()
+        {
+            remove_owned_reservation(&reservation, &token);
+            if let Ok(lock) = destination_lock_path(db, &destination) {
+                remove_owned_reservation(&lock, &token);
+            }
+            conn.execute(
+                "DELETE FROM restore_journal WHERE restore_id=?1",
+                [&pending.restore_id],
+            )?;
+            let _ = std::fs::remove_file(marker);
+            return Ok(());
+        }
+        let owner = destination.join(".housecat-restore-owner");
+        if state != "rolling_back"
+            && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
+        {
+            return Err(ProjectBackupError::Invalid(
+                "pending destination is not owned by restore".into(),
+            ));
+        }
+        let ids: Vec<(String, String)> = serde_json::from_str(&row_json)?;
+        let tx = conn.transaction()?;
+        for (table, id) in ids.iter().rev() {
+            tx.execute(
+                &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
+                [id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE restore_journal SET state='rolling_back' WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
+        tx.commit()?;
+        if destination.exists() {
+            std::fs::remove_dir_all(&destination)?;
+        }
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
+        std::fs::remove_file(marker)?;
+        remove_owned_reservation(&reservation, &token);
+        if let Ok(lock) = destination_lock_path(db, &destination) {
+            remove_owned_reservation(&lock, &token);
+        }
+        conn.execute(
+            "DELETE FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
+        return Ok(());
+    }
+    if !staging.exists() {
+        return Err(ProjectBackupError::Invalid(
+            "pending restore staging is missing".into(),
+        ));
+    }
+    if state == "conflict" {
+        conn.execute(
+            "UPDATE projects SET path=?1 WHERE id=?2",
+            params![destination.to_string_lossy().to_string(), project_id],
+        )?;
+    }
+    publish_staged(&staging, &destination, publish_path.as_deref())?;
+    std::fs::remove_file(marker)?;
+    conn.execute(
+        "DELETE FROM restore_journal WHERE restore_id=?1",
+        [&pending.restore_id],
+    )?;
+    std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
+    remove_owned_reservation(&reservation, &token);
+    if let Ok(lock) = destination_lock_path(db, &destination) {
+        remove_owned_reservation(&lock, &token);
+    }
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if source.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(source, destination)?;
+    }
+    Ok(())
+}
+
+fn publish_staged(
+    staging: &Path,
+    destination: &Path,
+    persisted_publish_path: Option<&Path>,
+) -> std::io::Result<()> {
+    publish_checkpoint(0)?;
+    let initial_rename = if force_cross_device() {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::CrossesDevices,
+            "injected cross-device rename",
+        ))
+    } else {
+        no_replace_rename(staging, destination)
+    };
+    match initial_rename {
+        Ok(()) => {
+            if let Some(path) = persisted_publish_path {
+                let owner = std::fs::read_to_string(destination.join(".housecat-restore-owner"))?;
+                if std::fs::read_to_string(path.join(".housecat-restore-owner"))
+                    .ok()
+                    .as_deref()
+                    == Some(owner.trim())
+                {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            // Build the cross-device copy in a uniquely named sibling.  The
+            // final destination is never created until this directory already
+            // contains the ownership sentinel, then no-replace promotion makes
+            // the final step race-safe.
+            let parent = destination.parent().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "destination has no parent",
+                )
+            })?;
+            let temp = persisted_publish_path
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    parent.join(format!(".housecat-restore-publish-{}", Uuid::new_v4()))
+                });
+            let expected = std::fs::read_to_string(staging.join(".housecat-restore-owner"))?;
+            let incomplete = temp.with_extension(format!(
+                "incomplete-{}",
+                blake3::hash(expected.trim().as_bytes()).to_hex()
+            ));
+            if temp.exists() {
+                if std::fs::read_to_string(temp.join(".housecat-restore-owner"))
+                    .ok()
+                    .as_deref()
+                    != Some(expected.trim())
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "publish sibling is not owned by restore",
+                    ));
+                }
+                // Resume a sibling that was authenticated before the crash.
+                for entry in std::fs::read_dir(staging)? {
+                    let entry = entry?;
+                    if entry.file_name() != ".housecat-restore-owner" {
+                        copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
+                    }
+                }
+            }
+            if !temp.exists() {
+                if incomplete.exists() {
+                    match std::fs::read_to_string(incomplete.join(".housecat-restore-owner")) {
+                        Ok(owner) if owner.trim() == expected.trim() => {}
+                        Ok(_) => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::AlreadyExists,
+                                "publish work is not owned by restore",
+                            ))
+                        }
+                        Err(_) => {
+                            std::fs::remove_dir_all(&incomplete)?;
+                            std::fs::create_dir(&incomplete)?;
+                        }
+                    }
+                } else {
+                    std::fs::create_dir(&incomplete)?;
+                }
+                if incomplete.exists()
+                    && !temp.exists()
+                    && incomplete.join(".housecat-restore-owner").exists()
+                {
+                    // The work directory is authenticated before it becomes
+                    // the journaled sibling.
+                    no_replace_rename(&incomplete, &temp)?;
+                }
+                publish_checkpoint(1)?;
+                let result = (|| {
+                    if temp.exists() {
+                        for entry in std::fs::read_dir(staging)? {
+                            let entry = entry?;
+                            if entry.file_name() != ".housecat-restore-owner" {
+                                copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
+                            }
+                        }
+                        publish_checkpoint(3)?;
+                        return Ok(());
+                    }
+                    std::fs::copy(
+                        staging.join(".housecat-restore-owner"),
+                        incomplete.join(".housecat-restore-owner"),
+                    )?;
+                    publish_checkpoint(2)?;
+                    for entry in std::fs::read_dir(staging)? {
+                        let entry = entry?;
+                        if entry.file_name() == ".housecat-restore-owner" {
+                            continue;
+                        }
+                        copy_tree(&entry.path(), &incomplete.join(entry.file_name()))?;
+                    }
+                    publish_checkpoint(3)?;
+                    no_replace_rename(&incomplete, &temp)
+                })();
+                if let Err(error) = result {
+                    // An injected interruption models a process death: retain
+                    // the incomplete work so retry/recovery can resume it.
+                    if error.kind() != std::io::ErrorKind::Interrupted {
+                        let _ = std::fs::remove_dir_all(&incomplete);
+                    }
+                    return Err(error);
+                }
+            }
+            let result = (|| {
+                publish_checkpoint(4)?;
+                no_replace_rename(&temp, destination)
+            })();
+            if let Err(error) = result {
+                return Err(error);
+            }
+            publish_checkpoint(5)?;
+            std::fs::remove_dir_all(staging)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+fn publish_checkpoint(step: usize) -> std::io::Result<()> {
+    if PUBLISH_INTERRUPT_AT.with(|value| value.get()) == step {
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(usize::MAX));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "injected interruption",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn publish_checkpoint(_step: usize) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+#[cfg(test)]
+thread_local! { static PUBLISH_FORCE_EXDEV: Cell<bool> = const { Cell::new(false) }; }
+#[cfg(test)]
+thread_local! { static PUBLISH_INTERRUPT_AT: Cell<usize> = const { Cell::new(usize::MAX) }; }
+#[cfg(test)]
+fn force_cross_device() -> bool {
+    PUBLISH_FORCE_EXDEV.with(Cell::get)
+}
+#[cfg(not(test))]
+fn force_cross_device() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // A zero flag means fail-if-existing; MOVEFILE_REPLACE_EXISTING is
+    // deliberately not supplied. WRITE_THROUGH closes the durability window.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x00000008) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid source"))?;
+    let destination = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid destination"))?;
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // macOS provides the directory-aware, atomic RENAME_EXCL operation through
+    // renameatx_np.  Unlike rename(2), it fails if the destination appeared
+    // after validation and therefore cannot clobber a competitor.
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+    unsafe extern "C" {
+        fn renameatx_np(
+            from: libc::c_int,
+            from_path: *const libc::c_char,
+            to: libc::c_int,
+            to_path: *const libc::c_char,
+            flags: libc::c_uint,
+        ) -> libc::c_int;
+    }
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid source"))?;
+    let destination = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid destination"))?;
+    let rc = unsafe {
+        renameatx_np(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            RENAME_EXCL,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace rename unavailable",
+    ))
+}
+
+fn reservation_path(
+    db: &Database,
+    destination: &Path,
+    restore_id: &str,
+) -> ProjectBackupResult<PathBuf> {
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ProjectBackupError::Invalid("invalid restore destination".into()))?;
+    if name == "."
+        || name == ".."
+        || destination
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(ProjectBackupError::Invalid(
+            "unsafe restore destination".into(),
+        ));
+    }
+    let root = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    std::fs::create_dir_all(&root)?;
+    destination
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?;
+    // Immutable per-restore reservation: it is never reused for a later
+    // restore targeting the same destination.
+    if restore_id.is_empty() || restore_id.contains(['/', '\\']) {
+        return Err(ProjectBackupError::Invalid("unsafe restore id".into()));
+    }
+    Ok(root.join(format!("{}.reservation", restore_id)))
+}
+
+fn remove_owned_reservation(path: &Path, token: &str) {
+    // Lock and inspect the same handle. Never unlink this shared pathname:
+    // keeping the inode in place prevents an old handle from deleting a later
+    // generation (ABA). An empty file is the released state.
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        if file.lock_exclusive().is_ok() {
+            let mut contents = String::new();
+            use std::io::Read;
+            if file.read_to_string(&mut contents).is_ok() && contents == token {
+                use std::io::Seek;
+                let _ = file.set_len(0);
+                let _ = file.seek(std::io::SeekFrom::Start(0));
+            }
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)?;
+    file.lock_exclusive()?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    if !contents.is_empty() {
+        let _ = file.unlock();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "owned lock is held",
+        ));
+    }
+    file.set_len(0)?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(token.as_bytes())?;
+    file.flush()?;
+    file.unlock()
+}
+
+fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?
+        .canonicalize()?;
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ProjectBackupError::Invalid("invalid destination name".into()))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    let name = name.to_lowercase();
+    let root = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    std::fs::create_dir_all(&root)?;
+    let parent_identity = parent.to_string_lossy();
+    #[cfg(any(windows, target_os = "macos"))]
+    let parent_identity = parent_identity.to_lowercase();
+    let key = blake3::hash(format!("{}\\{}", parent_identity, name).as_bytes()).to_hex();
+    Ok(root.join(format!("{}.destination-lock", key)))
+}
+
+pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
+    let parent = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    if !parent.exists() {
+        std::fs::create_dir_all(&parent)?;
+    }
+    // The journal is authoritative.  Recreate a missing marker in the
+    // controlled root so a crash between journal commit and marker creation
+    // remains discoverable; never accept a journal id as an arbitrary path.
+    let journal_rows: Vec<(String, String)> = {
+        let conn = db.get()?;
+        let mut stmt = conn.prepare("SELECT restore_id, token FROM restore_journal")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (restore_id, token) in journal_rows {
+        if restore_id.is_empty()
+            || restore_id.contains(['/', '\\'])
+            || restore_id == "."
+            || restore_id == ".."
+        {
+            log::warn!("ignoring restore journal with unsafe id");
+            continue;
+        }
+        let marker = parent.join(format!("{}.json", restore_id));
+        if !marker.exists() {
+            let pending = serde_json::to_vec(&PendingRestore {
+                restore_id: restore_id.clone(),
+                token,
+                destination: None,
+                publish_path: None,
+            })?;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(&pending)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(ProjectBackupError::Io(error)),
+            }
+        }
+    }
+    for entry in std::fs::read_dir(parent)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Err(error) = recover_pending_restore(db, &path) {
+                log::warn!("pending restore remains recoverable: {}", error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_archive_ownership(
+    decoded: &[(String, ArchiveTable)],
+    project_id: Uuid,
+) -> ProjectBackupResult<()> {
+    let id = project_id.to_string();
+    let table = |name: &str| {
+        decoded
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| &t.rows)
+            .ok_or_else(|| ProjectBackupError::Invalid(format!("missing table {}", name)))
+    };
+    let projects = table("projects")?;
+    if projects.len() != 1 || projects[0].get("id").and_then(|v| v.as_str()) != Some(&id) {
+        return Err(ProjectBackupError::Invalid(
+            "manifest/project mismatch".into(),
+        ));
+    }
+    let owned_ids = |name: &str, key: &str| -> ProjectBackupResult<HashSet<String>> {
+        Ok(table(name)?
+            .iter()
+            .filter_map(|r| r.get(key).and_then(|v| v.as_str()).map(str::to_owned))
+            .collect())
+    };
+    let referenced_clients: HashSet<String> = projects
+        .iter()
+        .chain(table("translation_memories")?.iter())
+        .chain(table("glossaries")?.iter())
+        .filter_map(|row| {
+            row.get("client_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .collect();
+    let archived_clients = owned_ids_from_rows(table("clients")?);
+    if referenced_clients
+        .iter()
+        .any(|client| !archived_clients.contains(client))
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive omits referenced client".into(),
+        ));
+    }
+    if archived_clients
+        .iter()
+        .any(|client| !referenced_clients.contains(client))
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains unrelated client".into(),
+        ));
+    }
+    for name in [
+        "project_files",
+        "segments",
+        "project_tm_links",
+        "project_glossary_links",
+        "character_cards",
+        "speaker_card_links",
+        "rework_requests",
+    ] {
+        for row in table(name)? {
+            if row.get("project_id").and_then(|v| v.as_str()) != Some(&id) {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "{} row outside project",
+                    name
+                )));
+            }
+        }
+    }
+    let file_ids = owned_ids("project_files", "id")?;
+    for row in table("segments")? {
+        if !file_ids.contains(row.get("file_id").and_then(|v| v.as_str()).unwrap_or("")) {
+            return Err(ProjectBackupError::Invalid(
+                "segment references foreign file".into(),
+            ));
+        }
+    }
+    let tm_ids = owned_ids("translation_memories", "id")?;
+    let linked_tm_ids: HashSet<String> = table("project_tm_links")?
+        .iter()
+        .filter_map(|r| r.get("tm_id").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
+    if tm_ids.iter().any(|id| !linked_tm_ids.contains(id)) {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains unlinked TM".into(),
+        ));
+    }
+    for row in table("project_tm_links")? {
+        if !tm_ids.contains(row.get("tm_id").and_then(|v| v.as_str()).unwrap_or("")) {
+            return Err(ProjectBackupError::Invalid(
+                "TM link references foreign TM".into(),
+            ));
+        }
+    }
+    for row in table("translation_units")? {
+        if !tm_ids.contains(row.get("tm_id").and_then(|v| v.as_str()).unwrap_or("")) {
+            return Err(ProjectBackupError::Invalid(
+                "TU references foreign TM".into(),
+            ));
+        }
+    }
+    let glossary_ids = owned_ids("glossaries", "id")?;
+    let linked_glossary_ids: HashSet<String> = table("project_glossary_links")?
+        .iter()
+        .filter_map(|r| {
+            r.get("glossary_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .collect();
+    if glossary_ids
+        .iter()
+        .any(|id| !linked_glossary_ids.contains(id))
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains unlinked glossary".into(),
+        ));
+    }
+    for row in table("project_glossary_links")? {
+        if !glossary_ids.contains(
+            row.get("glossary_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ) {
+            return Err(ProjectBackupError::Invalid(
+                "glossary link references foreign glossary".into(),
+            ));
+        }
+    }
+    for row in table("glossary_entries")? {
+        if !glossary_ids.contains(
+            row.get("glossary_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ) {
+            return Err(ProjectBackupError::Invalid(
+                "entry references foreign glossary".into(),
+            ));
+        }
+    }
+    let card_ids = owned_ids("character_cards", "id")?;
+    for row in table("character_card_revisions")? {
+        if !card_ids.contains(row.get("card_id").and_then(|v| v.as_str()).unwrap_or("")) {
+            return Err(ProjectBackupError::Invalid(
+                "revision references foreign card".into(),
+            ));
+        }
+    }
+    for row in table("speaker_card_links")? {
+        if !card_ids.contains(row.get("card_id").and_then(|v| v.as_str()).unwrap_or("")) {
+            return Err(ProjectBackupError::Invalid(
+                "speaker link references foreign card".into(),
+            ));
+        }
+    }
+    let segment_ids = owned_ids("segments", "id")?;
+    for row in table("rework_requests")? {
+        if !segment_ids.contains(row.get("segment_id").and_then(|v| v.as_str()).unwrap_or(""))
+            || !card_ids.contains(row.get("card_id").and_then(|v| v.as_str()).unwrap_or(""))
+        {
+            return Err(ProjectBackupError::Invalid(
+                "rework references foreign row".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_assets(
+    assets: &[ManifestAsset],
+    decoded: &[(String, ArchiveTable)],
+    zip: &mut ZipArchive<File>,
+) -> ProjectBackupResult<()> {
+    let files = decoded
+        .iter()
+        .find(|(n, _)| n == "project_files")
+        .map(|(_, t)| &t.rows)
+        .ok_or_else(|| ProjectBackupError::Invalid("missing project files".into()))?;
+    let cards = decoded
+        .iter()
+        .find(|(n, _)| n == "character_cards")
+        .map(|(_, t)| &t.rows)
+        .ok_or_else(|| ProjectBackupError::Invalid("missing character cards".into()))?;
+    let mut keys = HashSet::new();
+    let mut members = HashSet::new();
+    let mut restored_paths = HashSet::new();
+    for asset in assets {
+        if !keys.insert((asset.table.clone(), asset.row_id.clone()))
+            || !members.insert(asset.member.clone())
+            || !restored_paths.insert(asset.restored_path.clone())
+        {
+            return Err(ProjectBackupError::Invalid(
+                "duplicate manifest asset identity".into(),
+            ));
+        }
+        let expected_member = if asset.table == "project_files" {
+            format!("assets/files/{}", asset.restored_path)
+        } else if asset.restored_path.starts_with("avatars/") {
+            format!("assets/{}", asset.restored_path)
+        } else {
+            String::new()
+        };
+        if asset.member != expected_member {
+            return Err(ProjectBackupError::Invalid(
+                "manifest member/path mismatch".into(),
+            ));
+        }
+        let rows = match asset.table.as_str() {
+            "project_files" => files,
+            "character_cards" => cards,
+            _ => unreachable!(),
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(asset.row_id.as_str()))
+            .ok_or_else(|| ProjectBackupError::Invalid("manifest references unknown row".into()))?;
+        if asset.table == "project_files"
+            && row.get("relative_path").and_then(|v| v.as_str()).is_none()
+        {
+            return Err(ProjectBackupError::Invalid(
+                "project file path is not a string".into(),
+            ));
+        }
+        if asset.table == "project_files" {
+            let path = row.get("relative_path").and_then(|v| v.as_str()).unwrap();
+            if asset.restored_path != path.replace('\\', "/") {
+                return Err(ProjectBackupError::Invalid(
+                    "manifest file path mismatch".into(),
+                ));
+            }
+        }
+        if asset.table == "character_cards" && row.get("avatar_path").is_none_or(|v| v.is_null()) {
+            return Err(ProjectBackupError::Invalid(
+                "manifest maps card without avatar".into(),
+            ));
+        }
+        zip.by_name(&asset.member)?;
+    }
+    for row in files {
+        let id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has invalid id".into()))?;
+        if !assets
+            .iter()
+            .any(|a| a.table == "project_files" && a.row_id == id)
+        {
+            return Err(ProjectBackupError::Invalid(
+                "manifest missing project file asset".into(),
+            ));
+        }
+    }
+    for row in cards {
+        if row.get("avatar_path").is_some_and(|v| !v.is_null()) {
+            let id = row.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                ProjectBackupError::Invalid("character card has invalid id".into())
+            })?;
+            if !assets
+                .iter()
+                .any(|a| a.table == "character_cards" && a.row_id == id)
+            {
+                return Err(ProjectBackupError::Invalid(
+                    "manifest missing character card avatar".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn owned_ids_from_rows(rows: &[BTreeMap<String, serde_json::Value>]) -> HashSet<String> {
+    rows.iter()
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn dump_rows(
+    conn: &Connection,
+    table: &str,
+    predicate: &str,
+    id: &str,
+) -> ProjectBackupResult<Vec<BTreeMap<String, serde_json::Value>>> {
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {} WHERE {}", table, predicate))?;
+    let columns = stmt
+        .column_names()
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>();
+    let rows = stmt
+        .query_map(params![id], |row| {
+            let mut out = BTreeMap::new();
+            for (i, column) in columns.iter().enumerate() {
+                out.insert(column.clone(), sql_to_json(row.get_ref(i)?));
+            }
+            Ok(out)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn sql_to_json(value: rusqlite::types::ValueRef<'_>) -> serde_json::Value {
+    match value {
+        rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+        rusqlite::types::ValueRef::Integer(v) => v.into(),
+        rusqlite::types::ValueRef::Real(v) => serde_json::json!(v),
+        rusqlite::types::ValueRef::Text(v) => String::from_utf8_lossy(v).into(),
+        rusqlite::types::ValueRef::Blob(v) => serde_json::json!({"blob": hex::encode(v)}),
+    }
+}
+
+fn json_to_sql(value: &serde_json::Value) -> ProjectBackupResult<SqlValue> {
+    Ok(match value {
+        serde_json::Value::Null => SqlValue::Null,
+        serde_json::Value::Bool(v) => SqlValue::Integer(*v as i64),
+        serde_json::Value::Number(v) if v.is_i64() => SqlValue::Integer(v.as_i64().unwrap()),
+        serde_json::Value::Number(v) => SqlValue::Real(v.as_f64().unwrap()),
+        serde_json::Value::String(v) => SqlValue::Text(v.clone()),
+        serde_json::Value::Object(v) if v.get("blob").is_some() => SqlValue::Blob(
+            hex::decode(v["blob"].as_str().unwrap())
+                .map_err(|e| ProjectBackupError::Invalid(e.to_string()))?,
+        ),
+        _ => return Err(ProjectBackupError::Invalid("unsupported value".into())),
+    })
+}
+
+fn quote_identifier(identifier: &str) -> ProjectBackupResult<String> {
+    if identifier.is_empty() || identifier.contains('\0') {
+        return Err(ProjectBackupError::Invalid("invalid identifier".into()));
+    }
+    Ok(format!("\"{}\"", identifier.replace('"', "\"\"")))
+}
+
+fn table_columns(conn: &Connection, table: &str) -> ProjectBackupResult<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)?))?;
+    let columns = stmt
+        .query_map([], |row| row.get(1))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(columns)
+}
+
+fn validate_archive_destination(db: &Database, destination: &Path) -> ProjectBackupResult<()> {
+    let db_path = db.path();
+    let forbidden = [
+        db_path.clone(),
+        db_path.with_extension("db-wal"),
+        db_path.with_extension("db-shm"),
+    ];
+    if forbidden.iter().any(|path| same_path(path, destination)) {
+        return Err(ProjectBackupError::Invalid(
+            "backup destination is a database file".into(),
+        ));
+    }
+    if destination.exists() {
+        return Err(ProjectBackupError::Invalid(
+            "backup destination already exists".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_archive_source(db: &Database, archive: &Path) -> ProjectBackupResult<()> {
+    if same_path(db.path(), archive)
+        || same_path(&db.path().with_extension("db-wal"), archive)
+        || same_path(&db.path().with_extension("db-shm"), archive)
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive source is a database file".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let left = left.canonicalize().unwrap_or_else(|_| left.to_path_buf());
+    let right = right.canonicalize().unwrap_or_else(|_| right.to_path_buf());
+    left == right
+}
+
+use std::io::{Read, Write};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn backup_and_restore_round_trip_project_rows_and_segments() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+        std::fs::write(dir.path().join("nested/demo.xlf"), b"source file").unwrap();
+        let source = Database::in_memory().unwrap();
+        let id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        let segment_id = Uuid::new_v4();
+        let card_id = Uuid::new_v4();
+        {
+            let conn = source.get().unwrap();
+            conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Demo','en','ja',?2,'{}')", params![id.to_string(), dir.path().to_string_lossy().to_string()]).unwrap();
+            conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'demo.xlf','xliff','nested/demo.xlf')", params![file_id.to_string(), id.to_string()]).unwrap();
+            conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'Hello','こんにちは')", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
+            conn.execute("INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'No Avatar','{}',NULL)", params![card_id.to_string(), id.to_string()]).unwrap();
+        }
+        let archive = dir.path().join("demo.housecat");
+        backup_project(&source, id, &archive).unwrap();
+        let restored = Database::in_memory().unwrap();
+        let portable = dir.path().join("restored");
+        assert_eq!(
+            restore_project_to(&restored, &archive, Some(&portable)).unwrap(),
+            id
+        );
+        assert!(portable.join("nested/demo.xlf").is_file());
+        let conn = restored.get().unwrap();
+        let target: String = conn
+            .query_row(
+                "SELECT target FROM segments WHERE id=?1",
+                [segment_id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(target, "こんにちは");
+        drop(conn);
+        let collision = restore_project(&restored, &archive).unwrap_err();
+        assert!(
+            matches!(collision, ProjectBackupError::Invalid(message) if message.contains("collision"))
+        );
+    }
+
+    #[test]
+    fn pending_restore_recovery_rolls_back_partial_publish() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join("partial"), b"x").unwrap();
+        std::fs::write(destination.join(".housecat-restore-owner"), "t").unwrap();
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        let marker = root.join("restore.json");
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES ('r','t',?1,?2,?3)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects",id.to_string())]).unwrap()]).unwrap();
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        recover_pending_restore(&db, &marker).unwrap();
+        assert!(!destination.exists());
+        assert!(!marker.exists());
+        assert!(!db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                [id.to_string()],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn same_destination_lock_serializes_different_projects() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let destination = dir.path().join("shared-destination");
+        let lock = destination_lock_path(&db, &destination).unwrap();
+        std::fs::write(&lock, b"project-a-token").unwrap();
+        let second = destination_lock_path(&db, &destination).unwrap();
+        let result = acquire_owned_lock(&second, "project-b-token");
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
+    }
+
+    #[test]
+    fn released_lock_cannot_be_deleted_by_an_old_handle_after_replacement() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let destination = dir.path().join("shared-destination");
+        let lock = destination_lock_path(&db, &destination).unwrap();
+        acquire_owned_lock(&lock, "old-token").unwrap();
+        let old_handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+            .unwrap();
+        remove_owned_reservation(&lock, "old-token");
+        acquire_owned_lock(&lock, "new-token").unwrap();
+        drop(old_handle);
+        assert_eq!(std::fs::read_to_string(lock).unwrap(), "new-token");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn destination_lock_is_case_normalized_on_case_insensitive_filesystems() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let lower = dir.path().join("published");
+        let upper = dir.path().join("PUBLISHED");
+        assert_eq!(
+            destination_lock_path(&db, &lower).unwrap(),
+            destination_lock_path(&db, &upper).unwrap()
+        );
+    }
+
+    #[test]
+    fn recovery_reuses_authenticated_publish_sibling_and_retires_it_after_promotion() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"t").unwrap();
+        std::fs::write(staging.join("payload"), b"complete").unwrap();
+        let sibling = destination
+            .parent()
+            .unwrap()
+            .join(".housecat-restore-publish-r");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(sibling.join(".housecat-restore-owner"), b"t").unwrap();
+        std::fs::write(sibling.join("partial"), b"resume-me").unwrap();
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES ('r','t',?1,?2,?3,?4)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects", id.to_string())]).unwrap(), sibling.to_string_lossy().to_string()]).unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: Some(sibling.to_string_lossy().to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        recover_pending_restore(&db, &marker).unwrap();
+        assert_eq!(
+            std::fs::read(destination.join("payload")).unwrap(),
+            b"complete"
+        );
+        assert!(!sibling.exists());
+    }
+
+    #[test]
+    fn recovery_preserves_unauthenticated_publish_sibling() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"safe").unwrap();
+        let sibling = destination
+            .parent()
+            .unwrap()
+            .join(".housecat-restore-publish-r");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(sibling.join("competitor"), b"do-not-delete").unwrap();
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES ('r','token',?1,?2,?3,?4)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects", id.to_string())]).unwrap(), sibling.to_string_lossy().to_string()]).unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "token".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: Some(sibling.to_string_lossy().to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        PUBLISH_FORCE_EXDEV.with(|value| value.set(true));
+        assert!(recover_pending_restore(&db, &marker).is_err());
+        PUBLISH_FORCE_EXDEV.with(|value| value.set(false));
+        assert_eq!(
+            std::fs::read(sibling.join("competitor")).unwrap(),
+            b"do-not-delete"
+        );
+    }
+
+    #[test]
+    fn cross_device_publish_retries_after_interruption_at_each_copy_step() {
+        for step in 0..5 {
+            let dir = tempdir().unwrap();
+            let staging = dir.path().join("staging");
+            let destination = dir.path().join("published");
+            let sibling = dir.path().join(".housecat-restore-publish-r");
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+            std::fs::write(staging.join("payload"), b"payload").unwrap();
+            PUBLISH_FORCE_EXDEV.with(|value| value.set(true));
+            PUBLISH_INTERRUPT_AT.with(|value| value.set(step));
+            let interrupted = publish_staged(&staging, &destination, Some(&sibling));
+            assert!(
+                matches!(interrupted, Err(error) if error.kind() == std::io::ErrorKind::Interrupted)
+            );
+            publish_staged(&staging, &destination, Some(&sibling))
+                .unwrap_or_else(|error| panic!("step {step}: {error}"));
+            PUBLISH_FORCE_EXDEV.with(|value| value.set(false));
+            assert_eq!(
+                std::fs::read(destination.join("payload"))
+                    .unwrap_or_else(|error| panic!("step {step} payload: {error}")),
+                b"payload"
+            );
+            assert!(!sibling.exists());
+            assert!(!sibling
+                .with_extension(format!("incomplete-{}", blake3::hash(b"token").to_hex()))
+                .exists());
+            assert!(!staging.exists());
+        }
+    }
+}
