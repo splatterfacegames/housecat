@@ -73,15 +73,13 @@ struct RestoreCleanup {
     destination: Option<PathBuf>,
     marker: Option<PathBuf>,
     committed: bool,
+    owner_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PendingRestore {
-    project_id: String,
-    destination: String,
-    staging: String,
-    #[serde(default)]
-    row_ids: Vec<(String, String)>,
+    restore_id: String,
+    token: String,
 }
 
 struct TempFileGuard(PathBuf);
@@ -414,7 +412,15 @@ pub fn restore_project_to(
                 "restore destination must not exist".into(),
             ));
         }
-        let temp = destination.with_file_name(format!(".housecat-restore-{}", Uuid::new_v4()));
+        let restore_id = Uuid::new_v4();
+        let token = Uuid::new_v4().to_string();
+        let root = db
+            .path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(".housecat-restores");
+        std::fs::create_dir_all(&root)?;
+        let temp = root.join(restore_id.to_string());
         std::fs::create_dir(&temp)?;
         let result: ProjectBackupResult<()> = (|| {
             for declared in &archive_manifest.assets {
@@ -455,31 +461,33 @@ pub fn restore_project_to(
             destination: None,
             marker: None,
             committed: false,
+            owner_token: None,
         };
         // A marker makes the post-commit publication recoverable if the
         // process dies between the SQL commit and directory publication.
-        let marker = destination.with_extension("housecat-restore-pending");
+        let marker = root.join(format!("{}.json", restore_id));
         let pending = PendingRestore {
-            project_id: project_id.to_string(),
-            destination: destination.to_string_lossy().into_owned(),
-            staging: temp.to_string_lossy().into_owned(),
-            row_ids: decoded
-                .iter()
-                .flat_map(|(table, t)| {
-                    t.rows.iter().filter_map(|r| {
-                        r.get("id")
-                            .and_then(|v| v.as_str())
-                            .map(|id| (table.clone(), id.to_owned()))
-                    })
-                })
-                .collect(),
+            restore_id: restore_id.to_string(),
+            token: token.clone(),
         };
         let mut marker_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&marker)?;
         serde_json::to_writer(&mut marker_file, &pending)?;
+        let row_ids = decoded
+            .iter()
+            .flat_map(|(table, t)| {
+                t.rows.iter().filter_map(|r| {
+                    r.get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|id| (table.clone(), id.to_owned()))
+                })
+            })
+            .collect::<Vec<_>>();
+        conn.execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)", params![restore_id.to_string(), token, project_id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&row_ids)?])?;
         guard.marker = Some(marker);
+        guard.owner_token = Some(token);
         guard
     } else {
         RestoreCleanup {
@@ -487,6 +495,7 @@ pub fn restore_project_to(
             destination: None,
             marker: None,
             committed: false,
+            owner_token: None,
         }
     };
     let read_conn = &conn;
@@ -607,7 +616,9 @@ pub fn restore_project_to(
     }
     cleanup.committed = true;
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
+        let token = cleanup.owner_token.as_deref().unwrap_or("");
         if let Err(error) = std::fs::create_dir(destination).and_then(|_| {
+            std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
             for entry in std::fs::read_dir(&temp)? {
                 let entry = entry?;
                 std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
@@ -628,30 +639,29 @@ pub fn restore_project_to(
 pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupResult<()> {
     let pending: PendingRestore = serde_json::from_slice(&std::fs::read(marker)?)
         .map_err(|_| ProjectBackupError::Invalid("corrupt pending restore marker".into()))?;
-    let destination = PathBuf::from(&pending.destination);
-    let staging = PathBuf::from(&pending.staging);
     let root = marker
         .parent()
         .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
         .canonicalize()?;
-    if destination
-        .parent()
-        .and_then(|p| p.canonicalize().ok())
-        .as_deref()
-        != Some(&root)
-        || staging
-            .parent()
-            .and_then(|p| p.canonicalize().ok())
-            .as_deref()
-            != Some(&root)
-    {
+    let conn = db.get()?;
+    let (token, project_id, destination_text, row_json): (String, String, String, String) = conn
+        .query_row(
+            "SELECT token,project_id,destination,row_ids FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    if token != pending.token {
         return Err(ProjectBackupError::Invalid(
-            "pending restore path escapes controlled root".into(),
+            "pending restore token mismatch".into(),
         ));
     }
+    let destination = PathBuf::from(destination_text);
+    let staging = root.join(&pending.restore_id);
+    // The destination may be user-selected outside the controlled staging root;
+    // it is only ever removed after the journal proves this restore owns it.
     let exists: bool = db.get()?.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
-        [&pending.project_id],
+        [&project_id],
         |r| r.get(0),
     )?;
     if !exists {
@@ -660,13 +670,23 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         return Ok(());
     }
     if destination.exists() {
-        let conn = db.get()?;
-        for (table, id) in pending.row_ids.iter().rev() {
+        let owner = destination.join(".housecat-restore-owner");
+        if std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str()) {
+            return Err(ProjectBackupError::Invalid(
+                "pending destination is not owned by restore".into(),
+            ));
+        }
+        let ids: Vec<(String, String)> = serde_json::from_str(&row_json)?;
+        for (table, id) in ids.iter().rev() {
             conn.execute(
                 &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
                 [id],
             )?;
         }
+        conn.execute(
+            "DELETE FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
         let _ = std::fs::remove_dir_all(&destination);
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_file(marker);
@@ -688,10 +708,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
 }
 
 pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
-    let parent = db.path().parent().unwrap_or_else(|| Path::new("."));
+    let parent = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    if !parent.exists() {
+        return Ok(());
+    }
     for entry in std::fs::read_dir(parent)? {
         let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("housecat-restore-pending") {
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
             recover_pending_restore(db, &path)?;
         }
     }
@@ -1135,19 +1162,21 @@ mod tests {
         let destination = dir.path().join("published");
         std::fs::create_dir(&destination).unwrap();
         std::fs::write(destination.join("partial"), b"x").unwrap();
-        let staging = dir.path().join("staging");
+        std::fs::write(destination.join(".housecat-restore-owner"), "t").unwrap();
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
         std::fs::create_dir(&staging).unwrap();
-        let marker = dir.path().join("published.housecat-restore-pending");
+        let marker = root.join("restore.json");
         let id = Uuid::new_v4();
-        let db = Database::in_memory().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
         db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES ('r','t',?1,?2,?3)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects",id.to_string())]).unwrap()]).unwrap();
         std::fs::write(
             &marker,
             serde_json::to_vec(&PendingRestore {
-                project_id: id.to_string(),
-                destination: destination.to_string_lossy().into_owned(),
-                staging: staging.to_string_lossy().into_owned(),
-                row_ids: vec![("projects".into(), id.to_string())],
+                restore_id: "r".into(),
+                token: "t".into(),
             })
             .unwrap(),
         )
