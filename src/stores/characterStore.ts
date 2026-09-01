@@ -37,6 +37,8 @@ interface CharacterState {
   projectGeneration: number;
   /** Monotonic token for latest card-selection/rework request. */
   requestGeneration: number;
+  /** Canonical card IDs deleted by a successful global deletion. */
+  deletedCardIds: string[];
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
   queuedReworkCount: number | null;
@@ -121,6 +123,7 @@ export const useCharacterStore = create<CharacterState>()(
         activeProjectId: null,
         projectGeneration: 0,
         requestGeneration: 0,
+        deletedCardIds: [],
         pendingStaleCount: null,
         queuedReworkCount: null,
         isLoading: false,
@@ -155,15 +158,22 @@ export const useCharacterStore = create<CharacterState>()(
             characterApi.listSpeakers(projectId),
           ]);
           if (!isCurrentProject(projectId, projectGeneration)) return;
-          const { selectedCardId } = get();
+          const { selectedCardId, deletedCardIds } = get();
+          const deleted = new Set(deletedCardIds);
+          const visibleCards = cards.filter((card) => !deleted.has(card.id));
+          const visibleSpeakers = speakers.map((speaker) =>
+            speaker.card_id && deleted.has(speaker.card_id)
+              ? { ...speaker, card_id: null }
+              : speaker
+          );
           set({
-            cards,
-            speakers,
+            cards: visibleCards,
+            speakers: visibleSpeakers,
             isLoading: false,
             selectedCardId:
-              selectedCardId && cards.some((c) => c.id === selectedCardId)
+              selectedCardId && visibleCards.some((c) => c.id === selectedCardId)
                 ? selectedCardId
-                : (cards[0]?.id ?? null),
+                : (visibleCards[0]?.id ?? null),
           });
         } catch (error) {
           if (!isCurrentProject(projectId, projectGeneration)) return;
@@ -266,6 +276,10 @@ export const useCharacterStore = create<CharacterState>()(
             const cards = state.cards.filter((c) => c.id !== cardId);
             return {
               cards,
+              deletedCardIds:
+                scope === 'global' && !state.deletedCardIds.includes(cardId)
+                  ? [...state.deletedCardIds, cardId]
+                  : state.deletedCardIds,
               speakers: state.speakers.map((s) =>
                 (scope === 'global' && s.card_id === cardId) ||
                 (scope === 'unlink' && s.project_id === projectId && s.card_id === cardId)

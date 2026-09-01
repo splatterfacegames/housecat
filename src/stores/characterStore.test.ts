@@ -6,6 +6,7 @@ import {
   type CharacterCard,
   type CharacterCardRevision,
   type ReworkRequest,
+  type SpeakerMapping,
   type StaleSegment,
 } from '../types';
 
@@ -37,6 +38,7 @@ describe('characterStore import safety', () => {
       activeProjectId: null,
       projectGeneration: 0,
       requestGeneration: 0,
+      deletedCardIds: [],
       pendingStaleCount: null,
       queuedReworkCount: null,
       isLoading: false,
@@ -329,5 +331,49 @@ describe('characterStore import safety', () => {
     expect(state.pendingStaleCount).toBeNull();
     expect(state.queuedReworkCount).toBeNull();
     expect(state.reworkRequests).toEqual([unrelatedRequest]);
+  });
+
+  it('does not resurrect a globally deleted card from an in-flight project load', async () => {
+    const ownerProject = 'project-a';
+    const linkedProject = 'project-b';
+    const shared = { ...card('shared-card'), project_id: ownerProject };
+    const unrelated = { ...card('unrelated-card'), project_id: linkedProject };
+    const linkedCards = deferred<CharacterCard[]>();
+    const linkedSpeakers = deferred<SpeakerMapping[]>();
+    const deleteRequest = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === linkedProject ? linkedCards.promise : Promise.resolve([shared])
+    );
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation((projectId) =>
+      projectId === linkedProject
+        ? linkedSpeakers.promise
+        : Promise.resolve([
+            { project_id: projectId, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+          ])
+    );
+    vi.spyOn(characterApi, 'deleteGlobally').mockReturnValue(deleteRequest.promise);
+
+    await useCharacterStore.getState().loadCards(ownerProject);
+    const loading = useCharacterStore.getState().loadCards(linkedProject);
+    linkedCards.resolve([shared, unrelated]);
+    await Promise.resolve();
+    const deleting = useCharacterStore.getState().deleteCard(shared.id, ownerProject, 'global');
+
+    deleteRequest.resolve();
+    await deleting;
+    linkedSpeakers.resolve([
+      { project_id: linkedProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    await loading;
+
+    const state = useCharacterStore.getState();
+    expect(state.activeProjectId).toBe(linkedProject);
+    expect(state.cards).toEqual([unrelated]);
+    expect(state.speakers).toEqual([
+      { project_id: linkedProject, speaker: 'INES', card_id: null, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    expect(state.selectedCardId).toBe(unrelated.id);
   });
 });
