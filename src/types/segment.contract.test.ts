@@ -9,7 +9,7 @@ describe('Rust segment serialization contract', () => {
       locked: false, staged: false,
       match_info: { match_type: 'exact' as const, match_percentage: 100, tu_id: 'tu-id', tm_id: 'tm-id', from_client_tm: false, original_source: null },
       metadata: { original_id: 'unit-1', context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} },
-      notes: [{ id: 'note-id', segment_id: 'segment-id', content: 'note', author: null, created_at: '', note_type: 'context' as const }],
+      notes: [{ id: 'note-id', content: 'note', author: null, created_at: '', note_type: 'context' as const }],
       created_at: '', modified_at: '', modified_by: null,
     } satisfies Segment;
     expect(payload.match_info?.from_client_tm).toBe(false);

@@ -65,7 +65,8 @@ export interface SegmentMetadata {
 
 export interface SegmentNote {
   id: string;
-  segment_id: string;
+  /** Present on DB-enriched notes; omitted by Rust's serialized SegmentNote. */
+  segment_id?: string;
   content: string;
   author?: string | null;
   created_at: string;
