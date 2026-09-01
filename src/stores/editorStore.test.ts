@@ -1,6 +1,60 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { segmentApi } from '../lib/api';
 import { useEditorStore } from './editorStore';
+import { useSettingsStore } from './settingsStore';
 import type { Segment } from '../types';
+
 const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, metadata: { properties: {} }, notes: [], created_at: '', modified_at: '' });
-describe('editor store', () => { beforeEach(() => { useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 }); vi.restoreAllMocks(); }); it('inserts a match optimistically and marks the editor dirty', () => { useEditorStore.setState({ currentSegment: seg('s1'), editingTarget: '', isDirty: false }); useEditorStore.getState().insertMatch('Bonjour'); expect(useEditorStore.getState().editingTarget).toBe('Bonjour'); expect(useEditorStore.getState().isDirty).toBe(true); }); it('confirms and advances to the next untranslated segment when configured', async () => { const first = seg('s1', 'Bonjour'); const second = seg('s2'); useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: first, currentSegmentIndex: 0, editingTarget: 'Bonjour' }); vi.spyOn(segmentApi, 'confirm').mockResolvedValue(); vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: second }); await useEditorStore.getState().confirmSegment(); expect(useEditorStore.getState().currentSegment?.id).toBe('s2'); }); });
+
+describe('editor store', () => {
+  beforeEach(() => {
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 });
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
+    vi.restoreAllMocks();
+  });
+
+  it('navigates to the next and previous segment', async () => {
+    const segments = [seg('s1'), seg('s2'), seg('s3')];
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0] });
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[1] });
+    await useEditorStore.getState().nextSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    await useEditorStore.getState().previousSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+  });
+
+  it('confirms and advances to the next untranslated segment when configured', async () => {
+    const first = seg('s1', 'Bonjour'); const translated = seg('s2', 'Salut'); const untranslated = seg('s3');
+    useEditorStore.setState({ segments: [first, translated, untranslated], filteredSegments: [first, translated, untranslated], currentSegment: first, editingTarget: 'Bonjour' });
+    vi.spyOn(segmentApi, 'confirm').mockResolvedValue(); vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: untranslated });
+    await useEditorStore.getState().confirmSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s3');
+  });
+
+  it('confirms and advances to the immediate next segment when preference is disabled', async () => {
+    const first = seg('s1', 'Bonjour'); const next = seg('s2', 'Salut'); const untranslated = seg('s3');
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: false } });
+    useEditorStore.setState({ segments: [first, next, untranslated], filteredSegments: [first, next, untranslated], currentSegment: first, editingTarget: 'Bonjour' });
+    vi.spyOn(segmentApi, 'confirm').mockResolvedValue(); vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: next });
+    await useEditorStore.getState().confirmSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+  });
+
+  it('updates target optimistically and inserts a match as dirty input', () => {
+    useEditorStore.setState({ currentSegment: seg('s1'), editingTarget: '' });
+    useEditorStore.getState().setEditingTarget('Draft');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+    useEditorStore.getState().insertMatch('Bonjour');
+    expect(useEditorStore.getState().editingTarget).toBe('Bonjour');
+  });
+
+  it('keeps selection while project statistics refresh is scheduled', async () => {
+    const segments = [seg('s1'), seg('s2')];
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1], currentSegmentIndex: 1 });
+    useEditorStore.getState().setEditingTarget('Deux');
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+    await useEditorStore.getState().saveSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    expect(useEditorStore.getState().currentSegmentIndex).toBe(1);
+  });
+});

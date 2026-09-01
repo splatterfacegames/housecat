@@ -40,8 +40,8 @@ export interface MatchInfo {
   tm_id?: string;
   origin?: string;
   /** Backend metadata retained when a TM match is applied. */
-  from_client_tm?: boolean;
-  original_source?: string;
+  from_client_tm: boolean;
+  original_source: string | null;
 }
 
 export type MatchType =
@@ -53,13 +53,13 @@ export type MatchType =
   | 'none';
 
 export interface SegmentMetadata {
-  resname?: string;
-  original_id?: string;
-  max_length?: number;
-  context_key?: string;
-  context_group?: string;
-  state_qualifier?: string;
-  size_unit?: string;
+  resname?: string | null;
+  original_id?: string | null;
+  max_length?: number | null;
+  context_key?: string | null;
+  context_group?: string | null;
+  state_qualifier?: string | null;
+  size_unit?: string | null;
   properties: Record<string, string>;
 }
 
@@ -67,12 +67,12 @@ export interface SegmentNote {
   id: string;
   segment_id: string;
   content: string;
-  author?: string;
+  author?: string | null;
   created_at: string;
   note_type: NoteType;
 }
 
-export type NoteType = 'comment' | 'instruction' | 'warning' | 'qa' | 'context';
+export type NoteType = 'comment' | 'instruction' | 'warning' | 'context';
 
 export interface SegmentWithContext {
   previous?: Segment;
