@@ -629,6 +629,18 @@ pub fn restore_project_to(
         return Err(ProjectBackupError::Database(error));
     }
     cleanup.committed = true;
+    let restore_id = cleanup
+        .marker
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+    if let Some(id) = &restore_id {
+        conn.execute(
+            "UPDATE restore_journal SET state='publishing' WHERE restore_id=?1",
+            [id],
+        )?;
+    }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
         let token = cleanup.owner_token.as_deref().unwrap_or("");
         if let Err(error) = std::fs::create_dir(destination).and_then(|_| {
@@ -643,6 +655,9 @@ pub fn restore_project_to(
             return Err(ProjectBackupError::Io(error));
         }
         cleanup.destination = Some(destination.to_path_buf());
+    }
+    if let Some(id) = restore_id {
+        conn.execute("DELETE FROM restore_journal WHERE restore_id=?1", [id])?;
     }
     if let Some(marker) = cleanup.marker.take() {
         let _ = std::fs::remove_file(marker);
@@ -659,14 +674,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
         .canonicalize()?;
     let mut conn = db.get()?;
-    let journal: Option<(String, String, String, String)> = conn
+    let journal: Option<(String, String, String, String, String)> = conn
         .query_row(
-            "SELECT token,project_id,destination,row_ids FROM restore_journal WHERE restore_id=?1",
+            "SELECT token,project_id,destination,row_ids,state FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((token, project_id, destination_text, row_json)) = journal else {
+    let Some((token, project_id, destination_text, row_json, state)) = journal else {
         let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
         let _ = std::fs::remove_file(marker);
         return Ok(());
@@ -685,7 +700,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&project_id],
         |r| r.get(0),
     )?;
-    if !exists {
+    if !exists && state != "rolling_back" {
         let _ = std::fs::remove_dir_all(&staging);
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
@@ -694,7 +709,18 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         let _ = std::fs::remove_file(marker);
         return Ok(());
     }
-    if destination.exists() {
+    if destination.exists() || state == "rolling_back" {
+        if state == "publishing"
+            && !staging.exists()
+            && !destination.join(".housecat-restore-owner").exists()
+        {
+            conn.execute(
+                "DELETE FROM restore_journal WHERE restore_id=?1",
+                [&pending.restore_id],
+            )?;
+            let _ = std::fs::remove_file(marker);
+            return Ok(());
+        }
         let owner = destination.join(".housecat-restore-owner");
         if std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str()) {
             return Err(ProjectBackupError::Invalid(
@@ -710,13 +736,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             )?;
         }
         tx.execute(
-            "DELETE FROM restore_journal WHERE restore_id=?1",
+            "UPDATE restore_journal SET state='rolling_back' WHERE restore_id=?1",
             [&pending.restore_id],
         )?;
         tx.commit()?;
         let _ = std::fs::remove_dir_all(&destination);
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_file(marker);
+        conn.execute(
+            "DELETE FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
         return Ok(());
     }
     if !staging.exists() {
