@@ -511,7 +511,7 @@ pub fn restore_project_to(
         conn.execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)", params![restore_id.to_string(), token, project_id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&row_ids)?])?;
         guard.marker = Some(marker);
         guard.owner_token = Some(token.clone());
-        let reservation = reservation_path(db, destination, &restore_id.to_string())?;
+        let reservation = reservation_path(db, destination)?;
         let mut reservation_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -803,7 +803,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&pending.restore_id],
     )?;
     std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
-    let _ = std::fs::remove_file(reservation_path(db, &destination, &pending.restore_id)?);
+    let _ = std::fs::remove_file(reservation_path(db, &destination)?);
     Ok(())
 }
 
@@ -849,18 +849,17 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
     }
 }
 
-fn reservation_path(
-    db: &Database,
-    destination: &Path,
-    restore_id: &str,
-) -> ProjectBackupResult<PathBuf> {
+fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
     let root = db
         .path()
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(".housecat-restores");
     std::fs::create_dir_all(&root)?;
-    let key = blake3::hash(format!("{}:{}", destination.display(), restore_id).as_bytes()).to_hex();
+    let canonical = destination
+        .canonicalize()
+        .unwrap_or_else(|_| destination.to_path_buf());
+    let key = blake3::hash(canonical.to_string_lossy().as_bytes()).to_hex();
     Ok(root.join(format!("{}.owner", key)))
 }
 
