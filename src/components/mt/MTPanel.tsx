@@ -67,7 +67,7 @@ export function MTPanel() {
   // Character voice context: opt-in, and only offered when the line's speaker
   // is mapped to a card that actually describes a voice.
   const [voiceContext, setVoiceContext] = useState<VoiceContext | null>(null);
-  const [useVoiceContext, setUseVoiceContext] = useState(true);
+  const [useVoiceContext, setUseVoiceContext] = useState(false);
   const [voiceResult, setVoiceResult] = useState<VoiceConsistencyResult | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
@@ -157,7 +157,9 @@ export function MTPanel() {
             apiKeys.deepl,
             currentSegment.source,
             currentProject.source_lang,
-            currentProject.target_lang
+            currentProject.target_lang,
+            undefined,
+            characterContext
           );
           break;
 

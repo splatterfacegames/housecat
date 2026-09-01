@@ -33,6 +33,23 @@ impl DeepLProvider {
             "https://api.deepl.com/v2"
         }
     }
+
+    fn translate_form(&self, request: &TranslationRequest) -> Vec<(&'static str, String)> {
+        let source_lang = map_language_code(&request.source_lang, "deepl");
+        let target_lang = map_language_code(&request.target_lang, "deepl");
+        let mut form = vec![("text", request.text.clone()), ("target_lang", target_lang)];
+        if !source_lang.is_empty() && source_lang != "AUTO" {
+            form.push(("source_lang", source_lang));
+        }
+        if let Some(formality) = request.formality {
+            let value = match formality { Formality::Formal => "more", Formality::Informal => "less", Formality::Default => "default" };
+            form.push(("formality", value.to_string()));
+        }
+        if let Some(context) = &request.context {
+            form.push(("context", context.clone()));
+        }
+        form
+    }
 }
 
 #[async_trait]
@@ -137,6 +154,12 @@ impl MtProvider for DeepLProvider {
             .send()
             .await?;
 
+        if response.status() == 403 {
+            return Err(MtError::AuthFailed);
+        }
+        if response.status() == 429 {
+            return Err(MtError::RateLimit);
+        }
         if !response.status().is_success() {
             let error_text = response.text().await.unwrap_or_default();
             return Err(MtError::Api(error_text));
@@ -213,4 +236,21 @@ mod tests {
         let pro = DeepLProvider::new("test".to_string());
         assert!(!pro.base_url().contains("api-free"));
     }
+
+    #[test]
+    fn character_context_is_sent_as_deepl_context() {
+        let provider = DeepLProvider::new("test:fx".to_string());
+        let request = TranslationRequest {
+            text: "Line".to_string(),
+            source_lang: "en".to_string(),
+            target_lang: "ja".to_string(),
+            formality: None,
+            context: Some("A calm, terse character voice".to_string()),
+            glossary_hints: vec![],
+        };
+
+        let form = provider.translate_form(&request);
+        assert!(form.iter().any(|(key, value)| key == "context" && value == "A calm, terse character voice"));
+    }
+
 }

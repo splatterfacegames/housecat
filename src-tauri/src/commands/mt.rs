@@ -40,6 +40,7 @@ pub async fn translate_with_deepl(
     source_lang: String,
     target_lang: String,
     formality: Option<String>,
+    character_context: Option<String>,
 ) -> Result<MtTranslation, String> {
     let provider = DeepLProvider::new(api_key);
     
@@ -54,7 +55,7 @@ pub async fn translate_with_deepl(
         source_lang,
         target_lang,
         formality: formality_enum,
-        context: None,
+        context: character_context,
         glossary_hints: vec![],
     };
     
