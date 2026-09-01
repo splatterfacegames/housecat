@@ -946,7 +946,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
 fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
