@@ -589,3 +589,17 @@ pub async fn export_tmx(
     
     TmxParser::new().write_file(&path, &parsed_tm).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_command_preserves_lua_unsupported_shape_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("text_credits.lua");
+        std::fs::write(&path, "local t = {}\nt.credits = { { \"Ada\", \"Writer\" } }\nreturn t\n").unwrap();
+        let error = parse_file_by_format(&path, FileFormat::Lua).unwrap_err();
+        assert!(error.contains("unsupported"), "{error}");
+    }
+}

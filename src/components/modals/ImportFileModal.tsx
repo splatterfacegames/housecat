@@ -21,6 +21,7 @@ import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined
 import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { openDialog } from '../../lib/tauri';
+import { errorMessage } from '../../lib/errors';
 
 interface FileFormat {
   id: string;
@@ -174,7 +175,7 @@ export function ImportFileModal() {
       addNotification({
         type: 'error',
         title: 'Import failed',
-        message: err instanceof Error ? err.message : 'Unknown error occurred',
+        message: `${filename || selectedFile}: ${errorMessage(err, 'Unknown error occurred')}`,
       });
     }
   };

@@ -90,8 +90,11 @@ impl LuaTableParser {
         }
         let mut out = String::with_capacity(escaped.len());
         for c in escaped.chars() {
-            if c == '\'' && !out.ends_with('\\') {
-                out.push('\\');
+            if c == '\'' {
+                let slash_count = out.chars().rev().take_while(|ch| *ch == '\\').count();
+                if slash_count % 2 == 0 {
+                    out.push('\\');
+                }
             }
             out.push(c);
         }
@@ -322,6 +325,34 @@ impl LuaTableParser {
         out.push_str("\nreturn t\n");
         out
     }
+
+    fn validate_shape(&self, content: &str, parsed: &ParsedFile) -> ParserResult<()> {
+        let assignment = Regex::new(
+            r#"^\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[[^\]]+\])\s*=\s*(?<rhs>.*)$"#,
+        ).unwrap();
+        for line in content.lines() {
+            if let Some(caps) = assignment.captures(line) {
+                let rhs = caps["rhs"].trim_start();
+                if rhs.starts_with('{')
+                    || ((rhs.starts_with('"') || rhs.starts_with('\''))
+                        && self.entry(line).is_none())
+                {
+                    return Err(ParserError::Unsupported(
+                        "Lua table contains an unsupported or nested assignment".to_string(),
+                    ));
+                }
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for segment in &parsed.segments {
+            if !ids.insert(segment.id.clone().unwrap_or_default()) {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains colliding semantic keys".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for LuaTableParser {
@@ -356,14 +387,7 @@ impl BilingualParser for LuaTableParser {
                 "Lua table uses dynamic keys, which cannot be exported safely".to_string(),
             ));
         }
-        let mut ids = std::collections::HashSet::new();
-        for segment in &parsed.segments {
-            if !ids.insert(segment.id.clone().unwrap_or_default()) {
-                return Err(ParserError::Unsupported(
-                    "Lua table contains colliding semantic keys".to_string(),
-                ));
-            }
-        }
+        self.validate_shape(&content, &parsed)?;
         Ok(parsed)
     }
 
@@ -395,6 +419,17 @@ t[10] = "Here it is."  -- {INES, rooms/present.moon}
 t[99] = "He said \"hi\".\nThen left."  -- {LEE, rooms/present.moon}
 t[100] = "no comment here"
 
+return t
+"#;
+
+    const OFFICIAL_LIKE_CREDITS: &str = r#"local t = {}
+t.credits = {
+  { "HouseCat", "Localization tool" },
+  { "Ada Lovelace", "Writer" },
+  { "Grace Hopper", "Engineering" },
+  { "日本語", "翻訳" },
+}
+t.version = "1.0"
 return t
 "#;
 
@@ -549,9 +584,8 @@ return t
 
     #[test]
     fn rejects_nested_credit_tables_instead_of_succeeding_empty() {
-        let input = "local t = {}\nt.credits = { { \"Ada\", \"Writer\" } }\nreturn t\n";
         let err = LuaTableParser::new()
-            .parse_bytes(input.as_bytes())
+            .parse_bytes(OFFICIAL_LIKE_CREDITS.as_bytes())
             .unwrap_err();
         assert!(err.to_string().contains("unsupported"));
     }
@@ -594,5 +628,17 @@ return t
         assert!(std::fs::read_to_string(out)
             .unwrap()
             .contains("t[\"menu.play\"] = \"Play\""));
+    }
+
+    #[test]
+    fn preserves_even_backslash_runs_before_single_quote() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser.parse_bytes(b"t[1] = 'old'\n").unwrap();
+        parsed.segments[0].target = "slashes \\\\' quote".to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let written = std::fs::read_to_string(out).unwrap();
+        assert_eq!(written, "t[1] = 'slashes \\\\\\\' quote'\n");
     }
 }
