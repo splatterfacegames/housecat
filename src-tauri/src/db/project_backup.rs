@@ -1,6 +1,6 @@
 //! Self-contained project backup and restore archives.
 
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -188,6 +188,20 @@ pub fn backup_project(
                         restored_path,
                     },
                 ));
+            }
+        }
+    }
+    // Duplicate source relative paths are made unique deterministically and
+    // the archived DB rows are rewritten to the exact restored paths.
+    if let Some(table) = tables.iter_mut().find(|t| t.name == "project_files") {
+        for row in &mut table.rows {
+            if let Some(id) = row.get("id").and_then(|v| v.as_str()) {
+                if let Some(asset) = assets
+                    .iter()
+                    .find(|(_, a)| a.table == "project_files" && a.row_id == id)
+                {
+                    row.insert("relative_path".into(), asset.1.restored_path.clone().into());
+                }
             }
         }
     }
@@ -621,9 +635,10 @@ pub fn restore_project_to(
             std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
             for entry in std::fs::read_dir(&temp)? {
                 let entry = entry?;
-                std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
+                copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
             }
-            std::fs::remove_dir(&temp)
+            let _ = std::fs::remove_file(destination.join(".housecat-restore-owner"));
+            std::fs::remove_dir_all(&temp)
         }) {
             return Err(ProjectBackupError::Io(error));
         }
@@ -643,13 +658,19 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         .parent()
         .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
         .canonicalize()?;
-    let conn = db.get()?;
-    let (token, project_id, destination_text, row_json): (String, String, String, String) = conn
+    let mut conn = db.get()?;
+    let journal: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT token,project_id,destination,row_ids FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        )
+        .optional()?;
+    let Some((token, project_id, destination_text, row_json)) = journal else {
+        let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
+        let _ = std::fs::remove_file(marker);
+        return Ok(());
+    };
     if token != pending.token {
         return Err(ProjectBackupError::Invalid(
             "pending restore token mismatch".into(),
@@ -666,6 +687,10 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     )?;
     if !exists {
         let _ = std::fs::remove_dir_all(&staging);
+        conn.execute(
+            "DELETE FROM restore_journal WHERE restore_id=?1",
+            [&pending.restore_id],
+        )?;
         let _ = std::fs::remove_file(marker);
         return Ok(());
     }
@@ -677,16 +702,18 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             ));
         }
         let ids: Vec<(String, String)> = serde_json::from_str(&row_json)?;
+        let tx = conn.transaction()?;
         for (table, id) in ids.iter().rev() {
-            conn.execute(
+            tx.execute(
                 &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
                 [id],
             )?;
         }
-        conn.execute(
+        tx.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
         )?;
+        tx.commit()?;
         let _ = std::fs::remove_dir_all(&destination);
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_file(marker);
@@ -700,10 +727,24 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     std::fs::create_dir(&destination)?;
     for entry in std::fs::read_dir(&staging)? {
         let entry = entry?;
-        std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
+        copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
     }
-    std::fs::remove_dir(&staging)?;
+    let _ = std::fs::remove_file(destination.join(".housecat-restore-owner"));
+    std::fs::remove_dir_all(&staging)?;
     std::fs::remove_file(marker)?;
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if source.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(source, destination)?;
+    }
     Ok(())
 }
 
@@ -719,7 +760,9 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
     for entry in std::fs::read_dir(parent)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            recover_pending_restore(db, &path)?;
+            if let Err(error) = recover_pending_restore(db, &path) {
+                log::warn!("pending restore remains recoverable: {}", error);
+            }
         }
     }
     Ok(())
