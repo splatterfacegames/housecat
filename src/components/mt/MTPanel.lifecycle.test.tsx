@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useLayoutEffect } from 'react';
+import { StrictMode, useLayoutEffect } from 'react';
 import type {
   Project,
   Segment,
@@ -11,6 +11,7 @@ import type {
 import { useEditorStore } from '../../stores/editorStore';
 import { useMtStore } from '../../stores/mtStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { resetMtApiConfiguration } from '../../stores/mtConfigStore';
 
 const mocks = vi.hoisted(() => ({
   translateWithDeepL: vi.fn(),
@@ -150,6 +151,7 @@ function ReplacementTree({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetMtApiConfiguration();
   useEditorStore.setState({
     currentSegment: segmentOne,
     editingTarget: segmentOne.target,
@@ -253,4 +255,79 @@ it('settles an old voice callback without surfacing it after keyed replacement',
   await screen.findByRole('checkbox');
   expect(screen.queryByText('old voice failure')).toBeNull();
   expect(screen.queryByText('Voice matches the character')).toBeNull();
+});
+
+it('retains the configured credential across an identity-equivalent keyed remount', async () => {
+  const onReplacementLayout = vi.fn();
+  const remountTranslation = deferred<TranslationResponse>();
+  mocks.translateWithDeepL.mockResolvedValueOnce({
+    translated_text: 'accepted',
+    provider: 'deepl',
+  });
+  mocks.translateWithDeepL.mockReturnValueOnce(remountTranslation.promise);
+  const { rerender } = render(
+    <ReplacementTree panelKey="A" onReplacementLayout={onReplacementLayout} />
+  );
+
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.change(screen.getByPlaceholderText('Enter DeepL API key...'), {
+    target: { value: 'key-one' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false));
+
+  rerender(<ReplacementTree panelKey="B" onReplacementLayout={onReplacementLayout} />);
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+
+  await waitFor(() => expect(mocks.translateWithDeepL).toHaveBeenCalledTimes(2));
+  remountTranslation.resolve({ translated_text: 'rechecked', provider: 'deepl' });
+  await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false));
+  expect(mocks.translateWithDeepL.mock.calls[1]?.[0]).toBe('key-one');
+
+  fireEvent.keyDown(screen.getByLabelText('replacement-shortcut-target'), {
+    key: 'm',
+    ctrlKey: true,
+  });
+  expect(useEditorStore.getState().editingTarget).toBe('rechecked');
+});
+
+it('keeps credential and revision lifetimes stable through StrictMode effect replay', async () => {
+  let responseNumber = 0;
+  mocks.translateWithDeepL.mockImplementation((() => {
+    responseNumber += 1;
+    return Promise.resolve({
+      translated_text: `result-${responseNumber}`,
+      provider: 'deepl',
+    });
+  }) as typeof mocks.translateWithDeepL);
+
+  const onReplacementLayout = vi.fn();
+  const { rerender } = render(
+    <StrictMode>
+      <ReplacementTree panelKey="A" onReplacementLayout={onReplacementLayout} />
+    </StrictMode>
+  );
+
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.change(screen.getByPlaceholderText('Enter DeepL API key...'), {
+    target: { value: 'key-one' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false));
+  expect(useMtStore.getState().configurationRevision).toBe(1);
+
+  rerender(
+    <StrictMode>
+      <ReplacementTree panelKey="B" onReplacementLayout={onReplacementLayout} />
+    </StrictMode>
+  );
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+
+  await waitFor(() => expect(mocks.translateWithDeepL).toHaveBeenCalledTimes(2));
+  expect(mocks.translateWithDeepL.mock.calls[1]?.[0]).toBe('key-one');
+  expect(useMtStore.getState().configurationRevision).toBe(1);
 });

@@ -4,6 +4,7 @@ import type { Project, Segment, TranslationResponse, VoiceConsistencyResult, Voi
 import { useEditorStore } from '../../stores/editorStore';
 import { useMtStore } from '../../stores/mtStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { resetMtApiConfiguration } from '../../stores/mtConfigStore';
 
 const mocks = vi.hoisted(() => ({
   translateWithDeepL: vi.fn(),
@@ -102,6 +103,7 @@ const voiceResult: VoiceConsistencyResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetMtApiConfiguration();
   useEditorStore.setState({
     currentSegment: segment,
     editingTarget: segment.target,

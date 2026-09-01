@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { resetMtApiConfiguration } from '../../stores/mtConfigStore';
 
 type TestSegment = {
   id: string;
@@ -115,6 +116,7 @@ afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetMtApiConfiguration();
   state.segment = {
     id: 's1',
     source: 'Hello',

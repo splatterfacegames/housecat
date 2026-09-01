@@ -12,6 +12,10 @@ import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } fr
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { hasOwnedMtResult, useMtStore } from '../../stores/mtStore';
+import {
+  setMtApiConfiguration,
+  useMtApiConfiguration,
+} from '../../stores/mtConfigStore';
 import { mtApi, glossaryApi, characterApi } from '../../lib/api';
 import type {
   TranslationResponse,
@@ -323,17 +327,15 @@ export function MTPanel() {
 
   const [showSettings, setShowSettings] = useState(false);
 
-  // API keys stored locally (in real app, would be from settings store)
-  const [apiKeys, setApiKeys] = useState({
-    deepl: '',
-    openai: '',
-    ollamaEndpoint: 'http://localhost:11434',
-    ollamaModel: 'llama3.2',
-  });
+  // API configuration is process-local and shared across panel mounts. It is
+  // intentionally kept outside Zustand/devtools persistence so credentials
+  // never leave memory, while the MT store's revision remains aligned with it.
+  const apiKeys = useMtApiConfiguration();
   const updateApiSetting = useCallback(
     (key: keyof typeof apiKeys, value: string) => {
-      setApiKeys((previous) => ({ ...previous, [key]: value }));
-      bumpConfigurationRevision();
+      if (setMtApiConfiguration(key, value)) {
+        bumpConfigurationRevision();
+      }
     },
     [bumpConfigurationRevision]
   );
