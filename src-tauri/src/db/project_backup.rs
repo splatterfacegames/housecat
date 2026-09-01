@@ -827,24 +827,35 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
     match no_replace_rename(staging, destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
-            if destination.exists() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "destination exists",
-                ));
-            }
-            std::fs::create_dir(destination)?;
-            // Establish ownership before copying any user asset.
-            std::fs::copy(
-                staging.join(".housecat-restore-owner"),
-                destination.join(".housecat-restore-owner"),
-            )?;
-            for entry in std::fs::read_dir(staging)? {
-                let entry = entry?;
-                if entry.file_name() == ".housecat-restore-owner" {
-                    continue;
+            // Build the cross-device copy in a uniquely named sibling.  The
+            // final destination is never created until this directory already
+            // contains the ownership sentinel, then no-replace promotion makes
+            // the final step race-safe.
+            let parent = destination.parent().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "destination has no parent",
+                )
+            })?;
+            let temp = parent.join(format!(".housecat-restore-publish-{}", Uuid::new_v4()));
+            std::fs::create_dir(&temp)?;
+            let result = (|| {
+                std::fs::copy(
+                    staging.join(".housecat-restore-owner"),
+                    temp.join(".housecat-restore-owner"),
+                )?;
+                for entry in std::fs::read_dir(staging)? {
+                    let entry = entry?;
+                    if entry.file_name() == ".housecat-restore-owner" {
+                        continue;
+                    }
+                    copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
                 }
-                copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+                no_replace_rename(&temp, destination)
+            })();
+            if let Err(error) = result {
+                let _ = std::fs::remove_dir_all(&temp);
+                return Err(error);
             }
             std::fs::remove_dir_all(staging)
         }
@@ -854,9 +865,23 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
-    // Windows MoveFileEx with no-replace semantics is exposed by std::fs::rename.
-    // It fails with AlreadyExists and never clobbers an existing destination.
-    std::fs::rename(source, destination)
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // A zero flag means fail-if-existing; MOVEFILE_REPLACE_EXISTING is
+    // deliberately not supplied. WRITE_THROUGH closes the durability window.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x00000008) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(target_os = "linux")]
