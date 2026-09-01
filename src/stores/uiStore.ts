@@ -65,6 +65,7 @@ interface UIState {
   exportFileContext: ExportFileContext | null;
   newTmModalOpen: boolean;
   newTmInitialType: 'master' | 'project';
+  pendingImportPath: string | null;
   newGlossaryModalOpen: boolean;
   addGlossaryTermModalOpen: boolean;
   checkpointModalOpen: boolean;
@@ -163,6 +164,7 @@ interface UIState {
   addNotification: (notification: Omit<Notification, 'id'>) => void;
   removeNotification: (id: string) => void;
   clearNotifications: () => void;
+  setPendingImportPath: (path: string | null) => void;
 }
 
 interface Notification {
@@ -204,6 +206,7 @@ export const useUIStore = create<UIState>()(
         exportFileContext: null,
         newTmModalOpen: false,
         newTmInitialType: 'project',
+        pendingImportPath: null,
         newGlossaryModalOpen: false,
         addGlossaryTermModalOpen: false,
         checkpointModalOpen: false,
@@ -263,6 +266,7 @@ export const useUIStore = create<UIState>()(
         }),
         closeExportFileModal: () => set({ exportFileModalOpen: false, exportFileContext: null }),
         openNewTmModal: (tmType = 'project') => set({ newTmModalOpen: true, newTmInitialType: tmType }),
+        setPendingImportPath: (path) => set({ pendingImportPath: path }),
         closeNewTmModal: () => set({ newTmModalOpen: false }),
         openNewGlossaryModal: () => set({ newGlossaryModalOpen: true }),
         closeNewGlossaryModal: () => set({ newGlossaryModalOpen: false }),

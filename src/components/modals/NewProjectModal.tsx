@@ -56,8 +56,8 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, isLoading, error } = useProjectStore();
-  const { closeNewProjectModal } = useUIStore();
+  const { createProject, importFile, isLoading, error } = useProjectStore();
+  const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
   const [sourceLang, setSourceLang] = useState('en');
@@ -83,6 +83,11 @@ export function NewProjectModal() {
 
     try {
       await createProject(name, sourceLang, targetLang, path);
+      if (pendingImportPath) {
+        await importFile(pendingImportPath);
+        setPendingImportPath(null);
+        addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
+      }
       closeNewProjectModal();
     } catch {
       // Error is handled by the store

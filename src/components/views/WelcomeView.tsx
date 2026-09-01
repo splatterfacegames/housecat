@@ -17,6 +17,7 @@ import SecurityOutlinedIcon from '@mui/icons-material/SecurityOutlined';
 import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
+import { openDialog } from '../../lib/tauri';
 
 // Styles
 const containerStyle: CSSProperties = {
@@ -268,10 +269,16 @@ function OnboardingCard({
 
 export function WelcomeView() {
   const { projects, openProject } = useProjectStore();
-  const { openNewProjectModal, openNewTmModal } = useUIStore();
+  const { openNewProjectModal, openNewTmModal, setPendingImportPath } = useUIStore();
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
-  const handleImportFirstFile = () => openNewProjectModal();
+  const handleImportFirstFile = async () => {
+    const selected = await openDialog({ multiple: false, title: 'Select file to import', filters: [{ name: 'All Files', extensions: ['*'] }] });
+    if (typeof selected === 'string') {
+      setPendingImportPath(selected);
+      openNewProjectModal();
+    }
+  };
 
   // Sort projects by modified date
   const recentProjects = [...projects]
