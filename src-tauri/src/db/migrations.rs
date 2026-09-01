@@ -75,6 +75,15 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
 
         // Version 3: Character cards, card revisions, speaker links, rework queue
         3 => {
+            // Repair early development databases whose existing card table
+            // predates project ownership before creating the project index.
+            if table_exists(&tx, "character_cards")?
+                && !column_exists(&tx, "character_cards", "project_id")?
+            {
+                tx.execute_batch(
+                    "ALTER TABLE character_cards ADD COLUMN project_id TEXT NOT NULL DEFAULT '';",
+                )?;
+            }
             tx.execute_batch(CHARACTER_CARD_TABLES)?;
         },
 
@@ -248,6 +257,30 @@ mod tests {
         assert!(table_exists(&conn, "character_card_revisions").unwrap());
         assert!(table_exists(&conn, "speaker_card_links").unwrap());
         assert!(table_exists(&conn, "rework_requests").unwrap());
+    }
+
+    #[test]
+    fn migration_3_repairs_legacy_character_cards_before_creating_project_index() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE character_cards (id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL);
+             DELETE FROM schema_version WHERE version >= 3;",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        assert!(column_exists(&conn, "character_cards", "project_id").unwrap());
+        let index_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_cards_project'",
+                [],
+                |row| row.get::<_, i32>(0),
+            )
+            .unwrap()
+            > 0;
+        assert!(index_exists);
     }
 
     fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
