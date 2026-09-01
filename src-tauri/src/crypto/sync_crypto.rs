@@ -63,37 +63,6 @@ pub fn decrypt_string(ciphertext: &str, key: &SecretKey) -> CryptoResult<String>
     String::from_utf8(decrypted).map_err(|_| CryptoError::Decryption)
 }
 
-/// Sealed box for asymmetric encryption (simplified)
-pub struct SealedBox {
-    pub ciphertext: Vec<u8>,
-    pub ephemeral_public_key: [u8; 32],
-}
-
-impl SealedBox {
-    /// Seal data for a recipient (simplified implementation)
-    pub fn seal(plaintext: &[u8], _recipient_public_key: &[u8; 32]) -> CryptoResult<Self> {
-        // In production, use proper X25519 + XChaCha20Poly1305
-        // This is a simplified placeholder
-        let key = SecretKey::generate()?;
-        let ciphertext = encrypt(plaintext, &key)?;
-        
-        let mut ephemeral = [0u8; 32];
-        ephemeral.copy_from_slice(key.as_bytes());
-        
-        Ok(Self {
-            ciphertext,
-            ephemeral_public_key: ephemeral,
-        })
-    }
-
-    /// Open sealed box (simplified implementation)
-    pub fn open(&self, _recipient_secret_key: &[u8; 32]) -> CryptoResult<Vec<u8>> {
-        // In production, derive shared secret from keys
-        let key = SecretKey::from_bytes(&self.ephemeral_public_key)?;
-        decrypt(&self.ciphertext, &key)
-    }
-}
-
 /// Hash data using BLAKE3
 pub fn hash(data: &[u8]) -> [u8; 32] {
     *blake3::hash(data).as_bytes()

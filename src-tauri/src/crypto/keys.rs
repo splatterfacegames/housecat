@@ -73,46 +73,6 @@ impl Drop for SecretKey {
     }
 }
 
-/// Key pair for asymmetric encryption
-pub struct KeyPair {
-    pub public_key: [u8; 32],
-    pub secret_key: [u8; 32],
-}
-
-impl KeyPair {
-    /// Generate a new key pair
-    pub fn generate() -> CryptoResult<Self> {
-        use rand::RngCore;
-        let mut secret_key = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut secret_key);
-        
-        // In a real implementation, derive public key from secret
-        // For now, just generate another random key (placeholder)
-        let mut public_key = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut public_key);
-        
-        Ok(Self {
-            public_key,
-            secret_key,
-        })
-    }
-}
-
-impl Drop for KeyPair {
-    fn drop(&mut self) {
-        self.secret_key.iter_mut().for_each(|b| *b = 0);
-    }
-}
-
-/// Derive a key ID (fingerprint) from a public key
-pub fn key_id(public_key: &[u8]) -> String {
-    use sha2::{Sha256, Digest};
-    let mut hasher = Sha256::new();
-    hasher.update(public_key);
-    let result = hasher.finalize();
-    hex::encode(&result[..8])
-}
-
 /// Generate a random nonce
 pub fn generate_nonce() -> [u8; 24] {
     use rand::RngCore;
@@ -121,13 +81,6 @@ pub fn generate_nonce() -> [u8; 24] {
     nonce
 }
 
-/// Generate a random salt
-pub fn generate_salt() -> [u8; 16] {
-    use rand::RngCore;
-    let mut salt = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut salt);
-    salt
-}
 
 #[cfg(test)]
 mod tests {
@@ -139,17 +92,4 @@ mod tests {
         assert_eq!(key.as_bytes().len(), 32);
     }
 
-    #[test]
-    fn test_key_pair_generation() {
-        let pair = KeyPair::generate().unwrap();
-        assert_eq!(pair.public_key.len(), 32);
-        assert_eq!(pair.secret_key.len(), 32);
-    }
-
-    #[test]
-    fn test_key_id() {
-        let pair = KeyPair::generate().unwrap();
-        let id = key_id(&pair.public_key);
-        assert_eq!(id.len(), 16); // 8 bytes hex encoded
-    }
 }
