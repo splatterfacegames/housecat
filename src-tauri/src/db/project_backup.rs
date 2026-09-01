@@ -819,7 +819,7 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
-    match std::fs::rename(staging, destination) {
+    match no_replace_rename(staging, destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
             if destination.exists() {
@@ -847,6 +847,21 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // Windows MoveFileEx with no-replace semantics is exposed by std::fs::rename.
+    // It fails with AlreadyExists and never clobbers an existing destination.
+    std::fs::rename(source, destination)
+}
+
+#[cfg(unix)]
+fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace rename unavailable",
+    ))
+}
+
 fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
     let name = destination
         .file_name()
@@ -868,10 +883,15 @@ fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<Pa
         .unwrap_or_else(|| Path::new("."))
         .join(".housecat-restores");
     std::fs::create_dir_all(&root)?;
-    let canonical = destination
-        .canonicalize()
-        .unwrap_or_else(|_| destination.to_path_buf());
-    let key = blake3::hash(canonical.to_string_lossy().as_bytes()).to_hex();
+    let parent = destination
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?
+        .canonicalize()?;
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ProjectBackupError::Invalid("invalid destination name".into()))?;
+    let key = blake3::hash(format!("{}\\{}", parent.display(), name).as_bytes()).to_hex();
     Ok(root.join(format!("{}.owner", key)))
 }
 
