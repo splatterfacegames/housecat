@@ -256,4 +256,78 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().speakers[0]?.card_id).toBe(shared.id);
     expect(useCharacterStore.getState().reworkRequests).toEqual([unrelatedRequest]);
   });
+
+  it('reconciles delayed global deletion in the newly loaded project', async () => {
+    const ownerProject = 'project-a';
+    const linkedProject = 'project-b';
+    const shared = { ...card('shared-card'), project_id: ownerProject };
+    const unrelated = { ...card('unrelated-card'), project_id: linkedProject };
+    const staleSegment: StaleSegment = {
+      segment_id: 'shared-stale-segment',
+      index: 1,
+      source: 'old source',
+      target: 'old target',
+      speaker: 'INES',
+      modified_at: '2020-01-01T00:00:00Z',
+    };
+    const deletedRequest: ReworkRequest = {
+      id: 'deleted-request',
+      project_id: linkedProject,
+      segment_id: staleSegment.segment_id,
+      card_id: shared.id,
+      card_revision: 1,
+      status: 'pending',
+      assignee: 'unassigned',
+      note: null,
+      created_at: '2026-01-01T00:00:00Z',
+      resolved_at: null,
+    };
+    const unrelatedRequest: ReworkRequest = {
+      ...deletedRequest,
+      id: 'unrelated-request',
+      segment_id: 'unrelated-segment',
+      card_id: unrelated.id,
+    };
+    const deleteRequest = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation(async (projectId) => [
+      { project_id: projectId, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+    ]);
+    vi.spyOn(characterApi, 'deleteGlobally').mockReturnValue(deleteRequest.promise);
+
+    await useCharacterStore.getState().loadCards(ownerProject);
+    const deleting = useCharacterStore.getState().deleteCard(shared.id, ownerProject, 'global');
+    await Promise.resolve();
+    await useCharacterStore.getState().loadCards(linkedProject);
+    useCharacterStore.setState({
+      cards: [shared, unrelated],
+      speakers: [
+        { project_id: linkedProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+        { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+      ],
+      selectedCardId: shared.id,
+      revisions: [{ ...shared, card_id: shared.id, note: null }],
+      staleSegments: [staleSegment],
+      pendingStaleCount: 4,
+      queuedReworkCount: 2,
+      reworkRequests: [deletedRequest, unrelatedRequest],
+    });
+
+    deleteRequest.resolve();
+    await deleting;
+
+    const state = useCharacterStore.getState();
+    expect(state.activeProjectId).toBe(linkedProject);
+    expect(state.cards).toEqual([unrelated]);
+    expect(state.speakers).toEqual([
+      { project_id: linkedProject, speaker: 'INES', card_id: null, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    expect(state.selectedCardId).toBe(unrelated.id);
+    expect(state.revisions).toEqual([]);
+    expect(state.staleSegments).toEqual([]);
+    expect(state.pendingStaleCount).toBeNull();
+    expect(state.queuedReworkCount).toBeNull();
+    expect(state.reworkRequests).toEqual([unrelatedRequest]);
+  });
 });

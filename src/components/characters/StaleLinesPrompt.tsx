@@ -18,6 +18,21 @@ interface Props {
   projectId: string;
 }
 
+/** Keeps selected line IDs scoped to the prompt's card revision and project. */
+export function useStalePromptSelection(
+  cardId: string,
+  revision: number,
+  projectId: string
+) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [cardId, revision, projectId]);
+
+  return [selected, setSelected] as const;
+}
+
 export function StaleLinesPrompt({ card, count, projectId }: Props) {
   const {
     staleSegments,
@@ -26,7 +41,7 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
     dismissStalePrompt,
   } = useCharacterStore();
   const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useStalePromptSelection(card.id, card.revision, projectId);
   const [queued, setQueued] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const interactionGeneration = useRef(0);
@@ -34,7 +49,6 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
   useEffect(() => {
     interactionGeneration.current += 1;
     setExpanded(false);
-    setSelected(new Set());
     setQueued(null);
     setNote('');
   }, [card.id, card.revision, projectId]);

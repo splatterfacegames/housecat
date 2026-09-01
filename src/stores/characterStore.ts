@@ -261,7 +261,7 @@ export const useCharacterStore = create<CharacterState>()(
           } else {
             await characterApi.deleteGlobally(projectId, cardId);
           }
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
           set((state) => {
             const cards = state.cards.filter((c) => c.id !== cardId);
             return {

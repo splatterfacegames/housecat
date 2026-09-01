@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyCardData, type CharacterCard, type StaleSegment } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
-import { StaleLinesPrompt } from './StaleLinesPrompt';
+import { StaleLinesPrompt, useStalePromptSelection } from './StaleLinesPrompt';
 
 const card: CharacterCard = {
   id: 'shared-card',
@@ -90,5 +90,18 @@ describe('StaleLinesPrompt project scope', () => {
 
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByPlaceholderText('Why this rework is needed (optional)')).toBeNull();
+  });
+
+  it('clears the existing selection when the project identity changes', () => {
+    const { result, rerender } = renderHook(
+      ({ projectId }) => useStalePromptSelection(card.id, card.revision, projectId),
+      { initialProps: { projectId: 'project-a' } }
+    );
+    act(() => result.current[1](new Set([staleSegment.segment_id])));
+    expect(result.current[0]).toEqual(new Set([staleSegment.segment_id]));
+
+    rerender({ projectId: 'project-b' });
+
+    expect(result.current[0]).toEqual(new Set());
   });
 });
