@@ -64,6 +64,7 @@ interface UIState {
   exportFileModalOpen: boolean;
   exportFileContext: ExportFileContext | null;
   newTmModalOpen: boolean;
+  newTmInitialType: 'master' | 'project';
   newGlossaryModalOpen: boolean;
   addGlossaryTermModalOpen: boolean;
   checkpointModalOpen: boolean;
@@ -116,7 +117,7 @@ interface UIState {
   closeImportFileModal: () => void;
   openExportFileModal: (fileId: string, filename: string) => void;
   closeExportFileModal: () => void;
-  openNewTmModal: () => void;
+  openNewTmModal: (tmType?: 'master' | 'project') => void;
   closeNewTmModal: () => void;
   openNewGlossaryModal: () => void;
   closeNewGlossaryModal: () => void;
@@ -202,6 +203,7 @@ export const useUIStore = create<UIState>()(
         exportFileModalOpen: false,
         exportFileContext: null,
         newTmModalOpen: false,
+        newTmInitialType: 'project',
         newGlossaryModalOpen: false,
         addGlossaryTermModalOpen: false,
         checkpointModalOpen: false,
@@ -260,7 +262,7 @@ export const useUIStore = create<UIState>()(
           exportFileContext: { fileId, filename } 
         }),
         closeExportFileModal: () => set({ exportFileModalOpen: false, exportFileContext: null }),
-        openNewTmModal: () => set({ newTmModalOpen: true }),
+        openNewTmModal: (tmType = 'project') => set({ newTmModalOpen: true, newTmInitialType: tmType }),
         closeNewTmModal: () => set({ newTmModalOpen: false }),
         openNewGlossaryModal: () => set({ newGlossaryModalOpen: true }),
         closeNewGlossaryModal: () => set({ newGlossaryModalOpen: false }),

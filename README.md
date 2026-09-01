@@ -60,8 +60,8 @@ never quietly show mock projects or TM matches.
 
 ### First project walkthrough (LocJAM game)
 
-HouseCat works well for game localization. To try a complete small project with the included
-LocJAM example:
+HouseCat works well for game localization. To try a complete small project, download the
+external LocJAM example kit first, then:
 
 1. Start HouseCat and choose **Create project** on the empty Projects screen. Use the source and
    target languages for the game (for example, English → Japanese).

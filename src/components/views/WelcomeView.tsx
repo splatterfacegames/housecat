@@ -268,9 +268,10 @@ function OnboardingCard({
 
 export function WelcomeView() {
   const { projects, openProject } = useProjectStore();
-  const { openNewProjectModal, openImportFileModal, openNewTmModal } = useUIStore();
+  const { openNewProjectModal, openNewTmModal } = useUIStore();
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
+  const handleImportFirstFile = () => openNewProjectModal();
 
   // Sort projects by modified date
   const recentProjects = [...projects]
@@ -301,7 +302,7 @@ export function WelcomeView() {
           <div style={buttonGroupStyle}>
             <button
               style={secondaryButtonStyle}
-              onClick={openImportFileModal}
+              onClick={handleImportFirstFile}
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
             >
@@ -344,11 +345,11 @@ export function WelcomeView() {
                 <AddIcon sx={{ fontSize: 18 }} />
                 <span>Create project</span>
               </button>
-              <button onClick={openImportFileModal} style={secondaryButtonStyle}><FileUploadOutlinedIcon sx={{ fontSize: 18 }} /><span>Import a file</span></button>
+              <button onClick={handleImportFirstFile} style={secondaryButtonStyle}><FileUploadOutlinedIcon sx={{ fontSize: 18 }} /><span>Import a file</span></button>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', maxWidth: '780px', margin: '0 auto', textAlign: 'left' }}>
                 <OnboardingCard Icon={SecurityOutlinedIcon} title="Your files stay local" description="Projects and translation memories live on your disk." />
-                <OnboardingCard Icon={MemoryOutlinedIcon} title="Master TM + Project TM" description="Keep your career corpus protected while project work stays exportable." action={<button onClick={openNewTmModal} style={{ ...secondaryButtonStyle, marginTop: '10px', padding: '6px 8px', fontSize: '12px' }}>Set up Master TM</button>} />
+                <OnboardingCard Icon={MemoryOutlinedIcon} title="Master TM + Project TM" description="Keep your career corpus protected while project work stays exportable." action={<button onClick={() => openNewTmModal('master')} style={{ ...secondaryButtonStyle, marginTop: '10px', padding: '6px 8px', fontSize: '12px' }}>Set up Master TM</button>} />
                 <OnboardingCard Icon={HistoryOutlinedIcon} title="Version control built in" description="Create checkpoints and review changes as you translate." />
               </div>
             </div>

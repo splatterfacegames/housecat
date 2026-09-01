@@ -69,14 +69,14 @@ const selectStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-export function NewTmModal() {
+export function NewTmModal({ initialType = 'project' }: { initialType?: 'master' | 'project' }) {
   const { createTm, isLoading, error } = useTmStore();
   const { closeNewTmModal } = useUIStore();
 
   const [name, setName] = useState('');
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('ja');
-  const [tmType, setTmType] = useState<'master' | 'project'>('project');
+  const [tmType, setTmType] = useState<'master' | 'project'>(initialType);
 
   const isValid = Boolean(name.trim()) && sourceLang !== targetLang;
 

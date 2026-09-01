@@ -42,6 +42,7 @@ function App() {
     settingsModalOpen,
     newProjectModalOpen,
     newTmModalOpen,
+    newTmInitialType,
     newGlossaryModalOpen,
     importFileModalOpen,
     exportFileModalOpen,
@@ -179,7 +180,7 @@ function App() {
       {/* Modals */}
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
-      {newTmModalOpen && <NewTmModal />}
+      {newTmModalOpen && <NewTmModal initialType={newTmInitialType} />}
       {newGlossaryModalOpen && <NewGlossaryModal />}
       {importFileModalOpen && <ImportFileModal />}
       {exportFileModalOpen && exportFileContext && (
