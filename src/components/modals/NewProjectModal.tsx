@@ -64,6 +64,11 @@ export function NewProjectModal() {
   const [targetLang, setTargetLang] = useState('de');
   const [path, setPath] = useState('');
 
+  const handleClose = () => {
+    setPendingImportPath(null);
+    closeNewProjectModal();
+  };
+
   const handleSelectPath = async () => {
     try {
       const selected = await openDialog({
@@ -83,12 +88,17 @@ export function NewProjectModal() {
 
     try {
       await createProject(name, sourceLang, targetLang, path);
-      if (pendingImportPath) {
-        await importFile(pendingImportPath);
-        setPendingImportPath(null);
-        addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
-      }
+      const fileToImport = pendingImportPath;
+      setPendingImportPath(null);
       closeNewProjectModal();
+      if (fileToImport) {
+        try {
+          await importFile(fileToImport);
+          addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
+        } catch (importError) {
+          addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
+        }
+      }
     } catch {
       // Error is handled by the store
     }
@@ -100,7 +110,7 @@ export function NewProjectModal() {
     <>
       {/* Backdrop */}
       <div
-        onClick={closeNewProjectModal}
+        onClick={handleClose}
         style={{
           position: 'fixed',
           inset: 0,
@@ -147,7 +157,7 @@ export function NewProjectModal() {
             Create project
           </h2>
           <button
-            onClick={closeNewProjectModal}
+            onClick={handleClose}
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
@@ -283,7 +293,7 @@ export function NewProjectModal() {
           }}
         >
           <button
-            onClick={closeNewProjectModal}
+            onClick={handleClose}
             className="btn btn-secondary"
           >
             Cancel
