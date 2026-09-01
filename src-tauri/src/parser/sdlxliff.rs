@@ -559,10 +559,12 @@ impl BilingualParser for SdlXliffParser {
                 seg_elem.push_attribute(("id", id.as_str()));
                 
                 if let Some(conf) = &seg.state {
-                    seg_elem.push_attribute(("conf", conf.as_str()));
+                    let parsed = SdlConfirmation::parse(conf);
+                    seg_elem.push_attribute(("conf", if parsed == SdlConfirmation::Unspecified { conf.as_str() } else { parsed.as_str() }));
                 }
                 if let Some(origin) = seg.properties.get("sdl:origin") {
-                    seg_elem.push_attribute(("origin", origin.as_str()));
+                    let parsed = TranslationOrigin::parse(origin);
+                    seg_elem.push_attribute(("origin", if parsed == TranslationOrigin::Unknown { origin.as_str() } else { parsed.as_str() }));
                 }
                 if let Some(pct) = seg.properties.get("sdl:percent") {
                     seg_elem.push_attribute(("percent", pct.as_str()));

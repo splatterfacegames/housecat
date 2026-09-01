@@ -222,7 +222,11 @@ impl BilingualParser for YamlParser {
                     self.set_value_at_path(&mut root, key_path, Value::String(text.clone()));
                 }
             }
-            
+
+            // Run the same recursive rebuild used by callers that retain the
+            // original YAML tree, ensuring nested values follow one path.
+            root = self.rebuild_yaml(&root, &file.segments);
+
             let yaml_str = serde_yaml::to_string(&root)
                 .map_err(|e| ParserError::InvalidFormat(format!("YAML write error: {}", e)))?;
             write!(output, "{}", yaml_str)?;

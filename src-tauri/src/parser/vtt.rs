@@ -21,7 +21,7 @@ impl VttParser {
     }
 
     /// Parse VTT timecode (HH:MM:SS.mmm or MM:SS.mmm)
-    pub fn parse_timecode(s: &str) -> Option<u64> {
+    fn parse_timecode(s: &str) -> Option<u64> {
         // Format: HH:MM:SS.mmm or MM:SS.mmm
         let s = s.trim();
         
@@ -164,6 +164,10 @@ impl BilingualParser for VttParser {
                 if let Some(caps) = timecode_re.captures(tc_line) {
                     let start = caps.get(1).unwrap().as_str().to_string();
                     let end = caps.get(2).unwrap().as_str().to_string();
+                    if Self::parse_timecode(&start).is_none() || Self::parse_timecode(&end).is_none() {
+                        i += 1;
+                        continue;
+                    }
                     
                     // Extract optional cue settings (position, align, etc.)
                     let settings = tc_line

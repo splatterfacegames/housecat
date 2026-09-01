@@ -22,9 +22,6 @@ pub mod git;
 // Machine Translation providers
 pub mod mt;
 
-// Encryption for secure sync
-pub mod crypto;
-
 // File system watcher
 pub mod watcher;
 
