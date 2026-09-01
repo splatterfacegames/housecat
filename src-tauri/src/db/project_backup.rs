@@ -75,6 +75,20 @@ struct RestoreCleanup {
     committed: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingRestore {
+    project_id: String,
+    destination: String,
+    staging: String,
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl Drop for RestoreCleanup {
     fn drop(&mut self) {
         if self.committed {
@@ -179,6 +193,7 @@ pub fn backup_project(
     }
     validate_archive_destination(db, destination)?;
     let temp = destination.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    let temp_guard = TempFileGuard(temp.clone());
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -237,6 +252,7 @@ pub fn backup_project(
         let _ = std::fs::remove_file(destination);
         return Err(ProjectBackupError::Io(error));
     }
+    std::mem::forget(temp_guard);
     Ok(())
 }
 
@@ -433,7 +449,7 @@ pub fn restore_project_to(
             return Err(error);
         }
         let mut guard = RestoreCleanup {
-            temp: Some(temp),
+            temp: Some(temp.clone()),
             destination: None,
             marker: None,
             committed: false,
@@ -441,10 +457,16 @@ pub fn restore_project_to(
         // A marker makes the post-commit publication recoverable if the
         // process dies between the SQL commit and directory publication.
         let marker = destination.with_extension("housecat-restore-pending");
-        std::fs::OpenOptions::new()
+        let pending = PendingRestore {
+            project_id: project_id.to_string(),
+            destination: destination.to_string_lossy().into_owned(),
+            staging: temp.to_string_lossy().into_owned(),
+        };
+        let mut marker_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&marker)?;
+        serde_json::to_writer(&mut marker_file, &pending)?;
         guard.marker = Some(marker);
         guard
     } else {
@@ -588,6 +610,45 @@ pub fn restore_project_to(
         let _ = std::fs::remove_file(marker);
     }
     Ok(project_id)
+}
+
+/// Finish or roll back a post-commit restore interrupted during publication.
+pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupResult<()> {
+    let pending: PendingRestore = serde_json::from_slice(&std::fs::read(marker)?)
+        .map_err(|_| ProjectBackupError::Invalid("corrupt pending restore marker".into()))?;
+    let destination = PathBuf::from(&pending.destination);
+    let staging = PathBuf::from(&pending.staging);
+    let exists: bool = db.get()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+        [&pending.project_id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_file(marker);
+        return Ok(());
+    }
+    if destination.exists() {
+        db.get()?
+            .execute("DELETE FROM projects WHERE id=?1", [&pending.project_id])?;
+        let _ = std::fs::remove_dir_all(&destination);
+        let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_file(marker);
+        return Ok(());
+    }
+    if !staging.exists() {
+        return Err(ProjectBackupError::Invalid(
+            "pending restore staging is missing".into(),
+        ));
+    }
+    std::fs::create_dir(&destination)?;
+    for entry in std::fs::read_dir(&staging)? {
+        let entry = entry?;
+        std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
+    }
+    std::fs::remove_dir(&staging)?;
+    std::fs::remove_file(marker)?;
+    Ok(())
 }
 
 fn validate_archive_ownership(
@@ -812,6 +873,14 @@ fn validate_manifest_assets(
             return Err(ProjectBackupError::Invalid(
                 "project file path is not a string".into(),
             ));
+        }
+        if asset.table == "project_files" {
+            let path = row.get("relative_path").and_then(|v| v.as_str()).unwrap();
+            if asset.restored_path != path.replace('\\', "/") {
+                return Err(ProjectBackupError::Invalid(
+                    "manifest file path mismatch".into(),
+                ));
+            }
         }
         if asset.table == "character_cards" && row.get("avatar_path").is_none_or(|v| v.is_null()) {
             return Err(ProjectBackupError::Invalid(
