@@ -1425,11 +1425,89 @@ fn normalize_optional_schema_token(value: Option<&str>) -> Option<String> {
 }
 
 fn normalize_schema_token(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let characters: Vec<char> = value.chars().collect();
+    let mut normalized = String::with_capacity(value.len());
+    let mut index = 0;
+
+    while index < characters.len() {
+        let character = characters[index];
+
+        // SQL comments are syntax, so ignore them outside quoted literals and
+        // identifiers.  An unterminated comment is retained as an invalid
+        // marker rather than being allowed to compare equal to a valid token.
+        if character == '-' && characters.get(index + 1) == Some(&'-') {
+            index += 2;
+            while index < characters.len()
+                && characters[index] != '\n'
+                && characters[index] != '\r'
+            {
+                index += 1;
+            }
+            continue;
+        }
+        if character == '/' && characters.get(index + 1) == Some(&'*') {
+            index += 2;
+            let mut terminated = false;
+            while index < characters.len() {
+                if characters[index] == '*' && characters.get(index + 1) == Some(&'/') {
+                    index += 2;
+                    terminated = true;
+                    break;
+                }
+                index += 1;
+            }
+            if !terminated {
+                normalized.push('\0');
+            }
+            continue;
+        }
+
+        // SQLite accepts single-quoted string literals and all three of its
+        // identifier quoting forms.  Preserve every byte within these regions
+        // (including case and whitespace), while honoring doubled delimiters.
+        let closing_delimiter = match character {
+            '\'' | '"' | '`' => Some(character),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if let Some(closing_delimiter) = closing_delimiter {
+            normalized.push(character);
+            index += 1;
+            let mut terminated = false;
+            while index < characters.len() {
+                let quoted = characters[index];
+                normalized.push(quoted);
+                index += 1;
+                if quoted != closing_delimiter {
+                    continue;
+                }
+
+                // SQL escapes single/double/backtick delimiters by doubling
+                // them.  Bracket-quoted identifiers close at the first ']'.
+                if closing_delimiter != ']'
+                    && characters.get(index) == Some(&closing_delimiter)
+                {
+                    normalized.push(closing_delimiter);
+                    index += 1;
+                    continue;
+                }
+                terminated = true;
+                break;
+            }
+            if !terminated {
+                normalized.push('\0');
+            }
+            continue;
+        }
+
+        index += 1;
+        if character.is_whitespace() {
+            continue;
+        }
+        normalized.extend(character.to_lowercase());
+    }
+
+    normalized
 }
 
 fn quote_identifier(value: &str) -> MigrationResult<String> {
@@ -3058,6 +3136,120 @@ mod tests {
                 .unwrap(),
             "before"
         );
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+    }
+
+    fn create_current_v5_default_fixture(
+        path: &std::path::Path,
+        created_at_default: &str,
+        stats_default: &str,
+    ) {
+        let raw = Connection::open(path).unwrap();
+        let sql = format!(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT {created_at_default},
+                 modified_at TEXT NOT NULL DEFAULT {created_at_default},
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT {stats_default},
+                 client_id TEXT,
+                 FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
+             );
+             INSERT INTO projects(id,name,source_lang,target_lang,created_at,modified_at,path,settings,stats)
+                 VALUES ('p','Project','en','ja','2020','2021','/p','{{}}',{stats_value});
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 voice_profile TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             INSERT INTO character_cards VALUES ('c','Hero','calm','2020','2021');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards VALUES ('p','c');",
+            stats_value = stats_default
+        );
+        raw.execute_batch(&sql).unwrap();
+    }
+
+    #[test]
+    fn schema_token_normalization_preserves_quoted_content_and_ignores_comments() {
+        assert_eq!(
+            normalize_schema_token(
+                " STRFTIME(/* ignored */ '%Y-%m-%dT%H:%M:%SZ', 'NOW' ) -- trailing comment"
+            ),
+            "strftime('%Y-%m-%dT%H:%M:%SZ','NOW')"
+        );
+        assert_eq!(normalize_schema_token("[A b] /* ignored */"), "[A b]");
+        assert_eq!(normalize_schema_token("'A ''b'' c'"), "'A ''b'' c'");
+        assert_eq!(normalize_schema_token("`A b``c`"), "`A b``c`");
+        assert_eq!(normalize_schema_token("\"A b\"\"c\""), "\"A b\"\"c\"");
+        assert_ne!(normalize_schema_token("'{ }'"), normalize_schema_token("'{}'"));
+    }
+
+    #[test]
+    fn v5_admission_rejects_case_sensitive_strftime_default_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("case-sensitive-strftime-v5.db");
+        create_current_v5_default_fixture(
+            &path,
+            "(strftime('%y-%m-%dT%H:%M:%SZ','now'))",
+            "'{}'",
+        );
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("case-sensitive strftime default was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert!(unchanged
+            .query_row("SELECT sql FROM sqlite_master WHERE name='projects'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .contains("%y-%m-%dT%H:%M:%SZ"));
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+    }
+
+    #[test]
+    fn v5_admission_rejects_whitespace_bearing_json_default_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("whitespace-json-v5.db");
+        create_current_v5_default_fixture(
+            &path,
+            "(strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+            "'{ }'",
+        );
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("whitespace-bearing JSON default was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert!(unchanged
+            .query_row("SELECT sql FROM sqlite_master WHERE name='projects'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+            .contains("DEFAULT '{ }'"));
         assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
     }
 }
