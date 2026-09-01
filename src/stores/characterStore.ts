@@ -32,6 +32,7 @@ interface CharacterState {
   selectedCardId: string | null;
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
+  queuedReworkCount: number | null;
   isLoading: boolean;
   isSaving: boolean;
   error: string | null;
@@ -79,6 +80,7 @@ export const useCharacterStore = create<CharacterState>()(
       reworkRequests: [],
       selectedCardId: null,
       pendingStaleCount: null,
+      queuedReworkCount: null,
       isLoading: false,
       isSaving: false,
       error: null,
@@ -111,6 +113,7 @@ export const useCharacterStore = create<CharacterState>()(
           revisions: [],
           staleSegments: [],
           pendingStaleCount: null,
+          queuedReworkCount: null,
         });
         if (!cardId) return;
         try {
@@ -130,7 +133,8 @@ export const useCharacterStore = create<CharacterState>()(
             selectedCardId: card.id,
             revisions: [],
             staleSegments: [],
-            pendingStaleCount: null,
+          pendingStaleCount: null,
+          queuedReworkCount: null,
           }));
           return card;
         } catch (error) {
@@ -150,6 +154,7 @@ export const useCharacterStore = create<CharacterState>()(
             isSaving: false,
             pendingStaleCount:
               result.stale_segment_count > 0 ? result.stale_segment_count : null,
+            queuedReworkCount: null,
           }));
           return result.stale_segment_count;
         } catch (error) {
@@ -188,7 +193,13 @@ export const useCharacterStore = create<CharacterState>()(
           set((state) => ({
             cards: [...state.cards.filter((c) => c.id !== card.id), card],
             selectedCardId: card.id,
+            revisions: [],
+            staleSegments: [],
+            pendingStaleCount: null,
+            queuedReworkCount: null,
           }));
+          const revisions = await characterApi.listRevisions(card.id);
+          set({ revisions });
           return card;
         } catch (error) {
           set({ error: String(error) });
@@ -232,7 +243,7 @@ export const useCharacterStore = create<CharacterState>()(
         if (segmentIds.length === 0) return 0;
         try {
           const queued = await characterApi.requestRework(cardId, segmentIds, note);
-          set({ pendingStaleCount: null });
+          set({ pendingStaleCount: null, queuedReworkCount: queued });
           return queued;
         } catch (error) {
           set({ error: String(error) });
@@ -262,7 +273,7 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      dismissStalePrompt: () => set({ pendingStaleCount: null }),
+      dismissStalePrompt: () => set({ pendingStaleCount: null, queuedReworkCount: null }),
 
       clearError: () => set({ error: null }),
     }),

@@ -17,6 +17,7 @@ import { StatusIndicator } from './StatusIndicator';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useCharacterStore } from '../../stores/characterStore';
 import { isUntranslated } from '../../lib/segmentStatus';
 
 // MUI Icons
@@ -63,6 +64,10 @@ export const SegmentRow = memo(function SegmentRow({
     toggleBookmark,
   } = useEditorStore();
   const { openPropagationModal } = useUIStore();
+  const { speakers, cards } = useCharacterStore();
+  const speaker = segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || '';
+  const speakerMapping = speaker ? speakers.find((item) => item.project_id === segment.project_id && item.speaker === speaker) : undefined;
+  const speakerCard = speakerMapping?.card_id ? cards.find((card) => card.id === speakerMapping.card_id) : undefined;
 
   // Context menu state
   const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
@@ -297,6 +302,15 @@ export const SegmentRow = memo(function SegmentRow({
           overflow: 'hidden',
         }}
       >
+        {speaker && (
+          <div
+            title={speakerCard ? `Character card: ${speakerCard.data.name}` : 'No character card linked'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginBottom: '8px', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text-subtle)', fontSize: '11px', fontWeight: 500 }}
+          >
+            <span style={{ width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '50%', backgroundColor: 'var(--hc-primary)', color: 'white', fontSize: '9px' }}>{(speakerCard?.data.name || speaker).slice(0, 1).toUpperCase()}</span>
+            {speakerCard?.data.name || speaker}
+          </div>
+        )}
         <div
           style={{
             color: 'var(--hc-text)',

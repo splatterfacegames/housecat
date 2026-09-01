@@ -109,7 +109,8 @@ export function MTPanel() {
       );
       setVoiceResult(result);
     } catch (error) {
-      setVoiceError(error instanceof Error ? error.message : 'Voice check failed');
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceError(message && message !== 'undefined' ? `Voice check failed: ${message}` : 'Voice check failed. Check that Ollama is reachable and the selected model is installed.');
     } finally {
       setIsCheckingVoice(false);
     }
