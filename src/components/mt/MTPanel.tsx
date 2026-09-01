@@ -8,12 +8,18 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useMtStore } from '../../stores/mtStore';
-import { mtApi, glossaryApi } from '../../lib/api';
-import type { TranslationResponse, GlossaryHint, MtProvider } from '../../types';
+import { mtApi, glossaryApi, characterApi } from '../../lib/api';
+import type {
+  TranslationResponse,
+  GlossaryHint,
+  MtProvider,
+  VoiceContext,
+  VoiceConsistencyResult,
+} from '../../types';
 
 // MUI Icons
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
@@ -23,6 +29,7 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
+import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
@@ -57,6 +64,57 @@ export function MTPanel() {
   const { currentSegment, insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
 
+  // Character voice context: opt-in, and only offered when the line's speaker
+  // is mapped to a card that actually describes a voice.
+  const [voiceContext, setVoiceContext] = useState<VoiceContext | null>(null);
+  const [useVoiceContext, setUseVoiceContext] = useState(true);
+  const [voiceResult, setVoiceResult] = useState<VoiceConsistencyResult | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [isCheckingVoice, setIsCheckingVoice] = useState(false);
+
+  const segmentId = currentSegment?.id;
+
+  useEffect(() => {
+    setVoiceResult(null);
+    setVoiceError(null);
+    if (!segmentId) {
+      setVoiceContext(null);
+      return;
+    }
+    let cancelled = false;
+    characterApi
+      .getVoiceContext(segmentId)
+      .then((context) => {
+        if (!cancelled) setVoiceContext(context);
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceContext(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [segmentId]);
+
+  const checkVoice = useCallback(async () => {
+    if (!currentSegment || !voiceContext) return;
+    setIsCheckingVoice(true);
+    setVoiceError(null);
+    try {
+      const result = await characterApi.checkVoiceConsistency(
+        currentSegment.id,
+        currentSegment.source,
+        currentSegment.target,
+        apiKeys.ollamaEndpoint,
+        apiKeys.ollamaModel
+      );
+      setVoiceResult(result);
+    } catch (error) {
+      setVoiceError(error instanceof Error ? error.message : 'Voice check failed');
+    } finally {
+      setIsCheckingVoice(false);
+    }
+  }, [currentSegment, voiceContext, apiKeys.ollamaEndpoint, apiKeys.ollamaModel]);
+
   const translate = useCallback(async () => {
     if (!currentSegment || !currentProject) return;
 
@@ -83,6 +141,11 @@ export function MTPanel() {
         }
       }
 
+      const characterContext =
+        useVoiceContext && voiceContext
+          ? `${voiceContext.character_name} is speaking.\n${voiceContext.brief}`
+          : undefined;
+
       let response: TranslationResponse;
 
       switch (provider) {
@@ -108,7 +171,8 @@ export function MTPanel() {
             currentProject.source_lang,
             currentProject.target_lang,
             undefined, // default model
-            glossaryHints
+            glossaryHints,
+            characterContext
           );
           break;
 
@@ -118,7 +182,8 @@ export function MTPanel() {
             currentProject.source_lang,
             currentProject.target_lang,
             apiKeys.ollamaEndpoint,
-            apiKeys.ollamaModel
+            apiKeys.ollamaModel,
+            characterContext
           );
           break;
 
@@ -132,7 +197,17 @@ export function MTPanel() {
       setTranslating(false);
       setError(error instanceof Error ? error.message : 'Translation failed');
     }
-  }, [currentSegment, currentProject, provider, apiKeys, setResult, setTranslating, setError]);
+  }, [
+    currentSegment,
+    currentProject,
+    provider,
+    apiKeys,
+    voiceContext,
+    useVoiceContext,
+    setResult,
+    setTranslating,
+    setError,
+  ]);
 
   const handleInsert = useCallback(() => {
     if (currentResult) {
@@ -334,6 +409,101 @@ export function MTPanel() {
           ))}
         </div>
       </div>
+
+      {/* Character voice: only when this line's speaker has a usable card */}
+      {voiceContext && (
+        <div style={{
+          padding: '12px 16px',
+          borderBottom: '1px solid var(--hc-border)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+        }}>
+          <label style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontSize: '12px',
+            color: 'var(--hc-text)',
+            cursor: 'pointer',
+          }}>
+            <input
+              type="checkbox"
+              checked={useVoiceContext}
+              onChange={(e) => setUseVoiceContext(e.target.checked)}
+            />
+            <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
+            <span>
+              Use {voiceContext.character_name}&apos;s card (rev {voiceContext.card_revision}) as context
+            </span>
+          </label>
+
+          <button
+            onClick={checkVoice}
+            disabled={isCheckingVoice || !currentSegment?.target?.trim()}
+            title={
+              currentSegment?.target?.trim()
+                ? `Ask ${apiKeys.ollamaModel} whether this line sounds like ${voiceContext.character_name}`
+                : 'Translate the line first'
+            }
+            style={{
+              alignSelf: 'flex-start',
+              padding: '6px 12px',
+              fontSize: '12px',
+              fontWeight: 500,
+              borderRadius: '9999px',
+              border: '1px solid var(--hc-border)',
+              backgroundColor: 'var(--hc-bg-subtle)',
+              color: 'var(--hc-text-subtle)',
+              cursor: isCheckingVoice || !currentSegment?.target?.trim() ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {isCheckingVoice ? 'Checking voice…' : 'Check voice consistency'}
+          </button>
+
+          {voiceError && (
+            <div style={{ fontSize: '12px', color: 'var(--hc-error)' }}>{voiceError}</div>
+          )}
+
+          {voiceResult && (
+            <div style={{
+              padding: '10px 12px',
+              borderRadius: '12px',
+              border: '1px solid var(--hc-border)',
+              backgroundColor: 'var(--hc-bg-subtle)',
+              fontSize: '12px',
+              color: 'var(--hc-text)',
+            }}>
+              <div style={{
+                fontWeight: 600,
+                color:
+                  voiceResult.verdict === 'in_voice'
+                    ? 'var(--hc-success)'
+                    : voiceResult.verdict === 'off_voice'
+                      ? 'var(--hc-error)'
+                      : 'var(--hc-text-subtle)',
+              }}>
+                {voiceResult.verdict === 'in_voice'
+                  ? `Sounds like ${voiceResult.character_name}`
+                  : voiceResult.verdict === 'off_voice'
+                    ? `Does not sound like ${voiceResult.character_name}`
+                    : 'No clear verdict'}
+              </div>
+              <div style={{
+                marginTop: '4px',
+                whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                color: 'var(--hc-text-subtle)',
+              }}>
+                {voiceResult.rationale}
+              </div>
+              <div style={{ marginTop: '6px', fontSize: '10px', color: 'var(--hc-text-subtle)' }}>
+                {voiceResult.checked_by} · card rev {voiceResult.card_revision} · advisory only, nothing was changed
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Translate Button */}
       <div style={{ padding: '16px' }}>

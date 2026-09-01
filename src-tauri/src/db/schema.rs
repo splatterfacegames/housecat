@@ -232,6 +232,65 @@ CREATE TABLE IF NOT EXISTS voice_profiles (
 );
 
 -- ============================================================
+-- Character Cards (SillyTavern format)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS character_cards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    data TEXT NOT NULL, -- JSON: the SillyTavern card payload, unknown keys included
+    avatar_path TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
+
+CREATE TABLE IF NOT EXISTS character_card_revisions (
+    card_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    data TEXT NOT NULL, -- JSON
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (card_id, revision),
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+-- Speaker tag in the source text -> card. Speakers with no card are simply absent.
+CREATE TABLE IF NOT EXISTS speaker_card_links (
+    project_id TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, speaker),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+-- Explicit, provider-agnostic rework requests. Never created implicitly.
+CREATE TABLE IF NOT EXISTS rework_requests (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    card_revision INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'done', 'dismissed')),
+    assignee TEXT NOT NULL DEFAULT 'unassigned' CHECK (assignee IN ('unassigned', 'human', 'ai')),
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    resolved_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_rework_project ON rework_requests(project_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rework_open
+    ON rework_requests(segment_id, card_id) WHERE status IN ('pending', 'in_progress');
+
+-- ============================================================
 -- Style References
 -- ============================================================
 
@@ -311,4 +370,4 @@ INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;

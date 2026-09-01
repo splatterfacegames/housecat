@@ -28,7 +28,10 @@ import type {
   QaRule,
   BatchQaResult,
   AppSettings,
+  CharacterCard,
+  SpeakerMapping,
 } from '../types';
+import { emptyCardData } from '../types';
 
 // =============================================================================
 // Helper Functions
@@ -715,3 +718,45 @@ class MockState {
 }
 
 export const mockState = new MockState();
+
+// =============================================================================
+// Mock Character Cards
+// =============================================================================
+
+export const mockCharacterCards: CharacterCard[] = [
+  {
+    id: 'card-1',
+    project_id: 'proj-1',
+    data: {
+      ...emptyCardData('INES'),
+      description: 'A harried museum guide who has given the same tour a thousand times.',
+      personality: 'Dry, impatient, secretly fond of the exhibits.',
+      scenario: 'Guiding a visitor through a museum minutes before closing.',
+      mes_example: "{{char}}: We close in ten minutes. Ten. Not eleven.",
+      tags: ['guide', 'deadpan'],
+    },
+    avatar_path: null,
+    revision: 2,
+    created_at: now(),
+    modified_at: now(),
+  },
+  {
+    id: 'card-2',
+    project_id: 'proj-1',
+    data: {
+      ...emptyCardData('NARRATOR'),
+      description: 'The voice describing the rooms and objects.',
+      personality: 'Neutral, precise, never speaks in the first person.',
+    },
+    avatar_path: null,
+    revision: 1,
+    created_at: now(),
+    modified_at: now(),
+  },
+];
+
+export const mockSpeakers: SpeakerMapping[] = [
+  { project_id: 'proj-1', speaker: 'NARRATOR', card_id: 'card-2', segment_count: 128 },
+  { project_id: 'proj-1', speaker: 'INES', card_id: 'card-1', segment_count: 64 },
+  { project_id: 'proj-1', speaker: 'GUARD', card_id: null, segment_count: 12 },
+];

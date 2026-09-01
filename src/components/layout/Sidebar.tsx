@@ -14,6 +14,7 @@ import type { ProjectFile } from '../../types';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
+import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import AddIcon from '@mui/icons-material/Add';
@@ -100,6 +101,7 @@ export function Sidebar() {
     { id: 'editor', label: 'Editor', Icon: DescriptionOutlinedIcon },
     { id: 'tm', label: 'Translation Memory', Icon: TranslateOutlinedIcon },
     { id: 'glossary', label: 'Glossary', Icon: MenuBookOutlinedIcon },
+    { id: 'characters', label: 'Characters', Icon: TheaterComedyOutlinedIcon },
     { id: 'git', label: 'Version Control', Icon: HistoryOutlinedIcon },
     { id: 'project-settings', label: 'Project settings', Icon: SettingsOutlinedIcon },
   ] as const;
