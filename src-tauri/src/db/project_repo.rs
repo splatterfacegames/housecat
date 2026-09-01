@@ -155,7 +155,7 @@ impl<'a> ProjectRepository<'a> {
         // delete, so cards linked to another project remain usable there.
         tx.execute(
             "UPDATE character_cards SET project_id = (
-               SELECT pcc.character_card_id FROM project_character_cards pcc
+               SELECT pcc.project_id FROM project_character_cards pcc
                WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
              ) WHERE project_id = ? AND EXISTS (
                SELECT 1 FROM project_character_cards pcc
