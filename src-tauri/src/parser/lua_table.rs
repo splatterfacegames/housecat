@@ -46,10 +46,10 @@ impl LuaTableParser {
         let key = r#"(?<key>-?\d+|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#;
         let patterns = [
             format!(
-                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)"(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#
+                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)(?<quote>")(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#
             ),
             format!(
-                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)'(?<value>(?:[^'\\]|\\.)*)'(?<trailing>\s*(?:--(?<comment>.*))?)$"#
+                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)(?<quote>')(?<value>(?:[^'\\]|\\.)*)'(?<trailing>\s*(?:--(?<comment>.*))?)$"#
             ),
         ];
         Self {
@@ -81,6 +81,21 @@ impl LuaTableParser {
         } else {
             key.to_string()
         }
+    }
+
+    fn escape_with_quote(value: &str, quote: char) -> String {
+        let escaped = Self::escape(value);
+        if quote != '\'' {
+            return escaped;
+        }
+        let mut out = String::with_capacity(escaped.len());
+        for c in escaped.chars() {
+            if c == '\'' && !out.ends_with('\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
     }
 
     /// Decode a Lua double-quoted string body.
@@ -251,28 +266,29 @@ impl LuaTableParser {
             .collect();
 
         let mut out = String::with_capacity(template.len());
-        let ends_with_newline = template.ends_with('\n');
-        let line_count = template.lines().count();
-
-        for (index, line) in template.lines().enumerate() {
+        for chunk in template.split_inclusive('\n') {
+            let (line, eol) = match chunk.strip_suffix('\n') {
+                Some(line) if line.ends_with('\r') => (&line[..line.len() - 1], "\r\n"),
+                Some(line) => (line, "\n"),
+                None => (chunk, ""),
+            };
             match self.entry(line) {
                 Some(caps) => match translations.get(&Self::key(&caps)) {
                     Some((_, false)) => out.push_str(line),
                     Some((text, true)) => {
                         out.push_str(&caps["indent"]);
                         out.push_str(&caps["lhs"]);
-                        out.push('"');
-                        out.push_str(&Self::escape(text));
-                        out.push('"');
+                        let quote = caps["quote"].chars().next().unwrap();
+                        out.push(quote);
+                        out.push_str(&Self::escape_with_quote(text, quote));
+                        out.push(quote);
                         out.push_str(&caps["trailing"]);
                     }
                     None => out.push_str(line),
                 },
                 None => out.push_str(line),
             }
-            if index + 1 < line_count || ends_with_newline {
-                out.push('\n');
-            }
+            out.push_str(eol);
         }
 
         out
@@ -291,7 +307,12 @@ impl LuaTableParser {
             } else {
                 &segment.target
             };
-            out.push_str(&format!("t[{}] = \"{}\"", key, Self::escape(text)));
+            let rendered_key = if key.parse::<i64>().is_ok() {
+                key.to_string()
+            } else {
+                format!("\"{}\"", Self::escape(key))
+            };
+            out.push_str(&format!("t[{}] = \"{}\"", rendered_key, Self::escape(text)));
             if let Some(ref context) = segment.context {
                 out.push_str(&format!("  -- {{{}}}", context));
             }
@@ -320,7 +341,30 @@ impl BilingualParser for LuaTableParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8(data.to_vec())
             .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {}", e)))?;
-        Ok(self.parse_str(&content))
+        let parsed = self.parse_str(&content);
+        if parsed.segments.is_empty() && content.contains("return") {
+            return Err(ParserError::Unsupported(
+                "Lua table shape is unsupported; no translatable string entries were found"
+                    .to_string(),
+            ));
+        }
+        let dynamic =
+            Regex::new(r"(?m)^\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*[A-Za-z_][A-Za-z0-9_]*\s*\]\s*=")
+                .unwrap();
+        if dynamic.is_match(&content) {
+            return Err(ParserError::Unsupported(
+                "Lua table uses dynamic keys, which cannot be exported safely".to_string(),
+            ));
+        }
+        let mut ids = std::collections::HashSet::new();
+        for segment in &parsed.segments {
+            if !ids.insert(segment.id.clone().unwrap_or_default()) {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains colliding semantic keys".to_string(),
+                ));
+            }
+        }
+        Ok(parsed)
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
@@ -501,5 +545,54 @@ return t
         let out = dir.path().join("out.lua");
         parser.write_file(&out, &parsed).unwrap();
         assert_eq!(std::fs::read_to_string(out).unwrap(), input);
+    }
+
+    #[test]
+    fn rejects_nested_credit_tables_instead_of_succeeding_empty() {
+        let input = "local t = {}\nt.credits = { { \"Ada\", \"Writer\" } }\nreturn t\n";
+        let err = LuaTableParser::new()
+            .parse_bytes(input.as_bytes())
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported"));
+    }
+
+    #[test]
+    fn preserves_crlf_and_single_quote_style_when_translating() {
+        let input = "t[1] = 'Hello'\r\nt[2] = \"Keep\"\r\n";
+        let parser = LuaTableParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "こんにちは".to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out).unwrap(),
+            "t[1] = 'こんにちは'\r\nt[2] = \"Keep\"\r\n"
+        );
+    }
+
+    #[test]
+    fn rejects_dynamic_keys_and_colliding_semantic_ids() {
+        for input in [
+            "t[key] = \"dynamic\"\n",
+            "t[1] = \"one\"\nt[\"1\"] = \"also one\"\n",
+        ] {
+            assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn quotes_named_keys_in_standalone_output() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(b"t[\"menu.play\"] = \"Play\"\n")
+            .unwrap();
+        parsed.metadata.properties.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert!(std::fs::read_to_string(out)
+            .unwrap()
+            .contains("t[\"menu.play\"] = \"Play\""));
     }
 }
