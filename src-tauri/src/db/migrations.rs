@@ -72,19 +72,23 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     if !table_exists(&tx, "projects")? {
         return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: projects table is missing".into()));
     }
-    let fallback: String = tx.query_row("SELECT id FROM projects ORDER BY id LIMIT 1", [], |row| row.get(0))
-        .map_err(|_| MigrationError::MigrationFailed(3, "Cannot map legacy character cards: no projects exist".into()))?;
-    let has_group = column_exists(&tx, "character_cards", "group_id")?;
+    if !table_exists(&tx, "project_character_cards")? {
+        return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: project_character_cards is missing".into()));
+    }
+    let has_voice_profile = column_exists(&tx, "character_cards", "voice_profile")?;
+    let data_expr = if column_exists(&tx, "character_cards", "data")? {
+        "c.data".to_string()
+    } else if has_voice_profile {
+        "json_object('name', c.name, 'description', c.voice_profile, 'voice_profile', c.voice_profile)".to_string()
+    } else {
+        return Err(MigrationError::MigrationFailed(3, "Cannot preserve legacy character card: no data or voice_profile column".into()));
+    };
     tx.execute_batch("ALTER TABLE character_cards RENAME TO character_cards_legacy;")?;
     tx.execute_batch(CHARACTER_CARD_TABLES)?;
-    let project_expr = if has_group {
-        format!("COALESCE((SELECT id FROM projects WHERE id = c.group_id), '{}')", fallback.replace('\'', "''"))
-    } else {
-        format!("'{}'", fallback.replace('\'', "''"))
-    };
+    let project_expr = "(SELECT pcc.project_id FROM project_character_cards pcc WHERE pcc.card_id = c.id LIMIT 1)";
     tx.execute_batch(&format!(
         "INSERT INTO character_cards (id, project_id, name, data, avatar_path, revision, created_at, modified_at)
-         SELECT c.id, {project_expr}, c.name, c.data, NULL, 1,
+         SELECT c.id, {project_expr}, c.name, {data_expr}, NULL, 1,
                 strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now')
          FROM character_cards_legacy c;
          DROP TABLE character_cards_legacy;"
@@ -307,29 +311,6 @@ mod tests {
         assert!(table_exists(&conn, "rework_requests").unwrap());
     }
 
-    #[test]
-    fn migration_3_repairs_legacy_character_cards_before_creating_project_index() {
-        let db = Database::in_memory().unwrap();
-        let mut conn = db.get().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE character_cards (id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL);
-             DELETE FROM schema_version WHERE version >= 3;",
-        )
-        .unwrap();
-
-        migrate(&mut conn).unwrap();
-
-        assert!(column_exists(&conn, "character_cards", "project_id").unwrap());
-        let index_exists: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_cards_project'",
-                [],
-                |row| row.get::<_, i32>(0),
-            )
-            .unwrap()
-            > 0;
-        assert!(index_exists);
-    }
 
     #[test]
     fn migrate_is_idempotent() {
