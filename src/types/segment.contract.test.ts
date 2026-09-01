@@ -25,6 +25,8 @@ const parseSegment = (value: unknown): Segment => {
 
 const isSegment = (value: unknown): value is Segment => {
   if (!hasKeys(value, ['id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'status', 'locked', 'staged', 'match_info', 'metadata', 'notes', 'created_at', 'modified_at', 'modified_by'])) return false;
+  if (typeof value.id !== 'string' || typeof value.segment_number !== 'number' || typeof value.source !== 'string' || typeof value.target !== 'string' || typeof value.locked !== 'boolean' || typeof value.staged !== 'boolean') return false;
   if (!hasKeys(value.metadata, ['original_id', 'context_group', 'resname', 'max_length', 'size_unit', 'state_qualifier', 'properties'])) return false;
-  return Array.isArray(value.notes) && value.notes.every(note => hasKeys(note, ['id', 'content', 'author', 'created_at', 'note_type']));
+  if (value.match_info !== null && (!hasKeys(value.match_info, ['match_type', 'match_percentage', 'tu_id', 'tm_id', 'from_client_tm', 'original_source']) || typeof value.match_info.from_client_tm !== 'boolean' || typeof value.match_info.match_percentage !== 'number' || (value.match_info.original_source !== null && typeof value.match_info.original_source !== 'string'))) return false;
+  return Array.isArray(value.notes) && value.notes.length === 2 && value.notes.every(note => hasKeys(note, ['id', 'content', 'author', 'created_at', 'note_type']) && (note.author === null || typeof note.author === 'string'));
 };

@@ -369,16 +369,22 @@ mod tests {
         segment.notes.push(SegmentNote::new("note".to_string(), NoteType::Context));
         segment.notes.push(SegmentNote::new("warning".to_string(), NoteType::Warning));
         let encoded = serde_json::to_value(segment).unwrap();
-        for key in fixture.as_object().unwrap().keys() {
-            assert!(encoded.get(key).is_some(), "Rust Segment is missing {key}");
-        }
-        for key in fixture["metadata"].as_object().unwrap().keys() {
-            assert!(encoded["metadata"].get(key).is_some(), "Rust metadata is missing {key}");
-        }
-        assert_eq!(encoded.as_object().unwrap().len(), fixture.as_object().unwrap().len());
-        assert_eq!(encoded["match_info"].as_object().unwrap().len(), fixture["match_info"].as_object().unwrap().len());
+        assert_exact_keys(&encoded, &fixture);
+        assert_exact_keys(&encoded["metadata"], &fixture["metadata"]);
+        assert_exact_keys(&encoded["match_info"], &fixture["match_info"]);
+        assert_eq!(encoded["match_info"]["match_percentage"], 100);
+        assert_eq!(encoded["match_info"]["from_client_tm"], false);
+        assert_eq!(encoded["match_info"]["original_source"], "Hello");
         assert_eq!(encoded["notes"].as_array().unwrap().len(), 2);
-        assert_eq!(encoded["notes"][0].as_object().unwrap().len(), fixture["notes"][0].as_object().unwrap().len());
+        for (actual, expected) in encoded["notes"].as_array().unwrap().iter().zip(fixture["notes"].as_array().unwrap()) {
+            assert_exact_keys(actual, expected);
+        }
         assert!(encoded["modified_by"].is_null());
+    }
+
+    fn assert_exact_keys(actual: &serde_json::Value, expected: &serde_json::Value) {
+        let actual = actual.as_object().expect("serialized object");
+        let expected = expected.as_object().expect("fixture object");
+        assert_eq!(actual.keys().collect::<std::collections::BTreeSet<_>>(), expected.keys().collect::<std::collections::BTreeSet<_>>());
     }
 }

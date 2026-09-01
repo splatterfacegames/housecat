@@ -58,6 +58,12 @@ const defaultProjectSettings: ProjectSettings = {
 // =============================================================================
 
 const defaultMetadata: SegmentMetadata = {
+  original_id: null,
+  context_group: null,
+  resname: null,
+  max_length: null,
+  size_unit: null,
+  state_qualifier: null,
   properties: {},
 };
 
@@ -126,7 +132,9 @@ export const mockProjects: Project[] = [
 // Mock Segments
 // =============================================================================
 
-const rawMockSegments = [
+type SegmentSeed = Omit<Segment, 'match_info' | 'modified_by' | 'metadata'> & { metadata: Partial<SegmentMetadata> };
+
+const rawMockSegments: SegmentSeed[] = [
   {
     id: 'seg-1',
     file_id: 'file-1',
@@ -247,12 +255,12 @@ const rawMockSegments = [
     created_at: now(),
     modified_at: now(),
   },
-] as const;
+] ;
 
 export const mockSegments: Segment[] = rawMockSegments.map(segment => ({
   ...segment,
   match_info: null,
-  metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, ...segment.metadata },
+  metadata: { ...defaultMetadata, ...segment.metadata },
   modified_by: null,
 }));
 
