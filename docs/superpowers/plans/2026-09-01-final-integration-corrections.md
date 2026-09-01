@@ -10,6 +10,8 @@
 
 **Spec:** `.superpowers/sdd/2026-09-01-implementation-branch-integration/final-fix-brief.md` (sections 1 and 3-7), plus the scoped Sol verdict for `1edf8c7..6a4e740` recorded in the parent plan ledger.
 
+**Execution order:** Task 1 → Task 3 → Task 2 → Task 4 → Task 5 → Task 6. Task 3 precedes Task 2 because the completed-result identity must include the exact glossary note content introduced by Task 3.
+
 ## Global Constraints
 
 - Preserve exact ancestry of all nine integrated `agents/luna-*` branch heads.
@@ -115,7 +117,7 @@ git commit -m "fix: make shared card removal project explicit"
 - Modify: `src/types/mt.ts` if the result identity is stored in the shared type.
 
 **Interfaces:**
-- Consumes: `mtRequestIdentity`, `voiceRequestIdentity`, current segment/project/provider/config/context, `TranslationResponse`.
+- Consumes: `mtRequestIdentity`, `voiceRequestIdentity`, current segment/project/provider/config/context, `TranslationResponse`, and the exact `GlossaryHint` content (including `notes`) produced by Task 3.
 - Produces: a stored `resultIdentity: string | null`; a completed `voiceResultIdentity`; a voice-context lookup identity that includes the segment's speaker/context-bearing fields, not only IDs.
 
 - [ ] **Step 1: Add completed-result and same-ID regressions**
@@ -149,7 +151,7 @@ setResult: (result: TranslationResponse, source: string, identity: string) => vo
 clearResult: () => void;
 ```
 
-The panel computes `latestTranslationIdentity` from the complete current inputs and enables insertion only when `resultIdentity === latestTranslationIdentity`. `handleInsert` performs the same equality guard, so a stale button state cannot insert. Store the identity used by each accepted voice result/error, clear completed voice state whenever the latest voice identity changes, and include speaker/context-bearing segment fields in voice-context lookup identity/dependencies. Tokens continue guarding success, error, and `finally`.
+The panel computes the accepted result identity from the complete request inputs, including the literal matched glossary source/target/note hints returned for that request, and enables insertion only while that accepted identity is still owned by the current segment/project/provider/config/context generation. Any current input change invalidates the accepted generation synchronously; `handleInsert` performs the same equality guard, so a stale button state cannot insert. Store the identity used by each accepted voice result/error, clear completed voice state whenever the latest voice identity changes, and include speaker/context-bearing segment fields in voice-context lookup identity/dependencies. Tokens continue guarding success, error, and `finally`.
 
 - [ ] **Step 4: Run GREEN and integration checks**
 
@@ -182,7 +184,7 @@ git commit -m "fix: bind mt results to complete request identity"
 
 **Interfaces:**
 - Consumes: `GlossaryEntry.notes?: string`, `serialize_prompt_reference`.
-- Produces: `GlossaryHint.notes?: string` in TypeScript/Rust and `glossary_notes` inert blocks for OpenAI/Ollama.
+- Produces: `GlossaryHint.notes?: string` in TypeScript/Rust and `glossary_notes` inert blocks for OpenAI/Ollama; Task 2 consumes the exact hint content as part of completed-result identity.
 
 - [ ] **Step 1: Add adversarial glossary-note tests**
 
