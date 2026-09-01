@@ -57,6 +57,10 @@ pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
 /// Repair character-card tables from pre-project-card builds. This is kept
 /// independent of schema_version because some affected databases recorded v3.
 pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<()> {
+    let version = get_version(conn)?;
+    if version > 4 {
+        return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
+    }
     if !table_exists(conn, "character_cards")? {
         return Ok(());
     }
@@ -66,6 +70,10 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         && column_exists(conn, "character_cards", "created_at")?
         && column_exists(conn, "character_cards", "modified_at")?
     {
+        if version == 4 {
+            conn.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
+            conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
+        }
         return Ok(());
     }
     let tx = conn.transaction()?;
@@ -76,7 +84,13 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: project_character_cards is missing".into()));
     }
     let has_voice_profile = column_exists(&tx, "character_cards", "voice_profile")?;
-    let data_expr = if column_exists(&tx, "character_cards", "data")? {
+    let has_created = column_exists(&tx, "character_cards", "created_at")?;
+    let has_updated = column_exists(&tx, "character_cards", "updated_at")?;
+    let has_modified = column_exists(&tx, "character_cards", "modified_at")?;
+    let has_data = column_exists(&tx, "character_cards", "data")?;
+    let data_expr = if has_data && has_voice_profile {
+        "json_set(c.data, '$.voice_profile', c.voice_profile)".to_string()
+    } else if has_data {
         "c.data".to_string()
     } else if has_voice_profile {
         "json_object('name', c.name, 'description', c.voice_profile, 'voice_profile', c.voice_profile)".to_string()
@@ -85,14 +99,20 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     };
     tx.execute_batch("ALTER TABLE character_cards RENAME TO character_cards_legacy;")?;
     tx.execute_batch(CHARACTER_CARD_TABLES)?;
-    let project_expr = "(SELECT pcc.project_id FROM project_character_cards pcc WHERE pcc.card_id = c.id LIMIT 1)";
+    let project_expr = "(SELECT pcc.project_id FROM project_character_cards pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)";
+    let created_expr = if has_created { "c.created_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
+    let modified_expr = if has_updated { "c.updated_at" } else if has_modified { "c.modified_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
     tx.execute_batch(&format!(
         "INSERT INTO character_cards (id, project_id, name, data, avatar_path, revision, created_at, modified_at)
          SELECT c.id, {project_expr}, c.name, {data_expr}, NULL, 1,
-                strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                {created_expr}, {modified_expr}
          FROM character_cards_legacy c;
          DROP TABLE character_cards_legacy;"
     ))?;
+    if version == 4 {
+        tx.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
+        tx.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
+    }
     tx.commit()?;
     Ok(())
 }
