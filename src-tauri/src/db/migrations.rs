@@ -424,4 +424,22 @@ mod tests {
         assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
         let _ = std::fs::remove_file(path);
     }
+
+    #[test]
+    fn legacy_relation_copy_failure_rolls_back_and_retries_cleanly() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch("INSERT INTO projects (id,name,source_lang,target_lang,path,settings,stats) VALUES ('p','P','en','ja','/p','{}','{}');
+            INSERT INTO character_cards (id,project_id,name,data) VALUES ('c','p','C','{}');
+            DROP TABLE project_character_cards;
+            CREATE TABLE project_character_cards_legacy(project_id TEXT, character_card_id TEXT);
+            INSERT INTO project_character_cards_legacy VALUES ('missing-project','c');").unwrap();
+
+        assert!(repair_legacy_character_cards(&mut conn).is_err());
+        assert!(!table_exists(&conn, "project_character_cards").unwrap());
+        conn.execute("DELETE FROM project_character_cards_legacy WHERE project_id = 'missing-project'", []).unwrap();
+        conn.execute("INSERT INTO project_character_cards_legacy VALUES ('p','c')", []).unwrap();
+        repair_legacy_character_cards(&mut conn).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+    }
 }
