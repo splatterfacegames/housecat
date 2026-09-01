@@ -220,7 +220,7 @@ mod tests {
         };
 
         let form = provider.translate_form(&request);
-        assert!(form.iter().any(|(key, value)| key == "context" && value == "A calm, terse character voice"));
+        assert!(form.iter().any(|(key, value)| *key == "context" && value == "A calm, terse character voice"));
     }
 
 }
