@@ -440,7 +440,6 @@ export function MTPanel() {
               type="checkbox"
               checked={useVoiceContext}
               onChange={(e) => setUseVoiceContext(e.target.checked)}
-              disabled={provider === 'deepl'}
             />
             <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
             <span>

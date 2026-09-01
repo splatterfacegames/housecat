@@ -75,7 +75,12 @@ impl LuaTableParser {
         if (key.starts_with('"') && key.ends_with('"'))
             || (key.starts_with('\'') && key.ends_with('\''))
         {
-            Self::unescape(&key[1..key.len() - 1])
+            let value = Self::unescape(&key[1..key.len() - 1]);
+            if value.parse::<f64>().is_ok() {
+                format!("str:{value}")
+            } else {
+                value
+            }
         } else if key.starts_with('.') {
             key[1..].to_string()
         } else {
@@ -88,7 +93,7 @@ impl LuaTableParser {
     fn canonical_key(key: &str) -> String {
         if let Ok(number) = key.parse::<f64>() {
             if number.is_finite() {
-                return number.to_string();
+                return if number == 0.0 { "0".to_string() } else { number.to_string() };
             }
         }
         key.to_string()
@@ -339,7 +344,9 @@ impl LuaTableParser {
             } else {
                 &segment.target
             };
-            let rendered_key = if key.parse::<i64>().is_ok() {
+            let rendered_key = if let Some(string_key) = key.strip_prefix("str:") {
+                format!("\"{}\"", Self::escape(string_key))
+            } else if key.parse::<f64>().is_ok() {
                 key.to_string()
             } else {
                 format!("\"{}\"", Self::escape(key))
@@ -636,12 +643,39 @@ return t
 
     #[test]
     fn rejects_dynamic_keys_and_colliding_semantic_ids() {
-        for input in [
-            "t[key] = \"dynamic\"\n",
-            "t[1] = \"one\"\nt[\"1\"] = \"also one\"\n",
-        ] {
-            assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
-        }
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"t[key] = \"dynamic\"\n")
+            .is_err());
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"t[1] = \"one\"\nt[1.0] = \"also one\"\n")
+            .is_err());
+    }
+
+    #[test]
+    fn keeps_numeric_and_string_keys_distinct_and_round_trippable() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(b"t[1] = \"number\"\nt[\"1\"] = \"string\"\n")
+            .unwrap();
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("1"));
+        assert_eq!(parsed.segments[1].id.as_deref(), Some("str:1"));
+        parsed.segments[0].target = "N".to_string();
+        parsed.segments[1].target = "S".to_string();
+        parsed.metadata.properties.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments.iter().map(|s| s.source.as_str()).collect::<Vec<_>>(), ["N", "S"]);
+        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("1")));
+        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("str:1")));
+    }
+
+    #[test]
+    fn canonicalizes_negative_zero_numeric_keys() {
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"t[-0] = \"a\"\nt[0.0] = \"b\"\n")
+            .is_err());
     }
 
     #[test]
