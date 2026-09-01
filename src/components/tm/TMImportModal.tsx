@@ -9,6 +9,7 @@ import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { listen, openDialog } from '../../lib/tauri';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
+import { errorMessage } from '../../lib/errors';
 import { tmApi } from '../../lib/api';
 
 // MUI Icons
@@ -292,9 +293,8 @@ export function TMImportModal({
       onImportComplete?.(count);
     } catch (err) {
       console.error('Import error:', err);
-      setError(typeof err === 'string' ? err : 'Import failed');
+      setError(errorMessage(err, 'Import failed'));
       setState('error');
-      toast.error('Failed to import file');
     }
   }, [filePath, tmId, onImportComplete]);
 

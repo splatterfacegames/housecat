@@ -81,7 +81,6 @@ export function NotesPanel() {
       toast.success('Note added');
     } catch (error) {
       console.error('Failed to add note:', error);
-      toast.error('Failed to add note');
     } finally {
       setIsAdding(false);
     }

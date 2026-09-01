@@ -149,7 +149,7 @@ export function MTPanel() {
       }
 
       const characterContext =
-        useVoiceContext && provider !== 'deepl' && voiceContext
+        useVoiceContext && voiceContext
           ? `${voiceContext.character_name} is speaking.\n${voiceContext.brief}`
           : undefined;
 
@@ -444,9 +444,7 @@ export function MTPanel() {
             />
             <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
             <span>
-              {provider === 'deepl'
-                ? 'Character-card context is unavailable with DeepL'
-                : `Use ${voiceContext.character_name}'s card (rev ${voiceContext.card_revision}) as context`}
+              {`Use ${voiceContext.character_name}'s card (rev ${voiceContext.card_revision}) as context`}
             </span>
           </label>
 

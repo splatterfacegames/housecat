@@ -43,7 +43,7 @@ impl LuaTableParser {
     pub fn new() -> Self {
         // Keep matching line-oriented: rendering can then replace only the
         // string literal and preserve all unrelated bytes in the template.
-        let key = r#"(?<key>-?\d+|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#;
+        let key = r#"(?<key>-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#;
         let patterns = [
             format!(
                 r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)(?<quote>")(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#
@@ -79,26 +79,55 @@ impl LuaTableParser {
         } else if key.starts_with('.') {
             key[1..].to_string()
         } else {
-            key.to_string()
+            Self::canonical_key(key)
         }
     }
 
-    fn escape_with_quote(value: &str, quote: char) -> String {
-        let escaped = Self::escape(value);
-        if quote != '\'' {
-            return escaped;
+    /// Lua compares numeric table keys by value, so equivalent spellings such
+    /// as `1`, `01`, `1.0`, and `1e0` must share one semantic key.
+    fn canonical_key(key: &str) -> String {
+        if let Ok(number) = key.parse::<f64>() {
+            if number.is_finite() {
+                return number.to_string();
+            }
         }
-        let mut out = String::with_capacity(escaped.len());
-        for c in escaped.chars() {
-            if c == '\'' {
-                let slash_count = out.chars().rev().take_while(|ch| *ch == '\\').count();
-                if slash_count % 2 == 0 {
-                    out.push('\\');
+        key.to_string()
+    }
+
+    fn escape_with_quote(value: &str, quote: char) -> String {
+        if quote == '\'' {
+            let chars: Vec<char> = value.chars().collect();
+            let mut out = String::with_capacity(value.len());
+            let mut index = 0;
+            while index < chars.len() {
+                if chars[index] == '\\' {
+                    let start = index;
+                    while index < chars.len() && chars[index] == '\\' {
+                        index += 1;
+                    }
+                    if index < chars.len() && chars[index] == quote {
+                        // Every literal slash needs two serialized slashes;
+                        // the delimiter itself needs one additional escape.
+                        for _ in 0..(2 * (index - start) + 1) {
+                            out.push('\\');
+                        }
+                        out.push(quote);
+                        index += 1;
+                    } else {
+                        out.push_str(&Self::escape(&chars[start..index].iter().collect::<String>()));
+                    }
+                } else {
+                    if chars[index] == quote {
+                        out.push('\\');
+                    }
+                    out.push_str(&Self::escape(&chars[index].to_string()));
+                    index += 1;
                 }
             }
-            out.push(c);
+            return out;
         }
-        out
+        let escaped = Self::escape(value);
+        escaped
     }
 
     /// Decode a Lua double-quoted string body.
@@ -639,6 +668,33 @@ return t
         let out = dir.path().join("out.lua");
         parser.write_file(&out, &parsed).unwrap();
         let written = std::fs::read_to_string(out).unwrap();
-        assert_eq!(written, "t[1] = 'slashes \\\\\\\' quote'\n");
+        assert_eq!(written, "t[1] = 'slashes \\\\\\\\\\\' quote'\n");
+    }
+
+    #[test]
+    fn round_trips_all_backslash_runs_before_single_quote() {
+        let parser = LuaTableParser::new();
+        for count in 0..=8 {
+            let value = format!("prefix {}' suffix", "\\".repeat(count));
+            let input = "t[1] = 'old'\n";
+            let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+            parsed.segments[0].target = value.clone();
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out.lua");
+            parser.write_file(&out, &parsed).unwrap();
+            let reparsed = parser.parse_file(&out).unwrap();
+            assert_eq!(reparsed.segments[0].source, value, "slash count {count}");
+        }
+    }
+
+    #[test]
+    fn rejects_equivalent_numeric_key_spellings() {
+        for input in [
+            "t[1] = \"one\"\nt[01] = \"also one\"\n",
+            "t[1] = \"one\"\nt[1.0] = \"also one\"\n",
+            "t[1] = \"one\"\nt[1e0] = \"also one\"\n",
+        ] {
+            assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
+        }
     }
 }
