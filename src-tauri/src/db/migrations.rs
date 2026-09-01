@@ -104,14 +104,11 @@ fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
 /// independent of schema_version because some affected databases recorded v3.
 pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<()> {
     let version = get_version(conn)?;
-    if version > 4 {
+    if version > 5 {
         return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
     }
-    if version == 4
-        && (!table_exists(conn, "project_character_cards")?
-            || !column_exists(conn, "character_cards", "voice_profile")?)
-    {
-        return Err(MigrationError::MigrationFailed(4, "Schema version 4 does not match the known legacy character-card lineage".into()));
+    if version >= 4 && !known_legacy_character_schema(conn)? {
+        return Err(MigrationError::MigrationFailed(version, "schema version does not match known character-card lineage".into()));
     }
     if !table_exists(conn, "character_cards")? {
         return Ok(());
@@ -135,7 +132,7 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
             INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
             tx.commit()?;
         }
-        if version == 4 {
+        if version >= 4 {
             conn.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
             conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
         }
@@ -186,7 +183,7 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     );
     INSERT INTO project_character_cards (project_id, character_card_id)
       SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
-    if version == 4 {
+    if version >= 4 {
         tx.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
         tx.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
     }
@@ -364,6 +361,26 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> MigrationResul
         |row| row.get(0),
     )?;
     Ok(count > 0)
+}
+
+fn known_legacy_character_schema(conn: &Connection) -> MigrationResult<bool> {
+    if !table_exists(conn, "projects")? || !table_exists(conn, "project_character_cards")? {
+        return Ok(false);
+    }
+    let legacy = ["id", "name", "voice_profile", "created_at", "updated_at"];
+    let current = ["id", "project_id", "name", "data", "avatar_path", "revision", "created_at", "modified_at"];
+    if !table_exists(conn, "character_cards")? {
+        return Ok(false);
+    }
+    let has = |columns: &[&str]| -> MigrationResult<bool> {
+        for column in columns {
+            if !column_exists(conn, "character_cards", column)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    Ok(has(&legacy)? || has(&current)?)
 }
 
 fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {

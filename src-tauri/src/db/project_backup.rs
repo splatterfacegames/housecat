@@ -1,9 +1,6 @@
 //! Self-contained project backup and restore archives.
 
 #![allow(clippy::type_complexity)]
-#![allow(clippy::incompatible_msrv)]
-#![allow(clippy::question_mark)]
-#![allow(clippy::suspicious_open_options)]
 
 use fs2::FileExt;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
@@ -45,10 +42,14 @@ const TABLES: &[(&str, &str)] = &[
         "glossary_id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1)",
     ),
     ("project_glossary_links", "project_id = ?1"),
-    ("character_cards", "project_id = ?1"),
+    (
+        "character_cards",
+        "project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1)",
+    ),
+    ("project_character_cards", "project_id = ?1"),
     (
         "character_card_revisions",
-        "card_id IN (SELECT id FROM character_cards WHERE project_id = ?1)",
+        "card_id IN (SELECT id FROM character_cards WHERE project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1))",
     ),
     ("speaker_card_links", "project_id = ?1"),
     ("rework_requests", "project_id = ?1"),
@@ -324,7 +325,7 @@ fn asset_paths(
         }
         paths.push((source, row_id.to_owned(), path, "files", "project_files"));
     }
-    for row in dump_rows(conn, "character_cards", "project_id = ?1", id)? {
+    for row in dump_rows(conn, "character_cards", "project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1)", id)? {
         let row_id = row
             .get("id")
             .and_then(|v| v.as_str())
@@ -615,6 +616,13 @@ pub fn restore_project_to(
             }
         }
         if name == "character_cards" {
+            // Archives may contain a card canonically owned by another
+            // project but linked to this project. On restore the archived
+            // project is self-contained, so make it the canonical owner while
+            // retaining every archived live relation below.
+            for row in &mut table.rows {
+                row.insert("project_id".into(), project_id.to_string().into());
+            }
             if let Some(path) = portable_path {
                 for row in &mut table.rows {
                     if row.get("avatar_path").is_some_and(|v| !v.is_null()) {
@@ -957,6 +965,14 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn cross_device_error_code() -> i32 {
+    if cfg!(windows) { 17 } else { 18 }
+}
+
+fn is_cross_device(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(cross_device_error_code())
+}
+
 fn publish_staged(
     staging: &Path,
     destination: &Path,
@@ -964,10 +980,7 @@ fn publish_staged(
 ) -> std::io::Result<()> {
     publish_checkpoint(0)?;
     let initial_rename = if force_cross_device() {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::CrossesDevices,
-            "injected cross-device rename",
-        ))
+        Err(std::io::Error::from_raw_os_error(cross_device_error_code()))
     } else {
         no_replace_rename(staging, destination)
     };
@@ -985,7 +998,7 @@ fn publish_staged(
             }
             Ok(())
         }
-        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+        Err(error) if is_cross_device(&error) => {
             // Build the cross-device copy in a uniquely named sibling.  The
             // final destination is never created until this directory already
             // contains the ownership sentinel, then no-replace promotion makes
@@ -1091,9 +1104,7 @@ fn publish_staged(
                 publish_checkpoint(4)?;
                 no_replace_rename(&temp, destination)
             })();
-            if let Err(error) = result {
-                return Err(error);
-            }
+            result?;
             publish_checkpoint(5)?;
             std::fs::remove_dir_all(staging)
         }
@@ -1277,7 +1288,7 @@ fn remove_owned_reservation(path: &Path, token: &str) {
                 let _ = file.set_len(0);
                 let _ = file.seek(std::io::SeekFrom::Start(0));
             }
-            let _ = file.unlock();
+            let _ = fs2::FileExt::unlock(&file);
         }
     }
 }
@@ -1288,12 +1299,13 @@ fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(path)?;
     file.lock_exclusive()?;
     let mut contents = String::new();
     file.read_to_string(&mut contents)?;
     if !contents.is_empty() {
-        let _ = file.unlock();
+        let _ = fs2::FileExt::unlock(&file);
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "owned lock is held",
@@ -1303,7 +1315,7 @@ fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
     file.seek(std::io::SeekFrom::Start(0))?;
     file.write_all(token.as_bytes())?;
     file.flush()?;
-    file.unlock()
+    fs2::FileExt::unlock(&file)
 }
 
 fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
@@ -1448,7 +1460,7 @@ fn validate_archive_ownership(
         "segments",
         "project_tm_links",
         "project_glossary_links",
-        "character_cards",
+        "project_character_cards",
         "speaker_card_links",
         "rework_requests",
     ] {
@@ -1533,6 +1545,24 @@ fn validate_archive_ownership(
         }
     }
     let card_ids = owned_ids("character_cards", "id")?;
+    for row in table("character_cards")? {
+        if row.get("project_id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+            return Err(ProjectBackupError::Invalid("character card has invalid owner".into()));
+        }
+    }
+    for row in table("project_character_cards")? {
+        if row.get("project_id").and_then(|v| v.as_str()) != Some(&id)
+            || !card_ids.contains(
+                row.get("character_card_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            )
+        {
+            return Err(ProjectBackupError::Invalid(
+                "project card link references foreign row".into(),
+            ));
+        }
+    }
     for row in table("character_card_revisions")? {
         if !card_ids.contains(row.get("card_id").and_then(|v| v.as_str()).unwrap_or("")) {
             return Err(ProjectBackupError::Invalid(
@@ -1623,7 +1653,9 @@ fn validate_manifest_assets(
                 ));
             }
         }
-        if asset.table == "character_cards" && row.get("avatar_path").is_none_or(|v| v.is_null()) {
+        if asset.table == "character_cards"
+            && row.get("avatar_path").map_or(true, |v| v.is_null())
+        {
             return Err(ProjectBackupError::Invalid(
                 "manifest maps card without avatar".into(),
             ));
