@@ -359,4 +359,32 @@ mod tests {
         segment.confirm();
         assert_eq!(segment.status, SegmentStatus::Reviewed);
     }
+
+    #[test]
+    fn serialized_shape_matches_shared_typescript_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../src/types/segment.contract.json")).unwrap();
+        let mut segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
+        segment.set_target("Bonjour".to_string());
+        segment.match_info = Some(MatchInfo { match_type: MatchType::Exact, score: 100, tm_id: Uuid::nil(), tu_id: Uuid::nil(), from_client_tm: false, original_source: Some("Hello".to_string()) });
+        segment.notes.push(SegmentNote::new("note".to_string(), NoteType::Context));
+        segment.notes.push(SegmentNote::new("warning".to_string(), NoteType::Warning));
+        let encoded = serde_json::to_value(segment).unwrap();
+        assert_exact_keys(&encoded, &fixture);
+        assert_exact_keys(&encoded["metadata"], &fixture["metadata"]);
+        assert_exact_keys(&encoded["match_info"], &fixture["match_info"]);
+        assert_eq!(encoded["match_info"]["match_percentage"], 100);
+        assert_eq!(encoded["match_info"]["from_client_tm"], false);
+        assert_eq!(encoded["match_info"]["original_source"], "Hello");
+        assert_eq!(encoded["notes"].as_array().unwrap().len(), 2);
+        for (actual, expected) in encoded["notes"].as_array().unwrap().iter().zip(fixture["notes"].as_array().unwrap()) {
+            assert_exact_keys(actual, expected);
+        }
+        assert!(encoded["modified_by"].is_null());
+    }
+
+    fn assert_exact_keys(actual: &serde_json::Value, expected: &serde_json::Value) {
+        let actual = actual.as_object().expect("serialized object");
+        let expected = expected.as_object().expect("fixture object");
+        assert_eq!(actual.keys().collect::<std::collections::BTreeSet<_>>(), expected.keys().collect::<std::collections::BTreeSet<_>>());
+    }
 }

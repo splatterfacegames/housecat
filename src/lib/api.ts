@@ -306,8 +306,8 @@ export const segmentApi = {
     await delay();
     return {
       id: Math.random().toString(36).substring(2),
-      segment_id: segmentId,
       content,
+      author: null,
       note_type: noteType,
       created_at: new Date().toISOString(),
     };
@@ -321,8 +321,8 @@ export const segmentApi = {
     return [
       {
         id: 'note-1',
-        segment_id: segmentId,
         content: 'Check terminology with client',
+        author: null,
         note_type: 'comment',
         created_at: new Date().toISOString(),
       },

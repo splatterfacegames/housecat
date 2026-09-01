@@ -10,11 +10,13 @@ export interface Segment {
   status: SegmentStatus;
   locked: boolean;
   staged: boolean;
-  match_info?: MatchInfo;
+  match_info: MatchInfo | null;
   metadata: SegmentMetadata;
   notes: SegmentNote[];
   created_at: string;
   modified_at: string;
+  /** Rust model always emits this nullable actor field. */
+  modified_by: string | null;
 }
 
 /** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
@@ -34,9 +36,10 @@ export type SegmentStatusFilter = SegmentStatus | 'all' | 'untranslated';
 export interface MatchInfo {
   match_type: MatchType;
   match_percentage: number;
-  tu_id?: string;
-  tm_id?: string;
-  origin?: string;
+  tu_id: string;
+  tm_id: string;
+  from_client_tm: boolean;
+  original_source: string | null;
 }
 
 export type MatchType =
@@ -48,23 +51,24 @@ export type MatchType =
   | 'none';
 
 export interface SegmentMetadata {
-  resname?: string;
-  original_id?: string;
-  max_length?: number;
-  context_key?: string;
+  original_id: string | null;
+  context_group: string | null;
+  resname: string | null;
+  max_length: number | null;
+  size_unit: string | null;
+  state_qualifier: string | null;
   properties: Record<string, string>;
 }
 
 export interface SegmentNote {
   id: string;
-  segment_id: string;
   content: string;
-  author?: string;
+  author: string | null;
   created_at: string;
   note_type: NoteType;
 }
 
-export type NoteType = 'comment' | 'instruction' | 'warning' | 'qa';
+export type NoteType = 'comment' | 'instruction' | 'warning' | 'context';
 
 export interface SegmentWithContext {
   previous?: Segment;

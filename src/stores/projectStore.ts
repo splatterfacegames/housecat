@@ -9,6 +9,14 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { Project, ProjectFile, ImportResult } from '../types';
 import { projectApi, fileApi } from '../lib/api';
+import type { ProjectStats } from '../types';
+
+export interface ProjectProgress { segment: number; word: number; }
+
+export const deriveProjectProgress = (stats: ProjectStats): ProjectProgress => ({
+  segment: stats.total_segments === 0 ? 0 : stats.translated_segments / stats.total_segments * 100,
+  word: stats.total_words === 0 ? 0 : stats.translated_words / stats.total_words * 100,
+});
 
 interface ProjectState {
   // State

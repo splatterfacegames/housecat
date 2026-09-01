@@ -39,7 +39,7 @@ const NOTE_TYPE_CONFIG: Record<NoteType, { label: string; icon: typeof CommentOu
     color: 'var(--hc-warning)',
     bgColor: 'var(--hc-warning-container)',
   },
-  qa: {
+  context: {
     label: 'Context',
     icon: InfoOutlinedIcon,
     color: 'var(--hc-success)',

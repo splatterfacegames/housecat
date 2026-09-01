@@ -1,0 +1,68 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectApi, segmentApi } from '../lib/api';
+import { useEditorStore } from './editorStore';
+import { useSettingsStore } from './settingsStore';
+import { useProjectStore } from './projectStore';
+import type { Segment } from '../types';
+
+const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null });
+
+describe('editor store', () => {
+  beforeEach(() => {
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 });
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
+    vi.restoreAllMocks();
+  });
+
+  it('navigates to the next and previous segment', async () => {
+    const segments = [seg('s1'), seg('s2'), seg('s3')];
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0]! });
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[1]! });
+    await useEditorStore.getState().nextSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    await useEditorStore.getState().previousSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+  });
+
+  it('confirms and advances to the next untranslated segment when configured', async () => {
+    const first = seg('s1', 'Bonjour'); const translated = seg('s2', 'Salut'); const untranslated = seg('s3');
+    useEditorStore.setState({ segments: [first, translated, untranslated], filteredSegments: [first, translated, untranslated], currentSegment: first, editingTarget: 'Bonjour' });
+    vi.spyOn(segmentApi, 'confirm').mockResolvedValue(); vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: untranslated });
+    await useEditorStore.getState().confirmSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s3');
+  });
+
+  it('confirms and advances to the immediate next segment when preference is disabled', async () => {
+    const first = seg('s1', 'Bonjour'); const next = seg('s2', 'Salut'); const untranslated = seg('s3');
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: false } });
+    useEditorStore.setState({ segments: [first, next, untranslated], filteredSegments: [first, next, untranslated], currentSegment: first, editingTarget: 'Bonjour' });
+    vi.spyOn(segmentApi, 'confirm').mockResolvedValue(); vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: next });
+    await useEditorStore.getState().confirmSegment();
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+  });
+
+  it('updates target optimistically and inserts a match as dirty input', () => {
+    useEditorStore.setState({ currentSegment: seg('s1'), editingTarget: '' });
+    useEditorStore.getState().setEditingTarget('Draft');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+    useEditorStore.getState().insertMatch('Bonjour');
+    expect(useEditorStore.getState().editingTarget).toBe('Bonjour');
+  });
+
+  it('keeps selection while project statistics refresh is scheduled', async () => {
+    vi.useFakeTimers();
+    const segments = [seg('s1'), seg('s2')];
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1]!, currentSegmentIndex: 1 });
+    useEditorStore.getState().setEditingTarget('Deux');
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+    const project = { id: 'p', name: 'P', source_lang: 'en', target_lang: 'fr', path: '/p', created_at: '', modified_at: '', stats: { total_segments: 2, translated_segments: 0, reviewed_segments: 0, approved_segments: 0, total_words: 2, translated_words: 0 }, settings: { tm_ids: [], glossary_ids: [], mt_enabled: false, auto_propagate: false, match_threshold: 70 } };
+    useProjectStore.setState({ currentProject: project, projects: [project] });
+    const refresh = vi.spyOn(projectApi, 'getStats').mockResolvedValue({ ...project.stats, translated_segments: 1 });
+    await useEditorStore.getState().saveSegment();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(refresh).toHaveBeenCalledWith('p');
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    expect(useEditorStore.getState().currentSegmentIndex).toBe(1);
+    vi.useRealTimers();
+  });
+});
