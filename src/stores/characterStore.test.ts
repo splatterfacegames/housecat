@@ -44,4 +44,17 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().pendingStaleCount).toBeNull();
     expect(useCharacterStore.getState().queuedReworkCount).toBe(2);
   });
+
+  it('saveCard exposes stale count without enqueueing rework', async () => {
+    const saved = card('saved');
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({ card: saved, stale_segment_count: 4 });
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    const request = vi.spyOn(characterApi, 'requestRework');
+
+    await useCharacterStore.getState().saveCard(saved.id, saved.data);
+
+    expect(useCharacterStore.getState().pendingStaleCount).toBe(4);
+    expect(save).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  });
 });

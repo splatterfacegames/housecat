@@ -199,7 +199,7 @@ export const useCharacterStore = create<CharacterState>()(
             queuedReworkCount: null,
           }));
           const revisions = await characterApi.listRevisions(card.id);
-          set({ revisions });
+          if (get().selectedCardId === card.id) set({ revisions });
           return card;
         } catch (error) {
           set({ error: String(error) });

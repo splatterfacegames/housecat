@@ -65,7 +65,7 @@ export const SegmentRow = memo(function SegmentRow({
   } = useEditorStore();
   const { openPropagationModal } = useUIStore();
   const { speakers, cards } = useCharacterStore();
-  const speaker = segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || '';
+  const speaker = (segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || segment.metadata?.resname || '').split(',')[0].trim();
   const speakerMapping = speaker ? speakers.find((item) => item.project_id === segment.project_id && item.speaker === speaker) : undefined;
   const speakerCard = speakerMapping?.card_id ? cards.find((card) => card.id === speakerMapping.card_id) : undefined;
 

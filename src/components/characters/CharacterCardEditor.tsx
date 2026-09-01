@@ -150,6 +150,7 @@ export function CharacterCardEditor({ card }: Props) {
   };
 
   const greetingCount = draft.alternate_greetings.length;
+  const avatarIsPng = !avatarPath || /\.png$/i.test(avatarPath);
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px' }}>
@@ -383,9 +384,9 @@ export function CharacterCardEditor({ card }: Props) {
         <button
           onClick={() => handleExport('png')}
           className="btn btn-secondary"
-          disabled={!avatarPath}
-          title={avatarPath ? 'Embed the card in its avatar PNG' : 'A PNG card needs an avatar image'}
-          style={{ opacity: avatarPath ? 1 : 0.5 }}
+          disabled={!avatarPath || !avatarIsPng}
+          title={!avatarPath ? 'A PNG card needs an avatar image' : avatarIsPng ? 'Embed the card in its avatar PNG' : 'PNG export requires a PNG avatar'}
+          style={{ opacity: avatarPath && avatarIsPng ? 1 : 0.5 }}
         >
           Export PNG
         </button>
