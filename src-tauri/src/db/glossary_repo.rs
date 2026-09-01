@@ -267,12 +267,10 @@ impl<'a> GlossaryRepository<'a> {
                     regex::Regex::new(&pattern)
                         .map(|re| re.is_match(if entry.case_sensitive { text } else { &text_lower }))
                         .unwrap_or(false)
+                } else if entry.case_sensitive {
+                    text.contains(&term)
                 } else {
-                    if entry.case_sensitive {
-                        text.contains(&term)
-                    } else {
-                        text_lower.contains(&term)
-                    }
+                    text_lower.contains(&term)
                 }
             })
             .collect();

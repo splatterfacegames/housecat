@@ -2,6 +2,7 @@
 //!
 //! Parses WebVTT files used for web video subtitles.
 //! Supports timestamps, cue identifiers, and basic formatting.
+#![allow(dead_code)]
 
 use std::path::Path;
 use std::fs::File;
