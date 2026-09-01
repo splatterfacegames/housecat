@@ -157,13 +157,20 @@ fn create_migration_backup(
             Err(error) => return Err(MigrationError::Backup(error)),
         }
     };
-    let mut dest = Connection::open(&backup_path)
-        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
-    let backup = rusqlite::backup::Backup::new(conn, &mut dest)
-        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
-    backup
-        .run_to_completion(100, std::time::Duration::from_millis(10), None)
-        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+    let result = (|| -> MigrationResult<()> {
+        let mut dest = Connection::open(&backup_path)
+            .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+        let backup = rusqlite::backup::Backup::new(conn, &mut dest)
+            .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+        backup
+            .run_to_completion(100, std::time::Duration::from_millis(10), None)
+            .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&backup_path);
+        return Err(error);
+    }
 
     let prefix = format!("{}.bak-v", file_name);
     let mut backups: Vec<_> = fs::read_dir(parent)
@@ -218,7 +225,9 @@ fn is_owned_backup_name(name: &str, prefix: &str) -> bool {
         && parts
             .next()
             .is_some_and(|stamp| !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit()))
-        && parts.next().is_none()
+        && parts.next().map_or(true, |attempt| {
+            !attempt.is_empty() && attempt.chars().all(|c| c.is_ascii_digit())
+        })
 }
 
 /// Whether `table` already has a column named `column`
@@ -442,20 +451,14 @@ mod tests {
     fn v2_fixture_migration_creates_v2_backup() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("housecat.db");
+        // This is a real on-disk v2 shape, rather than a modern database with
+        // its version number edited after construction.
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (1),(2); CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT); CREATE TABLE project_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, filename TEXT NOT NULL, format TEXT NOT NULL, relative_path TEXT NOT NULL); CREATE TABLE segments (id TEXT PRIMARY KEY, file_id TEXT NOT NULL, project_id TEXT NOT NULL, idx INTEGER NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', locked INTEGER NOT NULL DEFAULT 0, staged INTEGER NOT NULL DEFAULT 0); INSERT INTO app_settings VALUES ('v2-data','keep'); INSERT INTO projects VALUES ('p','V2 project','en','ja','/v2','{}','{}',NULL); INSERT INTO project_files VALUES ('f','p','source.xlf','xliff','source.xlf'); INSERT INTO segments VALUES ('s','f','p',0,'hello','こんにちは','translated',0,1);")
+            .unwrap();
+        drop(raw);
         let db = Database::new(path.clone()).unwrap();
         let conn = db.get().unwrap();
-        conn.execute(
-            "INSERT INTO app_settings (key, value) VALUES ('v2-data', 'keep')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_version (version) VALUES (2)",
-            [],
-        )
-        .unwrap();
-        conn.execute("DELETE FROM schema_version WHERE version >= 3", [])
-            .unwrap();
         drop(conn);
         drop(db);
 
@@ -483,6 +486,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(value, "keep");
+        let target: String = conn
+            .query_row("SELECT target FROM segments WHERE id='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(target, "こんにちは");
     }
 
     #[test]

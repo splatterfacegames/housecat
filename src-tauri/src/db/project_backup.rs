@@ -68,10 +68,45 @@ pub enum ProjectBackupError {
 
 pub type ProjectBackupResult<T> = Result<T, ProjectBackupError>;
 
+struct RestoreCleanup {
+    temp: Option<PathBuf>,
+    destination: Option<PathBuf>,
+    committed: bool,
+}
+
+impl Drop for RestoreCleanup {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Some(path) = self.temp.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        if let Some(path) = self.destination.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct ArchiveTable {
     name: String,
     rows: Vec<BTreeMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ManifestAsset {
+    table: String,
+    row_id: String,
+    member: String,
+    restored_path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ArchiveManifest {
+    format: u32,
+    project_id: String,
+    assets: Vec<ManifestAsset>,
 }
 
 /// Write the selected project and all project-owned/link-owned data to a zip archive.
@@ -98,26 +133,43 @@ pub fn backup_project(
     {
         return Err(ProjectBackupError::NotFound(project_id));
     }
-    let mut assets: Vec<(PathBuf, String)> = Vec::new();
+    let mut assets: Vec<(PathBuf, ManifestAsset)> = Vec::new();
     if let Some(project) = read_json_row(&id, &read_tx, "projects")? {
         if let Some(root) = project.get("path").and_then(|v| v.as_str()) {
             let mut used = HashSet::new();
-            for (source, relative, prefix) in asset_paths(&read_tx, &id, root)? {
-                let base = format!(
-                    "assets/{}/{}",
-                    prefix,
+            for (source, row_id, relative, prefix, table) in asset_paths(&read_tx, &id, root)? {
+                let restored = if prefix == "files" {
                     relative.to_string_lossy().replace('\\', "/")
-                );
-                let member = if used.insert(base.clone()) {
-                    base
                 } else {
-                    format!(
-                        "{}-{}",
-                        base,
-                        &blake3::hash(source.to_string_lossy().as_bytes()).to_hex()[..12]
-                    )
+                    format!("avatars/{}", relative.to_string_lossy().replace('\\', "/"))
                 };
-                assets.push((source, member));
+                let mut restored_path = restored.clone();
+                if !used.insert(restored_path.clone()) {
+                    restored_path = format!(
+                        "{}-{}",
+                        restored,
+                        &blake3::hash(row_id.as_bytes()).to_hex()[..12]
+                    );
+                    if !used.insert(restored_path.clone()) {
+                        return Err(ProjectBackupError::Invalid(
+                            "duplicate asset identity".into(),
+                        ));
+                    }
+                }
+                let member = if prefix == "files" {
+                    format!("assets/files/{}", restored_path)
+                } else {
+                    format!("assets/{}", restored_path)
+                };
+                assets.push((
+                    source,
+                    ManifestAsset {
+                        table: table.into(),
+                        row_id,
+                        member,
+                        restored_path,
+                    },
+                ));
             }
         }
     }
@@ -131,14 +183,26 @@ pub fn backup_project(
     let options = SimpleFileOptions::default();
     zip.start_file("manifest.json", options)?;
     zip.write_all(
-        serde_json::to_string_pretty(&serde_json::json!({"format": 1, "project_id": id, "assets": assets.iter().map(|(_, member)| member).collect::<Vec<_>>() }))?
-            .as_bytes(),
+        serde_json::to_string_pretty(&ArchiveManifest {
+            format: 2,
+            project_id: id.clone(),
+            assets: assets
+                .iter()
+                .map(|(_, asset)| ManifestAsset {
+                    table: asset.table.clone(),
+                    row_id: asset.row_id.clone(),
+                    member: asset.member.clone(),
+                    restored_path: asset.restored_path.clone(),
+                })
+                .collect(),
+        })?
+        .as_bytes(),
     )?;
     for table in tables {
         zip.start_file(format!("{}.json", table.name), options)?;
         zip.write_all(serde_json::to_vec(&table)?.as_slice())?;
     }
-    for (source, member) in assets {
+    for (source, asset) in assets {
         let mut bytes = Vec::new();
         let mut input = File::open(&source)?;
         std::io::Read::read_to_end(&mut input, &mut bytes)?;
@@ -148,7 +212,7 @@ pub fn backup_project(
                 source.display()
             )));
         }
-        zip.start_file(format!("{}", member), options)?;
+        zip.start_file(asset.member, options)?;
         zip.write_all(&bytes)?;
     }
     read_tx.commit()?;
@@ -184,30 +248,40 @@ fn asset_paths(
     conn: &Connection,
     id: &str,
     root: &str,
-) -> ProjectBackupResult<Vec<(PathBuf, PathBuf, &'static str)>> {
+) -> ProjectBackupResult<Vec<(PathBuf, String, PathBuf, &'static str, &'static str)>> {
     let mut paths = Vec::new();
     for row in dump_rows(conn, "project_files", "project_id = ?1", id)? {
-        if let Some(path) = row
+        let row_id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has invalid id".into()))?;
+        let raw = row
             .get("relative_path")
             .and_then(|v| v.as_str())
-            .and_then(safe_relative)
-        {
-            let source = Path::new(root).join(&path);
-            if !source.is_file() {
-                return Err(ProjectBackupError::Invalid(format!(
-                    "project asset is missing: {}",
-                    source.display()
-                )));
-            }
-            paths.push((source, path, "files"));
+            .ok_or_else(|| {
+                ProjectBackupError::Invalid("project file has missing or non-string path".into())
+            })?;
+        let path = safe_relative(raw)
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has unsafe path".into()))?;
+        let source = Path::new(root).join(&path);
+        if !source.is_file() {
+            return Err(ProjectBackupError::Invalid(format!(
+                "project asset is missing: {}",
+                source.display()
+            )));
         }
+        paths.push((source, row_id.to_owned(), path, "files", "project_files"));
     }
     for row in dump_rows(conn, "character_cards", "project_id = ?1", id)? {
-        if let Some(path) = row
-            .get("avatar_path")
+        let row_id = row
+            .get("id")
             .and_then(|v| v.as_str())
-            .map(PathBuf::from)
-        {
+            .ok_or_else(|| ProjectBackupError::Invalid("character card has invalid id".into()))?;
+        if let Some(raw) = row.get("avatar_path") {
+            let value = raw
+                .as_str()
+                .ok_or_else(|| ProjectBackupError::Invalid("avatar path is not a string".into()))?;
+            let path = PathBuf::from(value);
             if !path.is_file() {
                 return Err(ProjectBackupError::Invalid(format!(
                     "avatar asset is missing: {}",
@@ -225,7 +299,13 @@ fn asset_paths(
                 .ok_or_else(|| {
                     ProjectBackupError::Invalid(format!("unsafe avatar path: {}", path.display()))
                 })?;
-            paths.push((path, relative, "avatars"));
+            paths.push((
+                path,
+                row_id.to_owned(),
+                relative,
+                "avatars",
+                "character_cards",
+            ));
         }
     }
     Ok(paths)
@@ -268,23 +348,29 @@ pub fn restore_project_to(
     let mut manifest = String::new();
     zip.by_name("manifest.json")?
         .read_to_string(&mut manifest)?;
-    let manifest_value: serde_json::Value = serde_json::from_str(&manifest)?;
-    let project_id: Uuid = manifest_value["project_id"]
-        .as_str()
-        .ok_or_else(|| ProjectBackupError::Invalid("manifest has no project_id".into()))?
+    let archive_manifest: ArchiveManifest = serde_json::from_str(&manifest)
+        .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if archive_manifest.format != 2 {
+        return Err(ProjectBackupError::Invalid(
+            "unsupported manifest format".into(),
+        ));
+    }
+    let project_id: Uuid = archive_manifest
+        .project_id
         .parse()
         .map_err(|_| ProjectBackupError::Invalid("manifest has invalid project_id".into()))?;
-    if let Some(assets) = manifest_value["assets"].as_array() {
-        for member in assets.iter().filter_map(|value| value.as_str()) {
-            if !member.starts_with("assets/")
-                || member.contains("..")
-                || zip.by_name(member).is_err()
-            {
-                return Err(ProjectBackupError::Invalid(format!(
-                    "missing or unsafe asset member: {}",
-                    member
-                )));
-            }
+    for asset in &archive_manifest.assets {
+        if (asset.table != "project_files" && asset.table != "character_cards")
+            || asset.row_id.is_empty()
+            || !asset.member.starts_with("assets/")
+            || safe_relative(asset.member.strip_prefix("assets/").unwrap_or("")).is_none()
+            || safe_relative(&asset.restored_path).is_none()
+            || zip.by_name(&asset.member).is_err()
+        {
+            return Err(ProjectBackupError::Invalid(format!(
+                "missing or unsafe asset member: {}",
+                asset.member
+            )));
         }
     }
     let mut conn = db.get()?;
@@ -299,7 +385,8 @@ pub fn restore_project_to(
         ));
     }
     validate_archive_ownership(&decoded, project_id)?;
-    let restore_temp = if let Some(destination) = portable_path {
+    validate_manifest_assets(&archive_manifest.assets, &decoded, &mut zip)?;
+    let mut cleanup = if let Some(destination) = portable_path {
         if destination.exists() {
             return Err(ProjectBackupError::Invalid(
                 "restore destination must not exist".into(),
@@ -344,9 +431,28 @@ pub fn restore_project_to(
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
-        Some(temp)
+        let mut guard = RestoreCleanup {
+            temp: Some(temp),
+            destination: None,
+            committed: false,
+        };
+        // Reserve the destination atomically. Any competing restore sees it
+        // and fails; the guard removes it on every later error.
+        std::fs::create_dir(destination)?;
+        guard.destination = Some(destination.to_path_buf());
+        let staged = guard.temp.take().unwrap();
+        for entry in std::fs::read_dir(&staged)? {
+            let entry = entry?;
+            std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
+        }
+        std::fs::remove_dir(staged)?;
+        guard
     } else {
-        None
+        RestoreCleanup {
+            temp: None,
+            destination: None,
+            committed: false,
+        }
     };
     let read_conn = &conn;
     for (name, table) in &decoded {
@@ -386,13 +492,6 @@ pub fn restore_project_to(
         }
     }
     let tx = conn.transaction()?;
-    let source_root = decoded
-        .iter()
-        .find(|(name, _)| name == "projects")
-        .and_then(|(_, table)| table.rows.first())
-        .and_then(|row| row.get("path"))
-        .and_then(|value| value.as_str())
-        .map(PathBuf::from);
     // Parents first, then children; foreign keys remain enabled throughout.
     for (name, mut table) in decoded {
         if table.name != name || !TABLES.iter().any(|(allowed, _)| *allowed == name) {
@@ -411,27 +510,22 @@ pub fn restore_project_to(
         if name == "character_cards" {
             if let Some(path) = portable_path {
                 for row in &mut table.rows {
-                    if let Some(avatar) = row
-                        .get("avatar_path")
-                        .and_then(|v| v.as_str())
-                        .map(PathBuf::from)
-                    {
-                        let relative = source_root
-                            .as_ref()
-                            .and_then(|root| avatar.strip_prefix(root).ok())
-                            .and_then(|value| safe_relative(value.to_string_lossy().as_ref()))
-                            .or_else(|| {
-                                avatar
-                                    .file_name()
-                                    .and_then(|name| safe_relative(&name.to_string_lossy()))
-                            })
+                    if row.get("avatar_path").is_some_and(|v| !v.is_null()) {
+                        let row_id = row.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                            ProjectBackupError::Invalid("character card has invalid id".into())
+                        })?;
+                        let asset = archive_manifest
+                            .assets
+                            .iter()
+                            .find(|a| a.table == "character_cards" && a.row_id == row_id)
                             .ok_or_else(|| {
-                                ProjectBackupError::Invalid("unsafe avatar path".into())
+                                ProjectBackupError::Invalid(
+                                    "manifest missing character card avatar".into(),
+                                )
                             })?;
                         row.insert(
                             "avatar_path".into(),
-                            path.join("avatars")
-                                .join(relative)
+                            path.join(&asset.restored_path)
                                 .to_string_lossy()
                                 .into_owned()
                                 .into(),
@@ -473,15 +567,10 @@ pub fn restore_project_to(
             tx.execute(&sql, params_from_iter(values))?;
         }
     }
-    if let (Some(temp), Some(destination)) = (&restore_temp, portable_path) {
-        std::fs::rename(temp, destination)?;
-    }
     if let Err(error) = tx.commit() {
-        if let Some(destination) = portable_path {
-            let _ = std::fs::remove_dir_all(destination);
-        }
         return Err(ProjectBackupError::Database(error));
     }
+    cleanup.committed = true;
     Ok(project_id)
 }
 
@@ -648,6 +737,86 @@ fn validate_archive_ownership(
             return Err(ProjectBackupError::Invalid(
                 "rework references foreign row".into(),
             ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_assets(
+    assets: &[ManifestAsset],
+    decoded: &[(String, ArchiveTable)],
+    zip: &mut ZipArchive<File>,
+) -> ProjectBackupResult<()> {
+    let files = decoded
+        .iter()
+        .find(|(n, _)| n == "project_files")
+        .map(|(_, t)| &t.rows)
+        .ok_or_else(|| ProjectBackupError::Invalid("missing project files".into()))?;
+    let cards = decoded
+        .iter()
+        .find(|(n, _)| n == "character_cards")
+        .map(|(_, t)| &t.rows)
+        .ok_or_else(|| ProjectBackupError::Invalid("missing character cards".into()))?;
+    let mut keys = HashSet::new();
+    let mut members = HashSet::new();
+    for asset in assets {
+        if !keys.insert((asset.table.clone(), asset.row_id.clone()))
+            || !members.insert(asset.member.clone())
+        {
+            return Err(ProjectBackupError::Invalid(
+                "duplicate manifest asset identity".into(),
+            ));
+        }
+        let rows = match asset.table.as_str() {
+            "project_files" => files,
+            "character_cards" => cards,
+            _ => unreachable!(),
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(asset.row_id.as_str()))
+            .ok_or_else(|| ProjectBackupError::Invalid("manifest references unknown row".into()))?;
+        if asset.table == "project_files"
+            && row.get("relative_path").and_then(|v| v.as_str()).is_none()
+        {
+            return Err(ProjectBackupError::Invalid(
+                "project file path is not a string".into(),
+            ));
+        }
+        if asset.table == "character_cards" && row.get("avatar_path").is_none_or(|v| v.is_null()) {
+            return Err(ProjectBackupError::Invalid(
+                "manifest maps card without avatar".into(),
+            ));
+        }
+        zip.by_name(&asset.member)?;
+    }
+    for row in files {
+        let id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("project file has invalid id".into()))?;
+        if !assets
+            .iter()
+            .any(|a| a.table == "project_files" && a.row_id == id)
+        {
+            return Err(ProjectBackupError::Invalid(
+                "manifest missing project file asset".into(),
+            ));
+        }
+    }
+    for row in cards {
+        if row.get("avatar_path").is_some_and(|v| !v.is_null()) {
+            let id = row.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                ProjectBackupError::Invalid("character card has invalid id".into())
+            })?;
+            if !assets
+                .iter()
+                .any(|a| a.table == "character_cards" && a.row_id == id)
+            {
+                return Err(ProjectBackupError::Invalid(
+                    "manifest missing character card avatar".into(),
+                ));
+            }
         }
     }
     Ok(())
