@@ -24,96 +24,6 @@ use super::{
 /// SDL Namespace URI
 const SDL_NS: &str = "http://sdl.com/FileTypes/SdlXliff/1.0";
 
-/// SDL confirmation status values
-#[derive(Debug, Clone, PartialEq)]
-pub enum SdlConfirmation {
-    /// Not translated
-    Unspecified,
-    /// Draft translation
-    Draft,
-    /// Translated (not reviewed)
-    Translated,
-    /// Translation reviewed and approved
-    ApprovedTranslation,
-    /// Sign-off complete
-    ApprovedSignOff,
-    /// Rejected during review
-    RejectedTranslation,
-    /// Rejected during sign-off
-    RejectedSignOff,
-}
-
-impl SdlConfirmation {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "Draft" => Self::Draft,
-            "Translated" => Self::Translated,
-            "ApprovedTranslation" => Self::ApprovedTranslation,
-            "ApprovedSignOff" => Self::ApprovedSignOff,
-            "RejectedTranslation" => Self::RejectedTranslation,
-            "RejectedSignOff" => Self::RejectedSignOff,
-            _ => Self::Unspecified,
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "Unspecified",
-            Self::Draft => "Draft",
-            Self::Translated => "Translated",
-            Self::ApprovedTranslation => "ApprovedTranslation",
-            Self::ApprovedSignOff => "ApprovedSignOff",
-            Self::RejectedTranslation => "RejectedTranslation",
-            Self::RejectedSignOff => "RejectedSignOff",
-        }
-    }
-}
-
-/// Translation origin types
-#[derive(Debug, Clone, PartialEq)]
-pub enum TranslationOrigin {
-    /// Interactive (manual) translation
-    Interactive,
-    /// From Translation Memory
-    TranslationMemory,
-    /// From Machine Translation
-    MachineTranslation,
-    /// Copied from source
-    Source,
-    /// Auto-propagated
-    AutoPropagated,
-    /// Pre-translated
-    DocumentMatch,
-    /// Unknown origin
-    Unknown,
-}
-
-impl TranslationOrigin {
-    pub fn parse(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "interactive" | "manual" => Self::Interactive,
-            "tm" | "translation-memory" | "translationmemory" => Self::TranslationMemory,
-            "mt" | "machine-translation" | "machinetranslation" | "nmt" => Self::MachineTranslation,
-            "source" | "source-copy" => Self::Source,
-            "auto-propagated" | "autopropagated" | "repetition" => Self::AutoPropagated,
-            "document-match" | "documentmatch" | "context-match" => Self::DocumentMatch,
-            _ => Self::Unknown,
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Interactive => "interactive",
-            Self::TranslationMemory => "tm",
-            Self::MachineTranslation => "mt",
-            Self::Source => "source",
-            Self::AutoPropagated => "auto-propagated",
-            Self::DocumentMatch => "document-match",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
 /// Extended segment info for SDLXLIFF
 #[derive(Debug, Clone, Default)]
 pub struct SdlSegmentInfo {
@@ -559,12 +469,10 @@ impl BilingualParser for SdlXliffParser {
                 seg_elem.push_attribute(("id", id.as_str()));
                 
                 if let Some(conf) = &seg.state {
-                    let parsed = SdlConfirmation::parse(conf);
-                    seg_elem.push_attribute(("conf", if parsed == SdlConfirmation::Unspecified { conf.as_str() } else { parsed.as_str() }));
+                    seg_elem.push_attribute(("conf", conf.as_str()));
                 }
                 if let Some(origin) = seg.properties.get("sdl:origin") {
-                    let parsed = TranslationOrigin::parse(origin);
-                    seg_elem.push_attribute(("origin", if parsed == TranslationOrigin::Unknown { origin.as_str() } else { parsed.as_str() }));
+                    seg_elem.push_attribute(("origin", origin.as_str()));
                 }
                 if let Some(pct) = seg.properties.get("sdl:percent") {
                     seg_elem.push_attribute(("percent", pct.as_str()));
@@ -684,5 +592,19 @@ mod tests {
         assert_eq!(result.target_lang, Some("de".to_string()));
         // Should extract segments from mrk elements
         assert!(!result.segments.is_empty());
+    }
+
+    #[test]
+    fn export_preserves_sdl_origin_alias() {
+        let parser = SdlXliffParser::new();
+        let mut parsed = parser.parse_bytes(SDLXLIFF_SAMPLE.as_bytes()).unwrap();
+        parsed.segments[0]
+            .properties
+            .insert("sdl:origin".to_string(), "manual".to_string());
+        let path = std::env::temp_dir().join(format!("housecat-sdlxliff-{}.xlf", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(output.contains("origin=\"manual\""));
     }
 }
