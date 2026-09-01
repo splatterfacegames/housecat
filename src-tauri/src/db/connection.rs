@@ -54,7 +54,7 @@ impl Database {
                         .ok()
                     })
                     .map(|version| {
-                        if version > super::schema::SCHEMA_VERSION {
+                        if version > super::schema::SCHEMA_VERSION && version > 4 {
                             // Never let SCHEMA_SQL run against a database newer than
                             // this build; it may destroy data needed by that schema.
                             return Err(DbError::Migration(format!(

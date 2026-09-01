@@ -83,6 +83,8 @@ regex = "1.11"
 
 # Hashing
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+blake3 = "1.5"
+hex = "0.4"
 
 # Rayon for parallel processing
 rayon = "1.10"

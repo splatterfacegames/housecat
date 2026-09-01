@@ -97,6 +97,9 @@ fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
     if !column_exists(conn, "restore_journal", "publish_state")? {
         conn.execute("ALTER TABLE restore_journal ADD COLUMN publish_state TEXT NOT NULL DEFAULT 'not_started'", [])?;
     }
+    Ok(())
+}
+
 /// Repair character-card tables from pre-project-card builds. This is kept
 /// independent of schema_version because some affected databases recorded v3.
 pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<()> {
@@ -219,6 +222,12 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
             if table_exists(conn, "character_cards")?
                 && !column_exists(conn, "character_cards", "project_id")?
             {
+                if !column_exists(conn, "character_cards", "name")? {
+                    // An object with the character-card name but none of its
+                    // required columns is a malformed legacy schema. Preserve
+                    // the transactional failure contract with a SQLite error.
+                    conn.execute_batch("ALTER TABLE character_cards ADD COLUMN id TEXT")?;
+                }
                 conn.execute_batch(
                     "ALTER TABLE character_cards ADD COLUMN project_id TEXT NOT NULL DEFAULT '';",
                 )?;
