@@ -376,6 +376,9 @@ pub fn restore_project_to(
     archive: &Path,
     portable_path: Option<&Path>,
 ) -> ProjectBackupResult<Uuid> {
+    if portable_path.is_some() && db.path() != Path::new(":memory:") {
+        recover_pending_restores(db)?;
+    }
     validate_archive_source(db, archive)?;
     let file = File::open(archive)?;
     let mut zip = ZipArchive::new(file)?;
@@ -643,23 +646,7 @@ pub fn restore_project_to(
     }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
         let token = cleanup.owner_token.as_deref().unwrap_or("");
-        let reservation_root = db
-            .path()
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(".housecat-restores");
-        std::fs::create_dir_all(&reservation_root)?;
-        let reservation_name = blake3::hash(
-            format!(
-                "{}:{}",
-                destination.display(),
-                restore_id.as_deref().unwrap_or("")
-            )
-            .as_bytes(),
-        )
-        .to_hex()
-        .to_string();
-        let reservation = reservation_root.join(format!("{}.owner", reservation_name));
+        let reservation = reservation_path(db, destination, restore_id.as_deref().unwrap_or(""))?;
         if let Err(error) = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -763,7 +750,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             return Ok(());
         }
         let owner = destination.join(".housecat-restore-owner");
-        let reservation = destination.with_extension("housecat-restore-owner");
+        let reservation = reservation_path(db, &destination, &pending.restore_id)?;
         if state != "rolling_back"
             && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
             && std::fs::read_to_string(&reservation).ok().as_deref() != Some(token.as_str())
@@ -823,7 +810,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&pending.restore_id],
     )?;
     std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
-    let _ = std::fs::remove_file(destination.with_extension("housecat-restore-owner"));
+    let _ = std::fs::remove_file(reservation_path(db, &destination, &pending.restore_id)?);
     Ok(())
 }
 
@@ -838,6 +825,21 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
         std::fs::copy(source, destination)?;
     }
     Ok(())
+}
+
+fn reservation_path(
+    db: &Database,
+    destination: &Path,
+    restore_id: &str,
+) -> ProjectBackupResult<PathBuf> {
+    let root = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    std::fs::create_dir_all(&root)?;
+    let key = blake3::hash(format!("{}:{}", destination.display(), restore_id).as_bytes()).to_hex();
+    Ok(root.join(format!("{}.owner", key)))
 }
 
 pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
