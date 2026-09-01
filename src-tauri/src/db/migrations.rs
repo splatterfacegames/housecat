@@ -383,6 +383,18 @@ mod tests {
     }
 
     #[test]
+    fn malformed_historical_schema_rolls_back_without_advancing_version() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch("DROP TABLE segments; DELETE FROM schema_version WHERE version >= 2;")
+            .unwrap();
+        let error = migrate(&mut conn).unwrap_err();
+        assert!(matches!(error, MigrationError::Sqlite(_)));
+        assert_eq!(get_version(&conn).unwrap(), 1);
+        assert!(!table_exists(&conn, "segments").unwrap());
+    }
+
+    #[test]
     fn migration_3_creates_character_card_tables_on_an_older_database() {
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
@@ -474,7 +486,7 @@ mod tests {
         // This is a real on-disk v2 shape, rather than a modern database with
         // its version number edited after construction.
         let raw = Connection::open(&path).unwrap();
-        raw.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (1),(2); CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT); CREATE TABLE project_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, filename TEXT NOT NULL, format TEXT NOT NULL, relative_path TEXT NOT NULL); CREATE TABLE segments (id TEXT PRIMARY KEY, file_id TEXT NOT NULL, project_id TEXT NOT NULL, idx INTEGER NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', locked INTEGER NOT NULL DEFAULT 0, staged INTEGER NOT NULL DEFAULT 0); INSERT INTO app_settings VALUES ('v2-data','keep'); INSERT INTO projects VALUES ('p','V2 project','en','ja','/v2','{}','{}',NULL); INSERT INTO project_files VALUES ('f','p','source.xlf','xliff','source.xlf'); INSERT INTO segments VALUES ('s','f','p',0,'hello','こんにちは','translated',0,1);")
+        raw.execute_batch(include_str!("../../tests/fixtures/historical_v2.sql"))
             .unwrap();
         drop(raw);
         let db = Database::new(path.clone()).unwrap();
@@ -500,16 +512,20 @@ mod tests {
         let backup_conn = Connection::open(backup).unwrap();
         let value: String = backup_conn
             .query_row(
-                "SELECT value FROM app_settings WHERE key='v2-data'",
+                "SELECT value FROM app_settings WHERE key='historical-sentinel'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(value, "keep");
+        assert_eq!(value, "keep-v2");
         let target: String = conn
-            .query_row("SELECT target FROM segments WHERE id='s'", [], |r| r.get(0))
+            .query_row(
+                "SELECT target FROM segments WHERE id='segment-v2'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(target, "こんにちは");
+        assert_eq!(target, "さようなら");
     }
 
     #[test]
@@ -544,18 +560,21 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("legacy-v1.db");
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (1); CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT); CREATE TABLE project_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, filename TEXT NOT NULL, format TEXT NOT NULL, relative_path TEXT NOT NULL, imported_at TEXT NOT NULL DEFAULT '', modified_at TEXT NOT NULL DEFAULT '', stats TEXT NOT NULL DEFAULT '{}'); CREATE TABLE segments (id TEXT PRIMARY KEY, file_id TEXT NOT NULL, project_id TEXT NOT NULL, idx INTEGER NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', locked INTEGER NOT NULL DEFAULT 0); INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES ('p','Legacy','en','ja','/portable','{}'); INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES ('f','p','a.xlf','xliff','a.xlf'); INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES ('s','f','p',0,'source','target');").unwrap();
+        conn.execute_batch(include_str!("../../tests/fixtures/historical_v1.sql"))
+            .unwrap();
         drop(conn);
         let db = Database::new(path.clone()).unwrap();
         let mut migrated = db.get().unwrap();
         migrate_with_backup(&mut migrated, &path).unwrap();
         assert_eq!(get_version(&migrated).unwrap(), SCHEMA_VERSION);
         let target: String = migrated
-            .query_row("SELECT target FROM segments WHERE id='s'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT target FROM segments WHERE id='segment-v1'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
-        assert_eq!(target, "target");
+        assert_eq!(target, "こんにちは");
         assert!(fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
