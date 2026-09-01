@@ -35,3 +35,19 @@ it('deduplicates stable operations and caps distinct visible toasts', async () =
     expect(document.body.textContent).not.toContain('Refresh 0');
   });
 });
+
+it('keeps toasts without a stable operation key distinct', async () => {
+  function Trigger() {
+    const { addToast } = useToast();
+    useEffect(() => {
+      addToast('First operation failed', { type: 'error', duration: 0 });
+      addToast('Second operation failed', { type: 'error', duration: 0 });
+    }, [addToast]);
+    return null;
+  }
+
+  render(<ToastProvider><Trigger /></ToastProvider>);
+  await waitFor(() => {
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
+  });
+});

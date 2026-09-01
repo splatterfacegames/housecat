@@ -207,7 +207,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
     setIsExporting(true);
     try {
       await fileApi.export(fileId, destination, selectedFormat.id, {
-        notify: false,
+        notification: 'silent',
         operation: 'file-export',
         context: { fileId, format: selectedFormat.id },
       });

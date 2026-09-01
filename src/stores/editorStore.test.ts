@@ -1,9 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '../components/ui/Toast';
 import { projectApi, segmentApi } from '../lib/api';
 import { useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
 import type { Segment } from '../types';
+
+const invoke = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null });
 
@@ -12,7 +18,14 @@ describe('editor store', () => {
     useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
+    invoke.mockReset();
+    invoke.mockImplementation((command: string) => {
+      if (command === 'record_backend_failure') return Promise.resolve();
+      return Promise.resolve();
+    });
   });
+
+  afterEach(cleanup);
 
   it('navigates to the next and previous segment', async () => {
     const segments = [seg('s1'), seg('s2'), seg('s3')];
@@ -64,5 +77,31 @@ describe('editor store', () => {
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
     expect(useEditorStore.getState().currentSegmentIndex).toBe(1);
     vi.useRealTimers();
+  });
+
+  it('keeps a successful selection when its silent context refresh fails', async () => {
+    const segments = [seg('s1'), seg('s2')];
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0]! });
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    invoke.mockImplementation((command: string) => {
+      if (command === 'get_segment_with_context') {
+        return Promise.reject(new Error('Context unavailable'));
+      }
+      if (command === 'record_backend_failure') return Promise.resolve();
+      return Promise.resolve();
+    });
+    render(createElement(ToastProvider, null, createElement('div')));
+
+    await useEditorStore.getState().selectSegment(1);
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    expect(useEditorStore.getState().error).toBeNull();
+    await waitFor(() => {
+      const recordBackendFailureCalls = invoke.mock.calls.filter(
+        ([command]) => command === 'record_backend_failure'
+      );
+      expect(recordBackendFailureCalls).toHaveLength(1);
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

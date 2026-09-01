@@ -66,7 +66,7 @@ export function NewFilesNotification() {
 
       console.log('[AutoImport] Creating checkpoint:', message);
       await gitApi.createCheckpoint(currentProject.path, message, {
-        notify: false,
+        notification: 'silent',
         operation: 'auto-import-checkpoint',
       });
       showToast(`${files.length} file${files.length > 1 ? 's' : ''}`, true, 'Checkpoint created', true);
@@ -118,7 +118,7 @@ export function NewFilesNotification() {
 
     try {
       const untracked = await gitApi.getUntrackedFiles(currentProject.path, {
-        notify: false,
+        notification: 'silent',
         operation: 'auto-import-scan',
       });
       const known = new Set(

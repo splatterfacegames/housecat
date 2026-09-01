@@ -117,6 +117,25 @@ export interface ToastOptions {
 
 const MAX_VISIBLE_TOASTS = 5;
 
+/**
+ * Add a toast while treating only an explicit, non-empty key as a request to
+ * replace an existing toast. Missing keys intentionally remain unique; API
+ * failures provide correlation IDs unless a caller deliberately supplies a
+ * stable operation key.
+ */
+function enqueueToast(previous: Toast[], nextToast: Toast): Toast[] {
+  const key = nextToast.dedupeKey;
+  if (key) {
+    const existingIndex = previous.findIndex((toast) => toast.dedupeKey === key);
+    if (existingIndex >= 0) {
+      const next = [...previous];
+      next[existingIndex] = { ...nextToast, id: previous[existingIndex]!.id };
+      return next;
+    }
+  }
+  return [...previous, nextToast].slice(-MAX_VISIBLE_TOASTS);
+}
+
 // Toast Context for provider pattern
 interface ToastContextValue {
   toasts: Toast[];
@@ -174,18 +193,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       dedupeKey: options.dedupeKey ?? options.key,
     };
 
-    setToasts((prev) => {
-      const key = newToast.dedupeKey;
-      if (key) {
-        const existingIndex = prev.findIndex((toast) => toast.dedupeKey === key);
-        if (existingIndex >= 0) {
-          const next = [...prev];
-          next[existingIndex] = { ...newToast, id: prev[existingIndex]!.id };
-          return next;
-        }
-      }
-      return [...prev, newToast].slice(-MAX_VISIBLE_TOASTS);
-    });
+    setToasts((prev) => enqueueToast(prev, newToast));
     return id;
   }, []);
 

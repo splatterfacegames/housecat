@@ -201,7 +201,10 @@ export const useEditorStore = create<EditorState>()(
           
           // Load context for first segment
           if (filtered[0]) {
-            const context = await segmentApi.getWithContext(filtered[0].id);
+            const context = await segmentApi.getWithContext(filtered[0].id, {
+              notification: 'silent',
+              context: { segmentId: filtered[0].id },
+            });
             set({ segmentContext: context });
           }
         } catch (error) {
@@ -277,7 +280,10 @@ export const useEditorStore = create<EditorState>()(
         
         // Load context
         try {
-          const context = await segmentApi.getWithContext(segment.id);
+          const context = await segmentApi.getWithContext(segment.id, {
+            notification: 'silent',
+            context: { segmentId: segment.id },
+          });
           set({ segmentContext: context });
         } catch {
           // Ignore context errors
@@ -726,7 +732,7 @@ export const useEditorStore = create<EditorState>()(
         for (const targetId of toSegmentIds) {
           try {
             await segmentApi.updateTarget(targetId, translatedText, targetStatus, {
-              notify: false,
+              notification: 'silent',
               operation: 'segment-propagation',
               context: { segmentId: targetId },
             });
@@ -786,7 +792,7 @@ export const useEditorStore = create<EditorState>()(
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
             await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
-              notify: false,
+              notification: 'silent',
               operation: 'segment-propagation-undo',
               context: { segmentId: targetId },
             });
@@ -870,7 +876,7 @@ export const useEditorStore = create<EditorState>()(
             
             try {
               await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
-                notify: false,
+                notification: 'silent',
                 operation: 'segment-batch-propagation',
                 context: { segmentId: targetSegment.id },
               });
@@ -941,7 +947,7 @@ export const useEditorStore = create<EditorState>()(
         for (const segment of segmentsToConfirm) {
           try {
             await segmentApi.confirm(segment.id, {
-              notify: false,
+              notification: 'silent',
               operation: 'segment-batch-confirm',
               context: { segmentId: segment.id },
             });
@@ -999,7 +1005,7 @@ export const useEditorStore = create<EditorState>()(
         for (const segment of segmentsToClear) {
           try {
             await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
-              notify: false,
+              notification: 'silent',
               operation: 'segment-batch-clear',
               context: { segmentId: segment.id },
             });

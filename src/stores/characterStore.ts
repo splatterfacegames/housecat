@@ -194,7 +194,7 @@ export const useCharacterStore = create<CharacterState>()(
         if (!cardId) return;
         try {
           const revisions = await characterApi.listRevisions(cardId, {
-            notify: false,
+            notification: 'silent',
             operation: 'character-revision-refresh',
             context: { cardId },
           });
@@ -242,7 +242,7 @@ export const useCharacterStore = create<CharacterState>()(
         try {
           const result = await characterApi.save(cardId, data, avatarPath, note, projectId);
           const revisions = await characterApi.listRevisions(cardId, {
-            notify: false,
+            notification: 'silent',
             operation: 'character-revision-refresh',
             context: { cardId },
           });
@@ -324,7 +324,7 @@ export const useCharacterStore = create<CharacterState>()(
           }));
           try {
             const revisions = await characterApi.listRevisions(card.id, {
-              notify: false,
+              notification: 'silent',
               operation: 'character-import-revision-refresh',
               context: { cardId: card.id },
             });
