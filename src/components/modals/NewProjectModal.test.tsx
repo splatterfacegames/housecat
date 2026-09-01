@@ -24,7 +24,7 @@ describe('NewProjectModal pending import lifecycle', () => {
   it('creates the project, imports the retained file, and clears pending state', async () => {
     render(<NewProjectModal />);
     fireEvent.change(screen.getByPlaceholderText('My Translation Project'), { target: { value: 'LocJAM' } });
-    fireEvent.click(screen.getByRole('button', { name: /Select folder/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Browse folders/i }));
     await vi.waitFor(() => expect(screen.getByDisplayValue('C:/project')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
     await vi.waitFor(() => expect(importFile).toHaveBeenCalledWith('C:/dialogue.lua'));
