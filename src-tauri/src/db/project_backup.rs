@@ -498,6 +498,18 @@ pub fn restore_project_to(
             .create_new(true)
             .open(&marker)?;
         serde_json::to_writer(&mut marker_file, &pending)?;
+        guard.marker = Some(marker);
+        guard.owner_token = Some(token.clone());
+        // Acquire the destination reservation before inserting the journal so
+        // every failure is covered by RestoreCleanup and cannot leave stale
+        // recovery state behind.
+        let reservation = reservation_path(db, destination)?;
+        let mut reservation_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&reservation)?;
+        std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
+        guard.reservation = Some(reservation);
         let row_ids = decoded
             .iter()
             .flat_map(|(table, t)| {
@@ -509,15 +521,6 @@ pub fn restore_project_to(
             })
             .collect::<Vec<_>>();
         conn.execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)", params![restore_id.to_string(), token, project_id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&row_ids)?])?;
-        guard.marker = Some(marker);
-        guard.owner_token = Some(token.clone());
-        let reservation = reservation_path(db, destination)?;
-        let mut reservation_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&reservation)?;
-        std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
-        guard.reservation = Some(reservation);
         guard
     } else {
         RestoreCleanup {
@@ -721,6 +724,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     }
     let destination = PathBuf::from(destination_text);
     let staging = root.join(&pending.restore_id);
+    let reservation = reservation_path(db, &destination)?;
     // The destination may be user-selected outside the controlled staging root;
     // it is only ever removed after the journal proves this restore owns it.
     let exists: bool = db.get()?.query_row(
@@ -730,6 +734,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     )?;
     if !exists && state != "rolling_back" {
         let _ = std::fs::remove_dir_all(&staging);
+        let _ = std::fs::remove_file(&reservation);
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
@@ -747,6 +752,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             && !staging.exists()
             && !destination.join(".housecat-restore-owner").exists()
         {
+            let _ = std::fs::remove_file(&reservation);
             conn.execute(
                 "DELETE FROM restore_journal WHERE restore_id=?1",
                 [&pending.restore_id],
@@ -782,6 +788,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             std::fs::remove_dir_all(&staging)?;
         }
         std::fs::remove_file(marker)?;
+        let _ = std::fs::remove_file(&reservation);
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
@@ -806,7 +813,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&pending.restore_id],
     )?;
     std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
-    let _ = std::fs::remove_file(reservation_path(db, &destination)?);
+    let _ = std::fs::remove_file(&reservation);
     Ok(())
 }
 
