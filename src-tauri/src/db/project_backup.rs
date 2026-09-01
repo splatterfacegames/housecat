@@ -417,6 +417,15 @@ pub fn restore_project_to(
         }
     }
     let mut conn = db.get()?;
+    // Reject ID collisions before creating any durable restore state.
+    let collision: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if collision {
+        return Err(ProjectBackupError::Invalid("project ID collision".into()));
+    }
     let mut decoded = Vec::new();
     for (name, _) in TABLES {
         let mut entry = zip.by_name(&format!("{}.json", name))?;
