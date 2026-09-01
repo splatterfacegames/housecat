@@ -664,14 +664,12 @@ pub fn restore_project_to(
             .take()
             .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
         if let Err(error) = publish_staged(&temp, destination) {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                if let Some(id) = &restore_id {
-                    let _ = conn.execute(
-                        "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
-                        [id],
-                    );
-                    let _ = conn.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id]);
-                }
+            if let Some(id) = &restore_id {
+                conn.execute(
+                    "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
+                    [id],
+                )?;
+                conn.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id])?;
             }
             return Err(ProjectBackupError::Io(error));
         }
@@ -850,6 +848,20 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ProjectBackupError::Invalid("invalid restore destination".into()))?;
+    if name == "."
+        || name == ".."
+        || destination
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(ProjectBackupError::Invalid(
+            "unsafe restore destination".into(),
+        ));
+    }
     let root = db
         .path()
         .parent()
