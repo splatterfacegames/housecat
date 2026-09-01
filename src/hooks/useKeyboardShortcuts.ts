@@ -8,7 +8,7 @@ import { useEffect, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { useTmStore } from '../stores/tmStore';
-import { useMtStore } from '../stores/mtStore';
+import { hasOwnedMtResult, useMtStore } from '../stores/mtStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -65,7 +65,7 @@ export function useKeyboardShortcuts() {
   } = useUIStore();
   
   const { currentMatches, goToMatchSource } = useTmStore();
-  const { currentResult: mtResult } = useMtStore();
+  const { currentResult: mtResult, resultIdentity, resultOwned } = useMtStore();
   const { selectSegmentById } = useEditorStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
@@ -224,7 +224,7 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + M: Insert MT suggestion
       if (isMod && !e.shiftKey && e.key === 'm') {
         e.preventDefault();
-        if (mtResult) {
+        if (hasOwnedMtResult(mtResult, resultIdentity, resultOwned)) {
           insertMatch(mtResult.translated_text);
         }
         return;
@@ -592,6 +592,8 @@ export function useKeyboardShortcuts() {
     nextBookmark,
     previousBookmark,
     mtResult,
+    resultIdentity,
+    resultOwned,
     goToMatchSource,
     selectSegmentById,
     commandPaletteOpen,

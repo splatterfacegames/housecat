@@ -8,10 +8,10 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useMtStore } from '../../stores/mtStore';
+import { hasOwnedMtResult, useMtStore } from '../../stores/mtStore';
 import { mtApi, glossaryApi, characterApi } from '../../lib/api';
 import type {
   TranslationResponse,
@@ -46,21 +46,30 @@ const PROVIDERS: { id: MtProvider; name: string; icon: string; description: stri
 // model without changing the identity contract.
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
-/**
- * A request result is only useful for the exact editor/configuration state
- * that produced it.  The API key is represented by a one-way digest so it
- * participates in identity without ever being copied into component state or
- * logs.  This is deliberately local and deterministic; it is not a security
- * primitive.
- */
-function identityDigest(value: string): string {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
+type MtRequestSettings = {
+  deepl: string;
+  openai: string;
+  ollamaEndpoint: string;
+  ollamaModel: string;
+  configurationRevision: number;
+};
+
+type MtRequestIdentityPayload = {
+  version: 'mt-request-v3';
+  segment: unknown[];
+  project: [string, string, string];
+  configuration: {
+    provider: MtProvider;
+    openAiModel: string;
+    ollamaEndpoint: string;
+    ollamaModel: string;
+    revision: number;
+  };
+  glossaryIds: string[];
+  includeVoice: boolean;
+  context: unknown[] | null;
+  glossaryHints: unknown[][];
+};
 
 function segmentIdentity(segment: Segment): unknown[] {
   const properties = Object.entries(segment.metadata?.properties ?? {})
@@ -93,6 +102,30 @@ function contextIdentity(context: VoiceContext | null): unknown[] | null {
     : null;
 }
 
+function segmentContextIdentity(segment: Segment): unknown[] {
+  const properties = Object.entries(segment.metadata?.properties ?? {})
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => [key, value]);
+  const notes = (segment.notes ?? []).map((note) => [
+    note.id,
+    note.content,
+    note.author,
+    note.note_type,
+  ]);
+
+  return [
+    segment.id,
+    segment.project_id,
+    segment.file_id,
+    segment.segment_number,
+    segment.source,
+    segment.metadata?.context_group ?? null,
+    segment.metadata?.resname ?? null,
+    properties,
+    notes,
+  ];
+}
+
 function glossaryHintIdentity(glossaryHints: GlossaryHint[]): unknown[][] {
   return glossaryHints.map((hint) => [
     hint.source,
@@ -105,36 +138,39 @@ function mtRequestIdentity(
   segment: Segment,
   project: Project,
   selectedProvider: MtProvider,
-  settings: { deepl: string; openai: string; ollamaEndpoint: string; ollamaModel: string },
+  settings: MtRequestSettings,
   context: VoiceContext | null,
   includeVoice: boolean,
   glossaryIds: string[],
   glossaryHints: GlossaryHint[] = []
 ): string {
-  return JSON.stringify([
-    'mt-request-v2',
-    segmentIdentity(segment),
-    [project.id, project.source_lang, project.target_lang],
-    [
-      selectedProvider,
-      DEFAULT_OPENAI_MODEL,
-      settings.ollamaEndpoint,
-      settings.ollamaModel,
-      identityDigest(settings.deepl),
-      identityDigest(settings.openai),
-    ],
-    [...glossaryIds],
+  const payload: MtRequestIdentityPayload = {
+    version: 'mt-request-v3',
+    segment: segmentIdentity(segment),
+    project: [project.id, project.source_lang, project.target_lang],
+    configuration: {
+      provider: selectedProvider,
+      openAiModel: DEFAULT_OPENAI_MODEL,
+      ollamaEndpoint: settings.ollamaEndpoint,
+      ollamaModel: settings.ollamaModel,
+      revision: settings.configurationRevision,
+    },
+    glossaryIds: [...glossaryIds],
     includeVoice,
-    contextIdentity(context),
-    glossaryHintIdentity(glossaryHints),
-  ]);
+    context: includeVoice ? contextIdentity(context) : null,
+    glossaryHints: glossaryHintIdentity(glossaryHints),
+  };
+
+  // Keep the serialized object explicit and deterministic. Credentials are
+  // intentionally represented only by the monotonic revision above.
+  return JSON.stringify(payload);
 }
 
 function mtRequestBaseIdentity(
   segment: Segment,
   project: Project,
   selectedProvider: MtProvider,
-  settings: { deepl: string; openai: string; ollamaEndpoint: string; ollamaModel: string },
+  settings: MtRequestSettings,
   context: VoiceContext | null,
   includeVoice: boolean,
   glossaryIds: string[]
@@ -158,27 +194,121 @@ function voiceRequestIdentity(
   endpoint: string,
   model: string
 ): string {
-  return JSON.stringify([
-    'voice-request-v2',
-    segmentIdentity(segment),
-    [project.id, project.source_lang, project.target_lang],
-    [endpoint, model],
-    contextIdentity(context),
-  ]);
+  return JSON.stringify({
+    version: 'voice-request-v3',
+    segment: segmentIdentity(segment),
+    project: [project.id, project.source_lang, project.target_lang],
+    configuration: { endpoint, model },
+    context: contextIdentity(context),
+  });
 }
 
 function voiceContextLookupIdentity(segment: Segment, project: Project): string {
-  return JSON.stringify([
-    'voice-context-v2',
-    project.id,
-    segmentIdentity(segment),
-  ]);
+  return JSON.stringify({
+    version: 'voice-context-v3',
+    project: project.id,
+    segment: segmentContextIdentity(segment),
+  });
+}
+
+function parseAcceptedMtIdentity(identity: string): {
+  baseIdentity: string;
+  glossaryHints: GlossaryHint[];
+} | null {
+  try {
+    const parsed = JSON.parse(identity) as Partial<MtRequestIdentityPayload>;
+    if (
+      parsed.version !== 'mt-request-v3' ||
+      !Array.isArray(parsed.glossaryHints) ||
+      !Array.isArray(parsed.segment) ||
+      !Array.isArray(parsed.project) ||
+      !parsed.configuration ||
+      typeof parsed.configuration !== 'object'
+    ) {
+      return null;
+    }
+
+    const glossaryHints: GlossaryHint[] = [];
+    for (const hint of parsed.glossaryHints) {
+      if (!Array.isArray(hint) || typeof hint[0] !== 'string' || typeof hint[1] !== 'string') {
+        return null;
+      }
+      glossaryHints.push(
+        hint[2] === null || hint[2] === undefined
+          ? { source: hint[0], target: hint[1] }
+          : { source: hint[0], target: hint[1], notes: String(hint[2]) }
+      );
+    }
+
+    return {
+      baseIdentity: JSON.stringify({ ...parsed, glossaryHints: [] }),
+      glossaryHints,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Request ownership lives at module scope so an async callback from an
+// unmounted panel cannot become current merely because a new panel instance
+// has its own local token counters.
+let nextPanelOwnerId = 0;
+let translationRequestGeneration = 0;
+let translationRequestOwner: string | null = null;
+let voiceRequestGeneration = 0;
+let voiceRequestOwner: string | null = null;
+
+function beginTranslationRequest(ownerToken: string): number {
+  translationRequestGeneration += 1;
+  translationRequestOwner = ownerToken;
+  return translationRequestGeneration;
+}
+
+function invalidateTranslationRequest(ownerToken: string): boolean {
+  if (translationRequestOwner === ownerToken) {
+    translationRequestGeneration += 1;
+    translationRequestOwner = null;
+    return true;
+  }
+  return false;
+}
+
+function ownsTranslationRequest(ownerToken: string): boolean {
+  return translationRequestOwner === ownerToken;
+}
+
+function isCurrentTranslationRequest(generation: number, ownerToken: string): boolean {
+  return translationRequestGeneration === generation && translationRequestOwner === ownerToken;
+}
+
+function beginVoiceRequest(ownerToken: string): number {
+  voiceRequestGeneration += 1;
+  voiceRequestOwner = ownerToken;
+  return voiceRequestGeneration;
+}
+
+function invalidateVoiceRequest(ownerToken: string): boolean {
+  if (voiceRequestOwner === ownerToken) {
+    voiceRequestGeneration += 1;
+    voiceRequestOwner = null;
+    return true;
+  }
+  return false;
+}
+
+function ownsVoiceRequest(ownerToken: string): boolean {
+  return voiceRequestOwner === ownerToken;
+}
+
+function isCurrentVoiceRequest(generation: number, ownerToken: string): boolean {
+  return voiceRequestGeneration === generation && voiceRequestOwner === ownerToken;
 }
 
 export function MTPanel() {
   const {
     currentResult,
     resultIdentity,
+    resultOwned,
     isTranslating,
     error: mtError,
     provider,
@@ -186,6 +316,7 @@ export function MTPanel() {
     setTranslating,
     setError,
     setProvider,
+    setResultOwnership,
   } = useMtStore();
 
   const [showSettings, setShowSettings] = useState(false);
@@ -197,8 +328,16 @@ export function MTPanel() {
     ollamaEndpoint: 'http://localhost:11434',
     ollamaModel: 'llama3.2',
   });
+  const [configurationRevision, setConfigurationRevision] = useState(0);
+  const updateApiSetting = useCallback(
+    (key: keyof typeof apiKeys, value: string) => {
+      setApiKeys((previous) => ({ ...previous, [key]: value }));
+      setConfigurationRevision((revision) => revision + 1);
+    },
+    []
+  );
 
-  const { currentSegment, insertMatch } = useEditorStore();
+  const { currentSegment, editingTarget, insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
 
   // Character voice context: opt-in, and only offered when the line's speaker
@@ -212,6 +351,21 @@ export function MTPanel() {
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
 
   const segmentId = currentSegment?.id;
+  const panelOwnerTokenRef = useRef<string | null>(null);
+  if (!panelOwnerTokenRef.current) {
+    nextPanelOwnerId += 1;
+    panelOwnerTokenRef.current = `mt-panel-${nextPanelOwnerId}`;
+  }
+  const panelOwnerToken = panelOwnerTokenRef.current as string;
+  const liveTarget = currentSegment ? (editingTarget ?? currentSegment.target) : '';
+  const liveSegment = useMemo(
+    () => currentSegment ? { ...currentSegment, target: liveTarget } : null,
+    [currentSegment, liveTarget]
+  );
+  const requestSettings: MtRequestSettings = {
+    ...apiKeys,
+    configurationRevision,
+  };
   const translationToken = useRef(0);
   const voiceToken = useRef(0);
   const voiceContextToken = useRef(0);
@@ -232,25 +386,28 @@ export function MTPanel() {
   const translationErrorGenerationRef = useRef<number | null>(null);
   const voiceResultGenerationRef = useRef<number | null>(null);
   const voiceErrorGenerationRef = useRef<number | null>(null);
+  const allowPersistedResultHydrationRef = useRef(true);
+  const latestResultIdentityRef = useRef<string | null>(resultIdentity);
+  latestResultIdentityRef.current = resultIdentity;
 
   const latestVoiceContextIdentity = currentSegment && currentProject
     ? voiceContextLookupIdentity(currentSegment, currentProject)
     : '';
-  const latestVoiceIdentity = currentSegment && currentProject
+  const latestVoiceIdentity = liveSegment && currentProject
     ? voiceRequestIdentity(
-        currentSegment,
+        liveSegment,
         currentProject,
         voiceContext,
         apiKeys.ollamaEndpoint,
         apiKeys.ollamaModel
       )
     : '';
-  const latestTranslationBaseIdentity = currentSegment && currentProject
+  const latestTranslationBaseIdentity = liveSegment && currentProject
     ? mtRequestBaseIdentity(
-        currentSegment,
+        liveSegment,
         currentProject,
         provider,
-        apiKeys,
+        requestSettings,
         voiceContext,
         useVoiceContext,
         currentProject.settings.glossary_ids ?? []
@@ -259,7 +416,18 @@ export function MTPanel() {
 
   // Identity changes invalidate an in-flight operation during render.  The
   // token bump prevents a deferred callback from winning before effects run.
-  if (previousTranslationIdentityRef.current !== latestTranslationBaseIdentity) {
+  const translationIdentityIsInitiallyUnavailable =
+    previousTranslationIdentityRef.current === null && latestTranslationBaseIdentity === '';
+  if (
+    !translationIdentityIsInitiallyUnavailable &&
+    previousTranslationIdentityRef.current !== latestTranslationBaseIdentity
+  ) {
+    if (
+      previousTranslationIdentityRef.current !== null &&
+      previousTranslationIdentityRef.current !== latestTranslationBaseIdentity
+    ) {
+      allowPersistedResultHydrationRef.current = false;
+    }
     previousTranslationIdentityRef.current = latestTranslationBaseIdentity;
     translationGenerationRef.current += 1;
     if (activeTranslationIdentityRef.current) {
@@ -271,6 +439,25 @@ export function MTPanel() {
     acceptedGlossaryHintsRef.current = [];
     translationErrorIdentityRef.current = null;
     translationErrorGenerationRef.current = null;
+  }
+
+  // The accepted identity is persisted in the MT store, so an equivalent
+  // panel remount can validate the immutable result without trusting a stale
+  // component ref. Hydration is limited to the instance's first identity.
+  if (
+    allowPersistedResultHydrationRef.current &&
+    translationGenerationRef.current === 1 &&
+    currentResult &&
+    resultIdentity &&
+    acceptedTranslationIdentityRef.current === null
+  ) {
+    const persistedIdentity = parseAcceptedMtIdentity(resultIdentity);
+    if (persistedIdentity && persistedIdentity.baseIdentity === latestTranslationBaseIdentity) {
+      acceptedTranslationIdentityRef.current = resultIdentity;
+      acceptedTranslationBaseIdentityRef.current = persistedIdentity.baseIdentity;
+      acceptedTranslationGenerationRef.current = translationGenerationRef.current;
+      acceptedGlossaryHintsRef.current = persistedIdentity.glossaryHints.map((hint) => ({ ...hint }));
+    }
   }
 
   if (previousVoiceIdentityRef.current !== latestVoiceIdentity) {
@@ -293,19 +480,21 @@ export function MTPanel() {
       acceptedTranslationIdentityRef.current === resultIdentity &&
       acceptedTranslationBaseIdentityRef.current === latestTranslationBaseIdentity &&
       acceptedTranslationGenerationRef.current === translationGenerationRef.current &&
-      currentSegment &&
+      liveSegment &&
       currentProject &&
       resultIdentity === mtRequestIdentity(
-        currentSegment,
+        liveSegment,
         currentProject,
         provider,
-        apiKeys,
+        requestSettings,
         voiceContext,
         useVoiceContext,
         currentProject.settings.glossary_ids ?? [],
         acceptedGlossaryHintsRef.current
       )
   );
+  const resultCanBeInserted = currentResultIsOwned &&
+    hasOwnedMtResult(currentResult, resultIdentity, resultOwned);
   const currentTranslationLoading =
     isTranslating && activeTranslationIdentityRef.current === latestTranslationBaseIdentity;
   const currentMtError =
@@ -327,6 +516,42 @@ export function MTPanel() {
   const currentVoiceLoading =
     isCheckingVoice && activeVoiceIdentityRef.current === latestVoiceIdentity;
 
+  // Publish the same ownership decision used by the panel's insert buttons so
+  // global shortcuts cannot bypass identity validation. Layout timing keeps a
+  // segment/configuration edit from exposing a stale result between renders.
+  useLayoutEffect(() => {
+    if (currentResult && resultIdentity) {
+      setResultOwnership(resultIdentity, currentResultIsOwned, panelOwnerToken);
+    }
+  }, [
+    currentResult,
+    resultIdentity,
+    currentResultIsOwned,
+    panelOwnerToken,
+    setResultOwnership,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      const ownedTranslationRequest = invalidateTranslationRequest(panelOwnerToken);
+      const ownedVoiceRequest = invalidateVoiceRequest(panelOwnerToken);
+      if (ownedTranslationRequest) {
+        setTranslating(false);
+      }
+      if (ownedVoiceRequest) {
+        setIsCheckingVoice(false);
+      }
+      if (latestResultIdentityRef.current) {
+        setResultOwnership(latestResultIdentityRef.current, false, panelOwnerToken);
+      }
+    };
+  }, [
+    panelOwnerToken,
+    setResultOwnership,
+    setTranslating,
+    setIsCheckingVoice,
+  ]);
+
   // A selection/configuration change invalidates an in-flight operation and
   // releases only that operation's loading indicator.  A newer operation owns
   // its own identity, so an older finally block cannot clear it.
@@ -336,9 +561,12 @@ export function MTPanel() {
       activeTranslationIdentityRef.current !== latestTranslationBaseIdentityRef.current
     ) {
       activeTranslationIdentityRef.current = null;
-      setTranslating(false);
+      if (ownsTranslationRequest(panelOwnerToken)) {
+        invalidateTranslationRequest(panelOwnerToken);
+        setTranslating(false);
+      }
     }
-  }, [latestTranslationBaseIdentity, setTranslating]);
+  }, [latestTranslationBaseIdentity, panelOwnerToken, setTranslating]);
 
   useEffect(() => {
     if (
@@ -346,9 +574,12 @@ export function MTPanel() {
       activeVoiceIdentityRef.current !== latestVoiceIdentityRef.current
     ) {
       activeVoiceIdentityRef.current = null;
-      setIsCheckingVoice(false);
+      if (ownsVoiceRequest(panelOwnerToken)) {
+        invalidateVoiceRequest(panelOwnerToken);
+        setIsCheckingVoice(false);
+      }
     }
-  }, [latestVoiceIdentity]);
+  }, [latestVoiceIdentity, panelOwnerToken]);
 
   useEffect(() => {
     const requestToken = ++voiceContextToken.current;
@@ -387,22 +618,23 @@ export function MTPanel() {
   }, [latestVoiceContextIdentity, segmentId]);
 
   const checkVoice = useCallback(async () => {
-    if (!currentSegment || !currentProject || !voiceContext) return;
+    if (!liveSegment || !currentProject || !voiceContext) return;
     const requestToken = ++voiceToken.current;
     const requestedGeneration = voiceGenerationRef.current;
-    const requestedSegmentId = currentSegment.id;
-    const requestedSource = currentSegment.source;
-    const requestedTarget = currentSegment.target;
+    const requestedSegmentId = liveSegment.id;
+    const requestedSource = liveSegment.source;
+    const requestedTarget = liveSegment.target;
     const requestedEndpoint = apiKeys.ollamaEndpoint;
     const requestedModel = apiKeys.ollamaModel;
     const requestedVoiceContext = { ...voiceContext };
     const requestedIdentity = voiceRequestIdentity(
-      currentSegment,
+      liveSegment,
       currentProject,
       requestedVoiceContext,
       requestedEndpoint,
       requestedModel
     );
+    const lifecycleGeneration = beginVoiceRequest(panelOwnerToken);
     activeVoiceIdentityRef.current = requestedIdentity;
     setIsCheckingVoice(true);
     setVoiceResult(null);
@@ -414,7 +646,8 @@ export function MTPanel() {
     const isCurrentRequest = () =>
       requestToken === voiceToken.current &&
       requestedGeneration === voiceGenerationRef.current &&
-      requestedIdentity === latestVoiceIdentityRef.current;
+      requestedIdentity === latestVoiceIdentityRef.current &&
+      isCurrentVoiceRequest(lifecycleGeneration, panelOwnerToken);
     try {
       const result = await characterApi.checkVoiceConsistency(
         requestedSegmentId,
@@ -440,22 +673,29 @@ export function MTPanel() {
         activeVoiceIdentityRef.current = null;
       }
     }
-  }, [currentSegment, currentProject, voiceContext, apiKeys.ollamaEndpoint, apiKeys.ollamaModel]);
+  }, [
+    liveSegment,
+    currentProject,
+    voiceContext,
+    apiKeys.ollamaEndpoint,
+    apiKeys.ollamaModel,
+    panelOwnerToken,
+  ]);
 
   const translate = useCallback(async () => {
-    if (!currentSegment || !currentProject) return;
+    if (!liveSegment || !currentProject) return;
 
     const requestToken = ++translationToken.current;
     const requestedGeneration = translationGenerationRef.current;
     const requestedSegment = {
-      ...currentSegment,
-      metadata: currentSegment.metadata
+      ...liveSegment,
+      metadata: liveSegment.metadata
         ? {
-            ...currentSegment.metadata,
-            properties: { ...currentSegment.metadata.properties },
+            ...liveSegment.metadata,
+            properties: { ...liveSegment.metadata.properties },
           }
-        : currentSegment.metadata,
-      notes: currentSegment.notes?.map((note) => ({ ...note })),
+        : liveSegment.metadata,
+      notes: liveSegment.notes?.map((note) => ({ ...note })),
     };
     const requestedProject = {
       ...currentProject,
@@ -466,6 +706,7 @@ export function MTPanel() {
     };
     const requestedProvider = provider;
     const requestedApiKeys = { ...apiKeys };
+    const requestedSettings = { ...requestedApiKeys, configurationRevision };
     const requestedVoiceContext = voiceContext ? { ...voiceContext } : null;
     const requestedUseVoiceContext = useVoiceContext;
     const requestedGlossaryIds = [...(currentProject.settings.glossary_ids ?? [])];
@@ -473,16 +714,18 @@ export function MTPanel() {
       requestedSegment,
       requestedProject,
       requestedProvider,
-      requestedApiKeys,
+      requestedSettings,
       requestedVoiceContext,
       requestedUseVoiceContext,
       requestedGlossaryIds
     );
+    const lifecycleGeneration = beginTranslationRequest(panelOwnerToken);
     activeTranslationIdentityRef.current = requestedBaseIdentity;
     const isCurrentRequest = () =>
       requestToken === translationToken.current &&
       requestedGeneration === translationGenerationRef.current &&
-      requestedBaseIdentity === latestTranslationBaseIdentityRef.current;
+      requestedBaseIdentity === latestTranslationBaseIdentityRef.current &&
+      isCurrentTranslationRequest(lifecycleGeneration, panelOwnerToken);
 
     setTranslating(true);
     setError(null);
@@ -516,7 +759,7 @@ export function MTPanel() {
         requestedSegment,
         requestedProject,
         requestedProvider,
-        requestedApiKeys,
+        requestedSettings,
         requestedVoiceContext,
         requestedUseVoiceContext,
         requestedGlossaryIds,
@@ -595,24 +838,26 @@ export function MTPanel() {
       }
     }
   }, [
-    currentSegment,
+    liveSegment,
     currentProject,
     provider,
     apiKeys,
+    configurationRevision,
     voiceContext,
     useVoiceContext,
+    panelOwnerToken,
     setResult,
     setTranslating,
     setError,
   ]);
 
   const handleInsert = useCallback(() => {
-    if (currentResult && currentResultIsOwned) {
+    if (hasOwnedMtResult(currentResult, resultIdentity, resultOwned) && currentResultIsOwned) {
       insertMatch(currentResult.translated_text);
     }
-  }, [currentResult, currentResultIsOwned, insertMatch]);
+  }, [currentResult, resultIdentity, resultOwned, currentResultIsOwned, insertMatch]);
 
-  const isStale = Boolean(currentResult) && !currentResultIsOwned;
+  const isStale = Boolean(currentResult) && !resultCanBeInserted;
   const [resultHovered, setResultHovered] = useState(false);
 
   return (
@@ -690,7 +935,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.deepl}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, deepl: e.target.value }))}
+              onChange={(e) => updateApiSetting('deepl', e.target.value)}
               placeholder="Enter DeepL API key..."
               style={{
                 width: '100%',
@@ -713,7 +958,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.openai}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, openai: e.target.value }))}
+              onChange={(e) => updateApiSetting('openai', e.target.value)}
               placeholder="Enter OpenAI API key..."
               style={{
                 width: '100%',
@@ -737,7 +982,7 @@ export function MTPanel() {
               <input
                 type="text"
                 value={apiKeys.ollamaEndpoint}
-                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaEndpoint: e.target.value }))}
+                onChange={(e) => updateApiSetting('ollamaEndpoint', e.target.value)}
                 placeholder="http://localhost:11434"
                 style={{
                   width: '100%',
@@ -758,7 +1003,7 @@ export function MTPanel() {
               <input
                 type="text"
                 value={apiKeys.ollamaModel}
-                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
+                onChange={(e) => updateApiSetting('ollamaModel', e.target.value)}
                 placeholder="llama3.2"
                 style={{
                   width: '100%',
@@ -837,9 +1082,9 @@ export function MTPanel() {
 
           <button
             onClick={checkVoice}
-            disabled={currentVoiceLoading || !currentSegment?.target?.trim()}
+            disabled={currentVoiceLoading || !liveTarget.trim()}
             title={
-              currentSegment?.target?.trim()
+              liveTarget.trim()
                 ? `Ask ${apiKeys.ollamaModel} whether this line sounds like ${voiceContext.character_name}`
                 : 'Translate the line first'
             }
@@ -852,7 +1097,7 @@ export function MTPanel() {
               border: '1px solid var(--hc-border)',
               backgroundColor: 'var(--hc-bg-subtle)',
               color: 'var(--hc-text-subtle)',
-              cursor: currentVoiceLoading || !currentSegment?.target?.trim() ? 'not-allowed' : 'pointer',
+              cursor: currentVoiceLoading || !liveTarget.trim() ? 'not-allowed' : 'pointer',
             }}
           >
             {currentVoiceLoading ? 'Checking voice…' : 'Check voice consistency'}
@@ -1068,9 +1313,9 @@ export function MTPanel() {
                     borderRadius: '50%',
                     backgroundColor: 'transparent',
                     border: 'none',
-                    cursor: currentResultIsOwned ? 'pointer' : 'not-allowed',
+                    cursor: resultCanBeInserted ? 'pointer' : 'not-allowed',
                   }}
-                  disabled={!currentResultIsOwned}
+                  disabled={!resultCanBeInserted}
                   title="Insert (Ctrl+M)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1136,11 +1381,11 @@ export function MTPanel() {
                         key={idx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (currentResultIsOwned) {
+                          if (resultCanBeInserted) {
                             insertMatch(alt);
                           }
                         }}
-                        disabled={!currentResultIsOwned}
+                        disabled={!resultCanBeInserted}
                         style={{
                           display: 'block',
                           width: '100%',
@@ -1151,7 +1396,7 @@ export function MTPanel() {
                           borderRadius: '8px',
                           backgroundColor: 'transparent',
                           border: 'none',
-                          cursor: currentResultIsOwned ? 'pointer' : 'not-allowed',
+                          cursor: resultCanBeInserted ? 'pointer' : 'not-allowed',
                           transition: 'all 0.15s ease',
                         }}
                       >
