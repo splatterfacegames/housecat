@@ -58,3 +58,5 @@ jobs:
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+      # Exercise the same production bundler used by tagged releases.
+      - run: npm run tauri:build
