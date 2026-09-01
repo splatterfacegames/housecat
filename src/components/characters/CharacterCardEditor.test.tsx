@@ -12,10 +12,12 @@ vi.mock('../../lib/tauri', () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((promiseResolve) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
     resolve = promiseResolve;
+    reject = promiseReject;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 const original: CharacterCard = {
@@ -29,10 +31,12 @@ const original: CharacterCard = {
 };
 
 function EditorHarness() {
+  const selectedCardId = useCharacterStore((state) => state.selectedCardId);
   const card = useCharacterStore((state) =>
-    state.cards.find((value) => value.id === original.id)
+    state.cards.find((value) => value.id === selectedCardId)
   ) ?? original;
-  return <CharacterCardEditor card={card} projectId="project" />;
+  const projectId = useCharacterStore((state) => state.activeProjectId) ?? card.project_id;
+  return <CharacterCardEditor card={card} projectId={projectId} />;
 }
 
 describe('CharacterCardEditor save lifecycle', () => {
@@ -98,5 +102,115 @@ describe('CharacterCardEditor save lifecycle', () => {
     expect(note.value).toBe('new note after save');
     expect(screen.getByText('Saved. No existing lines predate this revision.')).toBeTruthy();
     expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a pending save for a replaced card update the reused editor', async () => {
+    const other: CharacterCard = {
+      ...original,
+      id: 'editor-other-card',
+      project_id: 'project',
+      data: emptyCardData('Mara'),
+    };
+    const saved = {
+      ...original,
+      revision: 2,
+      data: { ...original.data, description: 'saved A' },
+    };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    const refresh = vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    render(<EditorHarness />);
+    const originalDescription = screen.getAllByRole('textbox')[5]!;
+    fireEvent.change(originalDescription, { target: { value: 'pending A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    useCharacterStore.setState({
+      cards: [other],
+      selectedCardId: other.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      requestGeneration: 1,
+      error: null,
+    });
+    await waitFor(() => expect(screen.getByDisplayValue('Mara')).toBeTruthy());
+
+    saveResponse.resolve({ card: saved, stale_segment_count: 0 });
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    await waitFor(() => expect(useCharacterStore.getState().isSaving).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.queryByText('Saved. No existing lines predate this revision.')).toBeNull();
+    const otherDescription = screen.getAllByRole('textbox')[5]!;
+    fireEvent.change(otherDescription, { target: { value: 'new B draft' } });
+    const otherNote = screen.getByPlaceholderText('Softened her formality') as HTMLInputElement;
+    fireEvent.change(otherNote, { target: { value: 'new B note' } });
+
+    expect((otherDescription as HTMLTextAreaElement).value).toBe('new B draft');
+    expect(otherNote.value).toBe('new B note');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('keeps save disabled through a same-project reload owned by the pending save', async () => {
+    const saved = { ...original, revision: 2, data: { ...original.data, description: 'saved A' } };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const loadResponse = deferred<CharacterCard[]>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    vi.spyOn(characterApi, 'list').mockReturnValue(loadResponse.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    render(<EditorHarness />);
+    fireEvent.change(screen.getAllByRole('textbox')[5]!, { target: { value: 'pending A' } });
+    const saveButton = screen.getByRole('button', { name: 'Save card' });
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(saveButton).toHaveProperty('disabled', true);
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    expect(saveButton).toHaveProperty('disabled', true);
+    loadResponse.resolve([original]);
+    await loading;
+    expect(saveButton).toHaveProperty('disabled', true);
+
+    fireEvent.click(saveButton);
+    expect(save).toHaveBeenCalledOnce();
+
+    saveResponse.resolve({ card: saved, stale_segment_count: 0 });
+    await waitFor(() => expect(screen.getByText('Saved. No existing lines predate this revision.')).toBeTruthy());
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('does not surface a replaced card save error in the reused editor', async () => {
+    const other: CharacterCard = {
+      ...original,
+      id: 'editor-other-card-error',
+      project_id: 'project',
+      data: emptyCardData('Mara'),
+    };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+
+    render(<EditorHarness />);
+    fireEvent.change(screen.getAllByRole('textbox')[5]!, { target: { value: 'pending A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    useCharacterStore.setState({
+      cards: [other],
+      selectedCardId: other.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      error: null,
+    });
+    await waitFor(() => expect(screen.getByDisplayValue('Mara')).toBeTruthy());
+
+    saveResponse.reject(new Error('save A failed'));
+    await waitFor(() => expect(useCharacterStore.getState().isSaving).toBe(false));
+
+    expect(useCharacterStore.getState().error).toBeNull();
+    expect(screen.queryByText('save A failed')).toBeNull();
+    expect(screen.queryByText('Saved. No existing lines predate this revision.')).toBeNull();
   });
 });

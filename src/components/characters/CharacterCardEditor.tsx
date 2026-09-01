@@ -86,6 +86,14 @@ export function CharacterCardEditor({ card, projectId }: Props) {
     revision: number;
     inputGeneration: number;
   } | null>(null);
+  const editorIdentity = `${projectId}:${card.id}`;
+  const previousEditorIdentity = useRef(editorIdentity);
+  if (previousEditorIdentity.current !== editorIdentity) {
+    previousEditorIdentity.current = editorIdentity;
+    saveOperation.current += 1;
+    inputGeneration.current += 1;
+    committedSave.current = null;
+  }
   const isOwnerCard = card.project_id === projectId;
 
   useEffect(() => {

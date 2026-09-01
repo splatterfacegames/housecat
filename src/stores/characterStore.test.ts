@@ -302,6 +302,157 @@ describe('characterStore import safety', () => {
     expect(save).toHaveBeenCalledOnce();
   });
 
+  it('keeps a pending save owned through a same-project reload', async () => {
+    const original = card('pending-save');
+    const saved = { ...original, revision: 2 };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const loadResponse = deferred<CharacterCard[]>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    vi.spyOn(characterApi, 'list').mockReturnValue(loadResponse.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+    });
+
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(original.id, original.data, null, undefined, 'project');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+    loadResponse.resolve([original]);
+    await loading;
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    saveResponse.resolve({ card: saved, stale_segment_count: 0 });
+    await saving;
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a newer project save active when an older save settles after switching projects', async () => {
+    const projectACard = { ...card('project-a-card'), project_id: 'project-a' };
+    const projectBCard = { ...card('project-b-card'), project_id: 'project-b' };
+    const saveAResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const saveBResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockImplementation((cardId) =>
+      cardId === projectACard.id ? saveAResponse.promise : saveBResponse.promise
+    );
+    vi.spyOn(characterApi, 'list').mockResolvedValue([projectBCard]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [projectACard],
+      selectedCardId: projectACard.id,
+      activeProjectId: 'project-a',
+      projectGeneration: 1,
+    });
+
+    const savingA = useCharacterStore
+      .getState()
+      .saveCard(projectACard.id, projectACard.data, null, undefined, 'project-a');
+    await useCharacterStore.getState().loadCards('project-b');
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+
+    const savingB = useCharacterStore
+      .getState()
+      .saveCard(projectBCard.id, projectBCard.data, null, undefined, 'project-b');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    saveAResponse.resolve({ card: { ...projectACard, revision: 2 }, stale_segment_count: 0 });
+    await savingA;
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    saveBResponse.resolve({ card: { ...projectBCard, revision: 2 }, stale_segment_count: 0 });
+    await savingB;
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a same-project save active when the newer operation settles first', async () => {
+    const original = card('same-project-save-order');
+    const firstSaved = { ...original, revision: 2 };
+    const secondSaved = { ...original, revision: 3 };
+    const firstResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const secondResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi
+      .spyOn(characterApi, 'save')
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockReturnValueOnce(secondResponse.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+    });
+
+    const firstSaving = useCharacterStore
+      .getState()
+      .saveCard(original.id, original.data, null, undefined, 'project');
+    const secondSaving = useCharacterStore
+      .getState()
+      .saveCard(original.id, original.data, null, undefined, 'project');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    secondResponse.resolve({ card: secondSaved, stale_segment_count: 0 });
+    await secondSaving;
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    firstResponse.resolve({ card: firstSaved, stale_segment_count: 0 });
+    await firstSaving;
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(useCharacterStore.getState().cards).toEqual([secondSaved]);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a linked-project load after the owner saves the shared card', async () => {
+    const shared = { ...card('shared-card'), project_id: 'project-a' };
+    const unrelated = { ...card('unrelated-card'), project_id: 'project-b' };
+    const saved = { ...shared, revision: 2, data: { ...shared.data, name: 'Saved shared' } };
+    const linkedLoad = deferred<CharacterCard[]>();
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: saved,
+      stale_segment_count: 0,
+    });
+    let listCall = 0;
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) => {
+      if (projectId !== 'project-b') return Promise.resolve([saved]);
+      listCall += 1;
+      return listCall === 1 ? linkedLoad.promise : Promise.resolve([saved]);
+    });
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [unrelated],
+      selectedCardId: unrelated.id,
+      activeProjectId: 'project-b',
+      projectGeneration: 1,
+    });
+
+    const loading = useCharacterStore.getState().loadCards('project-b');
+    await Promise.resolve();
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(shared.id, saved.data, null, undefined, 'project-a');
+    const result = await saving;
+    expect(result).toEqual({ card: saved, stale_segment_count: 0 });
+
+    linkedLoad.resolve([shared]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toEqual([unrelated]);
+
+    await useCharacterStore.getState().loadCards('project-b');
+    expect(useCharacterStore.getState().cards).toEqual([saved]);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it('clears project-owned card state when loading a different project', async () => {
     const projectA = 'project-a';
     const projectB = 'project-b';

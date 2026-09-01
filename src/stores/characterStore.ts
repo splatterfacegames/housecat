@@ -90,16 +90,33 @@ export const useCharacterStore = create<CharacterState>()(
   devtools(
     (set, get) => {
       let saveGeneration = 0;
-      const cardMutationGenerations = new Map<string, number>();
+      let cardMutationGeneration = 0;
+      const committedCardRevisions = new Map<string, number>();
+      const pendingSaveProjects = new Map<number, string | undefined>();
 
-      const mutationGenerationFor = (projectId: string | undefined) =>
-        projectId ? cardMutationGenerations.get(projectId) ?? 0 : 0;
+      const mutationGenerationFor = () => cardMutationGeneration;
 
-      const nextCardMutationGeneration = (projectId: string | undefined) => {
-        if (!projectId) return 0;
-        const generation = mutationGenerationFor(projectId) + 1;
-        cardMutationGenerations.set(projectId, generation);
-        return generation;
+      const nextCardMutationGeneration = (card: CharacterCard) => {
+        cardMutationGeneration += 1;
+        const committedRevision = committedCardRevisions.get(card.id) ?? 0;
+        if (card.revision > committedRevision) {
+          committedCardRevisions.set(card.id, card.revision);
+        }
+        return cardMutationGeneration;
+      };
+
+      const hasStaleCommittedCard = (cards: CharacterCard[]) =>
+        cards.some((card) => {
+          const committedRevision = committedCardRevisions.get(card.id);
+          return committedRevision !== undefined && card.revision < committedRevision;
+        });
+
+      const isSavePendingForProject = (projectId: string | null) => {
+        const targetProjectId = projectId ?? undefined;
+        for (const pendingProjectId of pendingSaveProjects.values()) {
+          if (pendingProjectId === targetProjectId) return true;
+        }
+        return false;
       };
 
       const nextRequestGeneration = () => {
@@ -135,9 +152,17 @@ export const useCharacterStore = create<CharacterState>()(
         isCurrentProject(projectId, projectGeneration) &&
         get().requestGeneration === requestGeneration;
 
-      const nextSaveGeneration = () => {
+      const nextSaveGeneration = (projectId: string | undefined) => {
         saveGeneration += 1;
+        pendingSaveProjects.set(saveGeneration, projectId);
         return saveGeneration;
+      };
+
+      const settleSaveGeneration = (generation: number) => {
+        if (!pendingSaveProjects.delete(generation)) return;
+        set((state) => ({
+          isSaving: isSavePendingForProject(state.activeProjectId),
+        }));
       };
 
       return {
@@ -159,7 +184,7 @@ export const useCharacterStore = create<CharacterState>()(
 
         loadCards: async (projectId) => {
           const projectGeneration = get().projectGeneration + 1;
-          const loadMutationGeneration = mutationGenerationFor(projectId);
+          const loadMutationGeneration = mutationGenerationFor();
           const projectChanged = get().activeProjectId !== projectId;
           if (projectChanged) {
             set({
@@ -174,21 +199,28 @@ export const useCharacterStore = create<CharacterState>()(
               pendingStaleCount: null,
               queuedReworkCount: null,
               isLoading: true,
-              isSaving: false,
+              isSaving: isSavePendingForProject(projectId),
               error: null,
             });
           } else {
-            set({ projectGeneration, isLoading: true, isSaving: false, error: null });
+            set({
+              projectGeneration,
+              isLoading: true,
+              isSaving: isSavePendingForProject(projectId),
+              error: null,
+            });
           }
-          const canPublishLoad = () =>
-            isCurrentProject(projectId, projectGeneration) &&
-            mutationGenerationFor(projectId) === loadMutationGeneration;
+          const canPublishLoad = (cards?: CharacterCard[]) => {
+            if (!isCurrentProject(projectId, projectGeneration)) return false;
+            if (mutationGenerationFor() === loadMutationGeneration) return true;
+            return cards !== undefined && !hasStaleCommittedCard(cards);
+          };
           try {
             const [cards, speakers] = await Promise.all([
               characterApi.list(projectId),
               characterApi.listSpeakers(projectId),
             ]);
-            if (!canPublishLoad()) {
+            if (!canPublishLoad(cards)) {
               if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
               return;
             }
@@ -275,17 +307,22 @@ export const useCharacterStore = create<CharacterState>()(
 
       saveCard: async (cardId, data, avatarPath, note, projectId) => {
         const saveActiveProjectId = get().activeProjectId;
-        const saveProjectId = projectId ?? saveActiveProjectId ?? undefined;
+        const saveProjectId =
+          projectId ??
+          saveActiveProjectId ??
+          get().cards.find((card) => card.id === cardId)?.project_id;
+        const saveProjectGenerationAtStart = get().projectGeneration;
         const requestGeneration = get().requestGeneration;
-        const currentSaveGeneration = nextSaveGeneration();
-        set({ isSaving: true, error: null });
+        const currentSaveGeneration = nextSaveGeneration(saveProjectId);
+        if (isActiveProject(saveProjectId)) set({ isSaving: true, error: null });
         try {
           const result = await characterApi.save(cardId, data, avatarPath, note, projectId);
+          settleSaveGeneration(currentSaveGeneration);
           // A successful API response means the durable transaction committed.
-          // Invalidate loads for this project before deciding whether this view
-          // is still allowed to publish the result.
+          // Invalidate every in-flight card-list snapshot before deciding
+          // whether this view is still allowed to publish the result.
           const savedProjectId = saveProjectId ?? result.card.project_id;
-          nextCardMutationGeneration(savedProjectId);
+          nextCardMutationGeneration(result.card);
           const saveProjectGeneration = get().projectGeneration;
           const isLatestSave = () => saveGeneration === currentSaveGeneration;
           const isSaveProjectActive = () => isActiveProject(savedProjectId);
@@ -314,7 +351,7 @@ export const useCharacterStore = create<CharacterState>()(
               if (!isLatestSave()) return { cards };
               return {
                 cards,
-                isSaving: false,
+                isSaving: isSavePendingForProject(state.activeProjectId),
                 ...(canPublishSaveDetails()
                   ? {
                       pendingStaleCount:
@@ -351,14 +388,18 @@ export const useCharacterStore = create<CharacterState>()(
 
           return result;
         } catch (error) {
+          settleSaveGeneration(currentSaveGeneration);
           if (
             !isActiveProject(saveProjectId) ||
-            (saveProjectId === undefined && get().activeProjectId !== saveActiveProjectId)
+            (saveProjectId === undefined && get().activeProjectId !== saveActiveProjectId) ||
+            get().projectGeneration !== saveProjectGenerationAtStart ||
+            get().requestGeneration !== requestGeneration ||
+            (get().selectedCardId !== null && get().selectedCardId !== cardId)
           ) {
             return null;
           }
           if (saveGeneration === currentSaveGeneration) {
-            set({ error: String(error), isSaving: false });
+            set({ error: String(error) });
           }
           return null;
         }
