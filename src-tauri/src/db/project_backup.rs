@@ -76,6 +76,7 @@ struct RestoreCleanup {
     committed: bool,
     owner_token: Option<String>,
     reservation: Option<PathBuf>,
+    destination_lock: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,7 +109,10 @@ impl Drop for RestoreCleanup {
             let _ = std::fs::remove_file(path);
         }
         if let Some(path) = self.reservation.take() {
-            let _ = std::fs::remove_file(path);
+            remove_owned_reservation(&path, self.owner_token.as_deref().unwrap_or_default());
+        }
+        if let Some(path) = self.destination_lock.take() {
+            remove_owned_reservation(&path, self.owner_token.as_deref().unwrap_or_default());
         }
     }
 }
@@ -507,6 +511,7 @@ pub fn restore_project_to(
             committed: false,
             owner_token: None,
             reservation: None,
+            destination_lock: None,
         };
         // A marker makes the post-commit publication recoverable if the
         // process dies between the SQL commit and directory publication.
@@ -533,6 +538,13 @@ pub fn restore_project_to(
             .open(&reservation)?;
         std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
         guard.reservation = Some(reservation);
+        let destination_lock = destination_lock_path(db, destination)?;
+        let mut lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination_lock)?;
+        std::io::Write::write_all(&mut lock, token.as_bytes())?;
+        guard.destination_lock = Some(destination_lock);
         guard
     } else {
         RestoreCleanup {
@@ -542,6 +554,7 @@ pub fn restore_project_to(
             committed: false,
             owner_token: None,
             reservation: None,
+            destination_lock: None,
         }
     };
     let read_conn = &conn;
@@ -725,6 +738,9 @@ pub fn restore_project_to(
     if let Some(destination) = cleanup.destination.as_ref() {
         std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
     }
+    if let Some(lock) = cleanup.destination_lock.take() {
+        remove_owned_reservation(&lock, cleanup.owner_token.as_deref().unwrap_or_default());
+    }
     Ok(project_id)
 }
 
@@ -752,6 +768,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             let destination = PathBuf::from(destination);
             if let Ok(reservation) = reservation_path(db, &destination, &pending.restore_id) {
                 remove_owned_reservation(&reservation, &pending.token);
+            }
+            if let Ok(lock) = destination_lock_path(db, &destination) {
+                remove_owned_reservation(&lock, &pending.token);
             }
         }
         let _ = std::fs::remove_file(marker);
@@ -782,6 +801,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     if !exists && state != "rolling_back" {
         let _ = std::fs::remove_dir_all(&staging);
         remove_owned_reservation(&reservation, &token);
+        if let Ok(lock) = destination_lock_path(db, &destination) {
+            remove_owned_reservation(&lock, &token);
+        }
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
@@ -800,6 +822,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             && !destination.join(".housecat-restore-owner").exists()
         {
             remove_owned_reservation(&reservation, &token);
+            if let Ok(lock) = destination_lock_path(db, &destination) {
+                remove_owned_reservation(&lock, &token);
+            }
             conn.execute(
                 "DELETE FROM restore_journal WHERE restore_id=?1",
                 [&pending.restore_id],
@@ -836,6 +861,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         }
         std::fs::remove_file(marker)?;
         remove_owned_reservation(&reservation, &token);
+        if let Ok(lock) = destination_lock_path(db, &destination) {
+            remove_owned_reservation(&lock, &token);
+        }
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
@@ -861,6 +889,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     )?;
     std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
     remove_owned_reservation(&reservation, &token);
+    if let Ok(lock) = destination_lock_path(db, &destination) {
+        remove_owned_reservation(&lock, &token);
+    }
     Ok(())
 }
 
@@ -1062,6 +1093,25 @@ fn remove_owned_reservation(path: &Path, token: &str) {
             let _ = file.unlock();
         }
     }
+}
+
+fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?
+        .canonicalize()?;
+    let name = destination
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ProjectBackupError::Invalid("invalid destination name".into()))?;
+    let root = db
+        .path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".housecat-restores");
+    std::fs::create_dir_all(&root)?;
+    let key = blake3::hash(format!("{}\\{}", parent.display(), name).as_bytes()).to_hex();
+    Ok(root.join(format!("{}.destination-lock", key)))
 }
 
 pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
