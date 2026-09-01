@@ -286,6 +286,7 @@ pub const MIGRATIONS: &[Migration] = &[
 mod tests {
     use super::*;
     use crate::db::Database;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn test_get_version() {
@@ -350,5 +351,36 @@ mod tests {
         migrate(&mut conn).unwrap();
 
         assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn database_startup_repairs_file_backed_v4_cards_and_is_idempotent() {
+        let path = std::env::temp_dir().join(format!("housecat-v4-{}.db", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+            INSERT INTO schema_version VALUES (4);
+            CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT);
+            INSERT INTO projects (id,name,source_lang,target_lang,path,settings,stats,client_id) VALUES ('p1','One','en','ja','/one','{}','{}',NULL);
+            INSERT INTO projects (id,name,source_lang,target_lang,path,settings,stats,client_id) VALUES ('p2','Two','en','ja','/two','{}','{}',NULL);
+            CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            INSERT INTO character_cards VALUES ('c1','Hero','calm, precise','2020-01-01','2020-02-02');
+            CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id, character_card_id));
+            INSERT INTO project_character_cards VALUES ('p1','c1');
+            INSERT INTO project_character_cards VALUES ('p2','c1');").unwrap();
+        drop(conn);
+
+        let db = Database::new(path.clone()).unwrap();
+        let check = db.get().unwrap();
+        assert!(column_exists(&check, "character_cards", "data").unwrap());
+        assert_eq!(check.query_row("SELECT data FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm, precise","voice_profile":"calm, precise"}"#);
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards_legacy WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
+        assert_eq!(check.query_row("SELECT created_at || ':' || modified_at FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), "2020-01-01:2020-02-02");
+        assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        drop(check);
+        drop(db);
+        let db2 = Database::new(path.clone()).unwrap();
+        assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        let _ = std::fs::remove_file(path);
     }
 }
