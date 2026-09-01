@@ -226,7 +226,9 @@ fn is_owned_backup_name(name: &str, prefix: &str) -> bool {
             .next()
             .is_some_and(|stamp| !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit()))
         && parts.next().map_or(true, |attempt| {
-            !attempt.is_empty() && attempt.chars().all(|c| c.is_ascii_digit())
+            !attempt.is_empty()
+                && attempt.chars().all(|c| c.is_ascii_digit())
+                && parts.next().is_none()
         })
 }
 
@@ -503,6 +505,20 @@ mod tests {
         let error = migrate_with_backup(&mut conn, &destination).unwrap_err();
         assert!(matches!(error, MigrationError::Backup(_)));
         assert_eq!(get_version(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn retention_parser_requires_the_entire_owned_basename() {
+        let prefix = "housecat.db.bak-v";
+        assert!(is_owned_backup_name("housecat.db.bak-v2-123-4", prefix));
+        assert!(!is_owned_backup_name(
+            "housecat.db.bak-v2-123-notes",
+            prefix
+        ));
+        assert!(!is_owned_backup_name(
+            "housecat.db.bak-v2-123-4-notes",
+            prefix
+        ));
     }
 
     #[test]

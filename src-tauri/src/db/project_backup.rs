@@ -71,6 +71,7 @@ pub type ProjectBackupResult<T> = Result<T, ProjectBackupError>;
 struct RestoreCleanup {
     temp: Option<PathBuf>,
     destination: Option<PathBuf>,
+    marker: Option<PathBuf>,
     committed: bool,
 }
 
@@ -84,6 +85,9 @@ impl Drop for RestoreCleanup {
         }
         if let Some(path) = self.destination.take() {
             let _ = std::fs::remove_dir_all(path);
+        }
+        if let Some(path) = self.marker.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -277,7 +281,7 @@ fn asset_paths(
             .get("id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ProjectBackupError::Invalid("character card has invalid id".into()))?;
-        if let Some(raw) = row.get("avatar_path") {
+        if let Some(raw) = row.get("avatar_path").filter(|v| !v.is_null()) {
             let value = raw
                 .as_str()
                 .ok_or_else(|| ProjectBackupError::Invalid("avatar path is not a string".into()))?;
@@ -395,12 +399,9 @@ pub fn restore_project_to(
         let temp = destination.with_file_name(format!(".housecat-restore-{}", Uuid::new_v4()));
         std::fs::create_dir(&temp)?;
         let result: ProjectBackupResult<()> = (|| {
-            for index in 0..zip.len() {
-                let mut entry = zip.by_index(index)?;
-                let name = entry.name().to_string();
-                let Some(relative) = name.strip_prefix("assets/") else {
-                    continue;
-                };
+            for declared in &archive_manifest.assets {
+                let mut entry = zip.by_name(&declared.member)?;
+                let relative = declared.member.strip_prefix("assets/").unwrap();
                 let mut parts = relative.splitn(2, '/');
                 let Some(kind) = parts.next() else {
                     continue;
@@ -434,23 +435,23 @@ pub fn restore_project_to(
         let mut guard = RestoreCleanup {
             temp: Some(temp),
             destination: None,
+            marker: None,
             committed: false,
         };
-        // Reserve the destination atomically. Any competing restore sees it
-        // and fails; the guard removes it on every later error.
-        std::fs::create_dir(destination)?;
-        guard.destination = Some(destination.to_path_buf());
-        let staged = guard.temp.take().unwrap();
-        for entry in std::fs::read_dir(&staged)? {
-            let entry = entry?;
-            std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
-        }
-        std::fs::remove_dir(staged)?;
+        // A marker makes the post-commit publication recoverable if the
+        // process dies between the SQL commit and directory publication.
+        let marker = destination.with_extension("housecat-restore-pending");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)?;
+        guard.marker = Some(marker);
         guard
     } else {
         RestoreCleanup {
             temp: None,
             destination: None,
+            marker: None,
             committed: false,
         }
     };
@@ -571,6 +572,21 @@ pub fn restore_project_to(
         return Err(ProjectBackupError::Database(error));
     }
     cleanup.committed = true;
+    if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
+        if let Err(error) = std::fs::create_dir(destination).and_then(|_| {
+            for entry in std::fs::read_dir(&temp)? {
+                let entry = entry?;
+                std::fs::rename(entry.path(), destination.join(entry.file_name()))?;
+            }
+            std::fs::remove_dir(&temp)
+        }) {
+            return Err(ProjectBackupError::Io(error));
+        }
+        cleanup.destination = Some(destination.to_path_buf());
+    }
+    if let Some(marker) = cleanup.marker.take() {
+        let _ = std::fs::remove_file(marker);
+    }
     Ok(project_id)
 }
 
@@ -759,12 +775,26 @@ fn validate_manifest_assets(
         .ok_or_else(|| ProjectBackupError::Invalid("missing character cards".into()))?;
     let mut keys = HashSet::new();
     let mut members = HashSet::new();
+    let mut restored_paths = HashSet::new();
     for asset in assets {
         if !keys.insert((asset.table.clone(), asset.row_id.clone()))
             || !members.insert(asset.member.clone())
+            || !restored_paths.insert(asset.restored_path.clone())
         {
             return Err(ProjectBackupError::Invalid(
                 "duplicate manifest asset identity".into(),
+            ));
+        }
+        let expected_member = if asset.table == "project_files" {
+            format!("assets/files/{}", asset.restored_path)
+        } else if asset.restored_path.starts_with("avatars/") {
+            format!("assets/{}", asset.restored_path)
+        } else {
+            String::new()
+        };
+        if asset.member != expected_member {
+            return Err(ProjectBackupError::Invalid(
+                "manifest member/path mismatch".into(),
             ));
         }
         let rows = match asset.table.as_str() {
@@ -950,11 +980,13 @@ mod tests {
         let id = Uuid::new_v4();
         let file_id = Uuid::new_v4();
         let segment_id = Uuid::new_v4();
+        let card_id = Uuid::new_v4();
         {
             let conn = source.get().unwrap();
             conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Demo','en','ja',?2,'{}')", params![id.to_string(), dir.path().to_string_lossy().to_string()]).unwrap();
             conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'demo.xlf','xliff','nested/demo.xlf')", params![file_id.to_string(), id.to_string()]).unwrap();
             conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'Hello','こんにちは')", params![segment_id.to_string(), file_id.to_string(), id.to_string()]).unwrap();
+            conn.execute("INSERT INTO character_cards (id,project_id,name,data,avatar_path) VALUES (?1,?2,'No Avatar','{}',NULL)", params![card_id.to_string(), id.to_string()]).unwrap();
         }
         let archive = dir.path().join("demo.housecat");
         backup_project(&source, id, &archive).unwrap();
