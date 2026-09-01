@@ -114,17 +114,20 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const handleSave = async () => {
     if (!canSave) return;
     setStatus(null);
-    const stale = await saveCard(
+    const result = await saveCard(
       card.id,
       nextData,
       avatarPath,
       note.trim() || undefined,
       projectId
     );
-    if (stale === null) return;
+    if (result === null) return;
+    const stale = result.stale_segment_count;
     setNote('');
     setStatus(
-      stale === 0
+      stale === null
+        ? 'Saved. Existing lines could not be checked.'
+        : stale === 0
         ? 'Saved. No existing lines predate this revision.'
         : `Saved as revision ${card.revision + 1}.`
     );

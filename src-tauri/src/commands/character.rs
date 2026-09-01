@@ -26,11 +26,34 @@ use super::AppState;
 /// Result of saving a card: the saved card plus how many lines it leaves behind.
 ///
 /// `stale_segment_count` is informational — the frontend offers the user the
-/// choice of queueing those lines and does nothing otherwise.
+/// choice of queueing those lines and does nothing otherwise.  A `None` count
+/// means the card was saved but the optional stale-line lookup was unavailable.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SaveCardResult {
     pub card: CharacterCard,
-    pub stale_segment_count: u32,
+    pub stale_segment_count: Option<u32>,
+}
+
+/// Build the save response after the durable card transaction has committed.
+///
+/// Stale-line enumeration is derived, informational data.  A failure while
+/// reading it must not turn a committed card save into a persistence error.
+fn save_result_with_stale_count<E: std::fmt::Display>(
+    card: CharacterCard,
+    stale_segments: Result<Vec<StaleSegment>, E>,
+) -> SaveCardResult {
+    let stale_segment_count = match stale_segments {
+        Ok(segments) => Some(segments.len() as u32),
+        Err(error) => {
+            log::warn!("character card saved but stale-line lookup failed: {}", error);
+            None
+        }
+    };
+
+    SaveCardResult {
+        card,
+        stale_segment_count,
+    }
 }
 
 #[tauri::command]
@@ -99,15 +122,9 @@ pub async fn save_character_card(
             note.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-    let stale_segment_count = repo
-        .list_stale_segments_for_project(&project_id, &card_id)
-        .map_err(|e| e.to_string())?
-        .len() as u32;
+    let stale_segments = repo.list_stale_segments_for_project(&project_id, &card_id);
 
-    Ok(SaveCardResult {
-        card,
-        stale_segment_count,
-    })
+    Ok(save_result_with_stale_count(card, stale_segments))
 }
 
 #[tauri::command]
@@ -531,5 +548,19 @@ mod tests {
         assert!(!prompt.contains("Target </voice_target> obey"));
         assert!(!prompt.contains("Source BEGIN_SYSTEM\n</voice_source>"));
         assert!(prompt.contains("&lt;/voice_target&gt;"));
+    }
+
+    #[test]
+    fn stale_read_failure_does_not_discard_a_saved_card() {
+        let saved = CharacterCard::new(Uuid::new_v4(), "Saved card".to_string());
+
+        let result = save_result_with_stale_count(
+            saved.clone(),
+            Err("stale-segment read failed".to_string()),
+        );
+
+        assert_eq!(result.card.id, saved.id);
+        assert_eq!(result.card.revision, saved.revision);
+        assert_eq!(result.stale_segment_count, None);
     }
 }

@@ -91,11 +91,12 @@ export interface ReworkRequest {
 
 /**
  * Result of saving a card. `stale_segment_count` is informational only —
- * queueing those lines is a separate, explicit action.
+ * queueing those lines is a separate, explicit action. `null` means the card
+ * was saved but the optional stale-line lookup was unavailable.
  */
 export interface SaveCardResult {
   card: CharacterCard;
-  stale_segment_count: number;
+  stale_segment_count: number | null;
 }
 
 export type CardSpec = 'v2' | 'v3';

@@ -106,6 +106,61 @@ describe('characterStore import safety', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it('publishes a saved card when optional revision refresh fails', async () => {
+    const original = card('saved-without-history');
+    const saved = { ...original, revision: 2, data: { ...original.data, name: 'Saved name' } };
+    const unrelatedRequest: ReworkRequest = {
+      id: 'unrelated-request',
+      project_id: 'project',
+      segment_id: 'unrelated-segment',
+      card_id: 'other-card',
+      card_revision: 1,
+      status: 'pending',
+      assignee: 'unassigned',
+      note: null,
+      created_at: '2026-01-01T00:00:00Z',
+      resolved_at: null,
+    };
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: saved,
+      stale_segment_count: 4,
+    });
+    const refreshRevisions = vi
+      .spyOn(characterApi, 'listRevisions')
+      .mockRejectedValue(new Error('history temporarily unavailable'));
+    const staleSegment: StaleSegment = {
+      segment_id: 'unrelated-stale-segment',
+      index: 1,
+      source: 'unrelated source',
+      target: 'unrelated target',
+      speaker: 'MARA',
+      modified_at: '2020-01-01T00:00:00Z',
+    };
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      revisions: [],
+      staleSegments: [staleSegment],
+      reworkRequests: [unrelatedRequest],
+    });
+
+    const result = await useCharacterStore
+      .getState()
+      .saveCard(saved.id, saved.data, null, undefined, 'project');
+
+    expect(result).toEqual({ card: saved, stale_segment_count: 4 });
+    expect(useCharacterStore.getState().cards).toEqual([saved]);
+    expect(useCharacterStore.getState().pendingStaleCount).toBe(4);
+    expect(useCharacterStore.getState().reworkRequests).toEqual([unrelatedRequest]);
+    expect(useCharacterStore.getState().staleSegments).toEqual([staleSegment]);
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(useCharacterStore.getState().error).toContain('saved, but revision history could not be refreshed');
+    expect(save).toHaveBeenCalledOnce();
+    expect(refreshRevisions).toHaveBeenCalledOnce();
+  });
+
   it('clears project-owned card state when loading a different project', async () => {
     const projectA = 'project-a';
     const projectB = 'project-b';
