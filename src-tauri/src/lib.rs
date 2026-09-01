@@ -24,6 +24,7 @@ pub mod mt;
 
 // File system watcher
 pub mod watcher;
+pub mod resilience;
 
 // Tauri IPC commands
 pub mod commands;

@@ -68,7 +68,7 @@ impl Default for AppSettings {
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    let conn = state.db.get().map_err(|e| e.to_string())?;
+    let conn = state.db.get().map_err(|e| { log::error!("get_settings database connection failed: {e}"); e.to_string() })?;
     
     let result = conn.query_row(
         "SELECT value FROM app_settings WHERE key = 'settings'",
@@ -77,7 +77,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, Str
     );
     
     match result {
-        Ok(json) => serde_json::from_str(&json).map_err(|e| e.to_string()),
+        Ok(json) => serde_json::from_str(&json).map_err(|e| { log::error!("get_settings decode failed: {e}"); e.to_string() }),
         Err(_) => Ok(AppSettings::default()),
     }
 }
@@ -87,13 +87,13 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<(), String> {
-    let conn = state.db.get().map_err(|e| e.to_string())?;
-    let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    let conn = state.db.get().map_err(|e| { log::error!("save_settings database connection failed: {e}"); e.to_string() })?;
+    let json = serde_json::to_string(&settings).map_err(|e| { log::error!("save_settings encode failed: {e}"); e.to_string() })?;
     
     conn.execute(
         "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('settings', ?)",
         [json],
-    ).map_err(|e| e.to_string())?;
+    ).map_err(|e| { log::error!("save_settings database write failed: {e}"); e.to_string() })?;
     
     Ok(())
 }
@@ -107,6 +107,22 @@ pub async fn get_data_directory() -> Result<String, String> {
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     
     Ok(data_dir.to_string_lossy().to_string())
+}
+
+/// Open the directory containing diagnostic logs in the platform file manager.
+#[tauri::command]
+pub async fn open_logs_directory() -> Result<(), String> {
+    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
+        .ok_or("Could not determine data directory")?;
+    let log_dir = dirs.data_dir().join("logs");
+    std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer").arg(&log_dir).spawn().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open").arg(&log_dir).spawn().map_err(|e| e.to_string())?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::process::Command::new("xdg-open").arg(&log_dir).spawn().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use housecat_lib::{
     commands::{AppState, WatcherState},
-    db::{Database, run_migrations},
+    db::{run_migrations, Database},
 };
 
 fn main() {
@@ -146,6 +146,7 @@ fn main() {
             housecat_lib::commands::get_settings,
             housecat_lib::commands::save_settings,
             housecat_lib::commands::get_data_directory,
+            housecat_lib::commands::open_logs_directory,
             // File watcher commands
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,
@@ -160,19 +161,23 @@ fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
     // Get the application data directory
     let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
         .ok_or("Could not determine application data directory")?;
-    
+
     let data_dir = dirs.data_dir();
     std::fs::create_dir_all(data_dir)?;
-    
+    if let Err(error) = housecat_lib::resilience::init_logging(data_dir) {
+        eprintln!("Failed to initialize file logging: {error}");
+        housecat_lib::resilience::install_fallback_panic_hook();
+    }
+
     let db_path = data_dir.join("housecat.db");
-    
+
     // Create database connection pool
     let db = Database::new(db_path.clone())?;
-    
+
     // Run migrations
     run_migrations(&db)?;
-    
+
     println!("Database initialized at: {:?}", db_path);
-    
+
     Ok(db)
 }

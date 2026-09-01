@@ -16,10 +16,18 @@ projects can be versioned with the embedded git implementation.
 - Segment editor with fuzzy/exact/context (100/101/102%) TM matching and concordance search
 - Dual TM model: protected master TM, per-project TM, quarantined client TMs
 - Glossary/termbase with term highlighting, QA engine (tags, numbers, punctuation, terminology)
+
 - Machine translation via DeepL, OpenAI or a local Ollama instance
 - Project version control (commit, branch, diff) with libgit2
 - File formats: XLIFF 1.2/2.0, SDLXLIFF, TMX, TBX, gettext PO, Java `.properties`, RESX,
   JSON/YAML i18n, SRT/VTT, Markdown, DOCX, CSV, bilingual XLSX, and Lua string tables
+
+## Updates and diagnostics
+
+HouseCat currently ships without an automatic updater. Check the project's
+release page manually for new versions. The desktop app writes rolling logs to
+the platform application data directory (`logs/` beside `housecat.db`); use
+Settings > Open log folder to retrieve them for bug reports.
 
 ## Requirements
 

@@ -14,3 +14,7 @@ export function errorMessage(err: unknown, fallback: string): string {
   }
   return fallback;
 }
+
+export function backendErrorMessage(err: unknown): string {
+  return errorMessage(err, 'The backend command failed. Check the logs for details.');
+}
