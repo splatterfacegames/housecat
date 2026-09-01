@@ -649,18 +649,28 @@ pub fn restore_project_to(
                 let entry = entry?;
                 copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
             }
-            let _ = std::fs::remove_file(destination.join(".housecat-restore-owner"));
             std::fs::remove_dir_all(&temp)
         }) {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                if let Some(id) = &restore_id {
+                    let _ = conn.execute(
+                        "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
+                        [id],
+                    );
+                }
+            }
             return Err(ProjectBackupError::Io(error));
         }
         cleanup.destination = Some(destination.to_path_buf());
     }
+    if let Some(marker) = cleanup.marker.take() {
+        std::fs::remove_file(marker)?;
+    }
     if let Some(id) = restore_id {
         conn.execute("DELETE FROM restore_journal WHERE restore_id=?1", [id])?;
     }
-    if let Some(marker) = cleanup.marker.take() {
-        let _ = std::fs::remove_file(marker);
+    if let Some(destination) = cleanup.destination.as_ref() {
+        std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
     }
     Ok(project_id)
 }
@@ -722,7 +732,9 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             return Ok(());
         }
         let owner = destination.join(".housecat-restore-owner");
-        if state != "rolling_back" && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str()) {
+        if state != "rolling_back"
+            && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
+        {
             return Err(ProjectBackupError::Invalid(
                 "pending destination is not owned by restore".into(),
             ));
@@ -740,8 +752,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             [&pending.restore_id],
         )?;
         tx.commit()?;
-        if destination.exists() { std::fs::remove_dir_all(&destination)?; }
-        if staging.exists() { std::fs::remove_dir_all(&staging)?; }
+        if destination.exists() {
+            std::fs::remove_dir_all(&destination)?;
+        }
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)?;
+        }
         std::fs::remove_file(marker)?;
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
@@ -760,9 +776,13 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         let entry = entry?;
         copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
     }
-    let _ = std::fs::remove_file(destination.join(".housecat-restore-owner"));
     std::fs::remove_dir_all(&staging)?;
     std::fs::remove_file(marker)?;
+    conn.execute(
+        "DELETE FROM restore_journal WHERE restore_id=?1",
+        [&pending.restore_id],
+    )?;
+    std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
     Ok(())
 }
 
