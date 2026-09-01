@@ -1,6 +1,6 @@
 //! File import/export commands
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use tauri::{State, Window, Emitter};
 use serde::Serialize;
