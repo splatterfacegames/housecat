@@ -1,5 +1,6 @@
 //! Self-contained project backup and restore archives.
 
+use fs2::FileExt;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1041,15 +1042,21 @@ fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<Pa
 }
 
 fn remove_owned_reservation(path: &Path, token: &str) {
-    // Rename first: ownership is checked on the atomically detached inode, so
-    // a concurrent replacement cannot cause us to delete the replacement.
-    let tombstone = path.with_extension(format!("retired-{}", Uuid::new_v4()));
-    if std::fs::rename(path, &tombstone).is_ok() {
-        if std::fs::read_to_string(&tombstone).ok().as_deref() == Some(token) {
-            let _ = std::fs::remove_file(&tombstone);
-        } else {
-            // Never delete an untrusted tombstone; leave it for inspection.
-            let _ = std::fs::rename(&tombstone, path);
+    // Lock and inspect the same handle.  Unlinking while this exclusive lock
+    // is held prevents a competing writer from replacing the pathname between
+    // token verification and removal.
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        if file.lock_exclusive().is_ok() {
+            let mut contents = String::new();
+            use std::io::Read;
+            if file.read_to_string(&mut contents).is_ok() && contents == token {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = file.unlock();
         }
     }
 }
