@@ -126,7 +126,7 @@ export const mockProjects: Project[] = [
 // Mock Segments
 // =============================================================================
 
-export const mockSegments = [
+const rawMockSegments = [
   {
     id: 'seg-1',
     file_id: 'file-1',
@@ -247,7 +247,14 @@ export const mockSegments = [
     created_at: now(),
     modified_at: now(),
   },
-] as Segment[];
+] as const;
+
+export const mockSegments: Segment[] = rawMockSegments.map(segment => ({
+  ...segment,
+  match_info: null,
+  metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, ...segment.metadata },
+  modified_by: null,
+}));
 
 // =============================================================================
 // Mock Files

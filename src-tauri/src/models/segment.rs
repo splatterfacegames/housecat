@@ -363,7 +363,11 @@ mod tests {
     #[test]
     fn serialized_shape_matches_shared_typescript_fixture() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../src/types/segment.contract.json")).unwrap();
-        let segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
+        let mut segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
+        segment.set_target("Bonjour".to_string());
+        segment.match_info = Some(MatchInfo { match_type: MatchType::Exact, score: 100, tm_id: Uuid::nil(), tu_id: Uuid::nil(), from_client_tm: false, original_source: Some("Hello".to_string()) });
+        segment.notes.push(SegmentNote::new("note".to_string(), NoteType::Context));
+        segment.notes.push(SegmentNote::new("warning".to_string(), NoteType::Warning));
         let encoded = serde_json::to_value(segment).unwrap();
         for key in fixture.as_object().unwrap().keys() {
             assert!(encoded.get(key).is_some(), "Rust Segment is missing {key}");
@@ -371,7 +375,10 @@ mod tests {
         for key in fixture["metadata"].as_object().unwrap().keys() {
             assert!(encoded["metadata"].get(key).is_some(), "Rust metadata is missing {key}");
         }
-        assert!(encoded["match_info"].is_null());
+        assert_eq!(encoded.as_object().unwrap().len(), fixture.as_object().unwrap().len());
+        assert_eq!(encoded["match_info"].as_object().unwrap().len(), fixture["match_info"].as_object().unwrap().len());
+        assert_eq!(encoded["notes"].as_array().unwrap().len(), 2);
+        assert_eq!(encoded["notes"][0].as_object().unwrap().len(), fixture["notes"][0].as_object().unwrap().len());
         assert!(encoded["modified_by"].is_null());
     }
 }

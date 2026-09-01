@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { segmentApi } from '../lib/api';
+import { projectApi, segmentApi } from '../lib/api';
 import { useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
@@ -55,10 +55,12 @@ describe('editor store', () => {
     useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1], currentSegmentIndex: 1 });
     useEditorStore.getState().setEditingTarget('Deux');
     vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
-    const refresh = vi.spyOn(useProjectStore.getState(), 'refreshStats').mockResolvedValue();
+    const project = { id: 'p', name: 'P', source_lang: 'en', target_lang: 'fr', path: '/p', created_at: '', modified_at: '', stats: { total_segments: 2, translated_segments: 0, reviewed_segments: 0, approved_segments: 0, total_words: 2, translated_words: 0 }, settings: { tm_ids: [], glossary_ids: [], mt_enabled: false, auto_propagate: false, match_threshold: 70 } };
+    useProjectStore.setState({ currentProject: project, projects: [project] });
+    const refresh = vi.spyOn(projectApi, 'getStats').mockResolvedValue({ ...project.stats, translated_segments: 1 });
     await useEditorStore.getState().saveSegment();
     await vi.advanceTimersByTimeAsync(400);
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledWith('p');
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
     expect(useEditorStore.getState().currentSegmentIndex).toBe(1);
     vi.useRealTimers();
