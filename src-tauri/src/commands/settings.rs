@@ -115,10 +115,12 @@ mod tests {
 
     #[test]
     fn round_trips_editor_behavior_and_display_settings() {
-        let mut settings = AppSettings::default();
-        settings.go_to_next_untranslated_after_confirm = false;
-        settings.show_whitespace = true;
-        settings.target_font_family = "Noto Sans JP".to_string();
+        let settings = AppSettings {
+            go_to_next_untranslated_after_confirm: false,
+            show_whitespace: true,
+            target_font_family: "Noto Sans JP".to_string(),
+            ..Default::default()
+        };
 
         let json = serde_json::to_string(&settings).unwrap();
         let loaded: AppSettings = serde_json::from_str(&json).unwrap();

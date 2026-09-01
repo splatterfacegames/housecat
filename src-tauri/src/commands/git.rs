@@ -531,7 +531,7 @@ fn export_segments_to_file(
 /// Rewrite a non-XLIFF file by re-parsing it, applying the new targets and
 /// serializing it with the writer for its format.
 fn rewrite_via_parser(
-    path: &PathBuf,
+    path: &Path,
     format: &FileFormat,
     content: &str,
     updates: &HashMap<String, &str>,

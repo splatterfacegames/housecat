@@ -199,8 +199,6 @@ impl BilingualParser for MarkdownParser {
                     if let Some(caps) = blockquote_re.captures(lines[i]) {
                         quote_lines.push(caps.get(1).unwrap().as_str());
                         i += 1;
-                    } else if lines[i].trim().is_empty() {
-                        break;
                     } else {
                         break;
                     }
@@ -368,7 +366,10 @@ impl BilingualParser for MarkdownParser {
                     // For now, just output as-is
                     write!(output, "| {} ", text)?;
                 }
-                Some("paragraph") | _ => {
+                Some("paragraph") => {
+                    writeln!(output, "{}\n", text)?;
+                }
+                _ => {
                     writeln!(output, "{}\n", text)?;
                 }
             }
