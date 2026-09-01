@@ -1545,8 +1545,14 @@ fn validate_archive_ownership(
         }
     }
     let card_ids = owned_ids("character_cards", "id")?;
+    let linked_card_ids: HashSet<String> = table("project_character_cards")?
+        .iter()
+        .filter_map(|r| r.get("character_card_id").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
     for row in table("character_cards")? {
-        if row.get("project_id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        let owner = row.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+        let card_id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if owner.is_empty() || (owner != id && !linked_card_ids.contains(card_id)) {
             return Err(ProjectBackupError::Invalid("character card has invalid owner".into()));
         }
     }
@@ -1853,6 +1859,54 @@ mod tests {
         assert!(
             matches!(collision, ProjectBackupError::Invalid(message) if message.contains("collision"))
         );
+    }
+
+    #[test]
+    fn backup_and_restore_preserves_foreign_owned_shared_card_links() {
+        let dir = tempdir().unwrap();
+        let source = Database::in_memory().unwrap();
+        let owner = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let segment = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        std::fs::write(dir.path().join("b.txt"), b"source").unwrap();
+        let conn = source.get().unwrap();
+        conn.execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'A','en','ja','/a','{}'),(?2,'B','en','ja',?3,'{}')", params![owner.to_string(), project.to_string(), dir.path().to_string_lossy().to_string()]).unwrap();
+        conn.execute("INSERT INTO character_cards (id,project_id,name,data) VALUES (?1,?2,'Shared','{}')", params![card.to_string(), owner.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'b.txt','txt','b.txt')", params![file.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,'S','T')", params![segment.to_string(), file.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO speaker_card_links (project_id,speaker,card_id) VALUES (?1,'Hero',?2)", params![project.to_string(), card.to_string()]).unwrap();
+        conn.execute("INSERT INTO rework_requests (id,project_id,segment_id,card_id,card_revision) VALUES (?1,?2,?3,?4,1)", params![request.to_string(), project.to_string(), segment.to_string(), card.to_string()]).unwrap();
+        drop(conn);
+        let archive = dir.path().join("shared.housecat");
+        backup_project(&source, project, &archive).unwrap();
+        let relation_json = std::fs::File::open(&archive).unwrap();
+        let mut zip = ZipArchive::new(relation_json).unwrap();
+        let mut relation = String::new();
+        zip.by_name("project_character_cards.json").unwrap().read_to_string(&mut relation).unwrap();
+        assert!(relation.contains(&card.to_string()));
+        drop(zip);
+        let mut crafted = Vec::new();
+        let mut crafted_zip = ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+        for (name, _) in TABLES {
+            let mut entry = crafted_zip.by_name(&format!("{}.json", name)).unwrap();
+            let mut bytes = String::new();
+            entry.read_to_string(&mut bytes).unwrap();
+            crafted.push(((*name).to_string(), serde_json::from_str::<ArchiveTable>(&bytes).unwrap()));
+        }
+        crafted.iter_mut().find(|(name, _)| name == "project_character_cards").unwrap().1.rows.clear();
+        assert!(validate_archive_ownership(&crafted, project).is_err());
+        let restored = Database::in_memory().unwrap();
+        restore_project(&restored, &archive).unwrap();
+        let check = restored.get().unwrap();
+        assert_eq!(check.query_row("SELECT project_id FROM character_cards WHERE id=?1", [card.to_string()], |r| r.get::<_, String>(0)).unwrap(), project.to_string());
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards WHERE project_id=?1 AND character_card_id=?2", params![project.to_string(), card.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM speaker_card_links WHERE project_id=?1 AND card_id=?2", params![project.to_string(), card.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM rework_requests WHERE id=?1", [request.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(source.get().unwrap().query_row("SELECT project_id FROM character_cards WHERE id=?1", [card.to_string()], |r| r.get::<_, String>(0)).unwrap(), owner.to_string());
     }
 
     #[test]
