@@ -374,7 +374,9 @@ CREATE TABLE IF NOT EXISTS restore_journal (
     project_id TEXT NOT NULL,
     destination TEXT NOT NULL,
     row_ids TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'pending'
+    state TEXT NOT NULL DEFAULT 'pending',
+    publish_path TEXT,
+    publish_state TEXT NOT NULL DEFAULT 'not_started'
 );
 "#;
 

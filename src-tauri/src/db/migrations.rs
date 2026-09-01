@@ -65,6 +65,9 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
     }
 
+    // Restore publication metadata was added after the original journal
+    // table. Keep this compatibility repair idempotent for existing v3 DBs.
+    ensure_restore_publish_columns(conn)?;
     if current == SCHEMA_VERSION {
         println!("Database is up to date, no migrations needed");
         return Ok(());
@@ -84,6 +87,19 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     }
     tx.commit()?;
 
+    Ok(())
+}
+
+fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
+    if !column_exists(conn, "restore_journal", "publish_path")? {
+        conn.execute(
+            "ALTER TABLE restore_journal ADD COLUMN publish_path TEXT",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "restore_journal", "publish_state")? {
+        conn.execute("ALTER TABLE restore_journal ADD COLUMN publish_state TEXT NOT NULL DEFAULT 'not_started'", [])?;
+    }
     Ok(())
 }
 
@@ -349,6 +365,8 @@ mod tests {
 
         assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
         assert!(column_exists(&conn, "segments", "staged").unwrap());
+        assert!(column_exists(&conn, "restore_journal", "publish_path").unwrap());
+        assert!(column_exists(&conn, "restore_journal", "publish_state").unwrap());
     }
 
     #[test]

@@ -85,6 +85,8 @@ struct PendingRestore {
     token: String,
     #[serde(default)]
     destination: Option<String>,
+    #[serde(default)]
+    publish_path: Option<String>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -516,10 +518,15 @@ pub fn restore_project_to(
         // A marker makes the post-commit publication recoverable if the
         // process dies between the SQL commit and directory publication.
         let marker = root.join(format!("{}.json", restore_id));
+        let publish_path = destination
+            .parent()
+            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
+            .join(format!(".housecat-restore-publish-{}", restore_id));
         let pending = PendingRestore {
             restore_id: restore_id.to_string(),
             token: token.clone(),
             destination: Some(destination.to_string_lossy().to_string()),
+            publish_path: Some(publish_path.to_string_lossy().to_string()),
         };
         let mut marker_file = std::fs::OpenOptions::new()
             .write(true)
@@ -684,8 +691,8 @@ pub fn restore_project_to(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         tx.execute(
-            "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)",
-            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?],
+            "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?, cleanup.marker.as_ref().and_then(|marker| marker.file_stem()).and_then(|_| portable_path.and_then(|p| p.parent())).map(|parent| parent.join(format!(".housecat-restore-publish-{}", id)).to_string_lossy().to_string())],
         )?;
     }
     if let Err(error) = tx.commit() {
@@ -709,7 +716,23 @@ pub fn restore_project_to(
             .reservation
             .take()
             .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
-        if let Err(error) = publish_staged(&temp, destination) {
+        let publish_path = cleanup
+            .marker
+            .as_ref()
+            .and_then(|_| portable_path.and_then(|p| p.parent()))
+            .map(|parent| {
+                parent.join(format!(
+                    ".housecat-restore-publish-{}",
+                    restore_id.as_deref().unwrap_or_default()
+                ))
+            });
+        if let Some(id) = &restore_id {
+            conn.execute(
+                "UPDATE restore_journal SET publish_state='copying' WHERE restore_id=?1",
+                [id],
+            )?;
+        }
+        if let Err(error) = publish_staged(&temp, destination, publish_path.as_deref()) {
             if let Some(id) = &restore_id {
                 // Keep the journal state and the path rewrite in one transaction.  A
                 // failed publication must never leave a committed project pointing at
@@ -753,14 +776,16 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
         .canonicalize()?;
     let mut conn = db.get()?;
-    let journal: Option<(String, String, String, String, String)> = conn
+    let journal: Option<(String, String, String, String, String, Option<String>)> = conn
         .query_row(
-            "SELECT token,project_id,destination,row_ids,state FROM restore_journal WHERE restore_id=?1",
+            "SELECT token,project_id,destination,row_ids,state,publish_path FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    let Some((token, project_id, destination_text, row_json, state)) = journal else {
+    let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
+        journal
+    else {
         let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
         // A crash can leave the marker before the journal insert.  Only remove
         // a reservation when its contents prove it belongs to this marker.
@@ -782,6 +807,16 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         ));
     }
     let destination = PathBuf::from(destination_text);
+    let publish_path = journal_publish_path
+        .or_else(|| pending.publish_path.clone())
+        .map(PathBuf::from);
+    if let (Some(marked), Some(recorded)) = (&pending.publish_path, &publish_path) {
+        if marked != &recorded.to_string_lossy() {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore publish path mismatch".into(),
+            ));
+        }
+    }
     if let Some(marked_destination) = pending.destination.as_deref() {
         if marked_destination != destination.to_string_lossy() {
             return Err(ProjectBackupError::Invalid(
@@ -881,7 +916,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             params![destination.to_string_lossy().to_string(), project_id],
         )?;
     }
-    publish_staged(&staging, &destination)?;
+    publish_staged(&staging, &destination, publish_path.as_deref())?;
     std::fs::remove_file(marker)?;
     conn.execute(
         "DELETE FROM restore_journal WHERE restore_id=?1",
@@ -908,9 +943,25 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
+fn publish_staged(
+    staging: &Path,
+    destination: &Path,
+    persisted_publish_path: Option<&Path>,
+) -> std::io::Result<()> {
     match no_replace_rename(staging, destination) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if let Some(path) = persisted_publish_path {
+                let owner = std::fs::read_to_string(destination.join(".housecat-restore-owner"))?;
+                if std::fs::read_to_string(path.join(".housecat-restore-owner"))
+                    .ok()
+                    .as_deref()
+                    == Some(owner.trim())
+                {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
             // Build the cross-device copy in a uniquely named sibling.  The
             // final destination is never created until this directory already
@@ -922,8 +973,26 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
                     "destination has no parent",
                 )
             })?;
-            let temp = parent.join(format!(".housecat-restore-publish-{}", Uuid::new_v4()));
-            std::fs::create_dir(&temp)?;
+            let temp = persisted_publish_path
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    parent.join(format!(".housecat-restore-publish-{}", Uuid::new_v4()))
+                });
+            if temp.exists() {
+                let expected = std::fs::read_to_string(staging.join(".housecat-restore-owner"))?;
+                if std::fs::read_to_string(temp.join(".housecat-restore-owner"))
+                    .ok()
+                    .as_deref()
+                    != Some(expected.trim())
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "publish sibling is not owned by restore",
+                    ));
+                }
+            } else {
+                std::fs::create_dir(&temp)?;
+            }
             let result = (|| {
                 std::fs::copy(
                     staging.join(".housecat-restore-owner"),
@@ -1149,6 +1218,7 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
                 restore_id: restore_id.clone(),
                 token,
                 destination: None,
+                publish_path: None,
             })?;
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -1628,6 +1698,7 @@ mod tests {
                 restore_id: "r".into(),
                 token: "t".into(),
                 destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: None,
             })
             .unwrap(),
         )
@@ -1644,5 +1715,62 @@ mod tests {
                 |r| r.get::<_, bool>(0)
             )
             .unwrap());
+    }
+
+    #[test]
+    fn same_destination_lock_serializes_different_projects() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let destination = dir.path().join("shared-destination");
+        let lock = destination_lock_path(&db, &destination).unwrap();
+        std::fs::write(&lock, b"project-a-token").unwrap();
+        let second = destination_lock_path(&db, &destination).unwrap();
+        let result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(second);
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
+        let _ = std::fs::remove_file(lock);
+    }
+
+    #[test]
+    fn recovery_reuses_authenticated_publish_sibling_and_retires_it_after_promotion() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"t").unwrap();
+        std::fs::write(staging.join("payload"), b"complete").unwrap();
+        let sibling = destination
+            .parent()
+            .unwrap()
+            .join(".housecat-restore-publish-r");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(sibling.join(".housecat-restore-owner"), b"t").unwrap();
+        std::fs::write(sibling.join("partial"), b"resume-me").unwrap();
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES ('r','t',?1,?2,?3,?4)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects", id.to_string())]).unwrap(), sibling.to_string_lossy().to_string()]).unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: Some(sibling.to_string_lossy().to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        recover_pending_restore(&db, &marker).unwrap();
+        assert_eq!(
+            std::fs::read(destination.join("payload")).unwrap(),
+            b"complete"
+        );
+        assert!(!sibling.exists());
     }
 }
