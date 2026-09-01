@@ -445,20 +445,34 @@ impl LuaTableParser {
         index
     }
 
-    fn trailing_comment(content: &str, start: usize) -> (Option<String>, usize) {
+    fn trailing_comment(content: &str, start: usize) -> ParserResult<(Option<String>, usize)> {
         let bytes = content.as_bytes();
         if !bytes
             .get(start..)
             .is_some_and(|rest| rest.starts_with(b"--"))
         {
-            return (None, start);
+            return Ok((None, start));
         }
         let comment_start = start + 2;
+        if let Some(open_end) = Self::long_string_open_end(bytes, comment_start) {
+            let equals = open_end - comment_start - 2;
+            let comment_end = Self::long_string_close_end(bytes, open_end, equals).ok_or_else(
+                || {
+                    ParserError::Unsupported(
+                        "Lua table contains an unterminated trailing comment".to_string(),
+                    )
+                },
+            )?;
+            return Ok((
+                Some(content[comment_start..comment_end].to_string()),
+                comment_end,
+            ));
+        }
         let comment_end = Self::skip_line_comment(bytes, comment_start);
-        (
+        Ok((
             Some(content[comment_start..comment_end].to_string()),
             comment_end,
-        )
+        ))
     }
 
     /// Try to parse one supported assignment beginning at a statement's first
@@ -570,7 +584,7 @@ impl LuaTableParser {
             .get(after_value..)
             .is_some_and(|rest| rest.starts_with(b"--"))
         {
-            Self::trailing_comment(content, after_value)
+            Self::trailing_comment(content, after_value)?
         } else {
             return Err(ParserError::Unsupported(
                 "Lua table contains an unsupported or nested assignment".to_string(),
@@ -1535,5 +1549,50 @@ return t
         let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
         assert_eq!(parsed.segments.len(), 1);
         assert_eq!(parsed.segments[0].id.as_deref(), Some("s:76697369626c65"));
+    }
+
+    #[test]
+    fn trailing_long_comment_consumes_assignment_text_and_preserves_template_bytes() {
+        let parser = LuaTableParser::new();
+        let input = "local t = {}\nt.ok = \"x\" --[[\nt.fake = \"comment\"\n]]\nt.visible = \"y\"\nreturn t\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+
+        assert_eq!(
+            parsed
+                .segments
+                .iter()
+                .map(|segment| segment.source.as_str())
+                .collect::<Vec<_>>(),
+            vec!["x", "y"]
+        );
+        parsed.segments[0].target = "translated".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"local t = {}\nt.ok = \"translated\" --[[\nt.fake = \"comment\"\n]]\nt.visible = \"y\"\nreturn t\n"
+        );
+    }
+
+    #[test]
+    fn trailing_long_comment_with_equal_delimiter_consumes_assignment_text_and_preserves_bytes() {
+        let parser = LuaTableParser::new();
+        let input = "local t = {}\nt.ok = \"x\" --[=[\nt.fake = \"comment\"\n]=]\nt.visible = \"y\"\nreturn t\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+
+        assert_eq!(parsed.segments.len(), 2);
+        parsed.segments[0].target = "translated".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"local t = {}\nt.ok = \"translated\" --[=[\nt.fake = \"comment\"\n]=]\nt.visible = \"y\"\nreturn t\n"
+        );
     }
 }

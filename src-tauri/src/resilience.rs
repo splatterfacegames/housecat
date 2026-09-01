@@ -100,7 +100,7 @@ pub fn init_logging(data_dir: &Path) -> std::io::Result<Arc<FileLogger>> {
     let logger = FileLogger::initialize(data_dir)?;
     log::set_max_level(LevelFilter::Info);
     log::set_boxed_logger(Box::new(logger.clone()))
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     install_panic_hook(logger.clone());
     Ok(logger)
 }
