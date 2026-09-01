@@ -38,7 +38,7 @@ impl Database {
     pub fn new(path: PathBuf) -> DbResult<Self> {
         // A legacy database may be changed by SCHEMA_SQL below (CREATE TABLE
         // IF NOT EXISTS can add modern tables), so snapshot it first.
-        if path != ":memory:"
+        if path.as_os_str() != ":memory:"
             && path.exists()
             && std::fs::metadata(&path)
                 .map(|m| m.len() > 0)
@@ -97,7 +97,7 @@ impl Database {
 
         let db = Self { pool, path };
         db.initialize()?;
-        if db.path != ":memory:" {
+        if db.path.as_os_str() != ":memory:" {
             super::project_backup::recover_pending_restores(&db)
                 .map_err(|e| DbError::Migration(e.to_string()))?;
         }
