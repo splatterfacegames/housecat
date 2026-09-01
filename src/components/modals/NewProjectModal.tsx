@@ -56,13 +56,18 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, isLoading, error } = useProjectStore();
-  const { closeNewProjectModal } = useUIStore();
+  const { createProject, importFile, isLoading, error } = useProjectStore();
+  const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('de');
   const [path, setPath] = useState('');
+
+  const handleClose = () => {
+    setPendingImportPath(null);
+    closeNewProjectModal();
+  };
 
   const handleSelectPath = async () => {
     try {
@@ -83,7 +88,17 @@ export function NewProjectModal() {
 
     try {
       await createProject(name, sourceLang, targetLang, path);
+      const fileToImport = pendingImportPath;
+      setPendingImportPath(null);
       closeNewProjectModal();
+      if (fileToImport) {
+        try {
+          await importFile(fileToImport);
+          addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
+        } catch (importError) {
+          addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
+        }
+      }
     } catch {
       // Error is handled by the store
     }
@@ -95,7 +110,7 @@ export function NewProjectModal() {
     <>
       {/* Backdrop */}
       <div
-        onClick={closeNewProjectModal}
+        onClick={handleClose}
         style={{
           position: 'fixed',
           inset: 0,
@@ -142,7 +157,7 @@ export function NewProjectModal() {
             Create project
           </h2>
           <button
-            onClick={closeNewProjectModal}
+            onClick={handleClose}
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
@@ -278,7 +293,7 @@ export function NewProjectModal() {
           }}
         >
           <button
-            onClick={closeNewProjectModal}
+            onClick={handleClose}
             className="btn btn-secondary"
           >
             Cancel

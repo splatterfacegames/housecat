@@ -13,6 +13,11 @@ import AddIcon from '@mui/icons-material/Add';
 import StarOutlineIcon from '@mui/icons-material/StarOutline';
 import StarIcon from '@mui/icons-material/Star';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import SecurityOutlinedIcon from '@mui/icons-material/SecurityOutlined';
+import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
+import { openDialog } from '../../lib/tauri';
 
 // Styles
 const containerStyle: CSSProperties = {
@@ -251,11 +256,29 @@ const actionsCellStyle: CSSProperties = {
   transition: 'opacity 0.1s',
 };
 
+function OnboardingCard({
+  Icon, title, description, action,
+}: { Icon: React.ComponentType<{ sx?: object }>; title: string; description: string; action?: React.ReactNode }) {
+  return <div style={{ padding: '16px', border: '1px solid var(--hc-border)', borderRadius: '6px', backgroundColor: 'var(--hc-bg-secondary)', minHeight: '128px' }}>
+    <Icon sx={{ fontSize: 22 }} />
+    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--hc-text)', marginTop: '8px' }}>{title}</div>
+    <div style={{ fontSize: '12px', lineHeight: 1.45, color: 'var(--hc-text-subtle)', marginTop: '4px' }}>{description}</div>
+    {action}
+  </div>;
+}
+
 export function WelcomeView() {
   const { projects, openProject } = useProjectStore();
-  const { openNewProjectModal } = useUIStore();
+  const { openNewProjectModal, openNewTmModal, setPendingImportPath } = useUIStore();
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
+  const handleImportFirstFile = async () => {
+    const selected = await openDialog({ multiple: false, title: 'Select file to import', filters: [{ name: 'All Files', extensions: ['*'] }] });
+    if (typeof selected === 'string') {
+      setPendingImportPath(selected);
+      openNewProjectModal();
+    }
+  };
 
   // Sort projects by modified date
   const recentProjects = [...projects]
@@ -286,11 +309,12 @@ export function WelcomeView() {
           <div style={buttonGroupStyle}>
             <button
               style={secondaryButtonStyle}
+              onClick={handleImportFirstFile}
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
             >
               <FolderOpenOutlinedIcon sx={{ fontSize: 18 }} />
-              <span>Open</span>
+              <span>Import a file</span>
             </button>
             <button
               onClick={openNewProjectModal}
@@ -315,8 +339,10 @@ export function WelcomeView() {
               />
               <h3 style={emptyTitleStyle}>No projects yet</h3>
               <p style={emptyDescStyle}>
-                Create your first translation project to get started
+                HouseCat keeps your work local. Create a project for your game or localization
+                files, then translate with your own memories and built-in version control.
               </p>
+              <div style={{ ...buttonGroupStyle, justifyContent: 'center', marginBottom: '32px' }}>
               <button
                 onClick={openNewProjectModal}
                 style={primaryButtonStyle}
@@ -326,6 +352,13 @@ export function WelcomeView() {
                 <AddIcon sx={{ fontSize: 18 }} />
                 <span>Create project</span>
               </button>
+              <button onClick={handleImportFirstFile} style={secondaryButtonStyle}><FileUploadOutlinedIcon sx={{ fontSize: 18 }} /><span>Import a file</span></button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', maxWidth: '780px', margin: '0 auto', textAlign: 'left' }}>
+                <OnboardingCard Icon={SecurityOutlinedIcon} title="Your files stay local" description="Projects and translation memories live on your disk." />
+                <OnboardingCard Icon={MemoryOutlinedIcon} title="Master TM + Project TM" description="Keep your career corpus protected while project work stays exportable." action={<button onClick={() => openNewTmModal('master')} style={{ ...secondaryButtonStyle, marginTop: '10px', padding: '6px 8px', fontSize: '12px' }}>Set up Master TM</button>} />
+                <OnboardingCard Icon={HistoryOutlinedIcon} title="Version control built in" description="Create checkpoints and review changes as you translate." />
+              </div>
             </div>
           ) : (
             <>

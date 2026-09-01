@@ -58,6 +58,29 @@ fixtures. This exists for styling and layout work only: the fallbacks are compil
 production builds and throw instead of returning fabricated data, so a shipped build can
 never quietly show mock projects or TM matches.
 
+### First project walkthrough (LocJAM game)
+
+HouseCat works well for game localization. To try a complete small project, download the
+external LocJAM example kit first, then:
+
+1. Start HouseCat and choose **Create project** on the empty Projects screen. Use the source and
+   target languages for the game (for example, English → Japanese).
+2. Open the project, choose **Import file**, and select the LocJAM `.lua` string table from your
+   game kit. HouseCat creates segments while preserving the source file structure.
+3. Open **Translation Memory** and create or import a **Project TM** for this job. If you have a
+   personal corpus, create a **Master TM** separately; it is read-only during projects and is
+   never included in client deliverables.
+4. Translate in the editor. TM matches appear beside each segment, QA panels flag issues, and
+   **Ctrl/Cmd + Enter** confirms a segment and moves to the next one.
+5. Use **Ctrl/Cmd + Shift + S** to create a checkpoint as you work. The built-in version control
+   lets you review changes and return to a known point before exporting.
+6. When the game is ready, choose **Export** from the project. Only the project work is exported;
+   your Master TM remains protected. The format-specific LocJAM details are in
+   [the game localization guide](docs/game-localization.md).
+
+Press **Ctrl/Cmd + K** and search for “Keyboard Shortcuts” at any time, or use the Help button in
+the header for the in-app reference.
+
 ## Building a release
 
 ```bash

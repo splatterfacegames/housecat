@@ -193,6 +193,10 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
             <span style={tipLabelStyle}>Tip:</span> Most shortcuts work globally.
             Navigation shortcuts (Ctrl+Up/Down) also work while editing in the target field.
           </p>
+          <p style={{ ...tipTextStyle, marginTop: '8px' }}>
+            In development builds, Ctrl/Cmd + Shift + I may be claimed by the WebKit inspector.
+            Release bundles disable devtools, so Insert source at cursor works normally there.
+          </p>
         </div>
       </div>
     </Modal>

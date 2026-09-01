@@ -83,7 +83,7 @@ export function TMView() {
               Translation Memories
             </h2>
             <button
-              onClick={openNewTmModal}
+              onClick={() => openNewTmModal()}
               style={{
                 padding: '8px',
                 borderRadius: '4px',
@@ -165,7 +165,7 @@ export function TMView() {
             >
               <p>No translation memories</p>
               <button
-                onClick={openNewTmModal}
+                onClick={() => openNewTmModal()}
                 style={{
                   marginTop: '8px',
                   color: 'var(--hc-primary)',
