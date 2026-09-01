@@ -10,10 +10,11 @@ git tag v0.1.1
 git push origin v0.1.1
 ```
 
-The `Release installers` workflow builds Linux (`.deb`, `.AppImage`, and `.rpm`),
-Windows (`.msi` and `.exe`), and macOS (`.dmg`) artifacts in parallel and attaches
-them to a draft GitHub Release. Review the draft and publish it manually. A draft
-prevents a broken or incomplete matrix run from becoming a public release.
+The `Release installers` workflow accepts strict `vMAJOR.MINOR.PATCH` SemVer tags,
+verifies both manifests match the tag, builds Linux, Windows, and macOS artifacts,
+and attaches each platform's SHA-256 checksum file to a draft GitHub Release. Tags
+containing `-` are marked as GitHub prereleases. Review and publish the draft
+manually.
 
 ## Signing and notarization policy
 
@@ -21,12 +22,12 @@ The repository does not contain signing keys. With no repository secrets configu
 the workflow intentionally produces unsigned artifacts:
 
 * Windows may show an “unknown publisher” SmartScreen warning.
-* macOS Gatekeeper may report that the developer cannot be verified; users can
-  remove the quarantine attribute only when they trust the downloaded artifact.
+* macOS uses an ad-hoc `-` signing identity when no Developer ID identity is
+  configured. Gatekeeper may still report that the developer cannot be verified.
 * Linux packages are not cryptographically signed by this workflow.
 
-For a production distribution, configure the release environment with the relevant
-GitHub Actions secrets before publishing. Tauri updater keys use
+For a production distribution, configure the protected GitHub Actions `release`
+environment with the relevant secrets. Tauri updater keys use
 `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. macOS
 Developer ID signing and notarization use the `APPLE_*` secrets passed by the
 workflow. Keep these secrets in an environment protected by required reviewers;
@@ -34,6 +35,10 @@ never commit them or put them in `tauri.conf.json`. Windows Authenticode signing
 requires adding the organization’s certificate/thumbprint step and secret to the
 workflow. Until those credentials and a reproducible certificate-rotation process
 exist, label each release as unsigned.
+
+The macOS job targets `macos-14` (Apple Silicon), producing an Apple-Silicon `.dmg`,
+not a universal binary. An Intel/universal release needs an additional reviewed
+runner/target and must be called out in its release notes.
 
 ## Validation checklist
 
