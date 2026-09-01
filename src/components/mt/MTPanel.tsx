@@ -132,8 +132,36 @@ function segmentContextIdentity(segment: Segment): unknown[] {
   ];
 }
 
+function compareGlossaryHintText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/**
+ * Match responses are not required to preserve backend row order. Keep one
+ * canonical order at the MT boundary so provider payloads, refresh checks,
+ * and result identities all describe the same snapshot. The original index
+ * is the final tie-breaker, preserving duplicate multiplicity and making the
+ * sort deterministic even on runtimes without a stable Array#sort.
+ */
+function canonicalizeGlossaryHints(glossaryHints: GlossaryHint[]): GlossaryHint[] {
+  return glossaryHints
+    .map((hint, index) => ({ hint, index }))
+    .sort((left, right) => {
+      const sourceOrder = compareGlossaryHintText(left.hint.source, right.hint.source);
+      if (sourceOrder !== 0) return sourceOrder;
+      const targetOrder = compareGlossaryHintText(left.hint.target, right.hint.target);
+      if (targetOrder !== 0) return targetOrder;
+      const leftNotes = left.hint.notes ?? '';
+      const rightNotes = right.hint.notes ?? '';
+      const notesOrder = compareGlossaryHintText(leftNotes, rightNotes);
+      if (notesOrder !== 0) return notesOrder;
+      return left.index - right.index;
+    })
+    .map(({ hint }) => ({ ...hint }));
+}
+
 function glossaryHintIdentity(glossaryHints: GlossaryHint[]): unknown[][] {
-  return glossaryHints.map((hint) => [
+  return canonicalizeGlossaryHints(glossaryHints).map((hint) => [
     hint.source,
     hint.target,
     hint.notes === undefined ? null : hint.notes,
@@ -145,11 +173,11 @@ function glossaryHintsFromEntries(entries: Array<{
   target_term: string;
   notes?: string;
 }>): GlossaryHint[] {
-  return entries.map((entry) => ({
+  return canonicalizeGlossaryHints(entries.map((entry) => ({
     source: entry.source_term,
     target: entry.target_term,
     ...(entry.notes === undefined ? {} : { notes: entry.notes }),
-  }));
+  })));
 }
 
 function sameGlossaryHints(left: GlossaryHint[], right: GlossaryHint[]): boolean {
@@ -268,7 +296,7 @@ function parseAcceptedMtIdentity(identity: string): {
 
     return {
       baseIdentity: JSON.stringify({ ...parsed, glossaryHints: [] }),
-      glossaryHints,
+      glossaryHints: canonicalizeGlossaryHints(glossaryHints),
     };
   } catch {
     return null;
@@ -410,6 +438,9 @@ export function MTPanel() {
   const acceptedGlossaryHintsRef = useRef<GlossaryHint[]>([]);
   const acceptedGlossaryRevisionRef = useRef<number | null>(null);
   const acceptedGlossarySnapshotVerifiedRef = useRef(false);
+  const glossaryVerificationKeyRef = useRef<string | null>(null);
+  const glossaryVerificationInFlightRef = useRef<string | null>(null);
+  const [, setGlossaryVerificationVersion] = useState(0);
   const translationErrorIdentityRef = useRef<string | null>(null);
   const translationErrorGenerationRef = useRef<number | null>(null);
   const voiceResultGenerationRef = useRef<number | null>(null);
@@ -468,6 +499,7 @@ export function MTPanel() {
     acceptedGlossaryHintsRef.current = [];
     acceptedGlossaryRevisionRef.current = null;
     acceptedGlossarySnapshotVerifiedRef.current = false;
+    glossaryVerificationKeyRef.current = null;
     translationErrorIdentityRef.current = null;
     translationErrorGenerationRef.current = null;
   }
@@ -487,10 +519,11 @@ export function MTPanel() {
       acceptedTranslationIdentityRef.current = resultIdentity;
       acceptedTranslationBaseIdentityRef.current = persistedIdentity.baseIdentity;
       acceptedTranslationGenerationRef.current = translationGenerationRef.current;
-      acceptedGlossaryHintsRef.current = persistedIdentity.glossaryHints.map((hint) => ({ ...hint }));
+      acceptedGlossaryHintsRef.current = canonicalizeGlossaryHints(persistedIdentity.glossaryHints);
       acceptedGlossaryRevisionRef.current = glossaryContentRevision;
-      acceptedGlossarySnapshotVerifiedRef.current =
-        (currentProject?.settings.glossary_ids ?? []).length === 0;
+      const persistedGlossaryIds = currentProject?.settings.glossary_ids ?? [];
+      acceptedGlossarySnapshotVerifiedRef.current = persistedGlossaryIds.length === 0;
+      glossaryVerificationKeyRef.current = persistedGlossaryIds.length ? resultIdentity : null;
     }
   }
 
@@ -566,6 +599,86 @@ export function MTPanel() {
     resultIdentity,
     currentResultIsOwned,
     panelOwnerToken,
+    setResultOwnership,
+  ]);
+
+  // A persisted glossary-bearing result is safe to display only after the
+  // replacement panel has checked the live matches. Hydration supplies the
+  // expected identity; this effect performs the current lookup and then
+  // causes one bounded render to reclaim ownership when the snapshot agrees.
+  // Clearing the key before that render prevents a verification/refetch loop.
+  useEffect(() => {
+    const verificationKey = glossaryVerificationKeyRef.current;
+    const glossaryIds = currentProject?.settings.glossary_ids ?? [];
+    const requestedSource = liveSegment?.source;
+    if (
+      !verificationKey ||
+      !currentResult ||
+      !resultIdentity ||
+      !requestedSource ||
+      glossaryIds.length === 0
+    ) {
+      return;
+    }
+    if (glossaryVerificationInFlightRef.current === verificationKey) {
+      return;
+    }
+
+    const requestedResultIdentity = resultIdentity;
+    const requestedBaseIdentity = latestTranslationBaseIdentity;
+    const requestedGlossaryRevision = glossaryContentRevision;
+    const expectedHints = canonicalizeGlossaryHints(acceptedGlossaryHintsRef.current);
+    glossaryVerificationInFlightRef.current = verificationKey;
+    let cancelled = false;
+
+    glossaryApi
+      .findMatchingTerms(requestedSource, [...glossaryIds])
+      .then((entries) => {
+        if (cancelled) return;
+        const currentHints = glossaryHintsFromEntries(entries);
+        const stillCurrent =
+          latestResultIdentityRef.current === requestedResultIdentity &&
+          latestTranslationBaseIdentityRef.current === requestedBaseIdentity &&
+          acceptedTranslationIdentityRef.current === requestedResultIdentity &&
+          acceptedGlossaryRevisionRef.current === requestedGlossaryRevision &&
+          glossaryVerificationKeyRef.current === verificationKey;
+        if (stillCurrent && sameGlossaryHints(expectedHints, currentHints)) {
+          acceptedGlossarySnapshotVerifiedRef.current = true;
+          setResultOwnership(requestedResultIdentity, true, panelOwnerToken);
+        }
+        if (glossaryVerificationKeyRef.current === verificationKey) {
+          glossaryVerificationKeyRef.current = null;
+        }
+        if (glossaryVerificationInFlightRef.current === verificationKey) {
+          glossaryVerificationInFlightRef.current = null;
+        }
+        setGlossaryVerificationVersion((version) => version + 1);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        if (glossaryVerificationKeyRef.current === verificationKey) {
+          glossaryVerificationKeyRef.current = null;
+        }
+        if (glossaryVerificationInFlightRef.current === verificationKey) {
+          glossaryVerificationInFlightRef.current = null;
+        }
+        setGlossaryVerificationVersion((version) => version + 1);
+      });
+
+    return () => {
+      cancelled = true;
+      if (glossaryVerificationInFlightRef.current === verificationKey) {
+        glossaryVerificationInFlightRef.current = null;
+      }
+    };
+  }, [
+    currentProject,
+    currentResult,
+    glossaryContentRevision,
+    latestTranslationBaseIdentity,
+    liveSegment,
+    panelOwnerToken,
+    resultIdentity,
     setResultOwnership,
   ]);
 
@@ -787,6 +900,7 @@ export function MTPanel() {
     acceptedGlossaryHintsRef.current = [];
     acceptedGlossaryRevisionRef.current = null;
     acceptedGlossarySnapshotVerifiedRef.current = false;
+    glossaryVerificationKeyRef.current = null;
     if (previousResultIdentity) {
       setResultOwnership(previousResultIdentity, false, panelOwnerToken);
     }

@@ -73,4 +73,18 @@ describe('glossary content revision', () => {
 
     expect(useGlossaryStore.getState().contentRevision).toBe(0);
   });
+
+  it('applies a durable committed prefix and advances revision when import rejects', async () => {
+    const committed = { ...entry, id: 'committed-first', source_term: 'first' };
+    useGlossaryStore.setState({ entries: [] });
+    mocks.importEntries.mockRejectedValueOnce(Object.assign(new Error('later import failed'), {
+      committedEntries: [committed],
+    }));
+
+    await expect(useGlossaryStore.getState().importEntries([committed, entry]))
+      .rejects.toThrow('later import failed');
+
+    expect(useGlossaryStore.getState().entries).toEqual([committed]);
+    expect(useGlossaryStore.getState().contentRevision).toBe(1);
+  });
 });

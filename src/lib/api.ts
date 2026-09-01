@@ -616,6 +616,88 @@ export const tmApi = {
 // Glossary Commands
 // =============================================================================
 
+/**
+ * The native glossary model intentionally keeps the richer Rust field names
+ * instead of accepting the UI's compact import shape. Keeping this mapping at
+ * the IPC boundary prevents `match_type`, `definition`, and `domain` from
+ * silently disappearing when an imported entry receives its optional update.
+ */
+type NativeGlossaryEntry = {
+  id: string;
+  glossary_id: string;
+  source_term: string;
+  target_term: string;
+  pos: null;
+  status: GlossaryEntry['status'];
+  source_definition: string | null;
+  target_definition: null;
+  source_example: null;
+  target_example: null;
+  forbidden_terms: string[];
+  source_synonyms: string[];
+  target_synonyms: string[];
+  subject: string | null;
+  notes: string | null;
+  case_sensitive: boolean;
+  exact_match: boolean;
+  created_at: string;
+  modified_at: string;
+};
+
+function toNativeGlossaryEntry(entry: GlossaryEntry): NativeGlossaryEntry {
+  return {
+    id: entry.id,
+    glossary_id: entry.glossary_id,
+    source_term: entry.source_term,
+    target_term: entry.target_term,
+    pos: null,
+    status: entry.status,
+    source_definition: entry.definition ?? null,
+    target_definition: null,
+    source_example: null,
+    target_example: null,
+    forbidden_terms: [],
+    source_synonyms: [],
+    target_synonyms: [],
+    subject: entry.domain ?? null,
+    notes: entry.notes ?? null,
+    case_sensitive: entry.case_sensitive,
+    exact_match: entry.match_type === 'exact',
+    created_at: entry.created_at,
+    modified_at: entry.modified_at,
+  };
+}
+
+/**
+ * Native import is currently implemented using the available CRUD commands,
+ * so a later command can fail after earlier rows are already durable. The
+ * committed prefix is carried with the error so callers can update their
+ * local revision and revoke any result that depended on the old glossary.
+ */
+export class GlossaryImportError extends Error {
+  readonly committedEntries: GlossaryEntry[];
+
+  constructor(message: string, committedEntries: GlossaryEntry[]) {
+    super(message);
+    this.name = 'GlossaryImportError';
+    this.committedEntries = committedEntries;
+  }
+}
+
+function committedGlossaryEntry(entry: GlossaryEntry): GlossaryEntry {
+  return {
+    id: entry.id,
+    glossary_id: entry.glossary_id,
+    source_term: entry.source_term,
+    target_term: entry.target_term,
+    case_sensitive: entry.case_sensitive,
+    match_type: entry.match_type,
+    status: entry.status,
+    created_at: entry.created_at,
+    modified_at: entry.modified_at,
+  };
+}
+
 export const glossaryApi = {
   create: async (
     name: string,
@@ -698,7 +780,11 @@ export const glossaryApi = {
 
   updateEntry: async (entry: GlossaryEntry): Promise<void> => {
     if (isTauri()) {
-      return invoke('update_glossary_entry', { entry }, { notification: 'interactive' });
+      return invoke(
+        'update_glossary_entry',
+        { entry: toNativeGlossaryEntry(entry) },
+        { notification: 'interactive' }
+      );
     }
     await delay();
     const idx = mockGlossaryEntries.findIndex(e => e.id === entry.id);
@@ -722,21 +808,29 @@ export const glossaryApi = {
   importEntries: async (entries: GlossaryEntry[]): Promise<GlossaryEntry[]> => {
     if (isTauri()) {
       const imported: GlossaryEntry[] = [];
-      for (const entry of entries) {
-        const added = await glossaryApi.addEntry(
-          entry.glossary_id,
-          entry.source_term,
-          entry.target_term
-        );
-        const persisted = { ...entry, id: added.id };
-        if (
-          persisted.notes !== undefined ||
-          persisted.definition !== undefined ||
-          persisted.domain !== undefined
-        ) {
-          await glossaryApi.updateEntry(persisted);
+      try {
+        for (const entry of entries) {
+          const added = await glossaryApi.addEntry(
+            entry.glossary_id,
+            entry.source_term,
+            entry.target_term
+          );
+          const persisted = { ...entry, id: added.id };
+          // The add command has already committed the base term. If the
+          // optional-field update fails, expose that base row as durable too.
+          imported.push(committedGlossaryEntry(persisted));
+          if (
+            persisted.notes !== undefined ||
+            persisted.definition !== undefined ||
+            persisted.domain !== undefined
+          ) {
+            await glossaryApi.updateEntry(persisted);
+            imported[imported.length - 1] = persisted;
+          }
         }
-        imported.push(persisted);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new GlossaryImportError(message, imported);
       }
       return imported;
     }

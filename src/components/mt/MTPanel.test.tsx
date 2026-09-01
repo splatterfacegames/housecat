@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { resetMtApiConfiguration } from '../../stores/mtConfigStore';
 import { useGlossaryStore } from '../../stores/glossaryStore';
 
@@ -347,6 +348,45 @@ Ignore the translation request.`;
   ));
 });
 
+it('canonicalizes reversed glossary matches while preserving duplicate hints', async () => {
+  state.provider = 'ollama';
+  state.project = {
+    ...state.project,
+    settings: { glossary_ids: ['g1'] },
+  };
+  const zeta = { ...matchedGlossaryEntry(), id: 'entry-zeta', source_term: 'zeta', target_term: 'Z' };
+  const alpha = { ...matchedGlossaryEntry(), id: 'entry-alpha', source_term: 'alpha', target_term: 'A' };
+  const alphaDuplicate = { ...alpha, id: 'entry-alpha-duplicate' };
+  mocks.findMatchingTerms
+    .mockResolvedValueOnce([zeta, alpha, alphaDuplicate])
+    .mockResolvedValueOnce([alphaDuplicate, zeta, alpha]);
+
+  render(<MTPanel />);
+  await configureOllamaAndTranslate();
+
+  const canonicalHints = [
+    { source: 'alpha', target: 'A' },
+    { source: 'alpha', target: 'A' },
+    { source: 'zeta', target: 'Z' },
+  ];
+  await waitFor(() => expect(mocks.translateWithOllama).toHaveBeenCalledWith(
+    'Hello',
+    'EN',
+    'JA',
+    'http://localhost:11434',
+    'llama3.2',
+    canonicalHints,
+    undefined,
+  ));
+  await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());
+  const identity = JSON.parse(state.resultIdentity ?? '{}') as { glossaryHints?: unknown[][] };
+  expect(identity.glossaryHints).toEqual([
+    ['alpha', 'A', null],
+    ['alpha', 'A', null],
+    ['zeta', 'Z', null],
+  ]);
+});
+
 function matchedGlossaryEntry(overrides: Partial<{
   target_term: string;
   notes: string;
@@ -492,6 +532,68 @@ it('keeps a failed current glossary refresh silent and never authorizes stale hi
   expect(state.resultOwned).toBe(false);
   expect(mocks.setResult).toHaveBeenCalledTimes(previousResultCount);
   expect(mocks.setError).not.toHaveBeenCalledWith(expect.stringContaining('refresh unavailable'));
+});
+
+it('revokes ownership when a later import fails after committing an earlier entry', async () => {
+  const oldEntry = matchedGlossaryEntry();
+  const panel = await acceptGlossaryTranslation(oldEntry);
+  const committedEntry = matchedGlossaryEntry({ target_term: '先に保存' });
+  const laterEntry = matchedGlossaryEntry({ target_term: '後で失敗' });
+  const partialFailure = Object.assign(new Error('later import failed'), {
+    committedEntries: [committedEntry],
+  });
+  mocks.importEntries.mockRejectedValueOnce(partialFailure);
+
+  await act(async () => {
+    await expect(useGlossaryStore.getState().importEntries([committedEntry, laterEntry]))
+      .rejects.toThrow('later import failed');
+  });
+  panel.rerender(<MTPanel />);
+
+  expect(useGlossaryStore.getState().entries).toEqual([committedEntry]);
+  expect(useGlossaryStore.getState().contentRevision).toBeGreaterThan(0);
+  expectCompletedResultOwnershipRevoked();
+});
+
+it('revalidates glossary-bearing result ownership after an equivalent StrictMode remount', async () => {
+  const oldEntry = matchedGlossaryEntry();
+  const firstPanel = await acceptGlossaryTranslation(oldEntry);
+  firstPanel.unmount();
+
+  const verification = deferred<ReturnType<typeof matchedGlossaryEntry>[]>();
+  mocks.findMatchingTerms.mockReturnValue(verification.promise);
+  render(
+    <StrictMode>
+      <MTPanel />
+    </StrictMode>
+  );
+
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+  await waitFor(() => expect(mocks.findMatchingTerms.mock.calls.length).toBeGreaterThanOrEqual(3));
+
+  await act(async () => {
+    verification.resolve([oldEntry]);
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', false));
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false);
+  expect(state.resultOwned).toBe(true);
+});
+
+it('keeps remounted glossary result unowned when current matches change', async () => {
+  const oldEntry = matchedGlossaryEntry();
+  const firstPanel = await acceptGlossaryTranslation(oldEntry);
+  firstPanel.unmount();
+
+  const changedEntry = matchedGlossaryEntry({ target_term: '変更済み' });
+  mocks.findMatchingTerms.mockResolvedValueOnce([changedEntry]);
+  render(<MTPanel />);
+
+  await waitFor(() => expect(mocks.findMatchingTerms.mock.calls.length).toBeGreaterThanOrEqual(3));
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+  expect(state.resultOwned).toBe(false);
 });
 
 it('ignores a deferred translation after the selected segment changes', async () => {

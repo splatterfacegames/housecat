@@ -41,6 +41,49 @@ function nextContentRevision(set: (updater: (state: GlossaryState) => Partial<Gl
   set((state) => ({ contentRevision: state.contentRevision + 1 }));
 }
 
+function mergeImportedEntries(
+  set: (updater: (state: GlossaryState) => Partial<GlossaryState>) => void,
+  importedEntries: GlossaryEntry[]
+): boolean {
+  if (importedEntries.length === 0) return false;
+  set((state) => {
+    const existingIds = new Set(state.entries.map((entry) => entry.id));
+    const importedById = new Map(importedEntries.map((entry) => [entry.id, entry]));
+    const importedIds = new Set(importedById.keys());
+    const nextEntries = [
+      ...state.entries.filter((entry) => !importedIds.has(entry.id)),
+      ...importedById.values(),
+    ];
+    const counts = new Map<string, number>();
+    for (const entry of importedById.values()) {
+      if (!existingIds.has(entry.id)) {
+        counts.set(entry.glossary_id, (counts.get(entry.glossary_id) ?? 0) + 1);
+      }
+    }
+    return {
+      entries: nextEntries,
+      glossaries: state.glossaries.map((glossary) => {
+        const importedCount = counts.get(glossary.id);
+        return importedCount === undefined
+          ? glossary
+          : { ...glossary, entry_count: glossary.entry_count + importedCount };
+      }),
+    };
+  });
+  return true;
+}
+
+function committedEntriesFromImportError(error: unknown): GlossaryEntry[] {
+  if (!error || typeof error !== 'object') return [];
+  const committedEntries = (error as { committedEntries?: unknown }).committedEntries;
+  if (!Array.isArray(committedEntries)) return [];
+  return committedEntries.filter((entry): entry is GlossaryEntry => {
+    if (!entry || typeof entry !== 'object') return false;
+    const candidate = entry as { id?: unknown; glossary_id?: unknown };
+    return typeof candidate.id === 'string' && typeof candidate.glossary_id === 'string';
+  });
+}
+
 export const useGlossaryStore = create<GlossaryState>()(
   devtools(
     (set, get) => ({
@@ -173,32 +216,17 @@ export const useGlossaryStore = create<GlossaryState>()(
         try {
           const importedEntries = await glossaryApi.importEntries(entries);
           const resolvedEntries = importedEntries ?? entries;
-          set((state) => {
-            const existingIds = new Set(state.entries.map((entry) => entry.id));
-            const importedById = new Map(resolvedEntries.map((entry) => [entry.id, entry]));
-            const importedIds = new Set(importedById.keys());
-            const nextEntries = [
-              ...state.entries.filter((entry) => !importedIds.has(entry.id)),
-              ...importedById.values(),
-            ];
-            const counts = new Map<string, number>();
-            for (const entry of importedById.values()) {
-              if (!existingIds.has(entry.id)) {
-                counts.set(entry.glossary_id, (counts.get(entry.glossary_id) ?? 0) + 1);
-              }
-            }
-            return {
-              entries: nextEntries,
-              glossaries: state.glossaries.map((glossary) => {
-                const importedCount = counts.get(glossary.id);
-                return importedCount === undefined
-                  ? glossary
-                  : { ...glossary, entry_count: glossary.entry_count + importedCount };
-              }),
-            };
-          });
-          nextContentRevision(set);
+          if (mergeImportedEntries(set, resolvedEntries)) {
+            nextContentRevision(set);
+          }
         } catch (error) {
+          // Native CRUD import can reject after a committed prefix. Make that
+          // durable change visible before rethrowing so MT ownership observes
+          // the new revision even though the overall import failed.
+          const committedEntries = committedEntriesFromImportError(error);
+          if (mergeImportedEntries(set, committedEntries)) {
+            nextContentRevision(set);
+          }
           set({ error: String(error) });
           throw error;
         }
