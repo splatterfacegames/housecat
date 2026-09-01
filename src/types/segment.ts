@@ -15,6 +15,8 @@ export interface Segment {
   notes: SegmentNote[];
   created_at: string;
   modified_at: string;
+  /** Rust model includes the optional actor that last changed the segment. */
+  modified_by?: string | null;
 }
 
 /** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
@@ -37,6 +39,9 @@ export interface MatchInfo {
   tu_id?: string;
   tm_id?: string;
   origin?: string;
+  /** Backend metadata retained when a TM match is applied. */
+  from_client_tm?: boolean;
+  original_source?: string;
 }
 
 export type MatchType =
@@ -52,6 +57,9 @@ export interface SegmentMetadata {
   original_id?: string;
   max_length?: number;
   context_key?: string;
+  context_group?: string;
+  state_qualifier?: string;
+  size_unit?: string;
   properties: Record<string, string>;
 }
 
@@ -64,7 +72,7 @@ export interface SegmentNote {
   note_type: NoteType;
 }
 
-export type NoteType = 'comment' | 'instruction' | 'warning' | 'qa';
+export type NoteType = 'comment' | 'instruction' | 'warning' | 'qa' | 'context';
 
 export interface SegmentWithContext {
   previous?: Segment;
