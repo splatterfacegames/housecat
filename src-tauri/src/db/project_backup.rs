@@ -438,6 +438,16 @@ pub fn restore_project_to(
     }
     validate_archive_ownership(&decoded, project_id)?;
     validate_manifest_assets(&archive_manifest.assets, &decoded, &mut zip)?;
+    let row_ids = decoded
+        .iter()
+        .flat_map(|(table, t)| {
+            t.rows.iter().filter_map(|r| {
+                r.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|id| (table.clone(), id.to_owned()))
+            })
+        })
+        .collect::<Vec<_>>();
     let mut cleanup = if let Some(destination) = portable_path {
         if destination.exists() {
             return Err(ProjectBackupError::Invalid(
@@ -522,17 +532,6 @@ pub fn restore_project_to(
             .open(&reservation)?;
         std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
         guard.reservation = Some(reservation);
-        let row_ids = decoded
-            .iter()
-            .flat_map(|(table, t)| {
-                t.rows.iter().filter_map(|r| {
-                    r.get("id")
-                        .and_then(|v| v.as_str())
-                        .map(|id| (table.clone(), id.to_owned()))
-                })
-            })
-            .collect::<Vec<_>>();
-        conn.execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)", params![restore_id.to_string(), token, project_id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&row_ids)?])?;
         guard
     } else {
         RestoreCleanup {
@@ -656,6 +655,24 @@ pub fn restore_project_to(
                 .collect::<Result<Vec<_>, _>>()?;
             tx.execute(&sql, params_from_iter(values))?;
         }
+    }
+    // The journal is part of the same transaction as every restored row.  Any
+    // FK, schema, or non-project identity collision rolls back both data and
+    // the recovery record together.
+    if let Some(id) = cleanup
+        .marker
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+    {
+        let token = cleanup.owner_token.as_deref().unwrap_or_default();
+        let destination = portable_path
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        tx.execute(
+            "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)",
+            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?],
+        )?;
     }
     if let Err(error) = tx.commit() {
         return Err(ProjectBackupError::Database(error));
