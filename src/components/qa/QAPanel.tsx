@@ -25,7 +25,7 @@ import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 const ignoredIssuesStore = new Map<string, Set<string>>();
 
 function getIssueKey(segmentId: string, issue: QaIssue): string {
-  return `${segmentId}:${issue.rule_type}:${issue.message}`;
+  return `${segmentId}:${issue.rule_id}:${issue.message}`;
 }
 
 export function QAPanel() {
@@ -240,7 +240,7 @@ export function QAPanel() {
 function SeveritySummary({ issues }: { issues: QaIssue[] }) {
   const errors = issues.filter(i => i.severity === 'error').length;
   const warnings = issues.filter(i => i.severity === 'warning').length;
-  const info = issues.filter(i => i.severity === 'info').length;
+  const info = issues.filter(i => i.severity === 'note').length;
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -384,7 +384,7 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
             fontWeight: 600,
             letterSpacing: '0.05em',
           }}>
-            {issue.rule_type.replace(/_/g, ' ')}
+            {issue.rule_name}
             {isIgnored && <span style={{ marginLeft: '8px', color: 'var(--hc-text-subtlest)' }}>(ignored)</span>}
           </div>
           {issue.suggestion && (

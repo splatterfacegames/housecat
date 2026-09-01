@@ -75,6 +75,14 @@ interface UIState {
   findReplaceModalOpen: boolean;
   keyboardShortcutsModalOpen: boolean;
   
+  // Command palette
+  commandPaletteOpen: boolean;
+  /** Ids of recently run commands, most recent first */
+  recentCommandIds: string[];
+
+  /** Bumped whenever a checkpoint lands, so history views can reload */
+  checkpointRevision: number;
+  
   // Editor UI state
   showSourcePreview: boolean;
   showTargetPreview: boolean;
@@ -131,6 +139,14 @@ interface UIState {
   closeFindReplaceModal: () => void;
   openKeyboardShortcutsModal: () => void;
   closeKeyboardShortcutsModal: () => void;
+  
+  // Command palette actions
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
+  recordCommandUse: (id: string) => void;
+
+  notifyCheckpointCreated: () => void;
   
   // Editor UI actions
   toggleSourcePreview: () => void;
@@ -196,6 +212,10 @@ export const useUIStore = create<UIState>()(
         pretranslateModalOpen: false,
         findReplaceModalOpen: false,
         keyboardShortcutsModalOpen: false,
+        
+        commandPaletteOpen: false,
+        recentCommandIds: [],
+        checkpointRevision: 0,
         
         showSourcePreview: true,
         showTargetPreview: true,
@@ -264,6 +284,17 @@ export const useUIStore = create<UIState>()(
         openKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: true }),
         closeKeyboardShortcutsModal: () => set({ keyboardShortcutsModalOpen: false }),
 
+        // Command palette actions
+        openCommandPalette: () => set({ commandPaletteOpen: true }),
+        closeCommandPalette: () => set({ commandPaletteOpen: false }),
+        toggleCommandPalette: () => set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
+        notifyCheckpointCreated: () =>
+          set((state) => ({ checkpointRevision: state.checkpointRevision + 1 })),
+        recordCommandUse: (id) =>
+          set((state) => ({
+            recentCommandIds: [id, ...state.recentCommandIds.filter((c) => c !== id)].slice(0, 8),
+          })),
+
         // Editor UI actions
         toggleSourcePreview: () => set((state) => ({ showSourcePreview: !state.showSourcePreview })),
         toggleTargetPreview: () => set((state) => ({ showTargetPreview: !state.showTargetPreview })),
@@ -300,6 +331,7 @@ export const useUIStore = create<UIState>()(
           showSourcePreview: state.showSourcePreview,
           showTargetPreview: state.showTargetPreview,
           splitViewHorizontal: state.splitViewHorizontal,
+          recentCommandIds: state.recentCommandIds,
         }),
       }
     ),

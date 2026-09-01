@@ -18,16 +18,7 @@ import { TMPanel } from '../tm/TMPanel';
 import { QAPanel } from '../qa/QAPanel';
 import { GlossaryPanel } from '../glossary/GlossaryPanel';
 import { MTPanel } from '../mt/MTPanel';
-import { PropagationDialog } from '../editor/PropagationDialog';
-import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
-import { SearchSegmentDialog } from '../editor/SearchSegmentDialog';
-import { BatchQaDialog } from '../qa/BatchQaDialog';
-import { StatisticsDialog } from '../project/StatisticsDialog';
-import { PreTranslationDialog } from '../project/PreTranslationDialog';
-import { FindReplaceDialog } from '../editor/FindReplaceDialog';
-import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
-import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -37,41 +28,24 @@ export function EditorView() {
     currentSegment,
     segmentContext,
     segments,
-    getIdenticalSegments,
   } = useEditorStore();
   const {
     rightPanelOpen,
     rightPanelWidth,
     activeRightPanel,
     splitViewHorizontal,
-    propagationModalOpen,
-    closePropagationModal,
-    jumpToSegmentModalOpen,
-    closeJumpToSegmentModal,
-    searchSegmentModalOpen,
-    closeSearchSegmentModal,
-    batchQaModalOpen,
-    closeBatchQaModal,
-    statisticsModalOpen,
-    closeStatisticsModal,
-    pretranslateModalOpen,
-    closePretranslateModal,
-    findReplaceModalOpen,
-    closeFindReplaceModal,
-    keyboardShortcutsModalOpen,
-    closeKeyboardShortcutsModal,
-    addGlossaryTermModalOpen,
-    closeAddGlossaryTermModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
 
+  // Keyed on ids: the project object is replaced whenever its stats refresh,
+  // and reloading segments here would reset the selection mid-edit.
   useEffect(() => {
     if (currentFile) {
       loadSegments(currentFile.id);
     } else if (currentProject) {
       loadProjectSegments(currentProject.id);
     }
-  }, [currentFile, currentProject, loadSegments, loadProjectSegments]);
+  }, [currentFile?.id, currentProject?.id, loadSegments, loadProjectSegments]);
 
   useEffect(() => {
     if (currentSegment && currentProject) {
@@ -88,7 +62,7 @@ export function EditorView() {
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentProject, segmentContext, findMatches, clearMatches]);
+  }, [currentSegment?.id, currentProject?.id, segmentContext, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {
@@ -225,62 +199,6 @@ export function EditorView() {
           {renderRightPanel()}
         </div>
       )}
-
-      {/* Propagation Dialog */}
-      <PropagationDialog
-        isOpen={propagationModalOpen}
-        onClose={closePropagationModal}
-        sourceSegment={currentSegment}
-        identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id) : []}
-      />
-
-      {/* Jump to Segment Dialog */}
-      <JumpToSegmentDialog
-        isOpen={jumpToSegmentModalOpen}
-        onClose={closeJumpToSegmentModal}
-      />
-
-      {/* Search Segment Dialog */}
-      <SearchSegmentDialog
-        isOpen={searchSegmentModalOpen}
-        onClose={closeSearchSegmentModal}
-      />
-
-      {/* Batch QA Dialog */}
-      <BatchQaDialog
-        isOpen={batchQaModalOpen}
-        onClose={closeBatchQaModal}
-      />
-
-      {/* Statistics Dialog */}
-      <StatisticsDialog
-        isOpen={statisticsModalOpen}
-        onClose={closeStatisticsModal}
-      />
-
-      {/* Pre-Translation Dialog */}
-      <PreTranslationDialog
-        isOpen={pretranslateModalOpen}
-        onClose={closePretranslateModal}
-      />
-
-      {/* Find and Replace Dialog */}
-      <FindReplaceDialog
-        isOpen={findReplaceModalOpen}
-        onClose={closeFindReplaceModal}
-      />
-
-      {/* Keyboard Shortcuts Dialog */}
-      <KeyboardShortcutsDialog
-        isOpen={keyboardShortcutsModalOpen}
-        onClose={closeKeyboardShortcutsModal}
-      />
-
-      {/* Add Glossary Term Dialog */}
-      <AddGlossaryTermDialog
-        isOpen={addGlossaryTermModalOpen}
-        onClose={closeAddGlossaryTermModal}
-      />
     </div>
   );
 }

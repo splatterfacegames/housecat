@@ -60,6 +60,8 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
+    commandPaletteOpen,
+    toggleCommandPalette,
   } = useUIStore();
   
   const { currentMatches, goToMatchSource } = useTmStore();
@@ -72,6 +74,16 @@ export function useKeyboardShortcuts() {
     // Ignore shortcuts when typing in input fields (except for specific ones)
     const target = e.target as HTMLElement;
     const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+
+    // Command palette: works everywhere, including while typing
+    if (isMod && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
+    // The palette owns the keyboard while it is open
+    if (commandPaletteOpen) return;
 
     // Global shortcuts (work even in input fields)
     if (isMod && e.key === 's') {
@@ -582,6 +594,8 @@ export function useKeyboardShortcuts() {
     mtResult,
     goToMatchSource,
     selectSegmentById,
+    commandPaletteOpen,
+    toggleCommandPalette,
   ]);
 
   useEffect(() => {
@@ -592,6 +606,7 @@ export function useKeyboardShortcuts() {
 
 // Export keyboard shortcut reference for help dialog
 export const KEYBOARD_SHORTCUTS = [
+  { keys: 'Ctrl/Cmd + K', action: 'Open the command palette' },
   { keys: 'Ctrl/Cmd + Enter', action: 'Confirm segment and move to next' },
   { keys: 'Ctrl/Cmd + S', action: 'Save current segment' },
   { keys: 'Ctrl/Cmd + Shift + C', action: 'Copy source to target' },

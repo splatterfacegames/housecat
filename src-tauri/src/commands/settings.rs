@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use super::AppState;
 
+/// Every field the settings UI writes has to live here: the payload is stored
+/// verbatim, so a field missing from this struct is silently dropped on save and
+/// comes back `undefined` on the next launch.
+///
+/// `serde(default)` keeps rows written by older builds loadable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub theme: String,
     pub language: String,
@@ -15,6 +21,21 @@ pub struct AppSettings {
     pub show_target_preview: bool,
     pub font_size: u32,
     pub editor_font_family: String,
+
+    // Display options
+    pub show_whitespace: bool,
+    pub show_non_breaking_spaces: bool,
+    pub show_bidi_chars: bool,
+    pub show_paragraph_markers: bool,
+    pub source_font_size: u32,
+    pub target_font_size: u32,
+    pub source_font_family: String,
+    pub target_font_family: String,
+
+    // Editor behavior
+    pub go_to_next_untranslated_after_confirm: bool,
+    pub insert_source_on_empty: bool,
+    pub allow_translation_equal_source: bool,
 }
 
 impl Default for AppSettings {
@@ -28,6 +49,19 @@ impl Default for AppSettings {
             show_target_preview: true,
             font_size: 14,
             editor_font_family: "JetBrains Mono".to_string(),
+
+            show_whitespace: false,
+            show_non_breaking_spaces: false,
+            show_bidi_chars: false,
+            show_paragraph_markers: false,
+            source_font_size: 14,
+            target_font_size: 14,
+            source_font_family: "system-ui".to_string(),
+            target_font_family: "system-ui".to_string(),
+
+            go_to_next_untranslated_after_confirm: true,
+            insert_source_on_empty: false,
+            allow_translation_equal_source: true,
         }
     }
 }
@@ -73,4 +107,38 @@ pub async fn get_data_directory() -> Result<String, String> {
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     
     Ok(data_dir.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_editor_behavior_and_display_settings() {
+        let mut settings = AppSettings::default();
+        settings.go_to_next_untranslated_after_confirm = false;
+        settings.show_whitespace = true;
+        settings.target_font_family = "Noto Sans JP".to_string();
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded: AppSettings = serde_json::from_str(&json).unwrap();
+
+        assert!(!loaded.go_to_next_untranslated_after_confirm);
+        assert!(loaded.show_whitespace);
+        assert_eq!(loaded.target_font_family, "Noto Sans JP");
+    }
+
+    #[test]
+    fn fills_defaults_for_rows_written_by_older_builds() {
+        let legacy = r#"{"theme":"light","language":"en","auto_save":true,
+            "auto_save_interval":60,"show_source_preview":true,
+            "show_target_preview":true,"font_size":14,
+            "editor_font_family":"JetBrains Mono"}"#;
+
+        let loaded: AppSettings = serde_json::from_str(legacy).unwrap();
+
+        assert_eq!(loaded.theme, "light");
+        assert!(loaded.go_to_next_untranslated_after_confirm);
+        assert_eq!(loaded.source_font_family, "system-ui");
+    }
 }

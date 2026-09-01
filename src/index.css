@@ -175,6 +175,81 @@
   --hc-sidebar-width: 240px;
 }
 
+/**
+ * Dark theme: only the neutral scale and semantic mappings are remapped, so
+ * every component built on the hc design tokens follows automatically.
+ */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --hc-n900: #FAFBFC;
+  --hc-n800: #F4F5F7;
+  --hc-n700: #EBECF0;
+  --hc-n600: #DFE1E6;
+  --hc-n500: #C1C7D0;
+  --hc-n400: #B3BAC5;
+  --hc-n300: #A5ADBA;
+  --hc-n200: #97A0AF;
+  --hc-n100: #8993A4;
+  --hc-n90: #7A869A;
+  --hc-n80: #6B778C;
+  --hc-n70: #5E6C84;
+  --hc-n60: #505F79;
+  --hc-n50: #42526E;
+  --hc-n40: #344563;
+  --hc-n30: #283A5B;
+  --hc-n20: #1C2B41;
+  --hc-n10: #16253A;
+  --hc-n0: #0E1B2E;
+
+  /* Accents need to stay legible on dark surfaces */
+  --hc-primary: var(--hc-blue-500);
+  --hc-primary-hover: var(--hc-blue-400);
+  --hc-primary-subtle: #10305C;
+  --hc-primary-100: var(--hc-primary-subtle);
+
+  --hc-success: var(--hc-green-400);
+  --hc-success-subtle: #10352A;
+  --hc-warning: var(--hc-yellow-400);
+  --hc-warning-subtle: #3D2E05;
+  --hc-danger: var(--hc-red-400);
+  --hc-danger-subtle: #3D1A11;
+  --hc-info: var(--hc-blue-400);
+  --hc-info-container: var(--hc-primary-subtle);
+  --hc-error: var(--hc-danger);
+  --hc-error-bg: var(--hc-danger-subtle);
+  --hc-error-subtle: var(--hc-danger-subtle);
+  --hc-error-container: var(--hc-danger-subtle);
+  --hc-success-container: var(--hc-success-subtle);
+  --hc-warning-container: var(--hc-warning-subtle);
+  --hc-secondary-subtle: #0B3138;
+
+  --hc-bg-page: #0B1626;
+  --hc-bg-card: var(--hc-n0);
+  --hc-bg-sidebar: var(--hc-n0);
+  --hc-bg-header: var(--hc-n0);
+  --hc-bg-input: var(--hc-n10);
+  --hc-bg-input-hover: var(--hc-n20);
+  --hc-bg-hover: var(--hc-n20);
+  --hc-bg-selected: var(--hc-primary-subtle);
+  --hc-bg-secondary: var(--hc-n10);
+  --hc-bg-subtle: var(--hc-n10);
+  --hc-bg-tertiary: var(--hc-n20);
+
+  --hc-text-link: var(--hc-blue-400);
+  --hc-text-link-hover: var(--hc-blue-500);
+  --hc-text-inverse: #0E1B2E;
+
+  --hc-border: var(--hc-n40);
+  --hc-border-bold: var(--hc-n60);
+  --hc-border-focused: var(--hc-blue-500);
+
+  --hc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --hc-shadow-md: 0 4px 8px rgba(0, 0, 0, 0.4), 0 0 1px rgba(0, 0, 0, 0.5);
+  --hc-shadow-lg: 0 8px 16px rgba(0, 0, 0, 0.45), 0 0 1px rgba(0, 0, 0, 0.5);
+  --hc-shadow-xl: 0 12px 24px rgba(0, 0, 0, 0.5), 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
 /* Base reset and defaults */
 *, *::before, *::after {
   box-sizing: border-box;

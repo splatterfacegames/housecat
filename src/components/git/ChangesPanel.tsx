@@ -422,39 +422,39 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
         >
           <div
             style={{
-              backgroundColor: '#ffffff',
+              backgroundColor: 'var(--hc-bg-card)',
               borderRadius: '12px',
               width: '480px',
               maxWidth: '90vw',
               boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-              border: '1px solid #e5e7eb',
+              border: '1px solid var(--hc-border)',
             }}
             onClick={e => e.stopPropagation()}
           >
             <div style={{
               padding: '20px',
-              borderBottom: '1px solid #e5e7eb',
-              backgroundColor: '#f9fafb',
+              borderBottom: '1px solid var(--hc-border)',
+              backgroundColor: 'var(--hc-bg-subtle)',
               borderRadius: '12px 12px 0 0',
             }}>
               <h3 style={{
                 margin: 0,
                 fontSize: '18px',
                 fontWeight: 600,
-                color: '#111827',
+                color: 'var(--hc-text)',
               }}>
                 Commit Translation Changes
               </h3>
               <p style={{
                 margin: '8px 0 0',
                 fontSize: '13px',
-                color: '#6b7280',
+                color: 'var(--hc-text-subtle)',
               }}>
                 {commitCount} segment{commitCount !== 1 ? 's' : ''} will be committed
               </p>
             </div>
 
-            <div style={{ padding: '20px', backgroundColor: '#ffffff' }}>
+            <div style={{ padding: '20px', backgroundColor: 'var(--hc-bg-card)' }}>
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -464,7 +464,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                 <label style={{
                   fontSize: '13px',
                   fontWeight: 500,
-                  color: '#374151',
+                  color: 'var(--hc-text)',
                 }}>
                   Commit Message
                 </label>
@@ -517,9 +517,9 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                       padding: '6px 12px',
                       fontSize: '12px',
                       fontWeight: 500,
-                      backgroundColor: isGeneratingMessage ? '#e5e7eb' : '#f3f4f6',
-                      color: isGeneratingMessage ? '#9ca3af' : '#4b5563',
-                      border: '1px solid #d1d5db',
+                      backgroundColor: isGeneratingMessage ? 'var(--hc-bg-tertiary)' : 'var(--hc-bg-hover)',
+                      color: isGeneratingMessage ? 'var(--hc-text-subtlest)' : 'var(--hc-text)',
+                      border: '1px solid var(--hc-border)',
                       borderRadius: '6px',
                       cursor: isGeneratingMessage || selectedIds.size === 0 ? 'not-allowed' : 'pointer',
                     }}
@@ -542,18 +542,18 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   height: '100px',
                   padding: '12px',
                   fontSize: '14px',
-                  border: '1px solid #d1d5db',
+                  border: '1px solid var(--hc-border)',
                   borderRadius: '6px',
                   resize: 'vertical',
                   fontFamily: 'inherit',
-                  backgroundColor: '#ffffff',
-                  color: '#111827',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  color: 'var(--hc-text)',
                   boxSizing: 'border-box',
                 }}
                 autoFocus
               />
               {ollamaAvailable && ollamaModel && (
-                <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '6px' }}>
+                <p style={{ fontSize: '11px', color: 'var(--hc-text-subtlest)', marginTop: '6px' }}>
                   Using {ollamaModel} for suggestions
                 </p>
               )}
@@ -561,8 +561,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
             <div style={{
               padding: '16px 20px',
-              borderTop: '1px solid #e5e7eb',
-              backgroundColor: '#f9fafb',
+              borderTop: '1px solid var(--hc-border)',
+              backgroundColor: 'var(--hc-bg-subtle)',
               borderRadius: '0 0 12px 12px',
               display: 'flex',
               justifyContent: 'flex-end',
@@ -575,9 +575,9 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   padding: '10px 20px',
                   fontSize: '14px',
                   fontWeight: 500,
-                  backgroundColor: '#ffffff',
-                  color: '#374151',
-                  border: '1px solid #d1d5db',
+                  backgroundColor: 'var(--hc-bg-card)',
+                  color: 'var(--hc-text)',
+                  border: '1px solid var(--hc-border)',
                   borderRadius: '6px',
                   cursor: isCommitting ? 'not-allowed' : 'pointer',
                 }}
@@ -591,7 +591,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   padding: '10px 20px',
                   fontSize: '14px',
                   fontWeight: 500,
-                  backgroundColor: isCommitting || !commitMessage.trim() ? '#9ca3af' : '#1a73e8',
+                  backgroundColor: isCommitting || !commitMessage.trim() ? 'var(--hc-text-subtlest)' : '#1a73e8',
                   color: 'white',
                   border: 'none',
                   borderRadius: '6px',

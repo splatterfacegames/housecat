@@ -74,6 +74,7 @@ const shortcutCategories = [
   {
     name: 'Application',
     shortcuts: [
+      { keys: 'Ctrl/Cmd + K', action: 'Open the command palette' },
       { keys: 'Ctrl/Cmd + ,', action: 'Open settings' },
       { keys: '?', action: 'Show keyboard shortcuts (this dialog)' },
     ],

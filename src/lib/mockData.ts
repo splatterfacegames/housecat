@@ -191,7 +191,7 @@ export const mockSegments: Segment[] = [
     segment_number: 4,
     source: 'Create a new account',
     target: '',
-    status: 'initial' as SegmentStatus,
+    status: 'draft' as SegmentStatus,
     locked: false,
     staged: false,
     metadata: defaultMetadata,
@@ -221,7 +221,7 @@ export const mockSegments: Segment[] = [
     segment_number: 6,
     source: 'Help & Support',
     target: '',
-    status: 'initial' as SegmentStatus,
+    status: 'draft' as SegmentStatus,
     locked: false,
     staged: false,
     metadata: defaultMetadata,
@@ -523,29 +523,67 @@ export const mockQaResult: QaResult = {
   segment_id: 'seg-1',
   issues: [],
   passed: true,
+  max_severity: null,
 };
 
 export const mockBatchQaResult: BatchQaResult = {
   total_segments: 150,
-  segments_with_issues: 3,
-  total_errors: 2,
-  total_warnings: 3,
-  total_info: 0,
+  segments_with_errors: 2,
+  segments_with_warnings: 3,
+  segments_passed: 147,
   results: [],
+  category_summary: {},
 };
 
 const defaultQaRules: QaRule[] = [
-  { rule_type: 'empty_target', enabled: true, severity: 'error' },
-  { rule_type: 'punctuation_mismatch', enabled: true, severity: 'warning' },
-  { rule_type: 'number_mismatch', enabled: true, severity: 'warning' },
-  { rule_type: 'leading_whitespace', enabled: true, severity: 'warning' },
-  { rule_type: 'trailing_whitespace', enabled: true, severity: 'warning' },
-  { rule_type: 'tag_mismatch', enabled: true, severity: 'error' },
+  {
+    id: 'empty_target',
+    name: 'Empty Translation',
+    category: 'completeness',
+    severity: 'error',
+    enabled: true,
+    settings: {},
+  },
+  {
+    id: 'ending_punctuation',
+    name: 'Ending Punctuation Mismatch',
+    category: 'punctuation',
+    severity: 'warning',
+    enabled: true,
+    settings: {},
+  },
+  {
+    id: 'number_mismatch',
+    name: 'Number Mismatch',
+    category: 'formatting',
+    severity: 'warning',
+    enabled: true,
+    settings: {},
+  },
+  {
+    id: 'leading_trailing_spaces',
+    name: 'Leading/Trailing Spaces',
+    category: 'consistency',
+    severity: 'warning',
+    enabled: true,
+    settings: {},
+  },
+  {
+    id: 'missing_tags',
+    name: 'Missing Tags',
+    category: 'tags',
+    severity: 'error',
+    enabled: true,
+    settings: {},
+  },
 ];
 
 export const mockQaProfile: QaProfile = {
   name: 'Default Profile',
   rules: defaultQaRules,
+  auto_check: true,
+  block_on_error: true,
+  block_on_warning: false,
 };
 
 // =============================================================================

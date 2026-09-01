@@ -7,6 +7,7 @@
 
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
+import { useUIStore } from '../../stores/uiStore';
 import { gitApi } from '../../lib/api';
 import type { CommitGraph, CommitInfo, GraphNode, ExtensionAnalysis } from '../../types';
 import {
@@ -113,6 +114,7 @@ type ViewTab = 'changes' | 'history';
 
 export function GitView() {
   const { currentProject } = useProjectStore();
+  const checkpointRevision = useUIStore((s) => s.checkpointRevision);
   const [activeTab, setActiveTab] = useState<ViewTab>('changes');
   const [commitGraph, setCommitGraph] = useState<CommitGraph | null>(null);
   const [selectedCommit, setSelectedCommit] = useState<CommitInfo | null>(null);
@@ -126,11 +128,13 @@ export function GitView() {
   const [processingExtension, setProcessingExtension] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  // Reloads on checkpointRevision as well, so a checkpoint created from the
+  // dialog shows up in History without a manual refresh.
   useEffect(() => {
     if (currentProject) {
       checkAndLoadRepo();
     }
-  }, [currentProject]);
+  }, [currentProject, checkpointRevision]);
 
   const checkAndLoadRepo = async () => {
     if (!currentProject) return;

@@ -404,10 +404,27 @@ impl GitRepo {
         &self.path
     }
 
-    /// Stage all changes
+    /// Stage all changes.
+    ///
+    /// Nested repositories are skipped: libgit2 cannot add them as blobs and
+    /// fails the whole operation with `invalid path`, which would otherwise
+    /// make every checkpoint impossible once a directory with its own `.git`
+    /// lands inside the project.
     pub fn stage_all(&self) -> GitResult<()> {
         let mut index = self.repo.index()?;
-        index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+        let root = self.path.clone();
+        let mut skip_nested_repos = |path: &Path, _matched: &[u8]| -> i32 {
+            if root.join(path).join(".git").exists() {
+                1
+            } else {
+                0
+            }
+        };
+        index.add_all(
+            ["*"].iter(),
+            IndexAddOption::DEFAULT,
+            Some(&mut skip_nested_repos),
+        )?;
         index.write()?;
         Ok(())
     }
@@ -614,6 +631,25 @@ mod tests {
         let repo = GitRepo::init(dir.path()).unwrap();
         assert!(GitRepo::is_repo(dir.path()));
         assert_eq!(repo.current_branch().unwrap(), "master");
+    }
+
+    #[test]
+    fn stage_all_skips_nested_repositories() {
+        let dir = tempdir().unwrap();
+        let repo = GitRepo::init(dir.path()).unwrap();
+
+        std::fs::write(dir.path().join("text.lua"), "return {}").unwrap();
+        let nested = dir.path().join("nested_project");
+        GitRepo::init(&nested).unwrap();
+        std::fs::write(nested.join("inner.lua"), "return {}").unwrap();
+
+        repo.stage_all().unwrap();
+
+        let index = repo.repo.index().unwrap();
+        assert!(index.get_path(Path::new("text.lua"), 0).is_some());
+        assert!(index
+            .get_path(Path::new("nested_project/inner.lua"), 0)
+            .is_none());
     }
 
     #[test]

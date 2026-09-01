@@ -32,6 +32,9 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
 
+import { CommandPalette } from './components/command/CommandPalette';
+import { GlobalDialogs } from './components/layout/GlobalDialogs';
+
 function App() {
   const {
     currentView,
@@ -183,6 +186,10 @@ function App() {
           onClose={closeExportFileModal}
         />
       )}
+
+      {/* Dialogs reachable from any view */}
+      <GlobalDialogs />
+      <CommandPalette />
 
       {/* File watcher notifications */}
       {currentProject && <NewFilesNotification />}
