@@ -29,21 +29,57 @@ pub const TEMPLATE_KEY: &str = "lua_template";
 
 /// Characters that form a valid escape sequence after a backslash.
 fn is_escape_char(c: char) -> bool {
-    matches!(c, 'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | '\\' | '"' | '\'') || c.is_ascii_digit()
+    matches!(
+        c,
+        'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | '\\' | '"' | '\''
+    ) || c.is_ascii_digit()
 }
 
 pub struct LuaTableParser {
-    entry_pattern: Regex,
+    entry_patterns: Vec<Regex>,
 }
 
 impl LuaTableParser {
     pub fn new() -> Self {
+        // Keep matching line-oriented: rendering can then replace only the
+        // string literal and preserve all unrelated bytes in the template.
+        let key = r#"(?<key>-?\d+|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#;
+        let patterns = [
+            format!(
+                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)"(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#
+            ),
+            format!(
+                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)'(?<value>(?:[^'\\]|\\.)*)'(?<trailing>\s*(?:--(?<comment>.*))?)$"#
+            ),
+        ];
         Self {
-            // t[12] = "text"  -- {TAG, file.moon}
-            entry_pattern: Regex::new(
-                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*\[\s*(?<key>-?\d+)\s*\]\s*=\s*)"(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#,
-            )
-            .expect("valid entry pattern"),
+            entry_patterns: patterns
+                .into_iter()
+                .map(|p| Regex::new(&p).expect("valid entry pattern"))
+                .collect(),
+        }
+    }
+
+    fn entry<'a>(&self, line: &'a str) -> Option<regex::Captures<'a>> {
+        self.entry_patterns
+            .iter()
+            .find_map(|pattern| pattern.captures(line))
+    }
+
+    fn key(caps: &regex::Captures<'_>) -> String {
+        let key = caps
+            .name("key")
+            .or_else(|| caps.name("key_field"))
+            .map(|m| m.as_str())
+            .unwrap_or_default();
+        if (key.starts_with('"') && key.ends_with('"'))
+            || (key.starts_with('\'') && key.ends_with('\''))
+        {
+            Self::unescape(&key[1..key.len() - 1])
+        } else if key.starts_with('.') {
+            key[1..].to_string()
+        } else {
+            key.to_string()
         }
     }
 
@@ -119,8 +155,14 @@ impl LuaTableParser {
             .unwrap_or(trimmed);
 
         let mut parts = inner.splitn(2, ',');
-        let tag = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        let file = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let tag = parts
+            .next()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let file = parts
+            .next()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         (tag, file)
     }
@@ -129,11 +171,11 @@ impl LuaTableParser {
         let mut segments = Vec::new();
 
         for (index, line) in content.lines().enumerate() {
-            let Some(caps) = self.entry_pattern.captures(line) else {
+            let Some(caps) = self.entry(line) else {
                 continue;
             };
 
-            let key = caps["key"].to_string();
+            let key = Self::key(&caps);
             let source = Self::unescape(&caps["value"]);
             let comment = caps.name("comment").map(|m| m.as_str().to_string());
             let (tag, origin) = comment
@@ -194,7 +236,7 @@ impl LuaTableParser {
     /// Rewrite the strings of `template` with the translated text of `file`,
     /// leaving every other line (comments, non-string fields) untouched.
     fn render_with_template(&self, template: &str, file: &ParsedFile) -> String {
-        let translations: std::collections::HashMap<&str, &str> = file
+        let translations: std::collections::HashMap<String, (&str, bool)> = file
             .segments
             .iter()
             .filter_map(|s| {
@@ -204,7 +246,7 @@ impl LuaTableParser {
                 } else {
                     s.target.as_str()
                 };
-                Some((key, text))
+                Some((key.to_string(), (text, !s.target.is_empty())))
             })
             .collect();
 
@@ -213,9 +255,10 @@ impl LuaTableParser {
         let line_count = template.lines().count();
 
         for (index, line) in template.lines().enumerate() {
-            match self.entry_pattern.captures(line) {
-                Some(caps) => match translations.get(&caps["key"]) {
-                    Some(text) => {
+            match self.entry(line) {
+                Some(caps) => match translations.get(&Self::key(&caps)) {
+                    Some((_, false)) => out.push_str(line),
+                    Some((text, true)) => {
                         out.push_str(&caps["indent"]);
                         out.push_str(&caps["lhs"]);
                         out.push('"');
@@ -270,9 +313,7 @@ impl BilingualParser for LuaTableParser {
     fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
         let data = std::fs::read(path)?;
         let mut parsed = self.parse_bytes(&data)?;
-        parsed.metadata.original_file = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string());
+        parsed.metadata.original_file = path.file_name().map(|n| n.to_string_lossy().to_string());
         Ok(parsed)
     }
 
@@ -314,7 +355,9 @@ return t
 "#;
 
     fn parse(content: &str) -> ParsedFile {
-        LuaTableParser::new().parse_bytes(content.as_bytes()).unwrap()
+        LuaTableParser::new()
+            .parse_bytes(content.as_bytes())
+            .unwrap()
     }
 
     #[test]
@@ -322,7 +365,11 @@ return t
         let parsed = parse(SAMPLE);
         assert_eq!(parsed.segments.len(), 4);
         assert_eq!(
-            parsed.segments.iter().map(|s| s.id.clone().unwrap()).collect::<Vec<_>>(),
+            parsed
+                .segments
+                .iter()
+                .map(|s| s.id.clone().unwrap())
+                .collect::<Vec<_>>(),
             vec!["1", "10", "99", "100"]
         );
         assert_eq!(parsed.segments[0].source, "I can't do that.");
@@ -338,10 +385,19 @@ return t
     #[test]
     fn keeps_tag_and_origin_as_context() {
         let parsed = parse(SAMPLE);
-        assert_eq!(parsed.segments[1].context.as_deref(), Some("INES, rooms/present.moon"));
-        assert_eq!(parsed.segments[1].properties.get("tag").map(String::as_str), Some("INES"));
         assert_eq!(
-            parsed.segments[1].properties.get("origin_file").map(String::as_str),
+            parsed.segments[1].context.as_deref(),
+            Some("INES, rooms/present.moon")
+        );
+        assert_eq!(
+            parsed.segments[1].properties.get("tag").map(String::as_str),
+            Some("INES")
+        );
+        assert_eq!(
+            parsed.segments[1]
+                .properties
+                .get("origin_file")
+                .map(String::as_str),
             Some("rooms/present.moon")
         );
         assert!(parsed.segments[3].context.is_none());
@@ -361,7 +417,8 @@ return t
 
         assert!(written.contains(r#"t[1] = "それはできない。"  -- {TEXT, input.moon}"#));
         // Newlines stay escaped so each entry remains a single line.
-        assert!(written.contains(r#"t[99] = "「やあ」と言って\n去った。"  -- {LEE, rooms/present.moon}"#));
+        assert!(written
+            .contains(r#"t[99] = "「やあ」と言って\n去った。"  -- {LEE, rooms/present.moon}"#));
         // Untranslated entries keep their source text.
         assert!(written.contains(r#"t[10] = "Here it is.""#));
         assert!(written.contains("t.glyph_duration = 0.1"));
@@ -381,7 +438,11 @@ return t
         parser.write_file(&out, &parsed).unwrap();
         let written = std::fs::read_to_string(&out).unwrap();
 
-        assert!(written.contains(r#"t[1] = "一行目\n二行目""#), "{}", written);
+        assert!(
+            written.contains(r#"t[1] = "一行目\n二行目""#),
+            "{}",
+            written
+        );
     }
 
     #[test]
@@ -415,6 +476,30 @@ return t
         assert!(written.starts_with("local t = {}\n"));
         assert!(written.contains(r#"t[1] = "はい"  -- {TEXT, input.moon}"#));
         assert!(written.ends_with("return t\n"));
-        assert_eq!(parser.parse_bytes(written.as_bytes()).unwrap().segments.len(), 4);
+        assert_eq!(
+            parser
+                .parse_bytes(written.as_bytes())
+                .unwrap()
+                .segments
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn parses_common_named_and_quoted_keys_without_changing_untranslated_source() {
+        let input = "local t = {}\n  t[\"menu.play\"] = 'Play \\\'now\\\'' -- menu\n t.pause = \"Pause\"\nreturn t\n";
+        let parser = LuaTableParser::new();
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("menu.play"));
+        assert_eq!(parsed.segments[0].source, "Play 'now'");
+        assert_eq!(parsed.segments[1].id.as_deref(), Some("pause"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), input);
     }
 }
