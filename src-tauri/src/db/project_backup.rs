@@ -1503,7 +1503,7 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     const RENAME_EXCL: libc::c_uint = 0x0000_0004;
-    unsafe extern "C" {
+    extern "C" {
         fn renameatx_np(
             from: libc::c_int,
             from_path: *const libc::c_char,

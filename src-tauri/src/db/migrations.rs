@@ -47,7 +47,16 @@ pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
 /// The backup is named `database.bak-v<N>` where N is the current schema version.
 pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> MigrationResult<()> {
     let current = get_version(conn)?;
-    if current < SCHEMA_VERSION {
+    let requires_legacy_repair = if current == SCHEMA_VERSION {
+        requires_legacy_character_card_repair(conn)?
+    } else {
+        false
+    };
+    // Older/newer lineage handling remains unchanged; only a current-version
+    // database needs the read-only shape predicate to reveal a repair.
+    if current < SCHEMA_VERSION
+        || (current == SCHEMA_VERSION && requires_legacy_repair)
+    {
         create_migration_backup(conn, database_path, current)?;
     }
     migrate_transaction(conn)
@@ -103,48 +112,17 @@ fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
 /// Repair character-card tables from pre-project-card builds. This is kept
 /// independent of schema_version because some affected databases recorded v3.
 pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<()> {
-    let version = get_version(conn)?;
-    if version > 5 {
-        return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
-    }
-
-    // Versions 4 and 5 came from multiple development lineages.  Do not infer
-    // a lineage from a few familiar column names: opening a malformed database
-    // must not allow SCHEMA_SQL or a version rewrite to destroy data.  The
-    // classifier is read-only and checks the complete table_xinfo/FK shape
-    // before this function starts its repair transaction.
-    let admitted_layout = if version >= 4 {
-        Some(known_legacy_character_schema(conn)?.ok_or_else(|| {
-            MigrationError::MigrationFailed(
-                version,
-                "schema version does not match known character-card lineage".into(),
-            )
-        })?)
-    } else {
-        None
+    let plan = classify_legacy_character_card_repair(conn)?;
+    let Some(layout) = plan.layout else {
+        return Ok(());
     };
 
-    if !table_exists(conn, "character_cards")? {
-        return Ok(());
-    }
-
-    let current_layout = matches!(admitted_layout, Some(CharacterCardLayout::Current))
-        || (admitted_layout.is_none()
-            && column_exists(conn, "character_cards", "project_id")?
-            && column_exists(conn, "character_cards", "avatar_path")?
-            && column_exists(conn, "character_cards", "revision")?
-            && column_exists(conn, "character_cards", "created_at")?
-            && column_exists(conn, "character_cards", "modified_at")?);
-
-    if current_layout {
-        let has_legacy_relation = table_exists(conn, "project_character_cards_legacy")?;
-        let has_current_relation = table_exists(conn, "project_character_cards")?;
-
+    if layout == CharacterCardLayout::Current {
         // Relation reconstruction and version normalization are deliberately
         // one transaction.  In particular, a trigger or other late failure
         // while inserting the normalized version must roll back the newly
         // created relation and its copied rows as well.
-        if has_legacy_relation && !has_current_relation {
+        if plan.has_legacy_relation && !plan.has_current_relation {
             let tx = conn.transaction()?;
             tx.execute_batch("CREATE TABLE project_character_cards (
                 project_id TEXT NOT NULL, character_card_id TEXT NOT NULL,
@@ -155,11 +133,11 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
             CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
                 ON project_character_cards(character_card_id);
             INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
-            if version >= 4 {
+            if plan.version >= 4 {
                 normalize_schema_version(&tx)?;
             }
             tx.commit()?;
-        } else if version >= 4 {
+        } else if plan.version >= 4 {
             let tx = conn.transaction()?;
             normalize_schema_version(&tx)?;
             tx.commit()?;
@@ -234,11 +212,94 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     INSERT INTO project_character_cards (project_id, character_card_id)
       SELECT project_id, character_card_id FROM project_character_cards_legacy;",
     )?;
-    if version >= 4 {
+    if plan.version >= 4 {
         normalize_schema_version(&tx)?;
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Read-only classification used at every file-backed mutation boundary.
+///
+/// A schema version alone cannot identify a legacy character-card database:
+/// some pre-project-card databases recorded version 3 even though startup
+/// must rebuild their character tables. Keep this classifier side-effect free
+/// so callers can decide whether to snapshot before opening a writable pool.
+pub fn requires_legacy_character_card_repair(conn: &Connection) -> MigrationResult<bool> {
+    Ok(classify_legacy_character_card_repair(conn)?.requires_mutation())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CharacterCardRepairPlan {
+    version: i32,
+    layout: Option<CharacterCardLayout>,
+    has_legacy_relation: bool,
+    has_current_relation: bool,
+}
+
+impl CharacterCardRepairPlan {
+    fn requires_mutation(self) -> bool {
+        match self.layout {
+            None => false,
+            Some(CharacterCardLayout::Legacy) => true,
+            Some(CharacterCardLayout::Current) => {
+                (self.has_legacy_relation && !self.has_current_relation) || self.version >= 4
+            }
+        }
+    }
+}
+
+fn classify_legacy_character_card_repair(
+    conn: &Connection,
+) -> MigrationResult<CharacterCardRepairPlan> {
+    let version = get_version(conn)?;
+    if version > 5 {
+        return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
+    }
+
+    // Versions 4 and 5 came from multiple development lineages. Do not infer
+    // a lineage from a few familiar column names: opening a malformed database
+    // must not allow SCHEMA_SQL or a version rewrite to destroy data. The
+    // classifier is read-only and checks the complete table_xinfo/FK shape
+    // before any repair transaction starts.
+    let admitted_layout = if version >= 4 {
+        Some(known_legacy_character_schema(conn)?.ok_or_else(|| {
+            MigrationError::MigrationFailed(
+                version,
+                "schema version does not match known character-card lineage".into(),
+            )
+        })?)
+    } else {
+        None
+    };
+
+    if !table_exists(conn, "character_cards")? {
+        return Ok(CharacterCardRepairPlan {
+            version,
+            layout: None,
+            has_legacy_relation: false,
+            has_current_relation: false,
+        });
+    }
+
+    let current_layout = matches!(admitted_layout, Some(CharacterCardLayout::Current))
+        || (admitted_layout.is_none()
+            && column_exists(conn, "character_cards", "project_id")?
+            && column_exists(conn, "character_cards", "avatar_path")?
+            && column_exists(conn, "character_cards", "revision")?
+            && column_exists(conn, "character_cards", "created_at")?
+            && column_exists(conn, "character_cards", "modified_at")?);
+
+    Ok(CharacterCardRepairPlan {
+        version,
+        layout: Some(if current_layout {
+            CharacterCardLayout::Current
+        } else {
+            CharacterCardLayout::Legacy
+        }),
+        has_legacy_relation: table_exists(conn, "project_character_cards_legacy")?,
+        has_current_relation: table_exists(conn, "project_character_cards")?,
+    })
 }
 
 fn normalize_schema_version(conn: &Connection) -> MigrationResult<()> {
@@ -1880,6 +1941,122 @@ mod tests {
             .unwrap(),
             6
         );
+    }
+
+    #[test]
+    fn raw_v3_legacy_fixture_is_backed_up_before_character_card_repair() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy-v3.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(include_str!(
+            "../../tests/fixtures/historical_v3_legacy_cards.sql"
+        ))
+        .unwrap();
+        assert_eq!(get_version(&raw).unwrap(), SCHEMA_VERSION);
+        assert!(requires_legacy_character_card_repair(&raw).unwrap());
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let mut conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert!(column_exists(&conn, "character_cards", "data").unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT data FROM character_cards WHERE id='card-v3'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+            r#"{"name":"Hero","description":"calm and precise","voice_profile":"calm and precise"}"#
+        );
+
+        // The startup repair has already run. A second migration entry point
+        // must observe the canonical shape rather than create a duplicate.
+        migrate_with_backup(&mut conn, &path).unwrap();
+        drop(conn);
+        drop(db);
+
+        let snapshots: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("legacy-v3.db.bak-v3-")
+            })
+            .collect();
+        assert_eq!(
+            snapshots.len(),
+            1,
+            "startup should create one durable v3 snapshot"
+        );
+
+        let original = Connection::open(&snapshots[0]).unwrap();
+        assert_eq!(get_version(&original).unwrap(), SCHEMA_VERSION);
+        assert!(!column_exists(&original, "character_cards", "project_id").unwrap());
+        assert!(column_exists(&original, "character_cards", "voice_profile").unwrap());
+        assert!(!column_exists(&original, "character_cards", "data").unwrap());
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT voice_profile FROM character_cards WHERE id='card-v3'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "calm and precise"
+        );
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key='legacy-v3-sentinel'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "untouched"
+        );
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT COUNT(*) FROM project_character_cards WHERE project_id='project-v3' AND character_card_id='card-v3'",
+                    [],
+                    |r| r.get::<_, i32>(0),
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn canonical_v3_fixture_does_not_create_migration_backup() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("canonical-v3.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(include_str!("../../tests/fixtures/canonical_v3_cards.sql"))
+            .unwrap();
+        assert_eq!(get_version(&raw).unwrap(), SCHEMA_VERSION);
+        assert!(!requires_legacy_character_card_repair(&raw).unwrap());
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let mut conn = db.get().unwrap();
+        migrate_with_backup(&mut conn, &path).unwrap();
+        drop(conn);
+        drop(db);
+
+        assert!(!fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("canonical-v3.db.bak-v3-")
+            }));
     }
 
     #[test]

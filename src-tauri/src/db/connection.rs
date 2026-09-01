@@ -47,29 +47,35 @@ impl Database {
                 .map(|m| m.len() > 0)
                 .unwrap_or(false)
         {
-            let needs_backup =
-                rusqlite::Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .ok()
-                    .and_then(|conn| {
-                        conn.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                            row.get::<_, i32>(0)
-                        })
-                        .ok()
-                    })
-                    .map(|version| {
-                        if version > 5 {
-                            // Never let SCHEMA_SQL run against a database newer than
-                            // this build; it may destroy data needed by that schema.
-                            return Err(DbError::Migration(format!(
-                                "database schema version {} is newer than supported version {}",
-                                version,
-                                super::schema::SCHEMA_VERSION
-                            )));
-                        }
-                        Ok(!(super::schema::SCHEMA_VERSION..4).contains(&version))
-                    })
-                    .transpose()?
-                    .unwrap_or(true);
+            let needs_backup = match rusqlite::Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) {
+                Ok(conn) => {
+                    let version = super::migrations::get_version(&conn)
+                        .map_err(|e| DbError::Migration(e.to_string()))?;
+                    if version > 5 {
+                        // Never let SCHEMA_SQL run against a database newer than
+                        // this build; it may destroy data needed by that schema.
+                        return Err(DbError::Migration(format!(
+                            "database schema version {} is newer than supported version {}",
+                            version,
+                            super::schema::SCHEMA_VERSION
+                        )));
+                    }
+                    let requires_legacy_repair = if version == super::schema::SCHEMA_VERSION {
+                        super::migrations::requires_legacy_character_card_repair(&conn)
+                            .map_err(|e| DbError::Migration(e.to_string()))?
+                    } else {
+                        false
+                    };
+                    // Preserve snapshots for every historical v1/v2/v4/v5
+                    // lineage; the shape predicate additionally catches a
+                    // legacy repair whose database records the current v3.
+                    version != super::schema::SCHEMA_VERSION || requires_legacy_repair
+                }
+                Err(_) => true,
+            };
             if needs_backup {
                 super::migrations::backup_before_schema_initialization(&path)
                     .map_err(|e| DbError::Migration(e.to_string()))?;
