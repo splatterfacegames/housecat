@@ -643,7 +643,23 @@ pub fn restore_project_to(
     }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
         let token = cleanup.owner_token.as_deref().unwrap_or("");
-        let reservation = destination.with_extension("housecat-restore-owner");
+        let reservation_root = db
+            .path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(".housecat-restores");
+        std::fs::create_dir_all(&reservation_root)?;
+        let reservation_name = blake3::hash(
+            format!(
+                "{}:{}",
+                destination.display(),
+                restore_id.as_deref().unwrap_or("")
+            )
+            .as_bytes(),
+        )
+        .to_hex()
+        .to_string();
+        let reservation = reservation_root.join(format!("{}.owner", reservation_name));
         if let Err(error) = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -665,6 +681,7 @@ pub fn restore_project_to(
                         "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
                         [id],
                     );
+                    let _ = conn.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id]);
                 }
             }
             return Err(ProjectBackupError::Io(error));
@@ -729,6 +746,11 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         return Ok(());
     }
     if destination.exists() || state == "rolling_back" {
+        if state == "conflict" {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore destination conflict; remove competitor before retry".into(),
+            ));
+        }
         if state == "publishing"
             && !staging.exists()
             && !destination.join(".housecat-restore-owner").exists()
@@ -781,6 +803,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         return Err(ProjectBackupError::Invalid(
             "pending restore staging is missing".into(),
         ));
+    }
+    if state == "conflict" {
+        conn.execute(
+            "UPDATE projects SET path=?1 WHERE id=?2",
+            params![destination.to_string_lossy().to_string(), project_id],
+        )?;
     }
     std::fs::create_dir(&destination)?;
     std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
