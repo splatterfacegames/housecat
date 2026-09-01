@@ -78,7 +78,7 @@ import {
   mockSpeakers,
 } from './mockData';
 import { backendErrorMessage } from './errors';
-import { useUIStore } from '../stores/uiStore';
+import { toast } from '../components/ui/Toast';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -108,12 +108,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
     return await tauriInvoke<T>(cmd, args);
   } catch (error) {
     const message = backendErrorMessage(error);
-    useUIStore.getState().addNotification({
-      type: 'error',
-      title: 'HouseCat command failed',
-      message,
-      duration: 8000,
-    });
+    toast.error(message, { title: 'HouseCat command failed', duration: 8000 });
     throw new Error(message);
   }
 }
