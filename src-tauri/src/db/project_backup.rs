@@ -863,10 +863,25 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("invalid source"))?;
-    let destination = CString::new(destination.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("invalid destination"))?;
-    let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, destination.as_ptr(), libc::RENAME_NOREPLACE) };
-    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid source"))?;
+    let destination = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid destination"))?;
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -908,7 +923,10 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "atomic no-replace rename unavailable"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace rename unavailable",
+    ))
 }
 
 fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
