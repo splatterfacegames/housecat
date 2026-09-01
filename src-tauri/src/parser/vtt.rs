@@ -57,12 +57,6 @@ impl VttParser {
         format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
     }
 
-    /// Strip VTT formatting tags for plain text
-    fn strip_vtt_tags(text: &str) -> String {
-        // Remove VTT formatting tags like <v Speaker>, <c.classname>, <i>, <b>, etc.
-        let tag_re = Regex::new(r"<[^>]+>").unwrap();
-        tag_re.replace_all(text, "").to_string()
-    }
 }
 
 impl Default for VttParser {

@@ -138,14 +138,12 @@ pub struct SdlXliffParser {
     /// Preserve inline tags
     pub preserve_tags: bool,
     /// Store original XML for roundtrip
-    store_original: bool,
 }
 
 impl Default for SdlXliffParser {
     fn default() -> Self {
         Self {
             preserve_tags: true,
-            store_original: false,
         }
     }
 }
@@ -156,13 +154,6 @@ impl SdlXliffParser {
     }
 
     /// Create parser with roundtrip support (stores original for export)
-    pub fn with_roundtrip() -> Self {
-        Self {
-            preserve_tags: true,
-            store_original: true,
-        }
-    }
-
     /// Parse SDLXLIFF content
     fn parse_sdlxliff(&self, content: &str) -> ParserResult<ParsedFile> {
         let mut reader = Reader::from_str(content);
