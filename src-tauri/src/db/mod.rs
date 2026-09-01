@@ -10,6 +10,7 @@ pub mod tm_repo;
 pub mod glossary_repo;
 pub mod project_repo;
 pub mod segment_repo;
+pub mod character_repo;
 
 pub use connection::*;
 pub use datetime::{parse_datetime, parse_datetime_opt};
@@ -18,6 +19,7 @@ pub use tm_repo::TmRepository;
 pub use glossary_repo::GlossaryRepository;
 pub use project_repo::ProjectRepository;
 pub use segment_repo::SegmentRepository;
+pub use character_repo::CharacterRepository;
 
 /// Run database migrations
 pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {

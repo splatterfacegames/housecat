@@ -1,10 +1,37 @@
 //! Machine Translation commands
 
+use serde::Serialize;
+
 use crate::mt::{
     DeepLProvider, OllamaProvider, OpenAIProvider,
     Formality, GlossaryHint, MtProvider, TranslationRequest, TranslationResponse,
     ollama::{detect_ollama, list_ollama_models, OllamaDetectionResult, OllamaModel},
 };
+
+/// A translation as the frontend consumes it.
+///
+/// The provider-level response has neither the field names the UI expects nor
+/// any record of which provider produced it.
+#[derive(Debug, Serialize)]
+pub struct MtTranslation {
+    pub translated_text: String,
+    pub detected_source_lang: Option<String>,
+    pub alternatives: Vec<String>,
+    pub confidence: Option<f32>,
+    pub provider: String,
+}
+
+impl MtTranslation {
+    fn from_response(response: TranslationResponse, provider: &str) -> Self {
+        Self {
+            translated_text: response.translation,
+            detected_source_lang: response.detected_source_lang,
+            alternatives: response.alternatives,
+            confidence: response.confidence,
+            provider: provider.to_string(),
+        }
+    }
+}
 
 #[tauri::command]
 pub async fn translate_with_deepl(
@@ -13,7 +40,7 @@ pub async fn translate_with_deepl(
     source_lang: String,
     target_lang: String,
     formality: Option<String>,
-) -> Result<TranslationResponse, String> {
+) -> Result<MtTranslation, String> {
     let provider = DeepLProvider::new(api_key);
     
     let formality_enum = formality.map(|f| match f.as_str() {
@@ -31,7 +58,11 @@ pub async fn translate_with_deepl(
         glossary_hints: vec![],
     };
     
-    provider.translate(&request).await.map_err(|e| e.to_string())
+    provider
+        .translate(&request)
+        .await
+        .map(|response| MtTranslation::from_response(response, "deepl"))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -42,7 +73,8 @@ pub async fn translate_with_openai(
     target_lang: String,
     model: Option<String>,
     glossary_hints: Option<Vec<GlossaryHint>>,
-) -> Result<TranslationResponse, String> {
+    character_context: Option<String>,
+) -> Result<MtTranslation, String> {
     let provider = OpenAIProvider::new(api_key, model);
     
     let request = TranslationRequest {
@@ -50,11 +82,15 @@ pub async fn translate_with_openai(
         source_lang,
         target_lang,
         formality: None,
-        context: None,
+        context: character_context,
         glossary_hints: glossary_hints.unwrap_or_default(),
     };
     
-    provider.translate(&request).await.map_err(|e| e.to_string())
+    provider
+        .translate(&request)
+        .await
+        .map(|response| MtTranslation::from_response(response, "openai"))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -64,7 +100,8 @@ pub async fn translate_with_ollama(
     target_lang: String,
     endpoint: Option<String>,
     model: Option<String>,
-) -> Result<TranslationResponse, String> {
+    character_context: Option<String>,
+) -> Result<MtTranslation, String> {
     let provider = OllamaProvider::new(endpoint, model);
     
     let request = TranslationRequest {
@@ -72,11 +109,15 @@ pub async fn translate_with_ollama(
         source_lang,
         target_lang,
         formality: None,
-        context: None,
+        context: character_context,
         glossary_hints: vec![],
     };
     
-    provider.translate(&request).await.map_err(|e| e.to_string())
+    provider
+        .translate(&request)
+        .await
+        .map(|response| MtTranslation::from_response(response, "ollama"))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

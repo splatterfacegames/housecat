@@ -84,6 +84,13 @@ export function useCommands(): Command[] {
         run: () => ui.setCurrentView('glossary'),
       });
       add({
+        id: 'view.characters',
+        title: 'Go to Characters',
+        group: 'Navigation',
+        keywords: ['character', 'cards', 'sillytavern', 'voice', 'speakers', 'rework'],
+        run: () => ui.setCurrentView('characters'),
+      });
+      add({
         id: 'view.git',
         title: 'Go to Version Control',
         group: 'Navigation',

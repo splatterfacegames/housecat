@@ -16,6 +16,7 @@ import { EditorView } from './components/views/EditorView';
 import { ProjectSettingsView } from './components/views/ProjectSettingsView';
 import { TMView } from './components/views/TMView';
 import { GlossaryView } from './components/views/GlossaryView';
+import { CharactersView } from './components/views/CharactersView';
 import { GitView } from './components/views/GitView';
 
 // Auth
@@ -120,6 +121,8 @@ function App() {
         return <TMView />;
       case 'glossary':
         return <GlossaryView />;
+      case 'characters':
+        return <CharactersView />;
       case 'git':
         return <GitView />;
       default:

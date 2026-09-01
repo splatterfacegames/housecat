@@ -43,6 +43,10 @@ impl OllamaProvider {
             prompt.push('\n');
         }
 
+        if let Some(ref context) = request.context {
+            prompt.push_str(&format!("Context:\n{}\n\n", context));
+        }
+
         prompt.push_str("Text:\n");
         prompt.push_str(&request.text);
         prompt.push_str("\n\nTranslation:");
@@ -149,6 +153,52 @@ struct OllamaOptions {
 #[derive(Debug, Deserialize)]
 struct OllamaResponse {
     response: String,
+}
+
+/// Run a one-shot completion against Ollama.
+///
+/// Used by callers that need a local model for something other than
+/// translation, such as the character voice check.
+pub async fn complete(
+    endpoint: &str,
+    model: &str,
+    system: &str,
+    prompt: &str,
+) -> MtResult<String> {
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+
+    let body = OllamaRequest {
+        model: model.to_string(),
+        prompt: prompt.to_string(),
+        system: Some(system.to_string()),
+        stream: false,
+        options: Some(OllamaOptions {
+            temperature: 0.2,
+            num_predict: 400,
+        }),
+    };
+
+    let response = client
+        .post(format!("{}/api/generate", endpoint))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| {
+            MtError::Api(format!(
+                "Failed to connect to Ollama: {}. Is Ollama running?",
+                e
+            ))
+        })?;
+
+    if !response.status().is_success() {
+        let error_text = response.text().await.unwrap_or_default();
+        return Err(MtError::Api(format!("Ollama error: {}", error_text)));
+    }
+
+    let result: OllamaResponse = response.json().await?;
+    Ok(result.response.trim().to_string())
 }
 
 /// Response from /api/tags endpoint

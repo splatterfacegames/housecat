@@ -16,6 +16,7 @@ pub mod resx;
 pub mod properties;
 pub mod lua_table;
 pub mod xlsx;
+pub mod sillytavern;
 pub mod common;
 
 pub use common::*;
@@ -35,3 +36,7 @@ pub use resx::ResxParser;
 pub use properties::PropertiesParser;
 pub use lua_table::LuaTableParser;
 pub use xlsx::XlsxParser;
+pub use sillytavern::{
+    embed_card_in_png, extract_card_from_png, is_png, parse_card_json, to_card_json, CardError,
+    CardSpec,
+};
