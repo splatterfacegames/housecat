@@ -17,6 +17,8 @@ interface Props {
   projectId: string;
 }
 
+type SaveToken = symbol;
+
 const inputStyle: React.CSSProperties = {
   width: '100%',
   padding: '8px 10px',
@@ -78,11 +80,17 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const [tagsText, setTagsText] = useState(card.data.tags.join(', '));
   const [note, setNote] = useState('');
   const [status, setStatus] = useState<string | null>(null);
-  const saveOperation = useRef(0);
+  const saveOperation = useRef<SaveToken>(Symbol('character-card-editor'));
   const inputGeneration = useRef(0);
-  const committedSave = useRef<{
-    operation: number;
+  const pendingSave = useRef<{
+    operation: SaveToken;
     cardId: string;
+    projectId: string;
+  } | null>(null);
+  const committedSave = useRef<{
+    operation: SaveToken;
+    cardId: string;
+    projectId: string;
     revision: number;
     inputGeneration: number;
   } | null>(null);
@@ -92,8 +100,9 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const previousCardSnapshotIdentity = useRef(cardSnapshotIdentity);
   if (previousEditorIdentity.current !== editorIdentity) {
     previousEditorIdentity.current = editorIdentity;
-    saveOperation.current += 1;
+    saveOperation.current = Symbol('character-card-editor-replaced');
     inputGeneration.current += 1;
+    pendingSave.current = null;
     committedSave.current = null;
   }
   const isOwnerCard = card.project_id === projectId;
@@ -105,9 +114,20 @@ export function CharacterCardEditor({ card, projectId }: Props) {
     // are handled below when a genuinely newer revision arrives.
     if (previousCardSnapshotIdentity.current === cardSnapshotIdentity) return;
     previousCardSnapshotIdentity.current = cardSnapshotIdentity;
+    const pending = pendingSave.current;
+    if (
+      pending?.operation === saveOperation.current &&
+      pending.cardId === card.id &&
+      pending.projectId === projectId
+    ) {
+      return;
+    }
     const commit = committedSave.current;
     const isOwnCommit =
-      commit?.cardId === card.id && commit.revision === card.revision;
+      commit?.operation === saveOperation.current &&
+      commit.cardId === card.id &&
+      commit.projectId === projectId &&
+      commit.revision === card.revision;
     const hasNewInput = isOwnCommit && inputGeneration.current !== commit.inputGeneration;
     if (!hasNewInput) {
       setDraft(card.data);
@@ -119,7 +139,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
       setStatus(null);
     }
     if (isOwnCommit) committedSave.current = null;
-  }, [cardSnapshotIdentity, card.id, card.revision, card.data, card.avatar_path]);
+  }, [projectId, cardSnapshotIdentity, card.id, card.revision, card.data, card.avatar_path]);
 
   const tags = useMemo(
     () =>
@@ -152,15 +172,15 @@ export function CharacterCardEditor({ card, projectId }: Props) {
 
   const handleSave = async () => {
     if (!canSave) return;
-    const operation = saveOperation.current + 1;
+    const operation = Symbol('character-card-save');
     saveOperation.current = operation;
     const inputAtStart = inputGeneration.current;
-    committedSave.current = {
+    pendingSave.current = {
       operation,
       cardId: card.id,
-      revision: card.revision + 1,
-      inputGeneration: inputAtStart,
+      projectId,
     };
+    committedSave.current = null;
     setStatus(null);
     const result = await saveCard(
       card.id,
@@ -169,22 +189,44 @@ export function CharacterCardEditor({ card, projectId }: Props) {
       note.trim() || undefined,
       projectId
     );
+    if (pendingSave.current?.operation === operation) pendingSave.current = null;
     if (operation !== saveOperation.current) return;
+    const currentState = useCharacterStore.getState();
+    const currentCard = currentState.cards.find((value) => value.id === card.id);
+    const currentProjectMatches =
+      currentState.activeProjectId === null || currentState.activeProjectId === projectId;
+    const currentSelectionMatches =
+      currentState.selectedCardId === null || currentState.selectedCardId === card.id;
     if (result === null) {
+      if (!currentProjectMatches || !currentSelectionMatches || !currentCard) {
+        committedSave.current = null;
+        return;
+      }
       committedSave.current = null;
       setStatus('Save failed. Your changes are still here.');
       return;
     }
-    if (inputGeneration.current !== inputAtStart) {
+
+    if (
+      !currentProjectMatches ||
+      !currentSelectionMatches ||
+      !currentCard ||
+      currentCard.revision !== result.card.revision
+    ) {
       committedSave.current = null;
       return;
     }
+
     committedSave.current = {
       operation,
       cardId: result.card.id,
+      projectId,
       revision: result.card.revision,
-      inputGeneration: inputGeneration.current,
+      inputGeneration: inputAtStart,
     };
+    if (inputGeneration.current !== inputAtStart) {
+      return;
+    }
     const stale = result.stale_segment_count;
     setNote('');
     setStatus(

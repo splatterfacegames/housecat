@@ -539,6 +539,67 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().cards[1]).toEqual(unrelated);
   });
 
+  it('keeps overlapping linked and owner saves isolated while publishing the newest revision', async () => {
+    const sharedRevisionOne = { ...card('overlapping-shared-save'), project_id: 'project-a' };
+    const sharedRevisionTwo = {
+      ...sharedRevisionOne,
+      revision: 2,
+      data: { ...sharedRevisionOne.data, description: 'owner A revision' },
+    };
+    const sharedRevisionThree = {
+      ...sharedRevisionOne,
+      revision: 3,
+      data: { ...sharedRevisionOne.data, description: 'linked B revision' },
+    };
+    const unrelated = { ...card('overlapping-unrelated'), project_id: 'project-b' };
+    const bResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const aResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi
+      .spyOn(characterApi, 'save')
+      .mockReturnValueOnce(bResponse.promise)
+      .mockReturnValueOnce(aResponse.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    const priorRevision: CharacterCardRevision = {
+      ...sharedRevisionOne,
+      card_id: sharedRevisionOne.id,
+      note: 'B prior history',
+    };
+    useCharacterStore.setState({
+      cards: [sharedRevisionOne, unrelated],
+      speakers: [{ project_id: 'project-b', speaker: 'INES', card_id: sharedRevisionOne.id, segment_count: 1 }],
+      selectedCardId: sharedRevisionOne.id,
+      activeProjectId: 'project-b',
+      projectGeneration: 1,
+      revisions: [priorRevision],
+      pendingStaleCount: 4,
+    });
+
+    const savingB = useCharacterStore
+      .getState()
+      .saveCard(sharedRevisionOne.id, sharedRevisionThree.data, null, undefined, 'project-b');
+    useCharacterStore.setState({ error: 'B warning' });
+    const savingA = useCharacterStore
+      .getState()
+      .saveCard(sharedRevisionOne.id, sharedRevisionTwo.data, null, undefined, 'project-a');
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+
+    aResponse.resolve({ card: sharedRevisionTwo, stale_segment_count: 0 });
+    await savingA;
+    expect(useCharacterStore.getState().cards).toEqual([sharedRevisionTwo, unrelated]);
+    expect(useCharacterStore.getState().isSaving).toBe(true);
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    expect(useCharacterStore.getState().selectedCardId).toBe(sharedRevisionOne.id);
+    expect(useCharacterStore.getState().revisions).toEqual([priorRevision]);
+    expect(useCharacterStore.getState().pendingStaleCount).toBe(4);
+    expect(useCharacterStore.getState().error).toBe('B warning');
+
+    bResponse.resolve({ card: sharedRevisionThree, stale_segment_count: 0 });
+    await savingB;
+    expect(useCharacterStore.getState().cards).toEqual([sharedRevisionThree, unrelated]);
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
   it('clears project-owned card state when loading a different project', async () => {
     const projectA = 'project-a';
     const projectB = 'project-b';

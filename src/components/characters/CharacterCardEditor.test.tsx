@@ -296,4 +296,93 @@ describe('CharacterCardEditor save lifecycle', () => {
     expect(screen.getByText('Unsaved changes')).toBeTruthy();
     expect(save).toHaveBeenCalledOnce();
   });
+
+  it('keeps a linked-project save owner through another project revision and its own response', async () => {
+    const sharedRevisionOne: CharacterCard = {
+      ...original,
+      id: 'shared-overlapping-save',
+      project_id: 'project-a',
+      data: { ...original.data, name: 'Shared card' },
+    };
+    const sharedRevisionTwo: CharacterCard = {
+      ...sharedRevisionOne,
+      revision: 2,
+      data: { ...sharedRevisionOne.data, description: 'owner A revision' },
+    };
+    const sharedRevisionThree: CharacterCard = {
+      ...sharedRevisionOne,
+      revision: 3,
+      data: { ...sharedRevisionOne.data, description: 'linked B revision' },
+    };
+    const bResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const aResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi
+      .spyOn(characterApi, 'save')
+      .mockReturnValueOnce(bResponse.promise)
+      .mockReturnValueOnce(aResponse.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [sharedRevisionOne],
+      selectedCardId: sharedRevisionOne.id,
+      activeProjectId: 'project-b',
+      projectGeneration: 1,
+      requestGeneration: 0,
+      error: null,
+    });
+
+    render(<EditorHarness />);
+    const description = screen.getAllByRole('textbox')[5]! as HTMLTextAreaElement;
+    fireEvent.change(description, { target: { value: 'B first draft' } });
+    const note = screen.getByPlaceholderText('Softened her formality') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'B first note' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    fireEvent.change(description, { target: { value: 'B newer draft' } });
+    fireEvent.change(note, { target: { value: 'B newer note' } });
+
+    const savingA = useCharacterStore
+      .getState()
+      .saveCard(sharedRevisionOne.id, sharedRevisionTwo.data, null, undefined, 'project-a');
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    aResponse.resolve({ card: sharedRevisionTwo, stale_segment_count: 0 });
+    await savingA;
+
+    expect(description.value).toBe('B newer draft');
+    expect(note.value).toBe('B newer note');
+    expect(screen.queryByText(/Saved\./)).toBeNull();
+
+    bResponse.resolve({ card: sharedRevisionThree, stale_segment_count: 0 });
+    await waitFor(() => expect(useCharacterStore.getState().cards[0]?.revision).toBe(3));
+    await waitFor(() => expect(description.value).toBe('B newer draft'));
+    expect(note.value).toBe('B newer note');
+    expect(screen.queryByText(/Saved\./)).toBeNull();
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets editor input for a newer external revision when no save is pending', async () => {
+    render(<EditorHarness />);
+    const description = screen.getAllByRole('textbox')[5]! as HTMLTextAreaElement;
+    fireEvent.change(description, { target: { value: 'local draft' } });
+    const note = screen.getByPlaceholderText('Softened her formality') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'local note' } });
+
+    const externalRevision: CharacterCard = {
+      ...original,
+      revision: 2,
+      data: { ...original.data, description: 'external revision' },
+    };
+    useCharacterStore.setState({
+      cards: [externalRevision],
+      selectedCardId: externalRevision.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      requestGeneration: 0,
+    });
+
+    await waitFor(() => expect(description.value).toBe('external revision'));
+    expect(note.value).toBe('');
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+  });
 });
