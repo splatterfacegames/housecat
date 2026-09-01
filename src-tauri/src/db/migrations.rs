@@ -107,21 +107,44 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     if version > 5 {
         return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
     }
-    if version >= 4 && !known_legacy_character_schema(conn)? {
-        return Err(MigrationError::MigrationFailed(version, "schema version does not match known character-card lineage".into()));
-    }
+
+    // Versions 4 and 5 came from multiple development lineages.  Do not infer
+    // a lineage from a few familiar column names: opening a malformed database
+    // must not allow SCHEMA_SQL or a version rewrite to destroy data.  The
+    // classifier is read-only and checks the complete table_xinfo/FK shape
+    // before this function starts its repair transaction.
+    let admitted_layout = if version >= 4 {
+        Some(known_legacy_character_schema(conn)?.ok_or_else(|| {
+            MigrationError::MigrationFailed(
+                version,
+                "schema version does not match known character-card lineage".into(),
+            )
+        })?)
+    } else {
+        None
+    };
+
     if !table_exists(conn, "character_cards")? {
         return Ok(());
     }
-    if column_exists(conn, "character_cards", "project_id")?
-        && column_exists(conn, "character_cards", "avatar_path")?
-        && column_exists(conn, "character_cards", "revision")?
-        && column_exists(conn, "character_cards", "created_at")?
-        && column_exists(conn, "character_cards", "modified_at")?
-    {
-        if table_exists(conn, "project_character_cards_legacy")?
-            && !table_exists(conn, "project_character_cards")?
-        {
+
+    let current_layout = matches!(admitted_layout, Some(CharacterCardLayout::Current))
+        || (admitted_layout.is_none()
+            && column_exists(conn, "character_cards", "project_id")?
+            && column_exists(conn, "character_cards", "avatar_path")?
+            && column_exists(conn, "character_cards", "revision")?
+            && column_exists(conn, "character_cards", "created_at")?
+            && column_exists(conn, "character_cards", "modified_at")?);
+
+    if current_layout {
+        let has_legacy_relation = table_exists(conn, "project_character_cards_legacy")?;
+        let has_current_relation = table_exists(conn, "project_character_cards")?;
+
+        // Relation reconstruction and version normalization are deliberately
+        // one transaction.  In particular, a trigger or other late failure
+        // while inserting the normalized version must roll back the newly
+        // created relation and its copied rows as well.
+        if has_legacy_relation && !has_current_relation {
             let tx = conn.transaction()?;
             tx.execute_batch("CREATE TABLE project_character_cards (
                 project_id TEXT NOT NULL, character_card_id TEXT NOT NULL,
@@ -129,21 +152,32 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
                 FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
             );
+            CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
+                ON project_character_cards(character_card_id);
             INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
+            if version >= 4 {
+                normalize_schema_version(&tx)?;
+            }
             tx.commit()?;
-        }
-        if version >= 4 {
-            conn.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
-            conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
+        } else if version >= 4 {
+            let tx = conn.transaction()?;
+            normalize_schema_version(&tx)?;
+            tx.commit()?;
         }
         return Ok(());
     }
     let tx = conn.transaction()?;
     if !table_exists(&tx, "projects")? {
-        return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: projects table is missing".into()));
+        return Err(MigrationError::MigrationFailed(
+            3,
+            "Cannot map legacy character cards: projects table is missing".into(),
+        ));
     }
     if !table_exists(&tx, "project_character_cards")? {
-        return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: project_character_cards is missing".into()));
+        return Err(MigrationError::MigrationFailed(
+            3,
+            "Cannot map legacy character cards: project_character_cards is missing".into(),
+        ));
     }
     let has_voice_profile = column_exists(&tx, "character_cards", "voice_profile")?;
     let has_created = column_exists(&tx, "character_cards", "created_at")?;
@@ -157,24 +191,40 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     } else if has_voice_profile {
         "json_object('name', c.name, 'description', c.voice_profile, 'voice_profile', c.voice_profile)".to_string()
     } else {
-        return Err(MigrationError::MigrationFailed(3, "Cannot preserve legacy character card: no data or voice_profile column".into()));
+        return Err(MigrationError::MigrationFailed(
+            3,
+            "Cannot preserve legacy character card: no data or voice_profile column".into(),
+        ));
     };
     tx.execute_batch("ALTER TABLE character_cards RENAME TO character_cards_legacy;")?;
     // Keep the historical many-to-many graph intact as an archive; the
     // current card contract has one canonical project_id, while all original
     // associations remain queryable for later per-project linking.
-    tx.execute_batch("ALTER TABLE project_character_cards RENAME TO project_character_cards_legacy;")?;
+    tx.execute_batch(
+        "ALTER TABLE project_character_cards RENAME TO project_character_cards_legacy;",
+    )?;
     tx.execute_batch(CHARACTER_CARD_TABLES)?;
     let project_expr = "(SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)";
-    let created_expr = if has_created { "c.created_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
-    let modified_expr = if has_updated { "c.updated_at" } else if has_modified { "c.modified_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
+    let created_expr = if has_created {
+        "c.created_at"
+    } else {
+        "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+    };
+    let modified_expr = if has_updated {
+        "c.updated_at"
+    } else if has_modified {
+        "c.modified_at"
+    } else {
+        "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+    };
     tx.execute_batch(&format!(
         "INSERT INTO character_cards (id, project_id, name, data, avatar_path, revision, created_at, modified_at)
          SELECT c.id, {project_expr}, c.name, {data_expr}, NULL, 1,
                 {created_expr}, {modified_expr}
          FROM character_cards_legacy c;"
     ))?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS project_character_cards (
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_character_cards (
         project_id TEXT NOT NULL,
         character_card_id TEXT NOT NULL,
         PRIMARY KEY (project_id, character_card_id),
@@ -182,12 +232,24 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
     );
     INSERT INTO project_character_cards (project_id, character_card_id)
-      SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
+      SELECT project_id, character_card_id FROM project_character_cards_legacy;",
+    )?;
     if version >= 4 {
-        tx.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
-        tx.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
+        normalize_schema_version(&tx)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn normalize_schema_version(conn: &Connection) -> MigrationResult<()> {
+    conn.execute(
+        "DELETE FROM schema_version WHERE version > ?",
+        [SCHEMA_VERSION],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+        [SCHEMA_VERSION],
+    )?;
     Ok(())
 }
 
@@ -363,33 +425,1019 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> MigrationResul
     Ok(count > 0)
 }
 
-fn known_legacy_character_schema(conn: &Connection) -> MigrationResult<bool> {
-    if !table_exists(conn, "projects")? || !table_exists(conn, "project_character_cards")? {
-        return Ok(false);
-    }
-    if !table_exists(conn, "character_cards")? || !exact_table_signature(conn, "project_character_cards", &[("project_id", "TEXT", true, 1), ("character_card_id", "TEXT", true, 2)])? || !relation_has_expected_foreign_keys(conn)? {
-        return Ok(false);
-    }
-    let legacy = [("id", "TEXT", false, 1), ("name", "TEXT", true, 0), ("voice_profile", "TEXT", true, 0), ("created_at", "TEXT", true, 0), ("updated_at", "TEXT", true, 0)];
-    let current = [("id", "TEXT", false, 1), ("project_id", "TEXT", true, 0), ("name", "TEXT", true, 0), ("data", "TEXT", true, 0), ("avatar_path", "TEXT", false, 0), ("revision", "INTEGER", true, 0), ("created_at", "TEXT", true, 0), ("modified_at", "TEXT", true, 0)];
-    Ok(exact_table_signature(conn, "character_cards", &legacy)? || exact_table_signature(conn, "character_cards", &current)?)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharacterCardLayout {
+    Legacy,
+    Current,
 }
 
-fn relation_has_expected_foreign_keys(conn: &Connection) -> MigrationResult<bool> {
-    let mut stmt = conn.prepare("PRAGMA foreign_key_list(\"project_character_cards\")")?;
-    let actual = stmt.query_map([], |row| Ok((row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(actual.len() == 2 && actual.iter().any(|v| v.0 == "projects" && v.1 == "project_id" && v.2 == "id") && actual.iter().any(|v| v.0 == "character_cards" && v.1 == "character_card_id" && v.2 == "id"))
+#[derive(Debug, Clone, Copy)]
+struct ColumnSpec {
+    name: &'static str,
+    data_type: &'static str,
+    not_null: bool,
+    default: Option<&'static str>,
+    primary_key: i32,
+    hidden: i32,
 }
 
-fn exact_table_signature(conn: &Connection, table: &str, expected: &[(&str, &str, bool, i32)]) -> MigrationResult<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)?))?;
-    let actual = stmt.query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i32>(3)? != 0, row.get::<_, i32>(5)?)))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| a.0 == e.0 && a.1.eq_ignore_ascii_case(e.1) && a.2 == e.2 && a.3 == e.3))
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ForeignKeySpec {
+    table: String,
+    from: String,
+    to: String,
+    on_update: String,
+    on_delete: String,
+    match_name: String,
+}
+
+const PROJECTS_V4_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "source_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "target_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "path",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "settings",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "stats",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'{}'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "client_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const PROJECTS_V5_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "source_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "target_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "modified_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "path",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "settings",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "stats",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'{}'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "client_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const PROJECTS_CURRENT_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "source_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "target_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "modified_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "path",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "settings",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "stats",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'{}'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "client_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+// The pre-SillyTavern character-card branch used SQLite's datetime() spelling
+// for the same project timestamps.  It is a distinct, known lineage rather
+// than a reason to ignore defaults during admission.
+const PROJECTS_HISTORICAL_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "source_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "target_lang",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "modified_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "path",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "settings",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "stats",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'{}'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "client_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const LEGACY_CHARACTER_CARD_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "voice_profile",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "updated_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const GROUPED_LEGACY_CHARACTER_CARD_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "group_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "voice_profile",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "vocabulary_notes",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "example_segment_ids",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'[]'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "updated_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const GROUPED_LEGACY_CHARACTER_CARD_DEFAULTED_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "group_id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "voice_profile",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "vocabulary_notes",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "example_segment_ids",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("'[]'"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "updated_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const CURRENT_CHARACTER_CARD_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "project_id",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "data",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "avatar_path",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "revision",
+        data_type: "INTEGER",
+        not_null: true,
+        default: Some("1"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "modified_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const PROJECT_CHARACTER_CARDS_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "project_id",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "character_card_id",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 2,
+        hidden: 0,
+    },
+];
+
+const CHARACTER_CARD_GROUPS_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "description",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "updated_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("strftime('%Y-%m-%dT%H:%M:%SZ','now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+const CHARACTER_CARD_GROUPS_HISTORICAL_COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec {
+        name: "id",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 1,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "name",
+        data_type: "TEXT",
+        not_null: true,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "description",
+        data_type: "TEXT",
+        not_null: false,
+        default: None,
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "created_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+    ColumnSpec {
+        name: "updated_at",
+        data_type: "TEXT",
+        not_null: true,
+        default: Some("datetime('now')"),
+        primary_key: 0,
+        hidden: 0,
+    },
+];
+
+fn known_legacy_character_schema(
+    conn: &Connection,
+) -> MigrationResult<Option<CharacterCardLayout>> {
+    if !table_exists(conn, "projects")? || !table_exists(conn, "character_cards")? {
+        return Ok(None);
+    }
+
+    let project_signature = exact_table_signature(conn, "projects", PROJECTS_V4_COLUMNS)?
+        || exact_table_signature(conn, "projects", PROJECTS_V5_COLUMNS)?
+        || exact_table_signature(conn, "projects", PROJECTS_CURRENT_COLUMNS)?
+        || exact_table_signature(conn, "projects", PROJECTS_HISTORICAL_COLUMNS)?;
+    if !project_signature || !project_foreign_keys_match(conn)? {
+        return Ok(None);
+    }
+
+    let current_card =
+        exact_table_signature(conn, "character_cards", CURRENT_CHARACTER_CARD_COLUMNS)?
+            && character_card_foreign_keys_match(conn, CharacterCardLayout::Current)?;
+    let simple_legacy =
+        exact_table_signature(conn, "character_cards", LEGACY_CHARACTER_CARD_COLUMNS)?;
+    let grouped_shape = exact_table_signature(
+        conn,
+        "character_cards",
+        GROUPED_LEGACY_CHARACTER_CARD_COLUMNS,
+    )? || exact_table_signature(
+        conn,
+        "character_cards",
+        GROUPED_LEGACY_CHARACTER_CARD_DEFAULTED_COLUMNS,
+    )?;
+    let grouped_legacy = grouped_shape
+        && table_exists(conn, "character_card_groups")?
+        && (exact_table_signature(conn, "character_card_groups", CHARACTER_CARD_GROUPS_COLUMNS)?
+            || exact_table_signature(
+                conn,
+                "character_card_groups",
+                CHARACTER_CARD_GROUPS_HISTORICAL_COLUMNS,
+            )?)
+        && foreign_keys_match(conn, "character_card_groups", &[])?;
+    let legacy_card = if simple_legacy {
+        foreign_keys_match(conn, "character_cards", &[])?
+    } else if grouped_legacy {
+        character_card_foreign_keys_match(conn, CharacterCardLayout::Legacy)?
+    } else {
+        false
+    };
+
+    let current_relation_exists = table_exists(conn, "project_character_cards")?;
+    let current_relation_shape = current_relation_exists
+        && exact_table_signature(
+            conn,
+            "project_character_cards",
+            PROJECT_CHARACTER_CARDS_COLUMNS,
+        )?;
+    let current_relation = current_relation_shape
+        && relation_foreign_keys_match(conn, "project_character_cards", "character_cards")?;
+    // The original v4/v5 many-to-many table omitted ON DELETE clauses, which
+    // SQLite reports as NO ACTION.  It is a separate known source signature;
+    // repair always creates the live table with the current CASCADE contract.
+    let historical_current_relation = current_relation_shape
+        && historical_relation_foreign_keys_match(
+            conn,
+            "project_character_cards",
+            "character_cards",
+        )?;
+    let archived_relation_exists = table_exists(conn, "project_character_cards_legacy")?;
+    let archived_relation_shape = archived_relation_exists
+        && exact_table_signature(
+            conn,
+            "project_character_cards_legacy",
+            PROJECT_CHARACTER_CARDS_COLUMNS,
+        )?;
+    let archived_relation = archived_relation_shape
+        && relation_foreign_keys_match(conn, "project_character_cards_legacy", "character_cards")?;
+    let historical_archived_relation = archived_relation_shape
+        && historical_relation_foreign_keys_match(
+            conn,
+            "project_character_cards_legacy",
+            "character_cards",
+        )?;
+
+    // Do not accept a valid relation sibling while silently carrying a
+    // malformed known relation object through startup.
+    if (current_relation_exists && !historical_current_relation)
+        || (archived_relation_exists && !historical_archived_relation)
+    {
+        return Ok(None);
+    }
+
+    if current_card && (current_relation || archived_relation) {
+        return Ok(Some(CharacterCardLayout::Current));
+    }
+    if legacy_card && historical_current_relation {
+        return Ok(Some(CharacterCardLayout::Legacy));
+    }
+    Ok(None)
+}
+
+fn project_foreign_keys_match(conn: &Connection) -> MigrationResult<bool> {
+    // The two historical project definitions have no FK clauses; the current
+    // definition has the one client_id -> clients.id SET NULL relationship.
+    if exact_table_signature(conn, "projects", PROJECTS_CURRENT_COLUMNS)?
+        || exact_table_signature(conn, "projects", PROJECTS_HISTORICAL_COLUMNS)?
+    {
+        return foreign_keys_match(
+            conn,
+            "projects",
+            &[ForeignKeySpec {
+                table: "clients".into(),
+                from: "client_id".into(),
+                to: "id".into(),
+                on_update: "NO ACTION".into(),
+                on_delete: "SET NULL".into(),
+                match_name: "NONE".into(),
+            }],
+        );
+    }
+    foreign_keys_match(conn, "projects", &[])
+}
+
+fn character_card_foreign_keys_match(
+    conn: &Connection,
+    layout: CharacterCardLayout,
+) -> MigrationResult<bool> {
+    let expected = match layout {
+        CharacterCardLayout::Current => vec![ForeignKeySpec {
+            table: "projects".into(),
+            from: "project_id".into(),
+            to: "id".into(),
+            on_update: "NO ACTION".into(),
+            on_delete: "CASCADE".into(),
+            match_name: "NONE".into(),
+        }],
+        CharacterCardLayout::Legacy => {
+            if exact_table_signature(
+                conn,
+                "character_cards",
+                GROUPED_LEGACY_CHARACTER_CARD_COLUMNS,
+            )? || exact_table_signature(
+                conn,
+                "character_cards",
+                GROUPED_LEGACY_CHARACTER_CARD_DEFAULTED_COLUMNS,
+            )? {
+                vec![ForeignKeySpec {
+                    table: "character_card_groups".into(),
+                    from: "group_id".into(),
+                    to: "id".into(),
+                    on_update: "NO ACTION".into(),
+                    on_delete: "SET NULL".into(),
+                    match_name: "NONE".into(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    foreign_keys_match(conn, "character_cards", &expected)
+}
+
+fn relation_foreign_keys_match(
+    conn: &Connection,
+    table: &str,
+    card_table: &str,
+) -> MigrationResult<bool> {
+    relation_foreign_keys_match_with_delete_action(conn, table, card_table, "CASCADE")
+}
+
+fn historical_relation_foreign_keys_match(
+    conn: &Connection,
+    table: &str,
+    card_table: &str,
+) -> MigrationResult<bool> {
+    if relation_foreign_keys_match(conn, table, card_table)? {
+        return Ok(true);
+    }
+    relation_foreign_keys_match_with_delete_action(conn, table, card_table, "NO ACTION")
+}
+
+fn relation_foreign_keys_match_with_delete_action(
+    conn: &Connection,
+    table: &str,
+    card_table: &str,
+    delete_action: &str,
+) -> MigrationResult<bool> {
+    foreign_keys_match(
+        conn,
+        table,
+        &[
+            ForeignKeySpec {
+                table: card_table.to_owned(),
+                from: "character_card_id".into(),
+                to: "id".into(),
+                on_update: "NO ACTION".into(),
+                on_delete: delete_action.into(),
+                match_name: "NONE".into(),
+            },
+            ForeignKeySpec {
+                table: "projects".into(),
+                from: "project_id".into(),
+                to: "id".into(),
+                on_update: "NO ACTION".into(),
+                on_delete: delete_action.into(),
+                match_name: "NONE".into(),
+            },
+        ],
+    )
+}
+
+fn foreign_keys_match(
+    conn: &Connection,
+    table: &str,
+    expected: &[ForeignKeySpec],
+) -> MigrationResult<bool> {
+    let mut actual = foreign_key_signature(conn, table)?;
+    actual.sort();
+    let mut expected = expected.to_vec();
+    expected.sort();
+    Ok(actual == expected)
+}
+
+fn foreign_key_signature(conn: &Connection, table: &str) -> MigrationResult<Vec<ForeignKeySpec>> {
+    let mut stmt = conn.prepare(&format!(
+        "PRAGMA foreign_key_list({})",
+        quote_identifier(table)?
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        result.push(ForeignKeySpec {
+            table: row.get(2)?,
+            from: row.get(3)?,
+            to: row.get(4)?,
+            on_update: row.get(5)?,
+            on_delete: row.get(6)?,
+            match_name: row.get(7)?,
+        });
+    }
+    Ok(result)
+}
+
+fn exact_table_signature(
+    conn: &Connection,
+    table: &str,
+    expected: &[ColumnSpec],
+) -> MigrationResult<bool> {
+    if !table_exists(conn, table)? {
+        return Ok(false);
+    }
+    if !table_definition_has_only_modeled_constraints(conn, table)? {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("PRAGMA table_xinfo({})", quote_identifier(table)?))?;
+    let actual = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i32>(3)? != 0,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i32>(5)?,
+                row.get::<_, i32>(6)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if actual.len() != expected.len() {
+        return Ok(false);
+    }
+    Ok(actual.iter().zip(expected).all(|(actual, expected)| {
+        actual.0 == expected.name
+            && normalize_schema_token(&actual.1) == normalize_schema_token(expected.data_type)
+            && actual.2 == expected.not_null
+            && normalize_optional_schema_token(actual.3.as_deref())
+                == normalize_optional_schema_token(expected.default)
+            && actual.4 == expected.primary_key
+            && actual.5 == expected.hidden
+    }))
+}
+
+fn table_definition_has_only_modeled_constraints(
+    conn: &Connection,
+    table: &str,
+) -> MigrationResult<bool> {
+    let sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get(0),
+    )?;
+    let upper = sql.to_ascii_uppercase();
+    // Column metadata and PRAGMA foreign_key_list cover the supported
+    // contract.  These other table-level/column-level clauses are not part of
+    // any admitted lineage and must not be silently ignored by table_xinfo.
+    Ok(!upper.contains("CHECK")
+        && !upper.contains("UNIQUE")
+        && !upper.contains("COLLATE")
+        && !upper.contains("DEFERRABLE")
+        && !upper.contains("WITHOUT ROWID")
+        && !upper.contains(" STRICT")
+        && !upper.contains("AUTOINCREMENT")
+        && !upper.contains(" ON CONFLICT")
+        && !upper.contains("CONSTRAINT"))
+}
+
+fn normalize_optional_schema_token(value: Option<&str>) -> Option<String> {
+    value.map(normalize_schema_token)
+}
+
+fn normalize_schema_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn quote_identifier(value: &str) -> MigrationResult<String> {
     if value.is_empty() || value.contains('\0') {
-        return Err(MigrationError::MigrationFailed(0, "invalid identifier".into()));
+        return Err(MigrationError::MigrationFailed(
+            0,
+            "invalid identifier".into(),
+        ));
     }
     Ok(format!("\"{}\"", value.replace('\"', "\"\"")))
 }
@@ -499,9 +1547,9 @@ pub const MIGRATIONS: &[Migration] = &[
 mod tests {
     use super::*;
     use crate::db::Database;
-    use tempfile::tempdir;
     use rusqlite::OptionalExtension;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use tempfile::tempdir;
 
     #[test]
     fn test_get_version() {
@@ -600,7 +1648,6 @@ mod tests {
         assert!(table_exists(&conn, "speaker_card_links").unwrap());
         assert!(table_exists(&conn, "rework_requests").unwrap());
     }
-
 
     #[test]
     fn migrate_is_idempotent() {
@@ -849,7 +1896,13 @@ mod tests {
 
     #[test]
     fn database_startup_repairs_file_backed_v4_cards_and_is_idempotent() {
-        let path = std::env::temp_dir().join(format!("housecat-v4-{}.db", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let path = std::env::temp_dir().join(format!(
+            "housecat-v4-{}.db",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
             INSERT INTO schema_version VALUES (4);
@@ -869,22 +1922,135 @@ mod tests {
         let db = Database::new(path.clone()).unwrap();
         let check = db.get().unwrap();
         assert!(column_exists(&check, "character_cards", "data").unwrap());
-        assert_eq!(check.query_row("SELECT data FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm, precise","voice_profile":"calm, precise"}"#);
+        assert_eq!(
+            check
+                .query_row("SELECT data FROM character_cards WHERE id='c1'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            r#"{"name":"Hero","description":"calm, precise","voice_profile":"calm, precise"}"#
+        );
         assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards_legacy WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
-        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
-        assert_eq!(check.query_row("SELECT body FROM segment_revisions WHERE id='sr1'", [], |r| r.get::<_, String>(0)).unwrap(), "old translation");
-        assert_eq!(check.query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0)).optional().unwrap(), None);
-        assert!(check.query_row("SELECT COUNT(*) FROM pragma_foreign_key_list('project_character_cards')", [], |r| r.get::<_, i32>(0)).unwrap() >= 2);
-        assert_eq!(check.query_row("SELECT created_at || ':' || modified_at FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), "2020-01-01:2020-02-02");
-        assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(
+            check
+                .query_row(
+                    "SELECT COUNT(*) FROM project_character_cards WHERE character_card_id='c1'",
+                    [],
+                    |r| r.get::<_, i32>(0)
+                )
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            check
+                .query_row(
+                    "SELECT body FROM segment_revisions WHERE id='sr1'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "old translation"
+        );
+        assert_eq!(
+            check
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0))
+                .optional()
+                .unwrap(),
+            None
+        );
+        assert!(
+            check
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_list('project_character_cards')",
+                    [],
+                    |r| r.get::<_, i32>(0)
+                )
+                .unwrap()
+                >= 2
+        );
+        assert_eq!(
+            check
+                .query_row(
+                    "SELECT created_at || ':' || modified_at FROM character_cards WHERE id='c1'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "2020-01-01:2020-02-02"
+        );
+        assert_eq!(
+            check
+                .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
         drop(check);
         drop(db);
+        let snapshot = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!(
+                        "{}.bak-v4-",
+                        path.file_name().unwrap().to_string_lossy()
+                    ))
+            })
+            .expect("startup must leave a v4 snapshot");
+        let original = Connection::open(snapshot).unwrap();
+        assert_eq!(get_version(&original).unwrap(), 4);
+        assert!(original
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='character_cards'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
+            .unwrap()
+            .contains("voice_profile"));
+        assert_eq!(
+            original
+                .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| {
+                    r.get::<_, i32>(0)
+                })
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT body FROM segment_revisions WHERE id='sr1'",
+                    [],
+                    |r| { r.get::<_, String>(0) }
+                )
+                .unwrap(),
+            "old translation"
+        );
         let normalized = Connection::open(&path).unwrap();
-        normalized.execute_batch("DROP TABLE project_character_cards;").unwrap();
+        normalized
+            .execute_batch("DROP TABLE project_character_cards;")
+            .unwrap();
         drop(normalized);
         let db2 = Database::new(path.clone()).unwrap();
-        assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
-        assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
+        assert_eq!(
+            db2.get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM character_cards", [], |r| r
+                    .get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db2.get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r
+                    .get::<_, i32>(0))
+                .unwrap(),
+            2
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -900,10 +2066,23 @@ mod tests {
 
         assert!(repair_legacy_character_cards(&mut conn).is_err());
         assert!(!table_exists(&conn, "project_character_cards").unwrap());
-        conn.execute("DELETE FROM project_character_cards_legacy WHERE project_id = 'missing-project'", []).unwrap();
-        conn.execute("INSERT INTO project_character_cards_legacy VALUES ('p','c')", []).unwrap();
+        conn.execute(
+            "DELETE FROM project_character_cards_legacy WHERE project_id = 'missing-project'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_character_cards_legacy VALUES ('p','c')",
+            [],
+        )
+        .unwrap();
         repair_legacy_character_cards(&mut conn).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r
+                .get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -923,16 +2102,962 @@ mod tests {
         let db = Database::new(path.clone()).unwrap();
         let conn = db.get().unwrap();
         assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(conn.query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm","voice_profile":"calm"}"#);
+        assert_eq!(
+            conn.query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            r#"{"name":"Hero","description":"calm","voice_profile":"calm"}"#
+        );
         drop(conn);
         drop(db);
-        let snapshot = fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("legacy-v5.db.bak-v5-")).unwrap();
+        let snapshot = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("legacy-v5.db.bak-v5-")
+            })
+            .unwrap();
         let original = Connection::open(snapshot).unwrap();
         assert_eq!(get_version(&original).unwrap(), 5);
-        assert_eq!(original.query_row("SELECT voice_profile FROM character_cards WHERE id='c'", [], |r| r.get::<_, String>(0)).unwrap(), "calm");
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT voice_profile FROM character_cards WHERE id='c'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "calm"
+        );
         let db2 = Database::new(path).unwrap();
         let check = db2.get().unwrap();
-        assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
-        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(
+            check
+                .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            check
+                .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r
+                    .get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn current_layout_v5_with_archived_links_is_reconstructed_atomically() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("current-layout-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT,
+                 FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
+             );
+             CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             INSERT INTO projects(id,name,source_lang,target_lang,path,settings,stats)
+                 VALUES ('p','Project','en','ja','/p','{}','{}');
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 avatar_path TEXT,
+                 revision INTEGER NOT NULL DEFAULT 1,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+             );
+             INSERT INTO character_cards(id,project_id,name,data) VALUES ('c','p','Hero','{}');
+             CREATE TABLE project_character_cards_legacy(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards_legacy VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM project_character_cards WHERE project_id='p' AND character_card_id='c'",
+                [],
+                |r| r.get::<_, i32>(0),
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "{}"
+        );
+        drop(conn);
+        drop(db);
+
+        let snapshot = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("current-layout-v5.db.bak-v5-")
+            })
+            .expect("startup must leave a v5 snapshot");
+        let original = Connection::open(snapshot).unwrap();
+        assert_eq!(get_version(&original).unwrap(), 5);
+        assert!(original
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='character_cards'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .contains("project_id"));
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT project_id || ':' || data FROM character_cards WHERE id='c'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "p:{}"
+        );
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT project_id || ':' || character_card_id FROM project_character_cards_legacy",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "p:c"
+        );
+    }
+
+    #[test]
+    fn v5_admission_rejects_extra_project_columns_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("malformed-project-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 modified_at TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT,
+                 unknown_column TEXT
+             );
+             INSERT INTO projects(id,name,source_lang,target_lang,created_at,modified_at,path,settings,stats,client_id,unknown_column)
+                 VALUES ('p','Project','en','ja','2020','2021','/p','{}','{}',NULL,'must-survive');
+             CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             INSERT INTO character_cards VALUES ('c','Hero','calm','2020','2021');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("malformed project schema was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert_eq!(
+            unchanged
+                .query_row(
+                    "SELECT unknown_column FROM projects WHERE id='p'",
+                    [],
+                    |r| { r.get::<_, String>(0) }
+                )
+                .unwrap(),
+            "must-survive"
+        );
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+        assert!(!table_exists(&unchanged, "project_character_cards_legacy").unwrap());
+    }
+
+    #[test]
+    fn file_backed_v5_preserves_divergent_groups_cards_links_and_dependents() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("divergent-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 modified_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                  client_id TEXT,
+                  FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
+             );
+             INSERT INTO projects VALUES
+                 ('p1','One','en','ja','2020','2020','/one','{}','{}',NULL),
+                 ('p2','Two','en','ja','2020','2020','/two','{}','{}',NULL);
+             CREATE TABLE character_card_groups(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 description TEXT,
+                  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO character_card_groups VALUES ('g1','Heroes','retained','2020','2021');
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 group_id TEXT,
+                 name TEXT NOT NULL,
+                 voice_profile TEXT NOT NULL,
+                 vocabulary_notes TEXT,
+                 example_segment_ids TEXT NOT NULL DEFAULT '[]',
+                  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 FOREIGN KEY(group_id) REFERENCES character_card_groups(id) ON DELETE SET NULL
+             );
+             INSERT INTO character_cards VALUES
+                 ('c1','g1','Hero','calm','precise','[\"s1\"]','2020-01-01','2020-02-02'),
+                 ('c2',NULL,'Villain','terse','dark','[]','2020-03-03','2020-04-04');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards VALUES ('p1','c1');
+             INSERT INTO project_character_cards VALUES ('p2','c1');
+             INSERT INTO project_character_cards VALUES ('p2','c2');
+             CREATE TABLE card_dependents(
+                 id TEXT PRIMARY KEY,
+                 character_card_id TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO card_dependents VALUES ('d1','c1','keep c1');
+             INSERT INTO card_dependents VALUES ('d2','c2','keep c2');",
+        )
+        .unwrap();
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM character_cards_legacy", [], |r| {
+                r.get::<_, i32>(0)
+            })
+            .unwrap(),
+            2
+        );
+        let legacy_cards = conn
+            .prepare(
+                "SELECT id,group_id,name,voice_profile,vocabulary_notes,example_segment_ids,created_at,updated_at
+                 FROM character_cards_legacy ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            legacy_cards,
+            vec![
+                (
+                    "c1".into(),
+                    Some("g1".into()),
+                    "Hero".into(),
+                    "calm".into(),
+                    Some("precise".into()),
+                    "[\"s1\"]".into(),
+                    "2020-01-01".into(),
+                    "2020-02-02".into(),
+                ),
+                (
+                    "c2".into(),
+                    None,
+                    "Villain".into(),
+                    "terse".into(),
+                    Some("dark".into()),
+                    "[]".into(),
+                    "2020-03-03".into(),
+                    "2020-04-04".into(),
+                ),
+            ]
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT group_id || ':' || vocabulary_notes FROM character_cards_legacy WHERE id='c1'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+            "g1:precise"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM project_character_cards_legacy",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| {
+                r.get::<_, i32>(0)
+            })
+            .unwrap(),
+            3
+        );
+        let legacy_links = conn
+            .prepare(
+                "SELECT project_id,character_card_id FROM project_character_cards_legacy
+                 ORDER BY project_id,character_card_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<(String, String)>, _>>()
+            .unwrap();
+        assert_eq!(
+            legacy_links,
+            vec![
+                ("p1".into(), "c1".into()),
+                ("p2".into(), "c1".into()),
+                ("p2".into(), "c2".into()),
+            ]
+        );
+        let live_links = conn
+            .prepare(
+                "SELECT project_id,character_card_id FROM project_character_cards
+                 ORDER BY project_id,character_card_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<(String, String)>, _>>()
+            .unwrap();
+        assert_eq!(live_links, legacy_links);
+        assert_eq!(
+            conn.query_row(
+                "SELECT project_id FROM character_cards WHERE id='c1'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
+            .unwrap(),
+            "p1"
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM card_dependents", [], |r| {
+                r.get::<_, i32>(0)
+            })
+            .unwrap(),
+            2
+        );
+
+        let mut fk_stmt = conn
+            .prepare("PRAGMA foreign_key_list(\"project_character_cards\")")
+            .unwrap();
+        let fks = fk_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            fks,
+            vec![
+                (
+                    "character_cards".into(),
+                    "character_card_id".into(),
+                    "id".into(),
+                    "NO ACTION".into(),
+                    "CASCADE".into()
+                ),
+                (
+                    "projects".into(),
+                    "project_id".into(),
+                    "id".into(),
+                    "NO ACTION".into(),
+                    "CASCADE".into()
+                ),
+            ]
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get::<_, i32>(0)
+            })
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+
+        conn.execute("DELETE FROM projects WHERE id='p2'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM project_character_cards WHERE project_id='p2'",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM character_cards WHERE id='c1'",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM character_cards WHERE id='c2'",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM card_dependents WHERE id='d2'",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            1
+        );
+        conn.execute("DELETE FROM character_cards WHERE id='c1'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM project_character_cards WHERE character_card_id='c1'",
+                [],
+                |r| { r.get::<_, i32>(0) }
+            )
+            .unwrap(),
+            0
+        );
+        drop(fk_stmt);
+        drop(conn);
+        drop(db);
+
+        let snapshot = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("divergent-v5.db.bak-v5-")
+            })
+            .expect("startup must leave a v5 snapshot");
+        let original = Connection::open(snapshot).unwrap();
+        assert_eq!(get_version(&original).unwrap(), 5);
+        assert!(original
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='character_cards'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
+            .unwrap()
+            .contains("group_id"));
+        assert_eq!(
+            original
+                .query_row("SELECT COUNT(*) FROM character_card_groups", [], |r| {
+                    r.get::<_, i32>(0)
+                })
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            original
+                .query_row(
+                    "SELECT id || ':' || name || ':' || description FROM character_card_groups WHERE id='g1'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap(),
+            "g1:Heroes:retained"
+        );
+        assert_eq!(
+            original
+                .query_row("SELECT COUNT(*) FROM character_cards", [], |r| r
+                    .get::<_, i32>(0))
+                .unwrap(),
+            2
+        );
+        let original_cards = original
+            .prepare(
+                "SELECT id,group_id,name,voice_profile,vocabulary_notes,example_segment_ids,created_at,updated_at
+                 FROM character_cards ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(original_cards, legacy_cards);
+        assert_eq!(
+            original
+                .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| {
+                    r.get::<_, i32>(0)
+                })
+                .unwrap(),
+            3
+        );
+        let original_links = original
+            .prepare(
+                "SELECT project_id,character_card_id FROM project_character_cards
+                 ORDER BY project_id,character_card_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<(String, String)>, _>>()
+            .unwrap();
+        assert_eq!(original_links, legacy_links);
+        assert_eq!(
+            original
+                .query_row("SELECT body FROM card_dependents WHERE id='d2'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            "keep c2"
+        );
+        drop(original);
+
+        let snapshots_before_reopen = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("divergent-v5.db.bak-v5-")
+            })
+            .count();
+        let db2 = Database::new(path).unwrap();
+        let check = db2.get().unwrap();
+        assert_eq!(
+            check
+                .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| {
+                    r.get::<_, i32>(0)
+                })
+                .unwrap(),
+            0
+        );
+        drop(check);
+        drop(db2);
+        let snapshots_after_reopen = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("divergent-v5.db.bak-v5-")
+            })
+            .count();
+        assert_eq!(snapshots_after_reopen, snapshots_before_reopen);
+    }
+
+    #[test]
+    fn current_layout_v5_normalization_failure_rolls_back_every_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("atomic-current-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT,
+                 FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
+             );
+             INSERT INTO projects(id,name,source_lang,target_lang,path,settings,stats) VALUES ('p','P','en','ja','/p','{}','{}');
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 avatar_path TEXT,
+                 revision INTEGER NOT NULL DEFAULT 1,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+             );
+             INSERT INTO character_cards(id,project_id,name,data) VALUES ('c','p','Hero','before');
+             CREATE TABLE project_character_cards_legacy(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards_legacy VALUES ('p','c');
+             CREATE TRIGGER fail_normalization BEFORE INSERT ON schema_version
+               WHEN NEW.version = 3
+               BEGIN SELECT RAISE(ABORT, 'forced normalization failure'); END;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+        drop(raw);
+        let before_bytes = fs::read(&path).unwrap();
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("normalization failure fixture unexpectedly opened"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("forced normalization failure"));
+        let after_bytes = fs::read(&path).unwrap();
+        assert_eq!(after_bytes, before_bytes);
+
+        let unchanged = Connection::open(&path).unwrap();
+        let versions = unchanged
+            .prepare("SELECT version FROM schema_version ORDER BY version")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i32>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(versions, vec![5]);
+        assert!(!table_exists(&unchanged, "project_character_cards").unwrap());
+        assert!(table_exists(&unchanged, "project_character_cards_legacy").unwrap());
+        assert_eq!(
+            unchanged
+                .query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            "before"
+        );
+        assert_eq!(
+            unchanged
+                .query_row(
+                    "SELECT COUNT(*) FROM project_character_cards_legacy",
+                    [],
+                    |r| { r.get::<_, i32>(0) }
+                )
+                .unwrap(),
+            1
+        );
+        drop(unchanged);
+
+        let snapshot = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("atomic-current-v5.db.bak-v5-")
+            })
+            .expect("failed startup must still have a pre-mutation snapshot");
+        let original = Connection::open(snapshot).unwrap();
+        assert_eq!(get_version(&original).unwrap(), 5);
+        assert_eq!(
+            original
+                .query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            "before"
+        );
+    }
+
+    #[test]
+    fn v5_admission_rejects_hidden_generated_card_columns_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hidden-card-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 modified_at TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT
+             );
+             INSERT INTO projects VALUES ('p','Project','en','ja','2020','2021','/p','{}','{}',NULL);
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 voice_profile TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 generated_marker TEXT GENERATED ALWAYS AS (name) STORED
+             );
+             INSERT INTO character_cards(id,name,voice_profile,created_at,updated_at) VALUES ('c','Hero','calm','2020','2021');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("generated legacy card column was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert_eq!(
+            unchanged
+                .query_row(
+                    "SELECT generated_marker FROM character_cards WHERE id='c'",
+                    [],
+                    |r| { r.get::<_, String>(0) }
+                )
+                .unwrap(),
+            "Hero"
+        );
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+    }
+
+    #[test]
+    fn v5_admission_rejects_wrong_defaults_and_foreign_key_actions_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("wrong-default-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 modified_at TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT
+             );
+             INSERT INTO projects VALUES ('p','Project','en','ja','2020','2021','/p','{}','{}',NULL);
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 voice_profile TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT 'wrong',
+                 updated_at TEXT NOT NULL
+             );
+             INSERT INTO character_cards(id,name,voice_profile,created_at,updated_at) VALUES ('c','Hero','calm','2020','2021');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL
+             );
+             INSERT INTO project_character_cards VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("wrong legacy default/FK action was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
+        assert!(unchanged
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='project_character_cards'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
+            .unwrap()
+            .contains("SET NULL"));
+    }
+
+    #[test]
+    fn v5_admission_rejects_wrong_current_card_foreign_key_without_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("wrong-card-fk-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);
+             CREATE TABLE clients(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE projects(
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 source_lang TEXT NOT NULL,
+                 target_lang TEXT NOT NULL,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 path TEXT NOT NULL,
+                 settings TEXT NOT NULL,
+                 stats TEXT NOT NULL DEFAULT '{}',
+                 client_id TEXT,
+                 FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
+             );
+             INSERT INTO projects(id,name,source_lang,target_lang,path,settings,stats) VALUES ('p','Project','en','ja','/p','{}','{}');
+             CREATE TABLE other_projects(id TEXT PRIMARY KEY);
+             CREATE TABLE character_cards(
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 avatar_path TEXT,
+                 revision INTEGER NOT NULL DEFAULT 1,
+                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                 FOREIGN KEY(project_id) REFERENCES other_projects(id) ON DELETE CASCADE
+             );
+             INSERT INTO other_projects VALUES ('p');
+             INSERT INTO character_cards(id,project_id,name,data) VALUES ('c','p','Hero','before');
+             CREATE TABLE project_character_cards(
+                 project_id TEXT NOT NULL,
+                 character_card_id TEXT NOT NULL,
+                 PRIMARY KEY(project_id,character_card_id),
+                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                 FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+             );
+             INSERT INTO project_character_cards VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("wrong current card FK was admitted"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("lineage"));
+        let unchanged = Connection::open(path).unwrap();
+        assert_eq!(get_version(&unchanged).unwrap(), 5);
+        assert_eq!(
+            unchanged
+                .query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+            "before"
+        );
+        assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
     }
 }
