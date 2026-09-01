@@ -6,7 +6,7 @@
  * rework prompt — it never rewrites or retranslates anything by itself.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CharacterCard, CharacterCardData } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
 import { openDialog, saveDialog } from '../../lib/tauri';
@@ -78,14 +78,31 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const [tagsText, setTagsText] = useState(card.data.tags.join(', '));
   const [note, setNote] = useState('');
   const [status, setStatus] = useState<string | null>(null);
+  const saveOperation = useRef(0);
+  const inputGeneration = useRef(0);
+  const committedSave = useRef<{
+    operation: number;
+    cardId: string;
+    revision: number;
+    inputGeneration: number;
+  } | null>(null);
   const isOwnerCard = card.project_id === projectId;
 
   useEffect(() => {
-    setDraft(card.data);
-    setAvatarPath(card.avatar_path ?? null);
-    setTagsText(card.data.tags.join(', '));
-    setNote('');
-    setStatus(null);
+    const commit = committedSave.current;
+    const isOwnCommit =
+      commit?.cardId === card.id && commit.revision === card.revision;
+    const hasNewInput = isOwnCommit && inputGeneration.current !== commit.inputGeneration;
+    if (!hasNewInput) {
+      setDraft(card.data);
+      setAvatarPath(card.avatar_path ?? null);
+      setTagsText(card.data.tags.join(', '));
+    }
+    if (!isOwnCommit) {
+      setNote('');
+      setStatus(null);
+    }
+    if (isOwnCommit) committedSave.current = null;
   }, [card.id, card.revision, card.data, card.avatar_path]);
 
   const tags = useMemo(
@@ -108,11 +125,26 @@ export function CharacterCardEditor({ card, projectId }: Props) {
 
   const canSave = draft.name.trim().length > 0 && isDirty && !isSaving;
 
-  const set = <K extends keyof CharacterCardData>(key: K, value: CharacterCardData[K]) =>
+  const markInputChanged = () => {
+    inputGeneration.current += 1;
+  };
+
+  const set = <K extends keyof CharacterCardData>(key: K, value: CharacterCardData[K]) => {
+    markInputChanged();
     setDraft((prev) => ({ ...prev, [key]: value }));
+  };
 
   const handleSave = async () => {
     if (!canSave) return;
+    const operation = saveOperation.current + 1;
+    saveOperation.current = operation;
+    const inputAtStart = inputGeneration.current;
+    committedSave.current = {
+      operation,
+      cardId: card.id,
+      revision: card.revision + 1,
+      inputGeneration: inputAtStart,
+    };
     setStatus(null);
     const result = await saveCard(
       card.id,
@@ -121,7 +153,21 @@ export function CharacterCardEditor({ card, projectId }: Props) {
       note.trim() || undefined,
       projectId
     );
-    if (result === null) return;
+    if (operation !== saveOperation.current) return;
+    if (result === null) {
+      committedSave.current = null;
+      return;
+    }
+    if (inputGeneration.current !== inputAtStart) {
+      committedSave.current = null;
+      return;
+    }
+    committedSave.current = {
+      operation,
+      cardId: result.card.id,
+      revision: result.card.revision,
+      inputGeneration: inputGeneration.current,
+    };
     const stale = result.stale_segment_count;
     setNote('');
     setStatus(
@@ -129,7 +175,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
         ? 'Saved. Existing lines could not be checked.'
         : stale === 0
         ? 'Saved. No existing lines predate this revision.'
-        : `Saved as revision ${card.revision + 1}.`
+        : `Saved as revision ${result.card.revision}.`
     );
   };
 
@@ -139,7 +185,10 @@ export function CharacterCardEditor({ card, projectId }: Props) {
       title: 'Choose an avatar image',
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
-    if (typeof selected === 'string') setAvatarPath(selected);
+    if (typeof selected === 'string') {
+      markInputChanged();
+      setAvatarPath(selected);
+    }
   };
 
   const handleExport = async (extension: 'json' | 'png') => {
@@ -225,7 +274,10 @@ export function CharacterCardEditor({ card, projectId }: Props) {
           <input
             type="text"
             value={tagsText}
-            onChange={(e) => setTagsText(e.target.value)}
+            onChange={(e) => {
+              markInputChanged();
+              setTagsText(e.target.value);
+            }}
             style={inputStyle}
             placeholder="protagonist, deadpan"
           />
@@ -238,11 +290,17 @@ export function CharacterCardEditor({ card, projectId }: Props) {
           <button onClick={handlePickAvatar} className="btn btn-secondary">
             Choose…
           </button>
-          {avatarPath && (
-            <button onClick={() => setAvatarPath(null)} className="btn btn-secondary">
-              Clear
-            </button>
-          )}
+            {avatarPath && (
+              <button
+                onClick={() => {
+                  markInputChanged();
+                  setAvatarPath(null);
+                }}
+                className="btn btn-secondary"
+              >
+                Clear
+              </button>
+            )}
         </div>
       </Field>
 
@@ -363,7 +421,10 @@ export function CharacterCardEditor({ card, projectId }: Props) {
         <input
           type="text"
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={(e) => {
+            markInputChanged();
+            setNote(e.target.value);
+          }}
           style={inputStyle}
           placeholder="Softened her formality"
         />

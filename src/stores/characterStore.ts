@@ -90,6 +90,17 @@ export const useCharacterStore = create<CharacterState>()(
   devtools(
     (set, get) => {
       let saveGeneration = 0;
+      const cardMutationGenerations = new Map<string, number>();
+
+      const mutationGenerationFor = (projectId: string | undefined) =>
+        projectId ? cardMutationGenerations.get(projectId) ?? 0 : 0;
+
+      const nextCardMutationGeneration = (projectId: string | undefined) => {
+        if (!projectId) return 0;
+        const generation = mutationGenerationFor(projectId) + 1;
+        cardMutationGenerations.set(projectId, generation);
+        return generation;
+      };
 
       const nextRequestGeneration = () => {
         const requestGeneration = get().requestGeneration + 1;
@@ -106,6 +117,14 @@ export const useCharacterStore = create<CharacterState>()(
           (projectId === undefined ||
             state.activeProjectId === null ||
             state.activeProjectId === projectId)
+        );
+      };
+      const isActiveProject = (projectId: string | undefined) => {
+        const activeProjectId = get().activeProjectId;
+        return (
+          projectId === undefined ||
+          activeProjectId === null ||
+          activeProjectId === projectId
         );
       };
       const isCurrentRequest = (
@@ -139,55 +158,65 @@ export const useCharacterStore = create<CharacterState>()(
         error: null,
 
         loadCards: async (projectId) => {
-        const projectGeneration = get().projectGeneration + 1;
-        const projectChanged = get().activeProjectId !== projectId;
-        if (projectChanged) {
-          set({
-            activeProjectId: projectId,
-            projectGeneration,
-            cards: [],
-            speakers: [],
-            revisions: [],
-            staleSegments: [],
-            reworkRequests: [],
-            selectedCardId: null,
-            pendingStaleCount: null,
-            queuedReworkCount: null,
-            isLoading: true,
-            isSaving: false,
-            error: null,
-          });
-        } else {
-          set({ projectGeneration, isLoading: true, isSaving: false, error: null });
-        }
-        try {
-          const [cards, speakers] = await Promise.all([
-            characterApi.list(projectId),
-            characterApi.listSpeakers(projectId),
-          ]);
-          if (!isCurrentProject(projectId, projectGeneration)) return;
-          const { selectedCardId, deletedCardIds } = get();
-          const deleted = new Set(deletedCardIds);
-          const visibleCards = cards.filter((card) => !deleted.has(card.id));
-          const visibleSpeakers = speakers.map((speaker) =>
-            speaker.card_id && deleted.has(speaker.card_id)
-              ? { ...speaker, card_id: null }
-              : speaker
-          );
-          set({
-            cards: visibleCards,
-            speakers: visibleSpeakers,
-            isLoading: false,
-            selectedCardId:
-              selectedCardId && visibleCards.some((c) => c.id === selectedCardId)
-                ? selectedCardId
-                : (visibleCards[0]?.id ?? null),
-          });
-        } catch (error) {
-          if (!isCurrentProject(projectId, projectGeneration)) return;
-          set({ error: String(error), isLoading: false });
-        }
-      },
+          const projectGeneration = get().projectGeneration + 1;
+          const loadMutationGeneration = mutationGenerationFor(projectId);
+          const projectChanged = get().activeProjectId !== projectId;
+          if (projectChanged) {
+            set({
+              activeProjectId: projectId,
+              projectGeneration,
+              cards: [],
+              speakers: [],
+              revisions: [],
+              staleSegments: [],
+              reworkRequests: [],
+              selectedCardId: null,
+              pendingStaleCount: null,
+              queuedReworkCount: null,
+              isLoading: true,
+              isSaving: false,
+              error: null,
+            });
+          } else {
+            set({ projectGeneration, isLoading: true, isSaving: false, error: null });
+          }
+          const canPublishLoad = () =>
+            isCurrentProject(projectId, projectGeneration) &&
+            mutationGenerationFor(projectId) === loadMutationGeneration;
+          try {
+            const [cards, speakers] = await Promise.all([
+              characterApi.list(projectId),
+              characterApi.listSpeakers(projectId),
+            ]);
+            if (!canPublishLoad()) {
+              if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
+              return;
+            }
+            const { selectedCardId, deletedCardIds } = get();
+            const deleted = new Set(deletedCardIds);
+            const visibleCards = cards.filter((card) => !deleted.has(card.id));
+            const visibleSpeakers = speakers.map((speaker) =>
+              speaker.card_id && deleted.has(speaker.card_id)
+                ? { ...speaker, card_id: null }
+                : speaker
+            );
+            set({
+              cards: visibleCards,
+              speakers: visibleSpeakers,
+              isLoading: false,
+              selectedCardId:
+                selectedCardId && visibleCards.some((c) => c.id === selectedCardId)
+                  ? selectedCardId
+                  : (visibleCards[0]?.id ?? null),
+            });
+          } catch (error) {
+            if (!canPublishLoad()) {
+              if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
+              return;
+            }
+            set({ error: String(error), isLoading: false });
+          }
+        },
 
       selectCard: async (cardId) => {
         const projectGeneration = get().projectGeneration;
@@ -245,68 +274,89 @@ export const useCharacterStore = create<CharacterState>()(
       },
 
       saveCard: async (cardId, data, avatarPath, note, projectId) => {
-        const projectGeneration = get().projectGeneration;
+        const saveActiveProjectId = get().activeProjectId;
+        const saveProjectId = projectId ?? saveActiveProjectId ?? undefined;
         const requestGeneration = get().requestGeneration;
         const currentSaveGeneration = nextSaveGeneration();
         set({ isSaving: true, error: null });
         try {
           const result = await characterApi.save(cardId, data, avatarPath, note, projectId);
-          if (!isCurrentProject(projectId, projectGeneration)) return null;
-
+          // A successful API response means the durable transaction committed.
+          // Invalidate loads for this project before deciding whether this view
+          // is still allowed to publish the result.
+          const savedProjectId = saveProjectId ?? result.card.project_id;
+          nextCardMutationGeneration(savedProjectId);
+          const saveProjectGeneration = get().projectGeneration;
           const isLatestSave = () => saveGeneration === currentSaveGeneration;
+          const isSaveProjectActive = () => isActiveProject(savedProjectId);
           const selectedCardIsCurrent = () =>
             isLatestSave() &&
-            isCurrentProject(projectId, projectGeneration) &&
+            isSaveProjectActive() &&
+            get().projectGeneration === saveProjectGeneration &&
             get().requestGeneration === requestGeneration &&
             get().selectedCardId === cardId;
           const canPublishSaveDetails = () =>
             isLatestSave() &&
-            isCurrentProject(projectId, projectGeneration) &&
+            isSaveProjectActive() &&
             get().requestGeneration === requestGeneration &&
             (get().selectedCardId === null || get().selectedCardId === cardId);
 
-          set((state) => {
-            const cards = state.cards.some((card) => card.id === cardId)
-              ? state.cards.map((card) =>
-                  card.id === cardId && card.revision <= result.card.revision
-                    ? result.card
-                    : card
-                )
-              : [...state.cards, result.card];
-            if (!isLatestSave()) return { cards };
-            return {
-              cards,
-              isSaving: false,
-              ...(canPublishSaveDetails()
-                ? {
-                    pendingStaleCount:
-                      result.stale_segment_count !== null && result.stale_segment_count > 0
-                        ? result.stale_segment_count
-                        : null,
-                    queuedReworkCount: null,
-                  }
-                : {}),
-            };
-          });
-
-          try {
-            const revisions = await characterApi.listRevisions(cardId, {
-              notification: 'silent',
-              operation: 'character-revision-refresh',
-              context: { cardId },
+          if (isSaveProjectActive()) {
+            set((state) => {
+              if (!isActiveProject(savedProjectId)) return {};
+              const cards = state.cards.some((card) => card.id === cardId)
+                ? state.cards.map((card) =>
+                    card.id === cardId && card.revision <= result.card.revision
+                      ? result.card
+                      : card
+                  )
+                : [...state.cards, result.card];
+              if (!isLatestSave()) return { cards };
+              return {
+                cards,
+                isSaving: false,
+                ...(canPublishSaveDetails()
+                  ? {
+                      pendingStaleCount:
+                        result.stale_segment_count !== null && result.stale_segment_count > 0
+                          ? result.stale_segment_count
+                          : null,
+                      queuedReworkCount: null,
+                    }
+                  : {}),
+              };
             });
-            if (selectedCardIsCurrent()) set({ revisions });
-          } catch (revisionError) {
-            if (selectedCardIsCurrent()) {
-              set({
-                error: `Card saved, but revision history could not be refreshed: ${String(revisionError)}`,
-              });
-            }
           }
+
+          // Revision history is derived UI data.  Refresh it after publishing
+          // the committed card, and ignore late results from another project,
+          // card selection, save, or project-generation snapshot.
+          const refreshRevisions = async () => {
+            try {
+              const revisions = await characterApi.listRevisions(cardId, {
+                notification: 'silent',
+                operation: 'character-revision-refresh',
+                context: { cardId },
+              });
+              if (selectedCardIsCurrent()) set({ revisions });
+            } catch (revisionError) {
+              if (selectedCardIsCurrent()) {
+                set({
+                  error: `Card saved, but revision history could not be refreshed: ${String(revisionError)}`,
+                });
+              }
+            }
+          };
+          void refreshRevisions().catch(() => undefined);
 
           return result;
         } catch (error) {
-          if (!isCurrentProject(projectId, projectGeneration)) return null;
+          if (
+            !isActiveProject(saveProjectId) ||
+            (saveProjectId === undefined && get().activeProjectId !== saveActiveProjectId)
+          ) {
+            return null;
+          }
           if (saveGeneration === currentSaveGeneration) {
             set({ error: String(error), isSaving: false });
           }

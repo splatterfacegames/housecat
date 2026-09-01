@@ -161,6 +161,147 @@ describe('characterStore import safety', () => {
     expect(refreshRevisions).toHaveBeenCalledOnce();
   });
 
+  it('returns and publishes a save before a deferred revision refresh completes', async () => {
+    const original = card('deferred-history');
+    const saved = { ...original, revision: 2, data: { ...original.data, name: 'Saved card' } };
+    const historyRefresh = deferred<CharacterCardRevision[]>();
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: saved,
+      stale_segment_count: 0,
+    });
+    const refreshRevisions = vi
+      .spyOn(characterApi, 'listRevisions')
+      .mockReturnValue(historyRefresh.promise);
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      revisions: [{ ...original, card_id: original.id, note: 'prior' }],
+    });
+
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(saved.id, saved.data, null, undefined, 'project');
+    const result = await Promise.race([
+      saving,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 100)),
+    ]);
+
+    expect(result).toEqual({ card: saved, stale_segment_count: 0 });
+    expect(useCharacterStore.getState().cards).toEqual([saved]);
+    expect(useCharacterStore.getState().isSaving).toBe(false);
+    expect(useCharacterStore.getState().revisions).toEqual([
+      { ...original, card_id: original.id, note: 'prior' },
+    ]);
+    expect(save).toHaveBeenCalledOnce();
+    expect(refreshRevisions).toHaveBeenCalledOnce();
+
+    historyRefresh.resolve([{ ...saved, card_id: saved.id, note: 'new' }]);
+    await saving;
+  });
+
+  it('does not let a same-project load overwrite a committed save', async () => {
+    const original = card('load-race');
+    const saved = { ...original, revision: 2, data: { ...original.data, name: 'Committed' } };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const loadCards = deferred<CharacterCard[]>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    vi.spyOn(characterApi, 'list').mockReturnValue(loadCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+    });
+
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(saved.id, saved.data, null, undefined, 'project');
+    await Promise.resolve();
+    const loading = useCharacterStore.getState().loadCards('project');
+    await Promise.resolve();
+    saveResponse.resolve({ card: saved, stale_segment_count: 0 });
+
+    const result = await saving;
+    expect(result).toEqual({ card: saved, stale_segment_count: 0 });
+    expect(save).toHaveBeenCalledOnce();
+    loadCards.resolve([original]);
+    await loading;
+
+    expect(useCharacterStore.getState().cards).toEqual([saved]);
+  });
+
+  it('returns a committed save without publishing it into another project', async () => {
+    const original = { ...card('cross-project-save'), project_id: 'project-a' };
+    const other = { ...card('other-project-card'), project_id: 'project-b' };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    const otherProjectCards = deferred<CharacterCard[]>();
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === 'project-b' ? otherProjectCards.promise : Promise.resolve([original])
+    );
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project-a',
+      projectGeneration: 1,
+    });
+
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(original.id, original.data, null, undefined, 'project-a');
+    await Promise.resolve();
+    const loading = useCharacterStore.getState().loadCards('project-b');
+    saveResponse.resolve({
+      card: { ...original, revision: 2 },
+      stale_segment_count: 0,
+    });
+
+    const result = await saving;
+    expect(result).not.toBeNull();
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    otherProjectCards.resolve([other]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toEqual([other]);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('preserves prior revisions when a detached refresh fails', async () => {
+    const original = card('prior-history');
+    const priorRevision: CharacterCardRevision = {
+      ...original,
+      card_id: original.id,
+      note: 'prior revision',
+    };
+    const saved = { ...original, revision: 2 };
+    const save = vi.spyOn(characterApi, 'save').mockResolvedValue({
+      card: saved,
+      stale_segment_count: 0,
+    });
+    vi.spyOn(characterApi, 'listRevisions').mockRejectedValue(new Error('history unavailable'));
+    useCharacterStore.setState({
+      cards: [original],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      revisions: [priorRevision],
+    });
+
+    const result = await useCharacterStore
+      .getState()
+      .saveCard(saved.id, saved.data, null, undefined, 'project');
+
+    expect(result).toEqual({ card: saved, stale_segment_count: 0 });
+    expect(useCharacterStore.getState().cards).toEqual([saved]);
+    expect(useCharacterStore.getState().revisions).toEqual([priorRevision]);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it('clears project-owned card state when loading a different project', async () => {
     const projectA = 'project-a';
     const projectB = 'project-b';

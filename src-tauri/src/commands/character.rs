@@ -38,14 +38,14 @@ pub struct SaveCardResult {
 ///
 /// Stale-line enumeration is derived, informational data.  A failure while
 /// reading it must not turn a committed card save into a persistence error.
-fn save_result_with_stale_count<E: std::fmt::Display>(
+fn save_result_with_stale_count<E>(
     card: CharacterCard,
     stale_segments: Result<Vec<StaleSegment>, E>,
 ) -> SaveCardResult {
     let stale_segment_count = match stale_segments {
         Ok(segments) => Some(segments.len() as u32),
-        Err(error) => {
-            log::warn!("character card saved but stale-line lookup failed: {}", error);
+        Err(_) => {
+            log::warn!("character_card_save post_commit derived_stale_segments=unavailable");
             None
         }
     };
@@ -54,6 +54,23 @@ fn save_result_with_stale_count<E: std::fmt::Display>(
         card,
         stale_segment_count,
     }
+}
+
+/// Save the card transaction first, then best-effort the derived stale-line
+/// diagnostic.  The durable save error remains fatal; a derived read failure
+/// is represented by `stale_segment_count: None` in the committed response.
+fn save_character_card_inner(
+    repo: &CharacterRepository<'_>,
+    project_id: &Uuid,
+    card_id: &Uuid,
+    data: &CharacterCardData,
+    avatar_path: Option<&str>,
+    note: Option<&str>,
+) -> crate::db::DbResult<SaveCardResult> {
+    let card = repo.save_card_for_project(project_id, card_id, data, avatar_path, note)?;
+    let stale_segments = repo.list_stale_segments_for_project(project_id, card_id);
+
+    Ok(save_result_with_stale_count(card, stale_segments))
 }
 
 #[tauri::command]
@@ -113,18 +130,15 @@ pub async fn save_character_card(
     }
 
     let repo = CharacterRepository::new(&state.db);
-    let card = repo
-        .save_card_for_project(
-            &project_id,
-            &card_id,
-            &data,
-            avatar_path.as_deref(),
-            note.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
-    let stale_segments = repo.list_stale_segments_for_project(&project_id, &card_id);
-
-    Ok(save_result_with_stale_count(card, stale_segments))
+    save_character_card_inner(
+        &repo,
+        &project_id,
+        &card_id,
+        &data,
+        avatar_path.as_deref(),
+        note.as_deref(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -511,6 +525,27 @@ fn is_png_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::{CharacterRepository, Database};
+
+    fn command_save_fixture() -> (Database, Uuid, CharacterCard) {
+        let db = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, source_lang, target_lang, path, settings)
+             VALUES (?, 'Character save test', 'en', 'ja', '/tmp/character-save-test', '{}')",
+            [project_id.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let repo = CharacterRepository::new(&db);
+        let card = CharacterCard::new(project_id, "Saved card".to_string());
+        repo.create_card(&card).unwrap();
+        repo.set_speaker_link(&project_id, "INES", Some(&card.id))
+            .unwrap();
+        (db, project_id, card)
+    }
 
     #[test]
     fn png_paths_are_detected_case_insensitively() {
@@ -552,15 +587,67 @@ mod tests {
 
     #[test]
     fn stale_read_failure_does_not_discard_a_saved_card() {
-        let saved = CharacterCard::new(Uuid::new_v4(), "Saved card".to_string());
+        let (db, project_id, card) = command_save_fixture();
+        let repo = CharacterRepository::new(&db);
+        db.get()
+            .unwrap()
+            .execute_batch("DROP TABLE segments")
+            .unwrap();
+        let edited = CharacterCardData {
+            name: "Saved card".to_string(),
+            personality: "updated".to_string(),
+            ..Default::default()
+        };
 
-        let result = save_result_with_stale_count(
-            saved.clone(),
-            Err("stale-segment read failed".to_string()),
-        );
+        let result = save_character_card_inner(
+            &repo,
+            &project_id,
+            &card.id,
+            &edited,
+            None,
+            Some("updated voice"),
+        )
+        .unwrap();
 
-        assert_eq!(result.card.id, saved.id);
-        assert_eq!(result.card.revision, saved.revision);
+        assert_eq!(result.card.id, card.id);
+        assert_eq!(result.card.revision, 2);
         assert_eq!(result.stale_segment_count, None);
+        assert_eq!(repo.get_card(&card.id).unwrap().unwrap().revision, 2);
+        assert_eq!(repo.list_revisions(&card.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn command_save_reports_an_available_empty_stale_result() {
+        let (db, project_id, card) = command_save_fixture();
+        let repo = CharacterRepository::new(&db);
+        let edited = CharacterCardData {
+            name: "Saved card".to_string(),
+            ..Default::default()
+        };
+
+        let result =
+            save_character_card_inner(&repo, &project_id, &card.id, &edited, None, None).unwrap();
+
+        assert_eq!(result.stale_segment_count, Some(0));
+        assert_eq!(result.card.revision, 2);
+    }
+
+    #[test]
+    fn command_save_preserves_real_transaction_errors() {
+        let (db, project_id, card) = command_save_fixture();
+        let repo = CharacterRepository::new(&db);
+        let edited = CharacterCardData {
+            name: "Failed save".to_string(),
+            ..Default::default()
+        };
+        db.get()
+            .unwrap()
+            .execute_batch("DROP TABLE character_card_revisions")
+            .unwrap();
+
+        let result = save_character_card_inner(&repo, &project_id, &card.id, &edited, None, None);
+
+        assert!(result.is_err());
+        assert_eq!(repo.get_card(&card.id).unwrap().unwrap().revision, 1);
     }
 }
