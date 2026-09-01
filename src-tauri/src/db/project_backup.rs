@@ -81,6 +81,8 @@ struct RestoreCleanup {
 struct PendingRestore {
     restore_id: String,
     token: String,
+    #[serde(default)]
+    destination: Option<String>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -492,6 +494,7 @@ pub fn restore_project_to(
         let pending = PendingRestore {
             restore_id: restore_id.to_string(),
             token: token.clone(),
+            destination: Some(destination.to_string_lossy().to_string()),
         };
         let mut marker_file = std::fs::OpenOptions::new()
             .write(true)
@@ -723,6 +726,13 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         ));
     }
     let destination = PathBuf::from(destination_text);
+    if let Some(marked_destination) = pending.destination.as_deref() {
+        if marked_destination != destination.to_string_lossy() {
+            return Err(ProjectBackupError::Invalid(
+                "pending restore destination mismatch".into(),
+            ));
+        }
+    }
     let staging = root.join(&pending.restore_id);
     let reservation = reservation_path(db, &destination)?;
     // The destination may be user-selected outside the controlled staging root;
@@ -1028,6 +1038,7 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
             let pending = serde_json::to_vec(&PendingRestore {
                 restore_id: restore_id.clone(),
                 token,
+                destination: None,
             })?;
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -1506,6 +1517,7 @@ mod tests {
             serde_json::to_vec(&PendingRestore {
                 restore_id: "r".into(),
                 token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
             })
             .unwrap(),
         )
