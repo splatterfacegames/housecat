@@ -665,11 +665,16 @@ pub fn restore_project_to(
             .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
         if let Err(error) = publish_staged(&temp, destination) {
             if let Some(id) = &restore_id {
-                conn.execute(
+                // Keep the journal state and the path rewrite in one transaction.  A
+                // failed publication must never leave a committed project pointing at
+                // the final destination while the journal says it is recoverable.
+                let tx = conn.transaction()?;
+                tx.execute(
                     "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
                     [id],
                 )?;
-                conn.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id])?;
+                tx.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id])?;
+                tx.commit()?;
             }
             return Err(ProjectBackupError::Io(error));
         }
@@ -854,12 +859,56 @@ fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(source, destination)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("invalid source"))?;
+    let destination = CString::new(destination.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("invalid destination"))?;
+    let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, destination.as_ptr(), libc::RENAME_NOREPLACE) };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(target_os = "macos")]
+fn no_replace_rename(source: &Path, destination: &Path) -> std::io::Result<()> {
+    // macOS provides the directory-aware, atomic RENAME_EXCL operation through
+    // renameatx_np.  Unlike rename(2), it fails if the destination appeared
+    // after validation and therefore cannot clobber a competitor.
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+    unsafe extern "C" {
+        fn renameatx_np(
+            from: libc::c_int,
+            from_path: *const libc::c_char,
+            to: libc::c_int,
+            to_path: *const libc::c_char,
+            flags: libc::c_uint,
+        ) -> libc::c_int;
+    }
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid source"))?;
+    let destination = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("invalid destination"))?;
+    let rc = unsafe {
+        renameatx_np(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            RENAME_EXCL,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "atomic no-replace rename unavailable",
-    ))
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "atomic no-replace rename unavailable"))
 }
 
 fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
@@ -902,7 +951,47 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
         .unwrap_or_else(|| Path::new("."))
         .join(".housecat-restores");
     if !parent.exists() {
-        return Ok(());
+        std::fs::create_dir_all(&parent)?;
+    }
+    // The journal is authoritative.  Recreate a missing marker in the
+    // controlled root so a crash between journal commit and marker creation
+    // remains discoverable; never accept a journal id as an arbitrary path.
+    let journal_rows: Vec<(String, String)> = {
+        let conn = db.get()?;
+        let mut stmt = conn.prepare("SELECT restore_id, token FROM restore_journal")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (restore_id, token) in journal_rows {
+        if restore_id.is_empty()
+            || restore_id.contains(['/', '\\'])
+            || restore_id == "."
+            || restore_id == ".."
+        {
+            log::warn!("ignoring restore journal with unsafe id");
+            continue;
+        }
+        let marker = parent.join(format!("{}.json", restore_id));
+        if !marker.exists() {
+            let pending = serde_json::to_vec(&PendingRestore {
+                restore_id: restore_id.clone(),
+                token,
+            })?;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(&pending)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(ProjectBackupError::Io(error)),
+            }
+        }
     }
     for entry in std::fs::read_dir(parent)? {
         let path = entry?.path();

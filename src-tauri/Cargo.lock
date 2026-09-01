@@ -1697,6 +1697,7 @@ dependencies = [
  "env_logger",
  "git2",
  "hex",
+ "libc",
  "log",
  "notify",
  "once_cell",
