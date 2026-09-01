@@ -17,7 +17,7 @@ impl SrtParser {
         Self
     }
 
-    fn parse_timecode(s: &str) -> Option<u64> {
+    pub fn parse_timecode(s: &str) -> Option<u64> {
         // Format: HH:MM:SS,mmm
         let re = Regex::new(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})").ok()?;
         let caps = re.captures(s)?;

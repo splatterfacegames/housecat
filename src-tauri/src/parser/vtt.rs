@@ -21,7 +21,7 @@ impl VttParser {
     }
 
     /// Parse VTT timecode (HH:MM:SS.mmm or MM:SS.mmm)
-    fn parse_timecode(s: &str) -> Option<u64> {
+    pub fn parse_timecode(s: &str) -> Option<u64> {
         // Format: HH:MM:SS.mmm or MM:SS.mmm
         let s = s.trim();
         

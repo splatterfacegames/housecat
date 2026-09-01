@@ -44,7 +44,7 @@ pub enum SdlConfirmation {
 }
 
 impl SdlConfirmation {
-    fn from_str(s: &str) -> Self {
+    pub fn from_str(s: &str) -> Self {
         match s {
             "Draft" => Self::Draft,
             "Translated" => Self::Translated,
@@ -56,7 +56,7 @@ impl SdlConfirmation {
         }
     }
 
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Unspecified => "Unspecified",
             Self::Draft => "Draft",
@@ -89,7 +89,7 @@ pub enum TranslationOrigin {
 }
 
 impl TranslationOrigin {
-    fn from_str(s: &str) -> Self {
+    pub fn from_str(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "interactive" | "manual" => Self::Interactive,
             "tm" | "translation-memory" | "translationmemory" => Self::TranslationMemory,
@@ -101,7 +101,7 @@ impl TranslationOrigin {
         }
     }
 
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Interactive => "interactive",
             Self::TranslationMemory => "tm",
@@ -137,7 +137,6 @@ pub struct SdlSegmentInfo {
 pub struct SdlXliffParser {
     /// Preserve inline tags
     pub preserve_tags: bool,
-    /// Store original XML for roundtrip
 }
 
 impl Default for SdlXliffParser {

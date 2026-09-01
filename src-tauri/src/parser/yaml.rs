@@ -94,7 +94,7 @@ impl YamlParser {
     }
 
     /// Rebuild YAML structure with translated values
-    fn rebuild_yaml(&self, original: &Value, segments: &[ParsedSegment]) -> Value {
+    pub fn rebuild_yaml(&self, original: &Value, segments: &[ParsedSegment]) -> Value {
         // Create a map of key paths to translated values
         let translations: HashMap<String, String> = segments
             .iter()
@@ -108,7 +108,7 @@ impl YamlParser {
         self.rebuild_value(original, "", &translations)
     }
 
-    fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
+    pub fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
         match value {
             Value::String(_) => {
                 if let Some(translated) = translations.get(path) {
