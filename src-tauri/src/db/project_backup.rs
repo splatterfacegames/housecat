@@ -28,6 +28,23 @@ const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TOTAL_EXPANDED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 200;
 
+#[derive(Clone, Copy)]
+struct ArchiveLimits {
+    max_members: usize,
+    max_manifest_bytes: u64,
+    max_table_bytes: u64,
+    max_asset_bytes: u64,
+    max_total_expanded_bytes: u64,
+}
+
+const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_members: MAX_ARCHIVE_MEMBERS,
+    max_manifest_bytes: MAX_MANIFEST_BYTES,
+    max_table_bytes: MAX_TABLE_BYTES,
+    max_asset_bytes: MAX_ASSET_BYTES,
+    max_total_expanded_bytes: MAX_TOTAL_EXPANDED_BYTES,
+};
+
 const TABLES: &[(&str, &str)] = &[
     (
         "clients",
@@ -239,17 +256,36 @@ pub fn backup_project(
     validate_archive_destination(db, destination)?;
     let temp = destination.with_extension(format!("tmp-{}", Uuid::new_v4()));
     let temp_guard = TempFileGuard(temp.clone());
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default();
-    zip.start_file("manifest.json", options)?;
-    let manifest = serialize_json_limited(
-        &ArchiveManifest {
+    write_backup_archive_with_limits(&temp, &id, &tables, &assets, ARCHIVE_LIMITS)?;
+    read_tx.commit()?;
+    sync_parent(&temp)?;
+    publish_backup_no_replace(&temp, destination)?;
+    // The guard is intentionally retained until this point.  It is harmless
+    // after a successful no-replace rename and cleans up copy-fallback temps.
+    drop(temp_guard);
+    Ok(())
+}
+
+fn write_backup_archive_with_limits(
+    destination: &Path,
+    project_id: &str,
+    tables: &[ArchiveTable],
+    assets: &[(PathBuf, ManifestAsset)],
+    limits: ArchiveLimits,
+) -> ProjectBackupResult<()> {
+    let member_count = 1usize
+        .checked_add(tables.len())
+        .and_then(|count| count.checked_add(assets.len()))
+        .ok_or_else(|| ProjectBackupError::Invalid("archive member count overflow".into()))?;
+    if member_count > limits.max_members {
+        return Err(ProjectBackupError::Invalid(
+            "backup archive contains too many members".into(),
+        ));
+    }
+
+    let manifest = ArchiveManifest {
         format: 2,
-        project_id: id.clone(),
+        project_id: project_id.to_owned(),
         assets: assets
             .iter()
             .map(|(_, asset)| ManifestAsset {
@@ -259,71 +295,126 @@ pub fn backup_project(
                 restored_path: asset.restored_path.clone(),
             })
             .collect(),
-        },
-        MAX_MANIFEST_BYTES,
+    };
+    let mut expanded_total = 0u64;
+    let manifest_bytes = serialize_json_with_budget(
+        &manifest,
+        limits.max_manifest_bytes,
         true,
+        &mut expanded_total,
+        limits.max_total_expanded_bytes,
+        "backup exceeds the total expanded size limit",
     )?;
-    let mut archive_total = manifest.len() as u64;
-    zip.write_all(&manifest)?;
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let temp_guard = TempFileGuard(destination.to_path_buf());
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    zip.start_file("manifest.json", options)?;
+    zip.write_all(&manifest_bytes)?;
     for table in tables {
-        zip.start_file(format!("{}.json", table.name), options)?;
-        let encoded = serialize_json_limited(&table, MAX_TABLE_BYTES, false).map_err(|error| {
-            match error {
-                ProjectBackupError::Invalid(message)
-                    if message == "serialized archive entry exceeds the size limit" =>
-                {
-                    ProjectBackupError::Invalid(format!(
-                        "backup table {} exceeds the size limit",
-                        table.name
-                    ))
-                }
-                other => other,
+        let encoded = serialize_json_with_budget(
+            table,
+            limits.max_table_bytes,
+            false,
+            &mut expanded_total,
+            limits.max_total_expanded_bytes,
+            "backup exceeds the total expanded size limit",
+        )
+        .map_err(|error| match error {
+            ProjectBackupError::Invalid(message)
+                if message == "serialized archive entry exceeds the size limit" =>
+            {
+                ProjectBackupError::Invalid(format!(
+                    "backup table {} exceeds the size limit",
+                    table.name
+                ))
             }
+            other => other,
         })?;
-        archive_total = archive_total
-            .checked_add(encoded.len() as u64)
-            .ok_or_else(|| ProjectBackupError::Invalid("archive size overflow".into()))?;
-        if archive_total > MAX_TOTAL_EXPANDED_BYTES {
-            return Err(ProjectBackupError::Invalid(
-                "backup exceeds the total expanded size limit".into(),
-            ));
-        }
+        zip.start_file(format!("{}.json", table.name), options)?;
         zip.write_all(&encoded)?;
     }
     for (source, asset) in assets {
-        let size = std::fs::metadata(&source)?.len();
+        let size = std::fs::metadata(source)?.len();
         if size == 0 {
             return Err(ProjectBackupError::Invalid(format!(
                 "required asset is empty: {}",
                 source.display()
             )));
         }
-        if size > MAX_ASSET_BYTES {
+        if size > limits.max_asset_bytes {
             return Err(ProjectBackupError::Invalid(format!(
                 "asset exceeds the size limit: {}",
                 source.display()
             )));
         }
-        archive_total = archive_total
-            .checked_add(size)
-            .ok_or_else(|| ProjectBackupError::Invalid("asset size overflow".into()))?;
-        if archive_total > MAX_TOTAL_EXPANDED_BYTES {
-            return Err(ProjectBackupError::Invalid(
-                "backup assets exceed the total expanded size limit".into(),
-            ));
-        }
-        zip.start_file(asset.member, options)?;
-        let mut input = File::open(&source)?;
-        copy_limited(&mut input, &mut zip, MAX_ASSET_BYTES, size)?;
+        add_expanded_bytes(
+            &mut expanded_total,
+            size,
+            limits.max_total_expanded_bytes,
+            "backup assets exceed the total expanded size limit",
+        )?;
+        zip.start_file(&asset.member, options)?;
+        let mut input = File::open(source)?;
+        copy_limited(&mut input, &mut zip, limits.max_asset_bytes, size)?;
     }
-    read_tx.commit()?;
     let archive = zip.finish()?;
     archive.sync_all()?;
-    sync_parent(destination)?;
-    publish_backup_no_replace(&temp, destination)?;
-    // The guard is intentionally retained until this point.  It is harmless
-    // after a successful no-replace rename and cleans up copy-fallback temps.
-    drop(temp_guard);
+    std::mem::forget(temp_guard);
+    Ok(())
+}
+
+fn serialize_json_with_budget<T: Serialize>(
+    value: &T,
+    max_bytes: u64,
+    pretty: bool,
+    expanded_total: &mut u64,
+    max_total: u64,
+    total_error: &str,
+) -> ProjectBackupResult<Vec<u8>> {
+    let remaining = max_total
+        .checked_sub(*expanded_total)
+        .ok_or_else(|| ProjectBackupError::Invalid(total_error.into()))?;
+    let effective_max = max_bytes.min(remaining);
+    let encoded = serialize_json_limited(value, effective_max, pretty).map_err(|error| {
+        if remaining < max_bytes
+            && matches!(
+                &error,
+                ProjectBackupError::Invalid(message)
+                    if message == "serialized archive entry exceeds the size limit"
+            )
+        {
+            ProjectBackupError::Invalid(total_error.into())
+        } else {
+            error
+        }
+    })?;
+    add_expanded_bytes(
+        expanded_total,
+        encoded.len() as u64,
+        max_total,
+        total_error,
+    )?;
+    Ok(encoded)
+}
+
+fn add_expanded_bytes(
+    expanded_total: &mut u64,
+    bytes: u64,
+    max_total: u64,
+    error_message: &str,
+) -> ProjectBackupResult<()> {
+    let next = expanded_total
+        .checked_add(bytes)
+        .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
+    if next > max_total {
+        return Err(ProjectBackupError::Invalid(error_message.into()));
+    }
+    *expanded_total = next;
     Ok(())
 }
 
@@ -439,7 +530,8 @@ pub fn restore_project_to(
     validate_archive_source(db, archive)?;
     let file = File::open(archive)?;
     let mut zip = ZipArchive::new(file)?;
-    if zip.len() > MAX_ARCHIVE_MEMBERS {
+    let limits = ARCHIVE_LIMITS;
+    if zip.len() > limits.max_members {
         return Err(ProjectBackupError::Invalid(
             "archive contains too many members".into(),
         ));
@@ -457,14 +549,24 @@ pub fn restore_project_to(
     let manifest_bytes = read_zip_entry_limited(
         &mut zip,
         "manifest.json",
-        MAX_MANIFEST_BYTES,
+        limits.max_manifest_bytes,
         &mut expanded_total,
+        limits,
     )?;
     let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
-    if archive_manifest.assets.len() > MAX_ARCHIVE_MEMBERS {
+    let member_count = 1usize
+        .checked_add(TABLES.len())
+        .and_then(|count| count.checked_add(archive_manifest.assets.len()))
+        .ok_or_else(|| ProjectBackupError::Invalid("archive member count overflow".into()))?;
+    if member_count > limits.max_members {
         return Err(ProjectBackupError::Invalid(
-            "manifest contains too many assets".into(),
+            "archive contains too many members".into(),
+        ));
+    }
+    if zip.len() != member_count {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains an unexpected member count".into(),
         ));
     }
     if archive_manifest.format != 2 {
@@ -501,7 +603,7 @@ pub fn restore_project_to(
             &asset.member,
             entry.size(),
             entry.compressed_size(),
-            MAX_ASSET_BYTES,
+            limits.max_asset_bytes,
         )?;
         let declared = entry.size();
         declared_asset_total = declared_asset_total
@@ -509,7 +611,7 @@ pub fn restore_project_to(
             .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
         if expanded_total
             .checked_add(declared_asset_total)
-            .map_or(true, |total| total > MAX_TOTAL_EXPANDED_BYTES)
+            .map_or(true, |total| total > limits.max_total_expanded_bytes)
         {
             return Err(ProjectBackupError::Invalid(
                 "archive exceeds the total expanded size limit".into(),
@@ -532,8 +634,9 @@ pub fn restore_project_to(
         let bytes = read_zip_entry_limited(
             &mut zip,
             &member,
-            MAX_TABLE_BYTES,
+            limits.max_table_bytes,
             &mut expanded_total,
+            limits,
         )?;
         decoded.push((
             (*name).to_string(),
@@ -542,7 +645,7 @@ pub fn restore_project_to(
     }
     if expanded_total
         .checked_add(declared_asset_total)
-        .map_or(true, |total| total > MAX_TOTAL_EXPANDED_BYTES)
+        .map_or(true, |total| total > limits.max_total_expanded_bytes)
     {
         return Err(ProjectBackupError::Invalid(
             "archive exceeds the total expanded size limit".into(),
@@ -588,7 +691,7 @@ pub fn restore_project_to(
                     &declared.member,
                     entry.size(),
                     entry.compressed_size(),
-                    MAX_ASSET_BYTES,
+                    limits.max_asset_bytes,
                 )?;
                 let declared_size = entry.size();
                 let mut parts = relative.splitn(2, '/');
@@ -613,11 +716,16 @@ pub fn restore_project_to(
                     .write(true)
                     .create_new(true)
                     .open(target)?;
-                let copied = copy_limited(&mut entry, &mut output, MAX_ASSET_BYTES, declared_size)?;
+                let copied = copy_limited(
+                    &mut entry,
+                    &mut output,
+                    limits.max_asset_bytes,
+                    declared_size,
+                )?;
                 extracted_total = extracted_total
                     .checked_add(copied)
                     .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
-                if extracted_total > MAX_TOTAL_EXPANDED_BYTES {
+                if extracted_total > limits.max_total_expanded_bytes {
                     return Err(ProjectBackupError::Invalid(
                         "archive exceeds the total expanded size limit".into(),
                     ));
@@ -1258,12 +1366,48 @@ fn publish_checkpoint(_step: usize) -> std::io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublishFailure {
+    Rename,
+    Copy,
+    ParentSyncAfterRename,
+    OutputSyncAfterCopy,
+    ParentSyncAfterCopy,
+}
+
+#[cfg(test)]
+fn publish_failure_checkpoint(failure: PublishFailure) -> std::io::Result<()> {
+    if PUBLISH_FAILURE.with(|value| value.get()) == Some(failure) {
+        PUBLISH_FAILURE.with(|value| value.set(None));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            format!("injected publish failure: {failure:?}"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn publish_failure_checkpoint(_failure: PublishFailure) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 use std::cell::Cell;
 #[cfg(test)]
 thread_local! { static PUBLISH_FORCE_EXDEV: Cell<bool> = const { Cell::new(false) }; }
 #[cfg(test)]
 thread_local! { static PUBLISH_INTERRUPT_AT: Cell<usize> = const { Cell::new(usize::MAX) }; }
+#[cfg(test)]
+thread_local! { static PUBLISH_FAILURE: Cell<Option<PublishFailure>> = const { Cell::new(None) }; }
+#[cfg(test)]
+fn set_publish_failure(failure: Option<PublishFailure>) {
+    PUBLISH_FAILURE.with(|value| value.set(failure));
+}
+#[cfg(test)]
+fn set_force_cross_device(force: bool) {
+    PUBLISH_FORCE_EXDEV.with(|value| value.set(force));
+}
 #[cfg(test)]
 fn force_cross_device() -> bool {
     PUBLISH_FORCE_EXDEV.with(Cell::get)
@@ -2064,10 +2208,45 @@ fn sync_parent(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+struct DestinationGuard(Option<PathBuf>);
+
+impl DestinationGuard {
+    fn new() -> Self {
+        Self(None)
+    }
+
+    fn arm(&mut self, destination: &Path) {
+        self.0 = Some(destination.to_path_buf());
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for DestinationGuard {
+    fn drop(&mut self) {
+        if let Some(destination) = self.0.take() {
+            let _ = std::fs::remove_file(destination);
+        }
+    }
+}
+
 fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result<()> {
-    match no_replace_rename(temp, destination) {
+    let mut destination_guard = DestinationGuard::new();
+    let initial_rename = if force_cross_device() {
+        publish_failure_checkpoint(PublishFailure::Rename)?;
+        Err(std::io::Error::from_raw_os_error(cross_device_error_code()))
+    } else {
+        publish_failure_checkpoint(PublishFailure::Rename)?;
+        no_replace_rename(temp, destination)
+    };
+    match initial_rename {
         Ok(()) => {
+            destination_guard.arm(destination);
+            publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
             sync_parent(destination)?;
+            destination_guard.disarm();
             Ok(())
         }
         Err(error)
@@ -2081,8 +2260,15 @@ fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result
                 .write(true)
                 .create_new(true)
                 .open(destination)?;
-            if let Err(copy_error) = copy_limited(&mut input, &mut output, MAX_TOTAL_EXPANDED_BYTES, std::fs::metadata(temp)?.len()) {
-                let _ = std::fs::remove_file(destination);
+            destination_guard.arm(destination);
+            publish_failure_checkpoint(PublishFailure::Copy)?;
+            let copy_result = copy_limited(
+                &mut input,
+                &mut output,
+                ARCHIVE_LIMITS.max_total_expanded_bytes,
+                std::fs::metadata(temp)?.len(),
+            );
+            if let Err(copy_error) = copy_result {
                 return Err(match copy_error {
                     ProjectBackupError::Io(error) => error,
                     ProjectBackupError::Invalid(message) => {
@@ -2091,9 +2277,12 @@ fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result
                     other => std::io::Error::other(other.to_string()),
                 });
             }
+            publish_failure_checkpoint(PublishFailure::OutputSyncAfterCopy)?;
             output.sync_all()?;
+            publish_failure_checkpoint(PublishFailure::ParentSyncAfterCopy)?;
             sync_parent(destination)?;
             std::fs::remove_file(temp)?;
+            destination_guard.disarm();
             Ok(())
         }
         Err(error) => Err(error),
@@ -2130,10 +2319,19 @@ fn read_zip_entry_limited(
     name: &str,
     max_size: u64,
     expanded_total: &mut u64,
+    limits: ArchiveLimits,
 ) -> ProjectBackupResult<Vec<u8>> {
     let mut entry = zip.by_name(name)?;
     let declared_size = entry.size();
     check_zip_entry_limits(name, declared_size, entry.compressed_size(), max_size)?;
+    if expanded_total
+        .checked_add(declared_size)
+        .map_or(true, |total| total > limits.max_total_expanded_bytes)
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive exceeds the total expanded size limit".into(),
+        ));
+    }
     let capacity = usize::try_from(declared_size)
         .map_err(|_| ProjectBackupError::Invalid(format!("archive entry {} is too large", name)))?;
     let mut bytes = Vec::with_capacity(capacity);
@@ -2164,7 +2362,7 @@ fn read_zip_entry_limited(
     *expanded_total = expanded_total
         .checked_add(actual_size)
         .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
-    if *expanded_total > MAX_TOTAL_EXPANDED_BYTES {
+    if *expanded_total > limits.max_total_expanded_bytes {
         return Err(ProjectBackupError::Invalid(
             "archive exceeds the total expanded size limit".into(),
         ));
@@ -2539,5 +2737,224 @@ mod tests {
         ));
         assert_eq!(std::fs::read(&destination).unwrap(), b"existing archive");
         assert!(temp.exists());
+    }
+
+    #[test]
+    fn archive_writer_rejects_injected_member_limit_before_creating_archive() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("too-many.housecat");
+        let project_id = Uuid::new_v4().to_string();
+        let tables = vec![literal_archive_table("one"), literal_archive_table("two")];
+        let assets = Vec::new();
+        let limits = ArchiveLimits {
+            max_members: 2,
+            max_manifest_bytes: 1024,
+            max_table_bytes: 1024,
+            max_asset_bytes: 1024,
+            max_total_expanded_bytes: 4096,
+        };
+
+        assert!(matches!(
+            write_backup_archive_with_limits(
+                &destination,
+                &project_id,
+                &tables,
+                &assets,
+                limits,
+            ),
+            Err(ProjectBackupError::Invalid(message)) if message.contains("too many members")
+        ));
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn archive_writer_rejects_injected_aggregate_budget_before_writing() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("over-budget.housecat");
+        let project_id = Uuid::new_v4().to_string();
+        let tables = vec![literal_archive_table("one")];
+        let assets = Vec::new();
+        let limits = ArchiveLimits {
+            max_members: 32,
+            max_manifest_bytes: 1024,
+            max_table_bytes: 1024,
+            max_asset_bytes: 1024,
+            max_total_expanded_bytes: 1,
+        };
+
+        assert!(matches!(
+            write_backup_archive_with_limits(
+                &destination,
+                &project_id,
+                &tables,
+                &assets,
+                limits,
+            ),
+            Err(ProjectBackupError::Invalid(message)) if message.contains("total expanded size")
+        ));
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn archive_writer_accepts_exact_member_and_aggregate_boundaries() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("boundary.housecat");
+        let project_id = Uuid::new_v4().to_string();
+        let asset_source = dir.path().join("asset.bin");
+        std::fs::write(&asset_source, b"asset").unwrap();
+        let asset = ManifestAsset {
+            table: "project_files".into(),
+            row_id: Uuid::new_v4().to_string(),
+            member: "assets/files/asset.bin".into(),
+            restored_path: "asset.bin".into(),
+        };
+        let tables = vec![literal_archive_table("one")];
+        let assets = vec![(asset_source, asset)];
+        let manifest = ArchiveManifest {
+            format: 2,
+            project_id: project_id.clone(),
+            assets: vec![ManifestAsset {
+                table: assets[0].1.table.clone(),
+                row_id: assets[0].1.row_id.clone(),
+                member: assets[0].1.member.clone(),
+                restored_path: assets[0].1.restored_path.clone(),
+            }],
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let table_bytes = serde_json::to_vec(&tables[0]).unwrap();
+        let total = manifest_bytes.len() as u64
+            + table_bytes.len() as u64
+            + std::fs::metadata(&assets[0].0).unwrap().len();
+        let limits = ArchiveLimits {
+            max_members: 1 + tables.len() + assets.len(),
+            max_manifest_bytes: manifest_bytes.len() as u64,
+            max_table_bytes: table_bytes.len() as u64,
+            max_asset_bytes: 5,
+            max_total_expanded_bytes: total,
+        };
+
+        write_backup_archive_with_limits(
+            &destination,
+            &project_id,
+            &tables,
+            &assets,
+            limits,
+        )
+        .unwrap();
+        let file = File::open(&destination).unwrap();
+        let mut zip = ZipArchive::new(file).unwrap();
+        assert_eq!(zip.len(), limits.max_members);
+        let mut expanded_total = 0;
+        let manifest = read_zip_entry_limited(
+            &mut zip,
+            "manifest.json",
+            limits.max_manifest_bytes,
+            &mut expanded_total,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(manifest, manifest_bytes);
+        let table = read_zip_entry_limited(
+            &mut zip,
+            "one.json",
+            limits.max_table_bytes,
+            &mut expanded_total,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(table, table_bytes);
+        let asset = read_zip_entry_limited(
+            &mut zip,
+            "assets/files/asset.bin",
+            limits.max_asset_bytes,
+            &mut expanded_total,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(asset, b"asset");
+        assert_eq!(expanded_total, limits.max_total_expanded_bytes);
+    }
+
+    #[test]
+    fn backup_publication_cleans_owned_destination_after_durability_failures() {
+        let failures = [
+            (PublishFailure::ParentSyncAfterRename, false),
+            (PublishFailure::OutputSyncAfterCopy, true),
+            (PublishFailure::ParentSyncAfterCopy, true),
+        ];
+        for (failure, cross_device) in failures {
+            let dir = tempdir().unwrap();
+            let temp = dir.path().join("archive.tmp");
+            let destination = dir.path().join("archive.housecat");
+            std::fs::write(&temp, b"new archive").unwrap();
+            set_publish_failure(Some(failure));
+            set_force_cross_device(cross_device);
+            let result = publish_backup_no_replace(&temp, &destination);
+            set_publish_failure(None);
+            set_force_cross_device(false);
+            assert!(
+                matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted),
+                "{failure:?}: {result:?}"
+            );
+            assert!(!destination.exists());
+
+            std::fs::write(&temp, b"retry archive").unwrap();
+            publish_backup_no_replace(&temp, &destination).unwrap();
+            assert_eq!(std::fs::read(&destination).unwrap(), b"retry archive");
+        }
+    }
+
+    #[test]
+    fn backup_publication_cleans_owned_destination_after_rename_or_copy_failure() {
+        let failures = [(PublishFailure::Rename, false), (PublishFailure::Copy, true)];
+        for (failure, cross_device) in failures {
+            let dir = tempdir().unwrap();
+            let temp = dir.path().join("archive.tmp");
+            let destination = dir.path().join("archive.housecat");
+            std::fs::write(&temp, b"new archive").unwrap();
+            set_publish_failure(Some(failure));
+            set_force_cross_device(cross_device);
+            let result = publish_backup_no_replace(&temp, &destination);
+            set_publish_failure(None);
+            set_force_cross_device(false);
+            assert!(
+                matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted),
+                "{failure:?}: {result:?}"
+            );
+            assert!(!destination.exists());
+            assert!(temp.exists());
+
+            publish_backup_no_replace(&temp, &destination).unwrap();
+            assert_eq!(std::fs::read(&destination).unwrap(), b"new archive");
+        }
+    }
+
+    #[test]
+    fn backup_publication_failure_never_deletes_pre_existing_destination() {
+        for cross_device in [false, true] {
+            let dir = tempdir().unwrap();
+            let temp = dir.path().join("archive.tmp");
+            let destination = dir.path().join("archive.housecat");
+            std::fs::write(&temp, b"new archive").unwrap();
+            std::fs::write(&destination, b"existing archive").unwrap();
+            set_force_cross_device(cross_device);
+            let result = publish_backup_no_replace(&temp, &destination);
+            set_force_cross_device(false);
+            assert!(matches!(
+                result,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(std::fs::read(&destination).unwrap(), b"existing archive");
+            assert!(temp.exists());
+        }
+    }
+
+    fn literal_archive_table(name: &str) -> ArchiveTable {
+        let mut row = BTreeMap::new();
+        row.insert("id".into(), name.into());
+        ArchiveTable {
+            name: name.into(),
+            rows: vec![row],
+        }
     }
 }
