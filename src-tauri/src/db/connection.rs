@@ -38,7 +38,7 @@ impl Database {
     pub fn new(path: PathBuf) -> DbResult<Self> {
         // A legacy database may be changed by SCHEMA_SQL below (CREATE TABLE
         // IF NOT EXISTS can add modern tables), so snapshot it first.
-        if path != PathBuf::from(":memory:")
+        if path != ":memory:"
             && path.exists()
             && std::fs::metadata(&path)
                 .map(|m| m.len() > 0)
@@ -54,7 +54,7 @@ impl Database {
                         .ok()
                     })
                     .map(|version| {
-                        if version > super::schema::SCHEMA_VERSION && version > 4 {
+                        if version > 4 {
                             // Never let SCHEMA_SQL run against a database newer than
                             // this build; it may destroy data needed by that schema.
                             return Err(DbError::Migration(format!(
@@ -97,7 +97,7 @@ impl Database {
 
         let db = Self { pool, path };
         db.initialize()?;
-        if db.path != PathBuf::from(":memory:") {
+        if db.path != ":memory:" {
             super::project_backup::recover_pending_restores(&db)
                 .map_err(|e| DbError::Migration(e.to_string()))?;
         }
@@ -129,7 +129,7 @@ impl Database {
         // Repair legacy card tables before the current schema's project index
         // is created; this also covers databases whose version was recorded as
         // current by an earlier build.
-        super::migrations::repair_legacy_character_cards(&mut *conn)
+        super::migrations::repair_legacy_character_cards(&mut conn)
             .map_err(|e| DbError::Migration(e.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(())

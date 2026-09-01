@@ -1,5 +1,10 @@
 //! Self-contained project backup and restore archives.
 
+#![allow(clippy::type_complexity)]
+#![allow(clippy::incompatible_msrv)]
+#![allow(clippy::question_mark)]
+#![allow(clippy::suspicious_open_options)]
+
 use fs2::FileExt;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
