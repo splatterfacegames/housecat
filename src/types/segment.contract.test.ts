@@ -6,7 +6,7 @@ describe('Rust segment serialization contract', () => {
   it('consumes the shared fixture emitted by the Rust compatibility test', () => {
     const payload = parseSegment(fixture);
     expect(payload.match_info?.from_client_tm).toBe(false);
-    expect(payload.match_info?.original_source).toBeNull();
+    expect(payload.match_info?.original_source).toBe('Hello');
     expect(payload.modified_by).toBeNull();
     expect(payload.notes[0]?.note_type).toBe('context');
   });

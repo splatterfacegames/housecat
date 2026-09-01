@@ -16,8 +16,8 @@ describe('editor store', () => {
 
   it('navigates to the next and previous segment', async () => {
     const segments = [seg('s1'), seg('s2'), seg('s3')];
-    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0] });
-    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[1] });
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0]! });
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[1]! });
     await useEditorStore.getState().nextSegment();
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
     await useEditorStore.getState().previousSegment();
@@ -52,7 +52,7 @@ describe('editor store', () => {
   it('keeps selection while project statistics refresh is scheduled', async () => {
     vi.useFakeTimers();
     const segments = [seg('s1'), seg('s2')];
-    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1], currentSegmentIndex: 1 });
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1]!, currentSegmentIndex: 1 });
     useEditorStore.getState().setEditingTarget('Deux');
     vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
     const project = { id: 'p', name: 'P', source_lang: 'en', target_lang: 'fr', path: '/p', created_at: '', modified_at: '', stats: { total_segments: 2, translated_segments: 0, reviewed_segments: 0, approved_segments: 0, total_words: 2, translated_words: 0 }, settings: { tm_ids: [], glossary_ids: [], mt_enabled: false, auto_propagate: false, match_threshold: 70 } };

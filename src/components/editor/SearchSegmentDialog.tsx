@@ -349,7 +349,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             segmentIndex: index,
             segmentId: segment.id,
             segmentNumber: segment.segment_number + 1,
-            resname: segment.metadata?.original_id || segment.metadata?.resname,
+            resname: segment.metadata?.original_id || segment.metadata?.resname || undefined,
             matchInSource,
             matchInTarget,
             sourceText: segment.source,
