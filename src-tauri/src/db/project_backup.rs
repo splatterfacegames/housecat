@@ -13,7 +13,7 @@ use std::{
 };
 use thiserror::Error;
 use uuid::Uuid;
-use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{Database, DbError};
 
@@ -124,10 +124,27 @@ struct PendingRestore {
     publish_path: Option<String>,
 }
 
-struct TempFileGuard(PathBuf);
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new() -> Self {
+        Self(None)
+    }
+
+    fn arm(&mut self, path: &Path) {
+        self.0 = Some(path.to_path_buf());
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -255,14 +272,13 @@ pub fn backup_project(
     }
     validate_archive_destination(db, destination)?;
     let temp = destination.with_extension(format!("tmp-{}", Uuid::new_v4()));
-    let temp_guard = TempFileGuard(temp.clone());
-    write_backup_archive_with_limits(&temp, &id, &tables, &assets, ARCHIVE_LIMITS)?;
+    let mut temp_guard = write_backup_archive_with_limits(&temp, &id, &tables, &assets, ARCHIVE_LIMITS)?;
     read_tx.commit()?;
     sync_parent(&temp)?;
     publish_backup_no_replace(&temp, destination)?;
     // The guard is intentionally retained until this point.  It is harmless
     // after a successful no-replace rename and cleans up copy-fallback temps.
-    drop(temp_guard);
+    temp_guard.disarm();
     Ok(())
 }
 
@@ -272,7 +288,7 @@ fn write_backup_archive_with_limits(
     tables: &[ArchiveTable],
     assets: &[(PathBuf, ManifestAsset)],
     limits: ArchiveLimits,
-) -> ProjectBackupResult<()> {
+) -> ProjectBackupResult<TempFileGuard> {
     let member_count = 1usize
         .checked_add(tables.len())
         .and_then(|count| count.checked_add(assets.len()))
@@ -310,9 +326,10 @@ fn write_backup_archive_with_limits(
         .write(true)
         .create_new(true)
         .open(destination)?;
-    let temp_guard = TempFileGuard(destination.to_path_buf());
+    let mut temp_guard = TempFileGuard::new();
+    temp_guard.arm(destination);
     let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default();
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     zip.start_file("manifest.json", options)?;
     zip.write_all(&manifest_bytes)?;
     for table in tables {
@@ -364,8 +381,7 @@ fn write_backup_archive_with_limits(
     }
     let archive = zip.finish()?;
     archive.sync_all()?;
-    std::mem::forget(temp_guard);
-    Ok(())
+    Ok(temp_guard)
 }
 
 fn serialize_json_with_budget<T: Serialize>(
@@ -704,6 +720,22 @@ pub fn restore_project_to(
                 if kind != "files" && kind != "avatars" {
                     return Err(ProjectBackupError::Invalid("unknown asset type".into()));
                 }
+                let remaining_total = limits
+                    .max_total_expanded_bytes
+                    .checked_sub(extracted_total)
+                    .ok_or_else(|| {
+                        ProjectBackupError::Invalid(
+                            "archive exceeds the total expanded size limit".into(),
+                        )
+                    })?;
+                if declared_size > remaining_total {
+                    return Err(ProjectBackupError::Invalid(
+                        "archive exceeds the total expanded size limit".into(),
+                    ));
+                }
+                let next_extracted_total = extracted_total
+                    .checked_add(declared_size)
+                    .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
                 let target = if kind == "files" {
                     temp.join(&asset)
                 } else {
@@ -719,17 +751,11 @@ pub fn restore_project_to(
                 let copied = copy_limited(
                     &mut entry,
                     &mut output,
-                    limits.max_asset_bytes,
+                    limits.max_asset_bytes.min(remaining_total),
                     declared_size,
                 )?;
-                extracted_total = extracted_total
-                    .checked_add(copied)
-                    .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
-                if extracted_total > limits.max_total_expanded_bytes {
-                    return Err(ProjectBackupError::Invalid(
-                        "archive exceeds the total expanded size limit".into(),
-                    ));
-                }
+                debug_assert_eq!(copied, declared_size);
+                extracted_total = next_extracted_total;
             }
             Ok(())
         })();
@@ -1401,8 +1427,14 @@ thread_local! { static PUBLISH_INTERRUPT_AT: Cell<usize> = const { Cell::new(usi
 #[cfg(test)]
 thread_local! { static PUBLISH_FAILURE: Cell<Option<PublishFailure>> = const { Cell::new(None) }; }
 #[cfg(test)]
+thread_local! { static PUBLISH_CLEANUP_FAILURE: Cell<bool> = const { Cell::new(false) }; }
+#[cfg(test)]
 fn set_publish_failure(failure: Option<PublishFailure>) {
     PUBLISH_FAILURE.with(|value| value.set(failure));
+}
+#[cfg(test)]
+fn set_publish_cleanup_failure(failure: bool) {
+    PUBLISH_CLEANUP_FAILURE.with(|value| value.set(failure));
 }
 #[cfg(test)]
 fn set_force_cross_device(force: bool) {
@@ -2178,15 +2210,22 @@ fn copy_limited<R: Read, W: Write>(
         if read == 0 {
             break;
         }
-        copied = copied
+        let next = copied
             .checked_add(read as u64)
             .ok_or_else(|| ProjectBackupError::Invalid("expanded size overflow".into()))?;
-        if copied > max_bytes {
+        if next > max_bytes {
             return Err(ProjectBackupError::Invalid(
                 "expanded entry exceeds the size limit".into(),
             ));
         }
+        if next > declared_size {
+            return Err(ProjectBackupError::Invalid(
+                "entry exceeds its declared size; entry size changed while it was being archived"
+                    .into(),
+            ));
+        }
         writer.write_all(&buffer[..read])?;
+        copied = next;
     }
     if copied != declared_size {
         return Err(ProjectBackupError::Invalid(
@@ -2208,85 +2247,117 @@ fn sync_parent(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-struct DestinationGuard(Option<PathBuf>);
+struct DestinationGuard {
+    path: Option<PathBuf>,
+    cleanup_attempted: bool,
+}
 
 impl DestinationGuard {
     fn new() -> Self {
-        Self(None)
+        Self {
+            path: None,
+            cleanup_attempted: false,
+        }
     }
 
     fn arm(&mut self, destination: &Path) {
-        self.0 = Some(destination.to_path_buf());
+        self.path = Some(destination.to_path_buf());
     }
 
     fn disarm(&mut self) {
-        self.0 = None;
+        self.path = None;
+    }
+
+    fn cleanup(&mut self) -> std::io::Result<()> {
+        self.cleanup_attempted = true;
+        if let Some(destination) = self.path.as_deref() {
+            remove_published_destination(destination)?;
+            self.path = None;
+        }
+        Ok(())
     }
 }
 
 impl Drop for DestinationGuard {
     fn drop(&mut self) {
-        if let Some(destination) = self.0.take() {
-            let _ = std::fs::remove_file(destination);
+        if !self.cleanup_attempted {
+            let _ = self.cleanup();
         }
     }
 }
 
 fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result<()> {
     let mut destination_guard = DestinationGuard::new();
-    let initial_rename = if force_cross_device() {
-        publish_failure_checkpoint(PublishFailure::Rename)?;
-        Err(std::io::Error::from_raw_os_error(cross_device_error_code()))
-    } else {
-        publish_failure_checkpoint(PublishFailure::Rename)?;
-        no_replace_rename(temp, destination)
-    };
-    match initial_rename {
-        Ok(()) => {
-            destination_guard.arm(destination);
-            publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
-            sync_parent(destination)?;
-            destination_guard.disarm();
-            Ok(())
-        }
-        Err(error)
-            if error.kind() == std::io::ErrorKind::Unsupported || is_cross_device(&error) =>
-        {
-            // Filesystems without a no-replace rename still get strict
-            // no-clobber semantics through create_new.  The destination is
-            // opened only after the fully synced temporary archive exists.
-            let mut input = File::open(temp)?;
-            let mut output = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(destination)?;
-            destination_guard.arm(destination);
-            publish_failure_checkpoint(PublishFailure::Copy)?;
-            let copy_result = copy_limited(
-                &mut input,
-                &mut output,
-                ARCHIVE_LIMITS.max_total_expanded_bytes,
-                std::fs::metadata(temp)?.len(),
-            );
-            if let Err(copy_error) = copy_result {
-                return Err(match copy_error {
-                    ProjectBackupError::Io(error) => error,
-                    ProjectBackupError::Invalid(message) => {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, message)
-                    }
-                    other => std::io::Error::other(other.to_string()),
-                });
+    let result = (|| {
+        let initial_rename = if force_cross_device() {
+            publish_failure_checkpoint(PublishFailure::Rename)?;
+            Err(std::io::Error::from_raw_os_error(cross_device_error_code()))
+        } else {
+            publish_failure_checkpoint(PublishFailure::Rename)?;
+            no_replace_rename(temp, destination)
+        };
+        match initial_rename {
+            Ok(()) => {
+                destination_guard.arm(destination);
+                publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
+                sync_parent(destination)?;
+                Ok(())
             }
-            publish_failure_checkpoint(PublishFailure::OutputSyncAfterCopy)?;
-            output.sync_all()?;
-            publish_failure_checkpoint(PublishFailure::ParentSyncAfterCopy)?;
-            sync_parent(destination)?;
-            std::fs::remove_file(temp)?;
+            Err(error)
+                if error.kind() == std::io::ErrorKind::Unsupported || is_cross_device(&error) =>
+            {
+                // Filesystems without a no-replace rename still get strict
+                // no-clobber semantics through create_new.  The destination is
+                // opened only after the fully synced temporary archive exists.
+                let mut input = File::open(temp)?;
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(destination)?;
+                destination_guard.arm(destination);
+                publish_failure_checkpoint(PublishFailure::Copy)?;
+                let temp_size = std::fs::metadata(temp)?.len();
+                let copy_result = copy_limited(&mut input, &mut output, temp_size, temp_size);
+                if let Err(copy_error) = copy_result {
+                    return Err(match copy_error {
+                        ProjectBackupError::Io(error) => error,
+                        ProjectBackupError::Invalid(message) => {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+                        }
+                        other => std::io::Error::other(other.to_string()),
+                    });
+                }
+                publish_failure_checkpoint(PublishFailure::OutputSyncAfterCopy)?;
+                output.sync_all()?;
+                publish_failure_checkpoint(PublishFailure::ParentSyncAfterCopy)?;
+                sync_parent(destination)?;
+                std::fs::remove_file(temp)?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    })();
+    match result {
+        Ok(()) => {
             destination_guard.disarm();
             Ok(())
         }
-        Err(error) => Err(error),
+        Err(error) => match destination_guard.cleanup() {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(std::io::Error::new(
+                error.kind(),
+                format!("{error}; destination cleanup failed: {cleanup_error}"),
+            )),
+        },
     }
+}
+
+fn remove_published_destination(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if PUBLISH_CLEANUP_FAILURE.with(Cell::get) {
+        return Err(std::io::Error::other("injected destination cleanup failure"));
+    }
+    std::fs::remove_file(path)
 }
 
 fn check_zip_entry_limits(
@@ -2373,7 +2444,7 @@ fn read_zip_entry_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
     use tempfile::tempdir;
 
     #[test]
@@ -2708,6 +2779,18 @@ mod tests {
     }
 
     #[test]
+    fn bounded_copy_never_writes_beyond_declared_size() {
+        let mut reader = Cursor::new(b"12345".to_vec());
+        let mut output = CountingSink::default();
+        assert!(matches!(
+            copy_limited(&mut reader, &mut output, 8, 4),
+            Err(ProjectBackupError::Invalid(message)) if message.contains("declared size")
+        ));
+        assert_eq!(output.bytes_written, 0);
+        assert_eq!(output.write_calls, 0);
+    }
+
+    #[test]
     fn blob_json_requires_an_exact_string_wrapper() {
         assert!(matches!(
             json_to_sql(&serde_json::json!({"blob": "00ff"})),
@@ -2772,14 +2855,44 @@ mod tests {
         let dir = tempdir().unwrap();
         let destination = dir.path().join("over-budget.housecat");
         let project_id = Uuid::new_v4().to_string();
-        let tables = vec![literal_archive_table("one")];
-        let assets = Vec::new();
+        let asset_source = dir.path().join("asset.bin");
+        std::fs::write(&asset_source, b"asset").unwrap();
+        let tables = vec![literal_archive_table("one"), literal_archive_table("two")];
+        let assets = vec![
+            (
+                asset_source,
+                ManifestAsset {
+                    table: "project_files".into(),
+                    row_id: Uuid::new_v4().to_string(),
+                    member: "assets/files/asset.bin".into(),
+                    restored_path: "asset.bin".into(),
+                },
+            ),
+        ];
+        let manifest = ArchiveManifest {
+            format: 2,
+            project_id: project_id.clone(),
+            assets: vec![ManifestAsset {
+                table: assets[0].1.table.clone(),
+                row_id: assets[0].1.row_id.clone(),
+                member: assets[0].1.member.clone(),
+                restored_path: assets[0].1.restored_path.clone(),
+            }],
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let table_sizes = tables
+            .iter()
+            .map(|table| serde_json::to_vec(table).unwrap().len() as u64)
+            .collect::<Vec<_>>();
+        let table_bytes = table_sizes.iter().sum::<u64>();
+        let asset_bytes = std::fs::metadata(&assets[0].0).unwrap().len();
+        let total = manifest_bytes.len() as u64 + table_bytes + asset_bytes;
         let limits = ArchiveLimits {
             max_members: 32,
             max_manifest_bytes: 1024,
             max_table_bytes: 1024,
             max_asset_bytes: 1024,
-            max_total_expanded_bytes: 1,
+            max_total_expanded_bytes: total - 1,
         };
 
         assert!(matches!(
@@ -2808,7 +2921,7 @@ mod tests {
             member: "assets/files/asset.bin".into(),
             restored_path: "asset.bin".into(),
         };
-        let tables = vec![literal_archive_table("one")];
+        let tables = vec![literal_archive_table("one"), literal_archive_table("two")];
         let assets = vec![(asset_source, asset)];
         let manifest = ArchiveManifest {
             format: 2,
@@ -2821,19 +2934,23 @@ mod tests {
             }],
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-        let table_bytes = serde_json::to_vec(&tables[0]).unwrap();
+        let table_sizes = tables
+            .iter()
+            .map(|table| serde_json::to_vec(table).unwrap().len() as u64)
+            .collect::<Vec<_>>();
+        let table_bytes = table_sizes.iter().sum::<u64>();
         let total = manifest_bytes.len() as u64
-            + table_bytes.len() as u64
+            + table_bytes
             + std::fs::metadata(&assets[0].0).unwrap().len();
         let limits = ArchiveLimits {
             max_members: 1 + tables.len() + assets.len(),
             max_manifest_bytes: manifest_bytes.len() as u64,
-            max_table_bytes: table_bytes.len() as u64,
+            max_table_bytes: *table_sizes.iter().max().unwrap(),
             max_asset_bytes: 5,
             max_total_expanded_bytes: total,
         };
 
-        write_backup_archive_with_limits(
+        let mut temp_guard = write_backup_archive_with_limits(
             &destination,
             &project_id,
             &tables,
@@ -2841,6 +2958,7 @@ mod tests {
             limits,
         )
         .unwrap();
+        temp_guard.disarm();
         let file = File::open(&destination).unwrap();
         let mut zip = ZipArchive::new(file).unwrap();
         assert_eq!(zip.len(), limits.max_members);
@@ -2862,7 +2980,16 @@ mod tests {
             limits,
         )
         .unwrap();
-        assert_eq!(table, table_bytes);
+        assert_eq!(table, serde_json::to_vec(&tables[0]).unwrap());
+        let table = read_zip_entry_limited(
+            &mut zip,
+            "two.json",
+            limits.max_table_bytes,
+            &mut expanded_total,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(table, serde_json::to_vec(&tables[1]).unwrap());
         let asset = read_zip_entry_limited(
             &mut zip,
             "assets/files/asset.bin",
@@ -2873,6 +3000,120 @@ mod tests {
         .unwrap();
         assert_eq!(asset, b"asset");
         assert_eq!(expanded_total, limits.max_total_expanded_bytes);
+    }
+
+    #[test]
+    fn repetitive_json_and_zero_assets_round_trip_through_real_backup_restore() {
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("source");
+        std::fs::create_dir_all(&source_root).unwrap();
+        let zero_asset = source_root.join("zero.bin");
+        std::fs::write(&zero_asset, vec![0u8; 128 * 1024]).unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        let segment_id = Uuid::new_v4();
+        let repeated = "repeated source text ".repeat(4096);
+        {
+            let conn = source.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Repetitive','en','ja',?2,'{}')",
+                params![project_id.to_string(), source_root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'zero.bin','bin','zero.bin')",
+                params![file_id.to_string(), project_id.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES (?1,?2,?3,0,?4,?5)",
+                params![
+                    segment_id.to_string(),
+                    file_id.to_string(),
+                    project_id.to_string(),
+                    repeated.clone(),
+                    repeated.clone()
+                ],
+            )
+            .unwrap();
+        }
+        let archive = dir.path().join("repetitive.housecat");
+        backup_project(&source, project_id, &archive).unwrap();
+        let file = File::open(&archive).unwrap();
+        let mut zip = ZipArchive::new(file).unwrap();
+        for index in 0..zip.len() {
+            let entry = zip.by_index(index).unwrap();
+            if entry.size() > 0 {
+                assert!(
+                    entry.compressed_size() > 0
+                        && entry.size()
+                            <= entry.compressed_size().saturating_mul(MAX_COMPRESSION_RATIO),
+                    "self-produced entry {} exceeds restore compression ratio",
+                    entry.name()
+                );
+            }
+        }
+        drop(zip);
+        let restored = Database::in_memory().unwrap();
+        let portable = dir.path().join("restored");
+        assert_eq!(
+            restore_project_to(&restored, &archive, Some(&portable)).unwrap(),
+            project_id
+        );
+        assert_eq!(std::fs::read(portable.join("zero.bin")).unwrap(), vec![0u8; 128 * 1024]);
+    }
+
+    #[test]
+    fn archive_writer_does_not_remove_a_pre_existing_temp_path() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("pre-existing.tmp");
+        std::fs::write(&destination, b"foreign temp").unwrap();
+        let project_id = Uuid::new_v4().to_string();
+        let tables = vec![literal_archive_table("one")];
+        let assets = Vec::new();
+        let result = write_backup_archive_with_limits(
+            &destination,
+            &project_id,
+            &tables,
+            &assets,
+            ARCHIVE_LIMITS,
+        );
+        assert!(matches!(result, Err(ProjectBackupError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(&destination).unwrap(), b"foreign temp");
+    }
+
+    #[test]
+    fn backup_publication_reports_destination_cleanup_failure() {
+        let dir = tempdir().unwrap();
+        let temp = dir.path().join("archive.tmp");
+        let destination = dir.path().join("archive.housecat");
+        std::fs::write(&temp, b"new archive").unwrap();
+        set_publish_failure(Some(PublishFailure::ParentSyncAfterRename));
+        set_publish_cleanup_failure(true);
+        let result = publish_backup_no_replace(&temp, &destination);
+        set_publish_failure(None);
+        set_publish_cleanup_failure(false);
+        assert!(matches!(result, Err(error) if error.to_string().contains("destination cleanup failed")));
+        assert!(destination.exists());
+    }
+
+    #[derive(Default)]
+    struct CountingSink {
+        bytes_written: usize,
+        write_calls: usize,
+    }
+
+    impl Write for CountingSink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes_written += bytes.len();
+            self.write_calls += 1;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -2899,7 +3140,9 @@ mod tests {
             assert!(!destination.exists());
 
             std::fs::write(&temp, b"retry archive").unwrap();
+            set_force_cross_device(cross_device);
             publish_backup_no_replace(&temp, &destination).unwrap();
+            set_force_cross_device(false);
             assert_eq!(std::fs::read(&destination).unwrap(), b"retry archive");
         }
     }
@@ -2924,7 +3167,9 @@ mod tests {
             assert!(!destination.exists());
             assert!(temp.exists());
 
+            set_force_cross_device(cross_device);
             publish_backup_no_replace(&temp, &destination).unwrap();
+            set_force_cross_device(false);
             assert_eq!(std::fs::read(&destination).unwrap(), b"new archive");
         }
     }
