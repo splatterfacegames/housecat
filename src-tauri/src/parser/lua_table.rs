@@ -16,9 +16,7 @@
 //! Trailing comments carry the speaker tag and defining source file, which are
 //! kept as segment context.
 
-use std::path::Path;
-
-use regex::Regex;
+use std::{ops::Range, path::Path};
 
 use super::common::*;
 use crate::models::FileFormat;
@@ -26,6 +24,15 @@ use crate::models::FileFormat;
 /// Key under which the original file is carried through a round trip so export
 /// can rewrite strings in place instead of regenerating the file.
 pub const TEMPLATE_KEY: &str = "lua_template";
+
+#[derive(Debug, Clone)]
+struct LuaEntry {
+    key: String,
+    quote: char,
+    value_span: Range<usize>,
+    comment: Option<String>,
+    line: usize,
+}
 
 /// Characters that form a valid escape sequence after a backslash.
 fn is_escape_char(c: char) -> bool {
@@ -35,51 +42,182 @@ fn is_escape_char(c: char) -> bool {
     ) || c.is_ascii_digit()
 }
 
-pub struct LuaTableParser {
-    entry_patterns: Vec<Regex>,
-}
+pub struct LuaTableParser;
 
 impl LuaTableParser {
-    pub fn new() -> Self {
-        // Keep matching line-oriented: rendering can then replace only the
-        // string literal and preserve all unrelated bytes in the template.
-        let key = r#"(?<key>-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#;
-        let patterns = [
-            format!(
-                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)(?<quote>")(?<value>(?:[^"\\]|\\.)*)"(?<trailing>\s*(?:--(?<comment>.*))?)$"#
-            ),
-            format!(
-                r#"^(?<indent>\s*)(?<lhs>[A-Za-z_][A-Za-z0-9_]*\s*(?:\[\s*{key}\s*\]|\.\s*(?<key_field>[A-Za-z_][A-Za-z0-9_]*))\s*=\s*)(?<quote>')(?<value>(?:[^'\\]|\\.)*)'(?<trailing>\s*(?:--(?<comment>.*))?)$"#
-            ),
-        ];
-        Self {
-            entry_patterns: patterns
-                .into_iter()
-                .map(|p| Regex::new(&p).expect("valid entry pattern"))
-                .collect(),
+    pub const fn new() -> Self {
+        Self
+    }
+
+    fn is_identifier_start(byte: u8) -> bool {
+        byte == b'_' || byte.is_ascii_alphabetic()
+    }
+
+    fn is_identifier_continue(byte: u8) -> bool {
+        Self::is_identifier_start(byte) || byte.is_ascii_digit()
+    }
+
+    fn next_char_len(content: &str, index: usize) -> usize {
+        content[index..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1)
+    }
+
+    fn line_break_len(bytes: &[u8], index: usize) -> usize {
+        match bytes.get(index) {
+            Some(b'\r') if bytes.get(index + 1) == Some(&b'\n') => 2,
+            Some(b'\r') | Some(b'\n') => 1,
+            _ => 0,
         }
     }
 
-    fn entry<'a>(&self, line: &'a str) -> Option<regex::Captures<'a>> {
-        self.entry_patterns
-            .iter()
-            .find_map(|pattern| pattern.captures(line))
+    fn line_break_count(bytes: &[u8], start: usize, end: usize) -> usize {
+        let mut count = 0;
+        let mut index = start;
+        while index < end {
+            let width = Self::line_break_len(bytes, index);
+            if width > 0 {
+                count += 1;
+                index += width;
+            } else {
+                index += 1;
+            }
+        }
+        count
     }
 
-    fn key(caps: &regex::Captures<'_>) -> ParserResult<String> {
-        let key = caps
-            .name("key")
-            .or_else(|| caps.name("key_field"))
-            .map(|m| m.as_str())
-            .unwrap_or_default();
-        if (key.starts_with('"') && key.ends_with('"'))
-            || (key.starts_with('\'') && key.ends_with('\''))
+    fn skip_lua_whitespace(bytes: &[u8], mut index: usize) -> usize {
+        while let Some(byte) = bytes.get(index) {
+            if byte.is_ascii_whitespace() {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        index
+    }
+
+    fn skip_horizontal_whitespace(bytes: &[u8], mut index: usize) -> usize {
+        while let Some(byte) = bytes.get(index) {
+            if matches!(*byte, b' ' | b'\t' | 0x0b | 0x0c) {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        index
+    }
+
+    fn identifier_end(bytes: &[u8], start: usize) -> usize {
+        let mut index = start;
+        while bytes
+            .get(index)
+            .is_some_and(|byte| Self::is_identifier_continue(*byte))
         {
-            let quote = key.chars().next().unwrap();
-            let value = Self::decode_key_literal(&key[1..key.len() - 1], quote)?;
+            index += 1;
+        }
+        index
+    }
+
+    /// Scan a Lua short string and return its body span and exclusive end.
+    ///
+    /// Escaped LF/CRLF are part of a key's source span, so this scanner cannot
+    /// be line-oriented. The same lexical handling is used for values so an
+    /// escaped line ending cannot make the rest of the source look like a new
+    /// assignment.
+    fn short_string_end(
+        content: &str,
+        start: usize,
+        quote: u8,
+        kind: &str,
+    ) -> ParserResult<(usize, usize)> {
+        let bytes = content.as_bytes();
+        let mut index = start + 1;
+        let mut z_whitespace = false;
+        while index < bytes.len() {
+            match bytes[index] {
+                byte if byte == quote => return Ok((start + 1, index)),
+                b'\\' => {
+                    let Some(next) = bytes.get(index + 1).copied() else {
+                        return Err(ParserError::Unsupported(format!(
+                            "Lua table contains an unterminated {kind} string literal"
+                        )));
+                    };
+                    index += 2;
+                    if next == b'\r' && bytes.get(index) == Some(&b'\n') {
+                        index += 1;
+                    }
+                    z_whitespace = next == b'z';
+                }
+                b'\r' | b'\n' if z_whitespace => {
+                    index += Self::line_break_len(bytes, index);
+                }
+                byte if z_whitespace && byte.is_ascii_whitespace() => {
+                    index += 1;
+                }
+                b'\r' | b'\n' => {
+                    return Err(ParserError::Unsupported(format!(
+                        "Lua table contains an unterminated {kind} string literal"
+                    )));
+                }
+                _ => {
+                    z_whitespace = false;
+                    index += Self::next_char_len(content, index);
+                }
+            }
+        }
+        Err(ParserError::Unsupported(format!(
+            "Lua table contains an unterminated {kind} string literal"
+        )))
+    }
+
+    fn number_end(bytes: &[u8], start: usize) -> Option<usize> {
+        let mut index = start;
+        if bytes.get(index) == Some(&b'-') {
+            index += 1;
+        }
+
+        let digits_before = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        let mut has_digits = index > digits_before;
+
+        if bytes.get(index) == Some(&b'.') {
+            index += 1;
+            let digits_after = index;
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index += 1;
+            }
+            has_digits |= index > digits_after;
+        }
+
+        if !has_digits {
+            return None;
+        }
+        if matches!(bytes.get(index), Some(b'e' | b'E')) {
+            let exponent_start = index;
+            index += 1;
+            if matches!(bytes.get(index), Some(b'+' | b'-')) {
+                index += 1;
+            }
+            let exponent_digits = index;
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index += 1;
+            }
+            if index == exponent_digits {
+                index = exponent_start;
+            }
+        }
+        Some(index)
+    }
+
+    fn key_from_parts(key: &str, quote: Option<char>) -> ParserResult<String> {
+        if let Some(quote) = quote {
+            let value = Self::decode_key_literal(key, quote)?;
             Ok(Self::string_identity_bytes(&value))
-        } else if let Some(field) = key.strip_prefix('.') {
-            Ok(Self::string_identity(field))
         } else if key.parse::<f64>().is_ok() {
             Ok(format!("n:{}", Self::canonical_key(key)))
         } else {
@@ -153,10 +291,7 @@ impl LuaTableParser {
                     out.push(b'\n');
                 }
                 'z' => {
-                    while chars
-                        .peek()
-                        .is_some_and(|next| next.is_ascii_whitespace())
-                    {
+                    while chars.peek().is_some_and(|next| next.is_ascii_whitespace()) {
                         chars.next();
                     }
                 }
@@ -262,10 +397,286 @@ impl LuaTableParser {
     fn canonical_key(key: &str) -> String {
         if let Ok(number) = key.parse::<f64>() {
             if number.is_finite() {
-                return if number == 0.0 { "0".to_string() } else { number.to_string() };
+                return if number == 0.0 {
+                    "0".to_string()
+                } else {
+                    number.to_string()
+                };
             }
         }
         key.to_string()
+    }
+
+    fn long_string_open_end(bytes: &[u8], start: usize) -> Option<usize> {
+        if bytes.get(start) != Some(&b'[') {
+            return None;
+        }
+        let mut index = start + 1;
+        while bytes.get(index) == Some(&b'=') {
+            index += 1;
+        }
+        (bytes.get(index) == Some(&b'[')).then_some(index + 1)
+    }
+
+    fn long_string_close_end(bytes: &[u8], start: usize, equals: usize) -> Option<usize> {
+        let mut index = start;
+        while index < bytes.len() {
+            if bytes[index] == b']' {
+                let mut close = index + 1;
+                let mut count = 0;
+                while count < equals && bytes.get(close) == Some(&b'=') {
+                    count += 1;
+                    close += 1;
+                }
+                if count == equals && bytes.get(close) == Some(&b']') {
+                    return Some(close + 1);
+                }
+            }
+            index += 1;
+        }
+        None
+    }
+
+    fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+        let mut index = start;
+        while index < bytes.len() && Self::line_break_len(bytes, index) == 0 {
+            index += 1;
+        }
+        index
+    }
+
+    fn trailing_comment(content: &str, start: usize) -> (Option<String>, usize) {
+        let bytes = content.as_bytes();
+        if !bytes
+            .get(start..)
+            .is_some_and(|rest| rest.starts_with(b"--"))
+        {
+            return (None, start);
+        }
+        let comment_start = start + 2;
+        let comment_end = Self::skip_line_comment(bytes, comment_start);
+        (
+            Some(content[comment_start..comment_end].to_string()),
+            comment_end,
+        )
+    }
+
+    /// Try to parse one supported assignment beginning at a statement's first
+    /// identifier. A `None` result means the identifier is not an assignment;
+    /// malformed/unsupported assignment shapes are returned as errors so they
+    /// cannot silently disappear from an otherwise valid table.
+    fn try_entry(
+        &self,
+        content: &str,
+        start: usize,
+        line: usize,
+    ) -> ParserResult<Option<(LuaEntry, usize)>> {
+        let bytes = content.as_bytes();
+        let name_end = Self::identifier_end(bytes, start);
+        let mut cursor = Self::skip_lua_whitespace(bytes, name_end);
+        let lhs_key = match bytes.get(cursor).copied() {
+            Some(b'.') => {
+                cursor += 1;
+                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                if !bytes
+                    .get(cursor)
+                    .is_some_and(|byte| Self::is_identifier_start(*byte))
+                {
+                    return Ok(None);
+                }
+                let field_end = Self::identifier_end(bytes, cursor);
+                let field = &content[cursor..field_end];
+                cursor = Self::skip_lua_whitespace(bytes, field_end);
+                (field.to_string(), None, false)
+            }
+            Some(b'[') => {
+                cursor += 1;
+                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                let Some(first) = bytes.get(cursor).copied() else {
+                    return Err(ParserError::Unsupported(
+                        "Lua table contains an unterminated table key".to_string(),
+                    ));
+                };
+                let (key, quote, key_end, dynamic) = match first {
+                    b'"' | b'\'' => {
+                        let (body_start, body_end) =
+                            Self::short_string_end(content, cursor, first, "key")?;
+                        (
+                            &content[body_start..body_end],
+                            Some(first as char),
+                            body_end + 1,
+                            false,
+                        )
+                    }
+                    b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
+                        let end = Self::identifier_end(bytes, cursor);
+                        (&content[cursor..end], None, end, true)
+                    }
+                    b'-' | b'.' | b'0'..=b'9' => {
+                        let Some(end) = Self::number_end(bytes, cursor) else {
+                            return Err(ParserError::Unsupported(
+                                "Lua table contains an unsupported table key".to_string(),
+                            ));
+                        };
+                        (&content[cursor..end], None, end, false)
+                    }
+                    _ => {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an unsupported table key".to_string(),
+                        ));
+                    }
+                };
+                cursor = Self::skip_lua_whitespace(bytes, key_end);
+                if bytes.get(cursor) != Some(&b']') {
+                    return Err(ParserError::Unsupported(
+                        "Lua table contains an unterminated or malformed key literal".to_string(),
+                    ));
+                }
+                cursor += 1;
+                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                (key.to_string(), quote, dynamic)
+            }
+            _ => return Ok(None),
+        };
+
+        if !matches!(bytes.get(cursor), Some(b'=')) {
+            return Ok(None);
+        }
+        if lhs_key.2 {
+            return Err(ParserError::Unsupported(
+                "Lua table uses dynamic keys, which cannot be exported safely".to_string(),
+            ));
+        }
+        cursor += 1;
+        cursor = Self::skip_lua_whitespace(bytes, cursor);
+
+        let Some(quote_byte @ (b'"' | b'\'')) = bytes.get(cursor).copied() else {
+            if bytes.get(cursor) == Some(&b'{') {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains an unsupported or nested assignment".to_string(),
+                ));
+            }
+            return Ok(None);
+        };
+        let (value_start, value_end) =
+            Self::short_string_end(content, cursor, quote_byte, "value")?;
+        let after_value = Self::skip_horizontal_whitespace(bytes, value_end + 1);
+        let (comment, end) = if bytes.get(after_value) == Some(&b'\r')
+            || bytes.get(after_value) == Some(&b'\n')
+            || after_value == bytes.len()
+        {
+            (None, after_value)
+        } else if bytes
+            .get(after_value..)
+            .is_some_and(|rest| rest.starts_with(b"--"))
+        {
+            Self::trailing_comment(content, after_value)
+        } else {
+            return Err(ParserError::Unsupported(
+                "Lua table contains an unsupported or nested assignment".to_string(),
+            ));
+        };
+
+        let key = Self::key_from_parts(&lhs_key.0, lhs_key.1)?;
+        Ok(Some((
+            LuaEntry {
+                key,
+                quote: quote_byte as char,
+                value_span: value_start..value_end,
+                comment,
+                line,
+            },
+            end,
+        )))
+    }
+
+    fn scan_entries(&self, content: &str) -> ParserResult<Vec<LuaEntry>> {
+        let bytes = content.as_bytes();
+        let mut entries = Vec::new();
+        let mut index = 0;
+        let mut line = 1;
+        let mut statement_start = true;
+
+        while index < bytes.len() {
+            let newline = Self::line_break_len(bytes, index);
+            if newline > 0 {
+                index += newline;
+                line += 1;
+                statement_start = true;
+                continue;
+            }
+            if bytes[index].is_ascii_whitespace() {
+                index += 1;
+                continue;
+            }
+            if bytes
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(b"--"))
+            {
+                if bytes.get(index + 2) == Some(&b'[') {
+                    if let Some(open_end) = Self::long_string_open_end(bytes, index + 2) {
+                        let comment_start = index;
+                        let equals = open_end - (index + 2) - 2;
+                        index = Self::long_string_close_end(bytes, open_end, equals).ok_or_else(
+                            || {
+                                ParserError::Unsupported(
+                                    "Lua table contains an unterminated comment".to_string(),
+                                )
+                            },
+                        )?;
+                        line += Self::line_break_count(bytes, comment_start, index);
+                        continue;
+                    }
+                }
+                index = Self::skip_line_comment(bytes, index + 2);
+                continue;
+            }
+
+            if statement_start && Self::is_identifier_start(bytes[index]) {
+                if let Some((entry, end)) = self.try_entry(content, index, line)? {
+                    line += Self::line_break_count(bytes, index, end);
+                    index = end;
+                    entries.push(entry);
+                    statement_start = false;
+                    continue;
+                }
+                index = Self::identifier_end(bytes, index);
+                statement_start = false;
+                continue;
+            }
+
+            if bytes[index] == b'"' || bytes[index] == b'\'' {
+                let (_, end) = Self::short_string_end(content, index, bytes[index], "unrelated")?;
+                line += Self::line_break_count(bytes, index, end + 1);
+                index = end + 1;
+                statement_start = false;
+                continue;
+            }
+            if bytes[index] == b'[' {
+                if let Some(end) = Self::long_string_open_end(bytes, index) {
+                    let string_start = index;
+                    let equals = end - index - 2;
+                    index = Self::long_string_close_end(bytes, end, equals).ok_or_else(|| {
+                        ParserError::Unsupported(
+                            "Lua table contains an unterminated long string".to_string(),
+                        )
+                    })?;
+                    line += Self::line_break_count(bytes, string_start, index);
+                    statement_start = false;
+                    continue;
+                }
+            }
+            if bytes[index] == b';' {
+                index += 1;
+                statement_start = true;
+                continue;
+            }
+
+            index += Self::next_char_len(content, index);
+            statement_start = false;
+        }
+
+        Ok(entries)
     }
 
     fn escape_with_quote(value: &str, quote: char) -> String {
@@ -288,7 +699,9 @@ impl LuaTableParser {
                         out.push(quote);
                         index += 1;
                     } else {
-                        out.push_str(&Self::escape(&chars[start..index].iter().collect::<String>()));
+                        out.push_str(&Self::escape(
+                            &chars[start..index].iter().collect::<String>(),
+                        ));
                     }
                 } else {
                     if chars[index] == quote {
@@ -390,21 +803,17 @@ impl LuaTableParser {
     fn parse_str(&self, content: &str) -> ParserResult<ParsedFile> {
         let mut segments = Vec::new();
 
-        for (index, line) in content.lines().enumerate() {
-            let Some(caps) = self.entry(line) else {
-                continue;
-            };
-
-            let key = Self::key(&caps)?;
-            let source = Self::unescape(&caps["value"]);
-            let comment = caps.name("comment").map(|m| m.as_str().to_string());
+        for entry in self.scan_entries(content)? {
+            let key = entry.key;
+            let source = Self::unescape(&content[entry.value_span]);
+            let comment = entry.comment;
             let (tag, origin) = comment
                 .as_deref()
                 .map(Self::parse_comment)
                 .unwrap_or((None, None));
 
             let mut properties = std::collections::HashMap::new();
-            properties.insert("line".to_string(), (index + 1).to_string());
+            properties.insert("line".to_string(), entry.line.to_string());
             if let Some(ref tag) = tag {
                 properties.insert("tag".to_string(), tag.clone());
             }
@@ -453,8 +862,9 @@ impl LuaTableParser {
         })
     }
 
-    /// Rewrite the strings of `template` with the translated text of `file`,
-    /// leaving every other line (comments, non-string fields) untouched.
+    /// Rewrite only value spans in `template`, leaving every other source byte
+    /// (including multiline keys, comments, line endings, and quote style)
+    /// untouched.
     fn render_with_template(&self, template: &str, file: &ParsedFile) -> ParserResult<String> {
         let translations: std::collections::HashMap<String, (&str, bool)> = file
             .segments
@@ -470,31 +880,22 @@ impl LuaTableParser {
             })
             .collect();
 
+        let entries = self.scan_entries(template)?;
         let mut out = String::with_capacity(template.len());
-        for chunk in template.split_inclusive('\n') {
-            let (line, eol) = match chunk.strip_suffix('\n') {
-                Some(line) if line.ends_with('\r') => (&line[..line.len() - 1], "\r\n"),
-                Some(line) => (line, "\n"),
-                None => (chunk, ""),
-            };
-            match self.entry(line) {
-                Some(caps) => match translations.get(&Self::key(&caps)?) {
-                    Some((_, false)) => out.push_str(line),
-                    Some((text, true)) => {
-                        out.push_str(&caps["indent"]);
-                        out.push_str(&caps["lhs"]);
-                        let quote = caps["quote"].chars().next().unwrap();
-                        out.push(quote);
-                        out.push_str(&Self::escape_with_quote(text, quote));
-                        out.push(quote);
-                        out.push_str(&caps["trailing"]);
-                    }
-                    None => out.push_str(line),
-                },
-                None => out.push_str(line),
+        let mut cursor = 0;
+        for entry in entries {
+            out.push_str(&template[cursor..entry.value_span.start]);
+            match translations.get(&entry.key) {
+                Some((text, true)) => {
+                    out.push_str(&Self::escape_with_quote(text, entry.quote));
+                }
+                _ => {
+                    out.push_str(&template[entry.value_span.clone()]);
+                }
             }
-            out.push_str(eol);
+            cursor = entry.value_span.end;
         }
+        out.push_str(&template[cursor..]);
 
         Ok(out)
     }
@@ -530,23 +931,7 @@ impl LuaTableParser {
         out
     }
 
-    fn validate_shape(&self, content: &str, parsed: &ParsedFile) -> ParserResult<()> {
-        let assignment = Regex::new(
-            r#"^\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*|\s*\[[^\]]+\])\s*=\s*(?<rhs>.*)$"#,
-        ).unwrap();
-        for line in content.lines() {
-            if let Some(caps) = assignment.captures(line) {
-                let rhs = caps["rhs"].trim_start();
-                if rhs.starts_with('{')
-                    || ((rhs.starts_with('"') || rhs.starts_with('\''))
-                        && self.entry(line).is_none())
-                {
-                    return Err(ParserError::Unsupported(
-                        "Lua table contains an unsupported or nested assignment".to_string(),
-                    ));
-                }
-            }
-        }
+    fn validate_shape(&self, parsed: &ParsedFile) -> ParserResult<()> {
         let mut ids = std::collections::HashSet::new();
         for segment in &parsed.segments {
             if !ids.insert(segment.id.clone().unwrap_or_default()) {
@@ -583,15 +968,7 @@ impl BilingualParser for LuaTableParser {
                     .to_string(),
             ));
         }
-        let dynamic =
-            Regex::new(r"(?m)^\s*[A-Za-z_][A-Za-z0-9_]*\s*\[\s*[A-Za-z_][A-Za-z0-9_]*\s*\]\s*=")
-                .unwrap();
-        if dynamic.is_match(&content) {
-            return Err(ParserError::Unsupported(
-                "Lua table uses dynamic keys, which cannot be exported safely".to_string(),
-            ));
-        }
-        self.validate_shape(&content, &parsed)?;
+        self.validate_shape(&parsed)?;
         Ok(parsed)
     }
 
@@ -776,7 +1153,10 @@ return t
         let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
 
         assert_eq!(parsed.segments.len(), 2);
-        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:6d656e752e706c6179"));
+        assert_eq!(
+            parsed.segments[0].id.as_deref(),
+            Some("s:6d656e752e706c6179")
+        );
         assert_eq!(parsed.segments[0].source, "Play 'now'");
         assert_eq!(parsed.segments[1].id.as_deref(), Some("s:7061757365"));
 
@@ -834,9 +1214,22 @@ return t
         let out = dir.path().join("out.lua");
         parser.write_file(&out, &parsed).unwrap();
         let reparsed = parser.parse_file(&out).unwrap();
-        assert_eq!(reparsed.segments.iter().map(|s| s.source.as_str()).collect::<Vec<_>>(), ["N", "S"]);
-        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("n:1")));
-        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("s:31")));
+        assert_eq!(
+            reparsed
+                .segments
+                .iter()
+                .map(|s| s.source.as_str())
+                .collect::<Vec<_>>(),
+            ["N", "S"]
+        );
+        assert!(reparsed
+            .segments
+            .iter()
+            .any(|s| s.id.as_deref() == Some("n:1")));
+        assert!(reparsed
+            .segments
+            .iter()
+            .any(|s| s.id.as_deref() == Some("s:31")));
     }
 
     #[test]
@@ -985,8 +1378,7 @@ return t
         let parser = LuaTableParser::new();
         let mut parsed = parser
             .parse_bytes(
-                "t[\"quote\\\" slash\\\\ tab\\t bell\\007 日本語\"] = \"value\"\n"
-                    .as_bytes(),
+                "t[\"quote\\\" slash\\\\ tab\\t bell\\007 日本語\"] = \"value\"\n".as_bytes(),
             )
             .unwrap();
         parsed.metadata.properties.clear();
@@ -1036,5 +1428,112 @@ return t
             std::fs::read_to_string(&out).unwrap(),
             "t[\"\\102oo\"] = \"translated\"\n"
         );
+    }
+
+    #[test]
+    fn escaped_lf_key_continuation_collides_with_standard_newline_escape() {
+        let parser = LuaTableParser::new();
+        let parsed = parser
+            .parse_bytes(b"t[\"line\\\nfeed\"] = \"continuation\"\n")
+            .unwrap();
+        assert_eq!(
+            parsed.segments[0].id.as_deref(),
+            Some("s:6c696e650a66656564")
+        );
+
+        let duplicate =
+            b"t[\"line\\\nfeed\"] = \"continuation\"\nt[\"line\\nfeed\"] = \"standard\"\n";
+        let err = parser.parse_bytes(duplicate).unwrap_err();
+        assert!(err.to_string().contains("colliding semantic keys"));
+    }
+
+    #[test]
+    fn escaped_crlf_key_continuation_collides_with_decimal_newline_escape() {
+        let parser = LuaTableParser::new();
+        let parsed = parser
+            .parse_bytes(b"t[\"line\\\r\nfeed\"] = \"continuation\"\r\n")
+            .unwrap();
+        assert_eq!(
+            parsed.segments[0].id.as_deref(),
+            Some("s:6c696e650a66656564")
+        );
+
+        let duplicate =
+            b"t[\"line\\\r\nfeed\"] = \"continuation\"\r\nt[\"line\\10feed\"] = \"decimal\"\r\n";
+        let err = parser.parse_bytes(duplicate).unwrap_err();
+        assert!(err.to_string().contains("colliding semantic keys"));
+    }
+
+    #[test]
+    fn multiline_lua_z_whitespace_key_collides_with_compact_key() {
+        let parser = LuaTableParser::new();
+        let parsed = parser
+            .parse_bytes(b"t[\"foo\\z\r\n \tbar\"] = \"multiline\"\r\n")
+            .unwrap();
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:666f6f626172"));
+
+        let duplicate =
+            b"t[\"foo\\z\r\n \tbar\"] = \"multiline\"\r\nt[\"foobar\"] = \"compact\"\r\n";
+        let err = parser.parse_bytes(duplicate).unwrap_err();
+        assert!(err.to_string().contains("colliding semantic keys"));
+    }
+
+    #[test]
+    fn template_export_reparses_multiline_key_and_preserves_crlf_and_quote_bytes() {
+        let parser = LuaTableParser::new();
+        let input = b"-- header\r\nlocal t = {}\r\n\r\nt[\"line\\\r\n  feed\"] = 'old' -- note\r\nreturn t\r\n";
+        let mut parsed = parser.parse_bytes(input).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        parsed.segments[0].target = "new".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"-- header\r\nlocal t = {}\r\n\r\nt[\"line\\\r\n  feed\"] = 'new' -- note\r\nreturn t\r\n"
+        );
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments[0].source, "new");
+        assert_eq!(reparsed.segments[0].id, parsed.segments[0].id);
+    }
+
+    #[test]
+    fn standalone_export_reparses_multiline_key() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(b"t[\"line\\\nfeed\"] = \"source\"\n")
+            .unwrap();
+        let key = parsed.segments[0].id.clone();
+        parsed.metadata.properties.clear();
+        parsed.segments[0].target = "translated".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments[0].source, "translated");
+        assert_eq!(reparsed.segments[0].id, key);
+    }
+
+    #[test]
+    fn malformed_unterminated_multiline_key_fails_clearly() {
+        let parser = LuaTableParser::new();
+        let err = parser
+            .parse_bytes(b"t[\"unterminated\\\nfeed = \"value\"\nreturn t\n")
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("unterminated"));
+    }
+
+    #[test]
+    fn scanner_ignores_assignment_text_inside_comments_and_strings() {
+        let parser = LuaTableParser::new();
+        let input = "-- t.hidden = \"comment\"\nlocal text = \"t[\\\"hidden\\\"] = \\\"string\\\"\"\n--[[\n t.blocked = \"long comment\"\n]]\nlocal block = [[\n t.embedded = \"long string\"\n]]\nt.visible = \"value\"\n";
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:76697369626c65"));
     }
 }
