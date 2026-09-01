@@ -13,12 +13,13 @@ interface MtState {
   // State
   currentResult: TranslationResponse | null;
   lastTranslatedSource: string | null;
+  resultIdentity: string | null;
   isTranslating: boolean;
   error: string | null;
   provider: MtProvider;
 
   // Actions
-  setResult: (result: TranslationResponse, sourceText: string) => void;
+  setResult: (result: TranslationResponse, sourceText: string, identity: string) => void;
   setTranslating: (isTranslating: boolean) => void;
   setError: (error: string | null) => void;
   setProvider: (provider: MtProvider) => void;
@@ -31,14 +32,16 @@ export const useMtStore = create<MtState>()(
       // Initial state
       currentResult: null,
       lastTranslatedSource: null,
+      resultIdentity: null,
       isTranslating: false,
       error: null,
       provider: 'deepl',
 
       // Set MT result
-      setResult: (result, sourceText) => set({
+      setResult: (result, sourceText, identity) => set({
         currentResult: result,
         lastTranslatedSource: sourceText,
+        resultIdentity: identity,
         error: null,
       }),
 
@@ -55,6 +58,7 @@ export const useMtStore = create<MtState>()(
       clearResult: () => set({
         currentResult: null,
         lastTranslatedSource: null,
+        resultIdentity: null,
         error: null,
       }),
     }),

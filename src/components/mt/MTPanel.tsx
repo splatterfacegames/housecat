@@ -62,7 +62,75 @@ function identityDigest(value: string): string {
   return (hash >>> 0).toString(16);
 }
 
+function segmentIdentity(segment: Segment): unknown[] {
+  const properties = Object.entries(segment.metadata?.properties ?? {})
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => [key, value]);
+  const notes = (segment.notes ?? []).map((note) => [
+    note.id,
+    note.content,
+    note.author,
+    note.note_type,
+  ]);
+
+  return [
+    segment.id,
+    segment.project_id,
+    segment.file_id,
+    segment.segment_number,
+    segment.source,
+    segment.target,
+    segment.metadata?.context_group ?? null,
+    segment.metadata?.resname ?? null,
+    properties,
+    notes,
+  ];
+}
+
+function contextIdentity(context: VoiceContext | null): unknown[] | null {
+  return context
+    ? [context.card_id, context.card_revision, context.character_name, context.brief]
+    : null;
+}
+
+function glossaryHintIdentity(glossaryHints: GlossaryHint[]): unknown[][] {
+  return glossaryHints.map((hint) => [
+    hint.source,
+    hint.target,
+    hint.notes === undefined ? null : hint.notes,
+  ]);
+}
+
 function mtRequestIdentity(
+  segment: Segment,
+  project: Project,
+  selectedProvider: MtProvider,
+  settings: { deepl: string; openai: string; ollamaEndpoint: string; ollamaModel: string },
+  context: VoiceContext | null,
+  includeVoice: boolean,
+  glossaryIds: string[],
+  glossaryHints: GlossaryHint[] = []
+): string {
+  return JSON.stringify([
+    'mt-request-v2',
+    segmentIdentity(segment),
+    [project.id, project.source_lang, project.target_lang],
+    [
+      selectedProvider,
+      DEFAULT_OPENAI_MODEL,
+      settings.ollamaEndpoint,
+      settings.ollamaModel,
+      identityDigest(settings.deepl),
+      identityDigest(settings.openai),
+    ],
+    [...glossaryIds],
+    includeVoice,
+    contextIdentity(context),
+    glossaryHintIdentity(glossaryHints),
+  ]);
+}
+
+function mtRequestBaseIdentity(
   segment: Segment,
   project: Project,
   selectedProvider: MtProvider,
@@ -71,24 +139,16 @@ function mtRequestIdentity(
   includeVoice: boolean,
   glossaryIds: string[]
 ): string {
-  return JSON.stringify([
-    segment.id,
-    project.id,
-    project.source_lang,
-    project.target_lang,
+  return mtRequestIdentity(
+    segment,
+    project,
     selectedProvider,
-    DEFAULT_OPENAI_MODEL,
-    settings.ollamaEndpoint,
-    settings.ollamaModel,
-    identityDigest(settings.deepl),
-    identityDigest(settings.openai),
-    glossaryIds,
+    settings,
+    context,
     includeVoice,
-    context
-      ? [context.card_id, context.card_revision, context.character_name, context.brief]
-      : null,
-    segment.source,
-  ]);
+    glossaryIds,
+    []
+  );
 }
 
 function voiceRequestIdentity(
@@ -99,24 +159,26 @@ function voiceRequestIdentity(
   model: string
 ): string {
   return JSON.stringify([
-    segment.id,
+    'voice-request-v2',
+    segmentIdentity(segment),
+    [project.id, project.source_lang, project.target_lang],
+    [endpoint, model],
+    contextIdentity(context),
+  ]);
+}
+
+function voiceContextLookupIdentity(segment: Segment, project: Project): string {
+  return JSON.stringify([
+    'voice-context-v2',
     project.id,
-    project.source_lang,
-    project.target_lang,
-    segment.source,
-    segment.target,
-    endpoint,
-    model,
-    context
-      ? [context.card_id, context.card_revision, context.character_name, context.brief]
-      : null,
+    segmentIdentity(segment),
   ]);
 }
 
 export function MTPanel() {
   const {
     currentResult,
-    lastTranslatedSource,
+    resultIdentity,
     isTranslating,
     error: mtError,
     provider,
@@ -144,46 +206,126 @@ export function MTPanel() {
   const [voiceContext, setVoiceContext] = useState<VoiceContext | null>(null);
   const [useVoiceContext, setUseVoiceContext] = useState(false);
   const [voiceResult, setVoiceResult] = useState<VoiceConsistencyResult | null>(null);
+  const [voiceResultIdentity, setVoiceResultIdentity] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceErrorIdentity, setVoiceErrorIdentity] = useState<string | null>(null);
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
 
   const segmentId = currentSegment?.id;
   const translationToken = useRef(0);
   const voiceToken = useRef(0);
   const voiceContextToken = useRef(0);
+  const translationGenerationRef = useRef(0);
+  const voiceGenerationRef = useRef(0);
+  const previousTranslationIdentityRef = useRef<string | null>(null);
+  const previousVoiceIdentityRef = useRef<string | null>(null);
   const activeTranslationIdentityRef = useRef<string | null>(null);
   const activeVoiceIdentityRef = useRef<string | null>(null);
-  const currentSegmentIdRef = useRef<string | undefined>(segmentId);
-  currentSegmentIdRef.current = segmentId;
-
   const latestVoiceContextIdentityRef = useRef('');
-  latestVoiceContextIdentityRef.current = currentSegment
-    ? JSON.stringify([currentProject?.id, currentSegment.id])
-    : '';
   const latestVoiceIdentityRef = useRef('');
-  latestVoiceIdentityRef.current =
-    currentSegment && currentProject
-      ? voiceRequestIdentity(
-          currentSegment,
-          currentProject,
-          voiceContext,
-          apiKeys.ollamaEndpoint,
-          apiKeys.ollamaModel
-        )
-      : '';
-  const latestTranslationIdentityRef = useRef('');
-  latestTranslationIdentityRef.current =
-    currentSegment && currentProject
-      ? mtRequestIdentity(
-          currentSegment,
-          currentProject,
-          provider,
-          apiKeys,
-          voiceContext,
-          useVoiceContext,
-          currentProject.settings.glossary_ids ?? []
-        )
-      : '';
+  const latestTranslationBaseIdentityRef = useRef('');
+  const acceptedTranslationIdentityRef = useRef<string | null>(null);
+  const acceptedTranslationBaseIdentityRef = useRef<string | null>(null);
+  const acceptedTranslationGenerationRef = useRef<number | null>(null);
+  const acceptedGlossaryHintsRef = useRef<GlossaryHint[]>([]);
+  const translationErrorIdentityRef = useRef<string | null>(null);
+  const translationErrorGenerationRef = useRef<number | null>(null);
+  const voiceResultGenerationRef = useRef<number | null>(null);
+  const voiceErrorGenerationRef = useRef<number | null>(null);
+
+  const latestVoiceContextIdentity = currentSegment && currentProject
+    ? voiceContextLookupIdentity(currentSegment, currentProject)
+    : '';
+  const latestVoiceIdentity = currentSegment && currentProject
+    ? voiceRequestIdentity(
+        currentSegment,
+        currentProject,
+        voiceContext,
+        apiKeys.ollamaEndpoint,
+        apiKeys.ollamaModel
+      )
+    : '';
+  const latestTranslationBaseIdentity = currentSegment && currentProject
+    ? mtRequestBaseIdentity(
+        currentSegment,
+        currentProject,
+        provider,
+        apiKeys,
+        voiceContext,
+        useVoiceContext,
+        currentProject.settings.glossary_ids ?? []
+      )
+    : '';
+
+  // Identity changes invalidate an in-flight operation during render.  The
+  // token bump prevents a deferred callback from winning before effects run.
+  if (previousTranslationIdentityRef.current !== latestTranslationBaseIdentity) {
+    previousTranslationIdentityRef.current = latestTranslationBaseIdentity;
+    translationGenerationRef.current += 1;
+    if (activeTranslationIdentityRef.current) {
+      translationToken.current += 1;
+    }
+    acceptedTranslationIdentityRef.current = null;
+    acceptedTranslationBaseIdentityRef.current = null;
+    acceptedTranslationGenerationRef.current = null;
+    acceptedGlossaryHintsRef.current = [];
+    translationErrorIdentityRef.current = null;
+    translationErrorGenerationRef.current = null;
+  }
+
+  if (previousVoiceIdentityRef.current !== latestVoiceIdentity) {
+    previousVoiceIdentityRef.current = latestVoiceIdentity;
+    voiceGenerationRef.current += 1;
+    if (activeVoiceIdentityRef.current) {
+      voiceToken.current += 1;
+    }
+    voiceResultGenerationRef.current = null;
+    voiceErrorGenerationRef.current = null;
+  }
+
+  latestVoiceContextIdentityRef.current = latestVoiceContextIdentity;
+  latestVoiceIdentityRef.current = latestVoiceIdentity;
+  latestTranslationBaseIdentityRef.current = latestTranslationBaseIdentity;
+
+  const currentResultIsOwned = Boolean(
+    currentResult &&
+      resultIdentity &&
+      acceptedTranslationIdentityRef.current === resultIdentity &&
+      acceptedTranslationBaseIdentityRef.current === latestTranslationBaseIdentity &&
+      acceptedTranslationGenerationRef.current === translationGenerationRef.current &&
+      currentSegment &&
+      currentProject &&
+      resultIdentity === mtRequestIdentity(
+        currentSegment,
+        currentProject,
+        provider,
+        apiKeys,
+        voiceContext,
+        useVoiceContext,
+        currentProject.settings.glossary_ids ?? [],
+        acceptedGlossaryHintsRef.current
+      )
+  );
+  const currentTranslationLoading =
+    isTranslating && activeTranslationIdentityRef.current === latestTranslationBaseIdentity;
+  const currentMtError =
+    mtError &&
+    translationErrorIdentityRef.current === latestTranslationBaseIdentity &&
+    translationErrorGenerationRef.current === translationGenerationRef.current
+      ? mtError
+      : null;
+  const currentVoiceResult = voiceResult &&
+    voiceResultIdentity === latestVoiceIdentity &&
+    voiceResultGenerationRef.current === voiceGenerationRef.current
+    ? voiceResult
+    : null;
+  const currentVoiceError = voiceError &&
+    voiceErrorIdentity === latestVoiceIdentity &&
+    voiceErrorGenerationRef.current === voiceGenerationRef.current
+    ? voiceError
+    : null;
+  const currentVoiceLoading =
+    isCheckingVoice && activeVoiceIdentityRef.current === latestVoiceIdentity;
 
   // A selection/configuration change invalidates an in-flight operation and
   // releases only that operation's loading indicator.  A newer operation owns
@@ -191,21 +333,12 @@ export function MTPanel() {
   useEffect(() => {
     if (
       activeTranslationIdentityRef.current &&
-      activeTranslationIdentityRef.current !== latestTranslationIdentityRef.current
+      activeTranslationIdentityRef.current !== latestTranslationBaseIdentityRef.current
     ) {
       activeTranslationIdentityRef.current = null;
-      translationToken.current += 1;
       setTranslating(false);
     }
-  }, [
-    currentSegment,
-    currentProject,
-    provider,
-    apiKeys,
-    voiceContext,
-    useVoiceContext,
-    setTranslating,
-  ]);
+  }, [latestTranslationBaseIdentity, setTranslating]);
 
   useEffect(() => {
     if (
@@ -213,25 +346,19 @@ export function MTPanel() {
       activeVoiceIdentityRef.current !== latestVoiceIdentityRef.current
     ) {
       activeVoiceIdentityRef.current = null;
-      voiceToken.current += 1;
       setIsCheckingVoice(false);
     }
-  }, [
-    currentSegment,
-    currentProject?.id,
-    voiceContext,
-    apiKeys.ollamaEndpoint,
-    apiKeys.ollamaModel,
-  ]);
+  }, [latestVoiceIdentity]);
 
   useEffect(() => {
     const requestToken = ++voiceContextToken.current;
-    const requestedSegmentId = segmentId;
-    const requestedIdentity = JSON.stringify([currentProject?.id, requestedSegmentId]);
+    const requestedIdentity = latestVoiceContextIdentity;
     setVoiceResult(null);
+    setVoiceResultIdentity(null);
     setVoiceError(null);
+    setVoiceErrorIdentity(null);
     setVoiceContext(null);
-    if (!segmentId) {
+    if (!segmentId || !latestVoiceContextIdentity) {
       return;
     }
     characterApi
@@ -239,7 +366,6 @@ export function MTPanel() {
       .then((context) => {
         if (
           requestToken === voiceContextToken.current &&
-          requestedSegmentId === currentSegment?.id &&
           requestedIdentity === latestVoiceContextIdentityRef.current
         ) {
           setVoiceContext(context);
@@ -248,7 +374,6 @@ export function MTPanel() {
       .catch(() => {
         if (
           requestToken === voiceContextToken.current &&
-          requestedSegmentId === currentSegment?.id &&
           requestedIdentity === latestVoiceContextIdentityRef.current
         ) {
           setVoiceContext(null);
@@ -259,50 +384,58 @@ export function MTPanel() {
       // with selection changes, before a deferred promise can settle.
       voiceContextToken.current += 1;
     };
-  }, [segmentId, currentSegment?.id, currentProject?.id]);
+  }, [latestVoiceContextIdentity, segmentId]);
 
   const checkVoice = useCallback(async () => {
     if (!currentSegment || !currentProject || !voiceContext) return;
     const requestToken = ++voiceToken.current;
+    const requestedGeneration = voiceGenerationRef.current;
+    const requestedSegmentId = currentSegment.id;
+    const requestedSource = currentSegment.source;
+    const requestedTarget = currentSegment.target;
+    const requestedEndpoint = apiKeys.ollamaEndpoint;
+    const requestedModel = apiKeys.ollamaModel;
+    const requestedVoiceContext = { ...voiceContext };
     const requestedIdentity = voiceRequestIdentity(
       currentSegment,
       currentProject,
-      voiceContext,
-      apiKeys.ollamaEndpoint,
-      apiKeys.ollamaModel
+      requestedVoiceContext,
+      requestedEndpoint,
+      requestedModel
     );
     activeVoiceIdentityRef.current = requestedIdentity;
     setIsCheckingVoice(true);
+    setVoiceResult(null);
+    setVoiceResultIdentity(null);
     setVoiceError(null);
+    setVoiceErrorIdentity(null);
+    voiceResultGenerationRef.current = null;
+    voiceErrorGenerationRef.current = null;
+    const isCurrentRequest = () =>
+      requestToken === voiceToken.current &&
+      requestedGeneration === voiceGenerationRef.current &&
+      requestedIdentity === latestVoiceIdentityRef.current;
     try {
       const result = await characterApi.checkVoiceConsistency(
-        currentSegment.id,
-        currentSegment.source,
-        currentSegment.target,
-        apiKeys.ollamaEndpoint,
-        apiKeys.ollamaModel
+        requestedSegmentId,
+        requestedSource,
+        requestedTarget,
+        requestedEndpoint,
+        requestedModel
       );
-      if (
-        requestToken === voiceToken.current &&
-        currentSegment.id === currentSegmentIdRef.current &&
-        requestedIdentity === latestVoiceIdentityRef.current
-      ) {
+      if (isCurrentRequest()) {
+        voiceResultGenerationRef.current = requestedGeneration;
         setVoiceResult(result);
+        setVoiceResultIdentity(requestedIdentity);
       }
     } catch (error) {
-      if (
-        requestToken === voiceToken.current &&
-        currentSegment.id === currentSegmentIdRef.current &&
-        requestedIdentity === latestVoiceIdentityRef.current
-      ) {
+      if (isCurrentRequest()) {
+        voiceErrorGenerationRef.current = requestedGeneration;
         setVoiceError(errorMessage(error, 'Voice check failed'));
+        setVoiceErrorIdentity(requestedIdentity);
       }
     } finally {
-      if (
-        requestToken === voiceToken.current &&
-        currentSegment.id === currentSegmentIdRef.current &&
-        requestedIdentity === latestVoiceIdentityRef.current
-      ) {
+      if (isCurrentRequest()) {
         setIsCheckingVoice(false);
         activeVoiceIdentityRef.current = null;
       }
@@ -313,14 +446,30 @@ export function MTPanel() {
     if (!currentSegment || !currentProject) return;
 
     const requestToken = ++translationToken.current;
-    const requestedSegment = currentSegment;
-    const requestedProject = currentProject;
+    const requestedGeneration = translationGenerationRef.current;
+    const requestedSegment = {
+      ...currentSegment,
+      metadata: currentSegment.metadata
+        ? {
+            ...currentSegment.metadata,
+            properties: { ...currentSegment.metadata.properties },
+          }
+        : currentSegment.metadata,
+      notes: currentSegment.notes?.map((note) => ({ ...note })),
+    };
+    const requestedProject = {
+      ...currentProject,
+      settings: {
+        ...currentProject.settings,
+        glossary_ids: [...(currentProject.settings.glossary_ids ?? [])],
+      },
+    };
     const requestedProvider = provider;
     const requestedApiKeys = { ...apiKeys };
-    const requestedVoiceContext = voiceContext;
+    const requestedVoiceContext = voiceContext ? { ...voiceContext } : null;
     const requestedUseVoiceContext = useVoiceContext;
     const requestedGlossaryIds = [...(currentProject.settings.glossary_ids ?? [])];
-    const requestedIdentity = mtRequestIdentity(
+    const requestedBaseIdentity = mtRequestBaseIdentity(
       requestedSegment,
       requestedProject,
       requestedProvider,
@@ -329,13 +478,16 @@ export function MTPanel() {
       requestedUseVoiceContext,
       requestedGlossaryIds
     );
-    activeTranslationIdentityRef.current = requestedIdentity;
+    activeTranslationIdentityRef.current = requestedBaseIdentity;
     const isCurrentRequest = () =>
       requestToken === translationToken.current &&
-      requestedIdentity === latestTranslationIdentityRef.current;
+      requestedGeneration === translationGenerationRef.current &&
+      requestedBaseIdentity === latestTranslationBaseIdentityRef.current;
 
     setTranslating(true);
     setError(null);
+    translationErrorIdentityRef.current = null;
+    translationErrorGenerationRef.current = null;
 
     try {
       // Get glossary hints for better translation
@@ -359,6 +511,17 @@ export function MTPanel() {
       }
 
       if (!isCurrentRequest()) return;
+
+      const requestedResultIdentity = mtRequestIdentity(
+        requestedSegment,
+        requestedProject,
+        requestedProvider,
+        requestedApiKeys,
+        requestedVoiceContext,
+        requestedUseVoiceContext,
+        requestedGlossaryIds,
+        glossaryHints
+      );
 
       const characterContext =
         requestedUseVoiceContext && requestedVoiceContext
@@ -413,10 +576,16 @@ export function MTPanel() {
       }
 
       if (isCurrentRequest()) {
-        setResult(response, requestedSegment.source);
+        acceptedTranslationIdentityRef.current = requestedResultIdentity;
+        acceptedTranslationBaseIdentityRef.current = requestedBaseIdentity;
+        acceptedTranslationGenerationRef.current = requestedGeneration;
+        acceptedGlossaryHintsRef.current = glossaryHints.map((hint) => ({ ...hint }));
+        setResult(response, requestedSegment.source, requestedResultIdentity);
       }
     } catch (error) {
       if (isCurrentRequest()) {
+        translationErrorIdentityRef.current = requestedBaseIdentity;
+        translationErrorGenerationRef.current = requestedGeneration;
         setError(errorMessage(error, 'Translation failed'));
       }
     } finally {
@@ -438,12 +607,12 @@ export function MTPanel() {
   ]);
 
   const handleInsert = useCallback(() => {
-    if (currentResult) {
+    if (currentResult && currentResultIsOwned) {
       insertMatch(currentResult.translated_text);
     }
-  }, [currentResult, insertMatch]);
+  }, [currentResult, currentResultIsOwned, insertMatch]);
 
-  const isStale = currentSegment?.source !== lastTranslatedSource;
+  const isStale = Boolean(currentResult) && !currentResultIsOwned;
   const [resultHovered, setResultHovered] = useState(false);
 
   return (
@@ -668,7 +837,7 @@ export function MTPanel() {
 
           <button
             onClick={checkVoice}
-            disabled={isCheckingVoice || !currentSegment?.target?.trim()}
+            disabled={currentVoiceLoading || !currentSegment?.target?.trim()}
             title={
               currentSegment?.target?.trim()
                 ? `Ask ${apiKeys.ollamaModel} whether this line sounds like ${voiceContext.character_name}`
@@ -683,17 +852,17 @@ export function MTPanel() {
               border: '1px solid var(--hc-border)',
               backgroundColor: 'var(--hc-bg-subtle)',
               color: 'var(--hc-text-subtle)',
-              cursor: isCheckingVoice || !currentSegment?.target?.trim() ? 'not-allowed' : 'pointer',
+              cursor: currentVoiceLoading || !currentSegment?.target?.trim() ? 'not-allowed' : 'pointer',
             }}
           >
-            {isCheckingVoice ? 'Checking voice…' : 'Check voice consistency'}
+            {currentVoiceLoading ? 'Checking voice…' : 'Check voice consistency'}
           </button>
 
-          {voiceError && (
-            <div style={{ fontSize: '12px', color: 'var(--hc-error)' }}>{voiceError}</div>
+          {currentVoiceError && (
+            <div style={{ fontSize: '12px', color: 'var(--hc-error)' }}>{currentVoiceError}</div>
           )}
 
-          {voiceResult && (
+          {currentVoiceResult && (
             <div style={{
               padding: '10px 12px',
               borderRadius: '12px',
@@ -705,16 +874,16 @@ export function MTPanel() {
               <div style={{
                 fontWeight: 600,
                 color:
-                  voiceResult.verdict === 'in_voice'
+                  currentVoiceResult.verdict === 'in_voice'
                     ? 'var(--hc-success)'
-                    : voiceResult.verdict === 'off_voice'
+                    : currentVoiceResult.verdict === 'off_voice'
                       ? 'var(--hc-error)'
                       : 'var(--hc-text-subtle)',
               }}>
-                {voiceResult.verdict === 'in_voice'
-                  ? `Sounds like ${voiceResult.character_name}`
-                  : voiceResult.verdict === 'off_voice'
-                    ? `Does not sound like ${voiceResult.character_name}`
+                {currentVoiceResult.verdict === 'in_voice'
+                  ? `Sounds like ${currentVoiceResult.character_name}`
+                  : currentVoiceResult.verdict === 'off_voice'
+                    ? `Does not sound like ${currentVoiceResult.character_name}`
                     : 'No clear verdict'}
               </div>
               <div style={{
@@ -723,10 +892,10 @@ export function MTPanel() {
                 overflowWrap: 'anywhere',
                 color: 'var(--hc-text-subtle)',
               }}>
-                {voiceResult.rationale}
+                {currentVoiceResult.rationale}
               </div>
               <div style={{ marginTop: '6px', fontSize: '10px', color: 'var(--hc-text-subtle)' }}>
-                {voiceResult.checked_by} · card rev {voiceResult.card_revision} · advisory only, nothing was changed
+                {currentVoiceResult.checked_by} · card rev {currentVoiceResult.card_revision} · advisory only, nothing was changed
               </div>
             </div>
           )}
@@ -737,7 +906,7 @@ export function MTPanel() {
       <div style={{ padding: '16px' }}>
         <button
           onClick={translate}
-          disabled={!currentSegment || isTranslating}
+          disabled={!currentSegment || currentTranslationLoading}
           style={{
             width: '100%',
             display: 'flex',
@@ -749,14 +918,14 @@ export function MTPanel() {
             fontWeight: 500,
             fontSize: '14px',
             transition: 'all 0.15s ease',
-            backgroundColor: (!currentSegment || isTranslating) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
-            color: (!currentSegment || isTranslating) ? 'var(--hc-text-subtle)' : 'white',
+            backgroundColor: (!currentSegment || currentTranslationLoading) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
+            color: (!currentSegment || currentTranslationLoading) ? 'var(--hc-text-subtle)' : 'white',
             border: 'none',
-            cursor: (!currentSegment || isTranslating) ? 'not-allowed' : 'pointer',
-            boxShadow: (!currentSegment || isTranslating) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
+            cursor: (!currentSegment || currentTranslationLoading) ? 'not-allowed' : 'pointer',
+            boxShadow: (!currentSegment || currentTranslationLoading) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
           }}
         >
-          {isTranslating ? (
+          {currentTranslationLoading ? (
             <>
               <RefreshOutlinedIcon sx={{ fontSize: 18 }} style={{ animation: 'spin 1s linear infinite' }} />
               Translating...
@@ -772,7 +941,7 @@ export function MTPanel() {
 
       {/* Result / Error Display */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 16px' }}>
-        {mtError && (
+        {currentMtError && (
           <div style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -786,10 +955,10 @@ export function MTPanel() {
             <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ marginTop: '2px', flexShrink: 0 }} />
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 500, fontSize: '14px' }}>Translation failed</div>
-              <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{mtError}</div>
+              <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{currentMtError}</div>
               <button
                 onClick={translate}
-                disabled={isTranslating}
+                disabled={currentTranslationLoading}
                 style={{
                   marginTop: '8px',
                   display: 'flex',
@@ -801,12 +970,12 @@ export function MTPanel() {
                   backgroundColor: 'rgba(255,255,255,0.2)',
                   border: 'none',
                   borderRadius: '9999px',
-                  cursor: isTranslating ? 'not-allowed' : 'pointer',
+                  cursor: currentTranslationLoading ? 'not-allowed' : 'pointer',
                   color: 'inherit',
                   transition: 'background-color 0.15s ease',
                 }}
               >
-                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
+                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                 Retry
               </button>
             </div>
@@ -876,7 +1045,7 @@ export function MTPanel() {
                       borderRadius: '50%',
                       backgroundColor: 'transparent',
                       border: 'none',
-                      cursor: isTranslating ? 'not-allowed' : 'pointer',
+                      cursor: currentTranslationLoading ? 'not-allowed' : 'pointer',
                       transition: 'background-color 0.15s ease',
                     }}
                     title="Re-translate current segment"
@@ -884,12 +1053,13 @@ export function MTPanel() {
                       e.stopPropagation();
                       translate();
                     }}
-                    disabled={isTranslating}
+                    disabled={currentTranslationLoading}
                   >
-                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
+                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                   </button>
                 )}
                 <button
+                  aria-label="Insert translation"
                   style={{
                     color: 'var(--hc-text-subtle)',
                     opacity: resultHovered ? 1 : 0,
@@ -898,8 +1068,9 @@ export function MTPanel() {
                     borderRadius: '50%',
                     backgroundColor: 'transparent',
                     border: 'none',
-                    cursor: 'pointer',
+                    cursor: currentResultIsOwned ? 'pointer' : 'not-allowed',
                   }}
+                  disabled={!currentResultIsOwned}
                   title="Insert (Ctrl+M)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -965,8 +1136,11 @@ export function MTPanel() {
                         key={idx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          insertMatch(alt);
+                          if (currentResultIsOwned) {
+                            insertMatch(alt);
+                          }
                         }}
+                        disabled={!currentResultIsOwned}
                         style={{
                           display: 'block',
                           width: '100%',
@@ -977,7 +1151,7 @@ export function MTPanel() {
                           borderRadius: '8px',
                           backgroundColor: 'transparent',
                           border: 'none',
-                          cursor: 'pointer',
+                          cursor: currentResultIsOwned ? 'pointer' : 'not-allowed',
                           transition: 'all 0.15s ease',
                         }}
                       >
@@ -992,7 +1166,7 @@ export function MTPanel() {
         )}
 
         {/* Empty state */}
-        {!currentResult && !mtError && !isTranslating && (
+        {!currentResult && !currentMtError && !currentTranslationLoading && (
           <div style={{
             display: 'flex',
             flexDirection: 'column',

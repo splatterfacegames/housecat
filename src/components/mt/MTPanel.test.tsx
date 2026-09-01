@@ -1,36 +1,98 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+type TestSegment = {
+  id: string;
+  source: string;
+  target: string;
+  metadata: {
+    context_group: string | null;
+    resname: string | null;
+    properties: Record<string, string>;
+  };
+};
+
+type TestProject = {
+  id: string;
+  source_lang: string;
+  target_lang: string;
+  settings: { glossary_ids: string[] };
+};
+
+type TestResult = { translated_text: string; provider: string };
+
+type TestVoiceResult = {
+  verdict: 'in_voice' | 'off_voice' | 'unclear';
+  rationale: string;
+  character_name: string;
+  card_revision: number;
+  checked_by: string;
+};
+
 const state = vi.hoisted(() => ({
-  segment: { id: 's1', source: 'Hello', target: '' },
-  project: { id: 'p1', source_lang: 'EN', target_lang: 'JA', settings: { glossary_ids: [] as string[] } },
+  segment: {
+    id: 's1',
+    source: 'Hello',
+    target: '',
+    metadata: { context_group: null, resname: null, properties: { speaker: 'ADA' } },
+  } as TestSegment,
+  project: {
+    id: 'p1',
+    source_lang: 'EN',
+    target_lang: 'JA',
+    settings: { glossary_ids: [] },
+  } as TestProject,
   provider: 'deepl' as 'deepl' | 'openai',
+  currentResult: null as TestResult | null,
+  lastTranslatedSource: null as string | null,
+  resultIdentity: null as string | null,
+  isTranslating: false,
+  error: null as string | null,
 }));
 
 const mocks = vi.hoisted(() => ({
   translateWithDeepL: vi.fn(),
   translateWithOpenAI: vi.fn(),
+  translateWithOllama: vi.fn(),
   getVoiceContext: vi.fn(),
+  checkVoiceConsistency: vi.fn(),
   findMatchingTerms: vi.fn(),
   setResult: vi.fn(),
   setTranslating: vi.fn(),
   setError: vi.fn(),
   setProvider: vi.fn(),
+  clearResult: vi.fn(),
+  insertMatch: vi.fn(),
 }));
 
 vi.mock('../../stores/editorStore', () => ({
-  useEditorStore: () => ({ currentSegment: state.segment, insertMatch: vi.fn() }),
+  useEditorStore: () => ({ currentSegment: state.segment, insertMatch: mocks.insertMatch }),
 }));
 vi.mock('../../stores/projectStore', () => ({
   useProjectStore: () => ({ currentProject: state.project }),
 }));
 vi.mock('../../stores/mtStore', () => ({
-  useMtStore: () => ({ currentResult: null, lastTranslatedSource: null, isTranslating: false, error: null, provider: state.provider, ...mocks }),
+  useMtStore: () => ({
+    currentResult: state.currentResult,
+    lastTranslatedSource: state.lastTranslatedSource,
+    resultIdentity: state.resultIdentity,
+    isTranslating: state.isTranslating,
+    error: state.error,
+    provider: state.provider,
+    ...mocks,
+  }),
 }));
 vi.mock('../../lib/api', () => ({
-  mtApi: { translateWithDeepL: mocks.translateWithDeepL, translateWithOpenAI: mocks.translateWithOpenAI },
+  mtApi: {
+    translateWithDeepL: mocks.translateWithDeepL,
+    translateWithOpenAI: mocks.translateWithOpenAI,
+    translateWithOllama: mocks.translateWithOllama,
+  },
   glossaryApi: { findMatchingTerms: mocks.findMatchingTerms },
-  characterApi: { getVoiceContext: mocks.getVoiceContext, checkVoiceConsistency: vi.fn() },
+  characterApi: {
+    getVoiceContext: mocks.getVoiceContext,
+    checkVoiceConsistency: mocks.checkVoiceConsistency,
+  },
 }));
 
 import { MTPanel } from './MTPanel';
@@ -39,14 +101,84 @@ afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  state.segment = { id: 's1', source: 'Hello', target: '' };
-  state.project = { id: 'p1', source_lang: 'EN', target_lang: 'JA', settings: { glossary_ids: [] } };
+  state.segment = {
+    id: 's1',
+    source: 'Hello',
+    target: '',
+    metadata: { context_group: null, resname: null, properties: { speaker: 'ADA' } },
+  };
+  state.project = {
+    id: 'p1',
+    source_lang: 'EN',
+    target_lang: 'JA',
+    settings: { glossary_ids: [] },
+  };
   state.provider = 'deepl';
+  state.currentResult = null;
+  state.lastTranslatedSource = null;
+  state.resultIdentity = null;
+  state.isTranslating = false;
+  state.error = null;
   mocks.getVoiceContext.mockResolvedValue({ character_name: 'Ada', brief: 'precise', card_revision: 2 });
+  mocks.checkVoiceConsistency.mockResolvedValue({
+    verdict: 'in_voice',
+    rationale: 'Voice matches the character',
+    character_name: 'Ada',
+    card_revision: 2,
+    checked_by: 'test',
+  } satisfies TestVoiceResult);
   mocks.findMatchingTerms.mockResolvedValue([]);
   mocks.translateWithDeepL.mockResolvedValue({ translated_text: 'こんにちは', provider: 'deepl' });
   mocks.translateWithOpenAI.mockResolvedValue({ translated_text: 'こんにちは', provider: 'openai' });
+  mocks.translateWithOllama.mockResolvedValue({ translated_text: 'こんにちは', provider: 'ollama' });
+  mocks.setResult.mockImplementation((result: TestResult, source: string, identity: string) => {
+    state.currentResult = result;
+    state.lastTranslatedSource = source;
+    state.resultIdentity = identity;
+  });
+  mocks.setTranslating.mockImplementation((value: boolean) => {
+    state.isTranslating = value;
+  });
+  mocks.setError.mockImplementation((value: string | null) => {
+    state.error = value;
+  });
+  mocks.setProvider.mockImplementation((value: 'deepl' | 'openai') => {
+    state.provider = value;
+  });
+  mocks.clearResult.mockImplementation(() => {
+    state.currentResult = null;
+    state.lastTranslatedSource = null;
+    state.resultIdentity = null;
+    state.error = null;
+  });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+  return { promise, resolve, reject };
+}
+
+async function configureDeepLAndTranslate() {
+  if (!screen.queryByPlaceholderText('Enter DeepL API key...')) {
+    fireEvent.click(screen.getByTitle('MT Settings'));
+  }
+  fireEvent.change(screen.getByPlaceholderText('Enter DeepL API key...'), { target: { value: 'key' } });
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+  await waitFor(() => expect(mocks.translateWithDeepL).toHaveBeenCalled());
+}
+
+const voiceResult: TestVoiceResult = {
+  verdict: 'in_voice',
+  rationale: 'Voice matches the character',
+  character_name: 'Ada',
+  card_revision: 2,
+  checked_by: 'test',
+};
 
 it('enables character context for default DeepL and sends it on translation', async () => {
   render(<MTPanel />);
@@ -111,9 +243,167 @@ it('ignores a deferred translation after the selected segment changes', async ()
   fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
   await waitFor(() => expect(mocks.translateWithDeepL).toHaveBeenCalled());
 
-  state.segment = { id: 's2', source: 'Hello', target: '' };
+  state.segment = {
+    id: 's2',
+    source: 'Hello',
+    target: '',
+    metadata: { context_group: null, resname: null, properties: { speaker: 'BOB' } },
+  };
   rerender(<MTPanel />);
   resolveFirst({ translated_text: 'stale result', provider: 'deepl' });
 
   await waitFor(() => expect(mocks.setResult).not.toHaveBeenCalled());
+});
+
+it('disables insertion when the same source moves to another segment and speaker', async () => {
+  const first = deferred<TestResult>();
+  mocks.translateWithDeepL.mockReturnValueOnce(first.promise);
+
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  await configureDeepLAndTranslate();
+  first.resolve({ translated_text: 'stale result', provider: 'deepl' });
+  await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());
+  rerender(<MTPanel />);
+
+  expect(screen.getByRole('button', { name: /insert/i })).toHaveProperty('disabled', false);
+  state.segment = {
+    ...state.segment,
+    id: 's2',
+    metadata: { ...state.segment.metadata, properties: { speaker: 'BOB' } },
+  };
+  rerender(<MTPanel />);
+
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+  fireEvent.click(screen.getByRole('button', { name: /insert translation/i }));
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+});
+
+it('clears a completed voice verdict when the same segment speaker/context changes', async () => {
+  state.segment = { ...state.segment, target: '既存の訳' };
+  mocks.checkVoiceConsistency.mockReturnValueOnce(Promise.resolve(voiceResult));
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByRole('button', { name: /check voice consistency/i }));
+  await waitFor(() => expect(screen.getByText('Voice matches the character')).not.toBeNull());
+
+  const contextLookups = mocks.getVoiceContext.mock.calls.length;
+  state.segment = {
+    ...state.segment,
+    metadata: { ...state.segment.metadata, properties: { speaker: 'BOB' } },
+  };
+  rerender(<MTPanel />);
+
+  expect(screen.queryByText('Voice matches the character')).toBeNull();
+  await waitFor(() => expect(mocks.getVoiceContext).toHaveBeenCalledTimes(contextLookups + 1));
+});
+
+it('disables a completed translation after provider and API configuration changes', async () => {
+  mocks.translateWithDeepL.mockResolvedValueOnce({ translated_text: 'こんにちは', provider: 'deepl' });
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  await configureDeepLAndTranslate();
+  await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());
+  rerender(<MTPanel />);
+
+  state.provider = 'openai';
+  rerender(<MTPanel />);
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+
+  if (!screen.queryByPlaceholderText('Enter OpenAI API key...')) {
+    fireEvent.click(screen.getByTitle('MT Settings'));
+  }
+  fireEvent.change(screen.getByPlaceholderText('Enter OpenAI API key...'), { target: { value: 'other-key' } });
+  fireEvent.change(screen.getByPlaceholderText('llama3.2'), { target: { value: 'other-model' } });
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+});
+
+it('disables a completed translation after the project or language changes', async () => {
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  await configureDeepLAndTranslate();
+  await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());
+  rerender(<MTPanel />);
+
+  state.project = { ...state.project, id: 'p2', target_lang: 'FR' };
+  rerender(<MTPanel />);
+
+  expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
+});
+
+it('clears a completed voice verdict after the segment target changes', async () => {
+  state.segment = { ...state.segment, target: '既存の訳' };
+  mocks.checkVoiceConsistency.mockResolvedValueOnce(voiceResult);
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByRole('button', { name: /check voice consistency/i }));
+  await waitFor(() => expect(screen.getByText('Voice matches the character')).not.toBeNull());
+
+  state.segment = { ...state.segment, target: '変更後の訳' };
+  rerender(<MTPanel />);
+
+  expect(screen.queryByText('Voice matches the character')).toBeNull();
+});
+
+it('does not let an older translation finally clear a newer request loading state', async () => {
+  const first = deferred<TestResult>();
+  const second = deferred<TestResult>();
+  mocks.translateWithDeepL.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  await configureDeepLAndTranslate();
+
+  state.segment = { ...state.segment, id: 's2', source: 'World' };
+  rerender(<MTPanel />);
+  await waitFor(() => expect(state.isTranslating).toBe(false));
+  await configureDeepLAndTranslate();
+  expect(state.isTranslating).toBe(true);
+  mocks.setTranslating.mockClear();
+
+  first.resolve({ translated_text: 'old', provider: 'deepl' });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(state.isTranslating).toBe(true);
+  expect(mocks.setTranslating).not.toHaveBeenCalledWith(false);
+
+  second.resolve({ translated_text: 'new', provider: 'deepl' });
+  await waitFor(() => expect(mocks.setResult).toHaveBeenLastCalledWith(
+    { translated_text: 'new', provider: 'deepl' },
+    'World',
+    expect.any(String),
+  ));
+});
+
+it('does not let an older voice finally clear a newer check or surface its error', async () => {
+  state.segment = { ...state.segment, target: '既存の訳' };
+  const first = deferred<TestVoiceResult>();
+  const second = deferred<TestVoiceResult>();
+  mocks.checkVoiceConsistency.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+  const { rerender } = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByRole('button', { name: /check voice consistency/i }));
+  await waitFor(() => expect(mocks.checkVoiceConsistency).toHaveBeenCalledTimes(1));
+
+  state.segment = { ...state.segment, target: '変更後の訳' };
+  rerender(<MTPanel />);
+  await waitFor(() => expect(screen.getByRole('button', { name: /check voice consistency/i })).toHaveProperty('disabled', false));
+  fireEvent.click(screen.getByRole('button', { name: /check voice consistency/i }));
+  await waitFor(() => expect(mocks.checkVoiceConsistency).toHaveBeenCalledTimes(2));
+
+  first.reject(new Error('old voice failure'));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(screen.getByRole('button', { name: /checking voice/i })).toHaveProperty('disabled', true);
+  expect(screen.queryByText('old voice failure')).toBeNull();
+
+  second.resolve(voiceResult);
+  await waitFor(() => expect(screen.getByText('Voice matches the character')).not.toBeNull());
 });
