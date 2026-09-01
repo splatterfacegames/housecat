@@ -3,7 +3,6 @@
 //! Extracts string values from YAML files while preserving structure.
 //! Commonly used for Rails i18n, Jekyll, Hugo, and config files.
 
-#![allow(dead_code)]
 use std::path::Path;
 use std::fs::File;
 use std::io::Write;

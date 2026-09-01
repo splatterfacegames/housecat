@@ -3,7 +3,6 @@
 //! Parses .po and .pot files used in GNU gettext internationalization.
 //! Format specification: https://www.gnu.org/software/gettext/manual/html_node/PO-Files.html
 
-#![allow(clippy::manual_strip)]
 use std::path::Path;
 use std::fs::File;
 use std::io::Write;

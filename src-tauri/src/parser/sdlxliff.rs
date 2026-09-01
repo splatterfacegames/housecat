@@ -6,7 +6,6 @@
 //! - Translation origin (sdl:origin)
 //! - Match percentage and metadata
 //! - Revision tracking
-#![allow(dead_code)]
 
 use std::path::Path;
 use std::fs::File;

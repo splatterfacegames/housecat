@@ -1,6 +1,5 @@
 //! Application settings commands
 
-#![allow(clippy::field_reassign_with_default)]
 use tauri::State;
 use serde::{Deserialize, Serialize};
 

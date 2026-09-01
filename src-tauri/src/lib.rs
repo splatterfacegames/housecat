@@ -3,7 +3,6 @@
 //! A free, open-source CAT tool built with translator sovereignty in mind.
 //! Protects translators' translation memories from extraction while enabling
 //! direct client relationships.
-#![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::ptr_arg)]
 
 // Data models
 pub mod models;

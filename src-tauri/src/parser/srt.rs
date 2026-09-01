@@ -1,5 +1,4 @@
 //! SRT (SubRip) subtitle parser
-#![allow(dead_code)]
 
 use std::path::Path;
 use std::fs::File;

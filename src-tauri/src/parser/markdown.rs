@@ -2,9 +2,6 @@
 //!
 //! Extracts translatable text from Markdown files while preserving
 //! structure and formatting. Segments by paragraph/heading.
-#![allow(dead_code)]
-
-#![allow(clippy::if_same_then_else, clippy::wildcard_in_or_patterns)]
 use std::path::Path;
 use std::fs::File;
 use std::io::Write;

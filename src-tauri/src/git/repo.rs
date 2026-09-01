@@ -1,6 +1,5 @@
 //! Repository management
 
-#![allow(clippy::only_used_in_recursion)]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use git2::{Repository, Signature, IndexAddOption};
