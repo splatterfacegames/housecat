@@ -367,20 +367,31 @@ fn known_legacy_character_schema(conn: &Connection) -> MigrationResult<bool> {
     if !table_exists(conn, "projects")? || !table_exists(conn, "project_character_cards")? {
         return Ok(false);
     }
-    let legacy = ["id", "name", "voice_profile", "created_at", "updated_at"];
-    let current = ["id", "project_id", "name", "data", "avatar_path", "revision", "created_at", "modified_at"];
-    if !table_exists(conn, "character_cards")? {
+    if !table_exists(conn, "character_cards")? || !exact_table_signature(conn, "project_character_cards", &[("project_id", "TEXT", true, 1), ("character_card_id", "TEXT", true, 2)])? || !relation_has_expected_foreign_keys(conn)? {
         return Ok(false);
     }
-    let has = |columns: &[&str]| -> MigrationResult<bool> {
-        for column in columns {
-            if !column_exists(conn, "character_cards", column)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    };
-    Ok(has(&legacy)? || has(&current)?)
+    let legacy = [("id", "TEXT", false, 1), ("name", "TEXT", true, 0), ("voice_profile", "TEXT", true, 0), ("created_at", "TEXT", true, 0), ("updated_at", "TEXT", true, 0)];
+    let current = [("id", "TEXT", false, 1), ("project_id", "TEXT", true, 0), ("name", "TEXT", true, 0), ("data", "TEXT", true, 0), ("avatar_path", "TEXT", false, 0), ("revision", "INTEGER", true, 0), ("created_at", "TEXT", true, 0), ("modified_at", "TEXT", true, 0)];
+    Ok(exact_table_signature(conn, "character_cards", &legacy)? || exact_table_signature(conn, "character_cards", &current)?)
+}
+
+fn relation_has_expected_foreign_keys(conn: &Connection) -> MigrationResult<bool> {
+    let mut stmt = conn.prepare("PRAGMA foreign_key_list(\"project_character_cards\")")?;
+    let actual = stmt.query_map([], |row| Ok((row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(actual.len() == 2 && actual.iter().any(|v| v.0 == "projects" && v.1 == "project_id" && v.2 == "id") && actual.iter().any(|v| v.0 == "character_cards" && v.1 == "character_card_id" && v.2 == "id"))
+}
+
+fn exact_table_signature(conn: &Connection, table: &str, expected: &[(&str, &str, bool, i32)]) -> MigrationResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)?))?;
+    let actual = stmt.query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i32>(3)? != 0, row.get::<_, i32>(5)?)))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| a.0 == e.0 && a.1.eq_ignore_ascii_case(e.1) && a.2 == e.2 && a.3 == e.3))
+}
+
+fn quote_identifier(value: &str) -> MigrationResult<String> {
+    if value.is_empty() || value.contains('\0') {
+        return Err(MigrationError::MigrationFailed(0, "invalid identifier".into()));
+    }
+    Ok(format!("\"{}\"", value.replace('\"', "\"\"")))
 }
 
 fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
@@ -893,5 +904,35 @@ mod tests {
         conn.execute("INSERT INTO project_character_cards_legacy VALUES ('p','c')", []).unwrap();
         repair_legacy_character_cards(&mut conn).unwrap();
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn file_backed_v5_repair_snapshots_original_and_is_idempotent() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (5);
+            CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, created_at TEXT NOT NULL, modified_at TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT);
+            INSERT INTO projects VALUES ('p','Project','en','ja','2020','2020','/tmp/p','{}','{}',NULL);
+            CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            INSERT INTO character_cards VALUES ('c','Hero','calm','2020','2021');
+            CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id,character_card_id), FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
+            INSERT INTO project_character_cards VALUES ('p','c');").unwrap();
+        drop(raw);
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(conn.query_row("SELECT data FROM character_cards WHERE id='c'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm","voice_profile":"calm"}"#);
+        drop(conn);
+        drop(db);
+        let snapshot = fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("legacy-v5.db.bak-v5-")).unwrap();
+        let original = Connection::open(snapshot).unwrap();
+        assert_eq!(get_version(&original).unwrap(), 5);
+        assert_eq!(original.query_row("SELECT voice_profile FROM character_cards WHERE id='c'", [], |r| r.get::<_, String>(0)).unwrap(), "calm");
+        let db2 = Database::new(path).unwrap();
+        let check = db2.get().unwrap();
+        assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
     }
 }
