@@ -643,14 +643,22 @@ pub fn restore_project_to(
     }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
         let token = cleanup.owner_token.as_deref().unwrap_or("");
-        if let Err(error) = std::fs::create_dir(destination).and_then(|_| {
-            std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
-            for entry in std::fs::read_dir(&temp)? {
-                let entry = entry?;
-                copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
-            }
-            std::fs::remove_dir_all(&temp)
-        }) {
+        let reservation = destination.with_extension("housecat-restore-owner");
+        if let Err(error) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&reservation)
+            .and_then(|_| std::fs::write(&reservation, token.as_bytes()))
+            .and_then(|_| std::fs::create_dir(destination))
+            .and_then(|_| {
+                std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
+                for entry in std::fs::read_dir(&temp)? {
+                    let entry = entry?;
+                    copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+                }
+                std::fs::remove_dir_all(&temp)
+            })
+        {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 if let Some(id) = &restore_id {
                     let _ = conn.execute(
@@ -661,6 +669,7 @@ pub fn restore_project_to(
             }
             return Err(ProjectBackupError::Io(error));
         }
+        let _ = std::fs::remove_file(&reservation);
         cleanup.destination = Some(destination.to_path_buf());
     }
     if let Some(marker) = cleanup.marker.take() {
@@ -732,8 +741,10 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             return Ok(());
         }
         let owner = destination.join(".housecat-restore-owner");
+        let reservation = destination.with_extension("housecat-restore-owner");
         if state != "rolling_back"
             && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
+            && std::fs::read_to_string(&reservation).ok().as_deref() != Some(token.as_str())
         {
             return Err(ProjectBackupError::Invalid(
                 "pending destination is not owned by restore".into(),
@@ -758,6 +769,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if staging.exists() {
             std::fs::remove_dir_all(&staging)?;
         }
+        let _ = std::fs::remove_file(reservation);
         std::fs::remove_file(marker)?;
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
@@ -783,6 +795,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&pending.restore_id],
     )?;
     std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
+    let _ = std::fs::remove_file(destination.with_extension("housecat-restore-owner"));
     Ok(())
 }
 
