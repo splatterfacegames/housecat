@@ -61,6 +61,12 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     if version > 4 {
         return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
     }
+    if version == 4
+        && (!table_exists(conn, "project_character_cards")?
+            || !column_exists(conn, "character_cards", "voice_profile")?)
+    {
+        return Err(MigrationError::MigrationFailed(4, "Schema version 4 does not match the known legacy character-card lineage".into()));
+    }
     if !table_exists(conn, "character_cards")? {
         return Ok(());
     }
@@ -98,16 +104,19 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         return Err(MigrationError::MigrationFailed(3, "Cannot preserve legacy character card: no data or voice_profile column".into()));
     };
     tx.execute_batch("ALTER TABLE character_cards RENAME TO character_cards_legacy;")?;
+    // Keep the historical many-to-many graph intact as an archive; the
+    // current card contract has one canonical project_id, while all original
+    // associations remain queryable for later per-project linking.
+    tx.execute_batch("ALTER TABLE project_character_cards RENAME TO project_character_cards_legacy;")?;
     tx.execute_batch(CHARACTER_CARD_TABLES)?;
-    let project_expr = "(SELECT pcc.project_id FROM project_character_cards pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)";
+    let project_expr = "(SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)";
     let created_expr = if has_created { "c.created_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
     let modified_expr = if has_updated { "c.updated_at" } else if has_modified { "c.modified_at" } else { "strftime('%Y-%m-%dT%H:%M:%SZ','now')" };
     tx.execute_batch(&format!(
         "INSERT INTO character_cards (id, project_id, name, data, avatar_path, revision, created_at, modified_at)
          SELECT c.id, {project_expr}, c.name, {data_expr}, NULL, 1,
                 {created_expr}, {modified_expr}
-         FROM character_cards_legacy c;
-         DROP TABLE character_cards_legacy;"
+         FROM character_cards_legacy c;"
     ))?;
     if version == 4 {
         tx.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
