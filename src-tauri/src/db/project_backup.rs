@@ -439,6 +439,7 @@ pub fn restore_project_to(
         std::fs::create_dir_all(&root)?;
         let temp = root.join(restore_id.to_string());
         std::fs::create_dir(&temp)?;
+        std::fs::write(temp.join(".housecat-restore-owner"), &token)?;
         let result: ProjectBackupResult<()> = (|| {
             for declared in &archive_manifest.assets {
                 let mut entry = zip.by_name(&declared.member)?;
@@ -652,15 +653,7 @@ pub fn restore_project_to(
             .create_new(true)
             .open(&reservation)
             .and_then(|_| std::fs::write(&reservation, token.as_bytes()))
-            .and_then(|_| std::fs::create_dir(destination))
-            .and_then(|_| {
-                std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
-                for entry in std::fs::read_dir(&temp)? {
-                    let entry = entry?;
-                    copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
-                }
-                std::fs::remove_dir_all(&temp)
-            })
+            .and_then(|_| publish_staged(&temp, destination))
         {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 if let Some(id) = &restore_id {
@@ -794,13 +787,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             params![destination.to_string_lossy().to_string(), project_id],
         )?;
     }
-    std::fs::create_dir(&destination)?;
-    std::fs::write(destination.join(".housecat-restore-owner"), &token)?;
-    for entry in std::fs::read_dir(&staging)? {
-        let entry = entry?;
-        copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
-    }
-    std::fs::remove_dir_all(&staging)?;
+    publish_staged(&staging, &destination)?;
     std::fs::remove_file(marker)?;
     conn.execute(
         "DELETE FROM restore_journal WHERE restore_id=?1",
@@ -822,6 +809,27 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
         std::fs::copy(source, destination)?;
     }
     Ok(())
+}
+
+fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
+    match std::fs::rename(staging, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            if destination.exists() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ));
+            }
+            std::fs::create_dir(destination)?;
+            for entry in std::fs::read_dir(staging)? {
+                let entry = entry?;
+                copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+            }
+            std::fs::remove_dir_all(staging)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn reservation_path(
