@@ -526,7 +526,7 @@ pub fn restore_project_to(
         // Acquire the destination reservation before inserting the journal so
         // every failure is covered by RestoreCleanup and cannot leave stale
         // recovery state behind.
-        let reservation = reservation_path(db, destination)?;
+        let reservation = reservation_path(db, destination, &restore_id.to_string())?;
         let mut reservation_file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -750,7 +750,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         // a reservation when its contents prove it belongs to this marker.
         if let Some(destination) = pending.destination.as_deref() {
             let destination = PathBuf::from(destination);
-            if let Ok(reservation) = reservation_path(db, &destination) {
+            if let Ok(reservation) = reservation_path(db, &destination, &pending.restore_id) {
                 remove_owned_reservation(&reservation, &pending.token);
             }
         }
@@ -771,7 +771,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         }
     }
     let staging = root.join(&pending.restore_id);
-    let reservation = reservation_path(db, &destination)?;
+    let reservation = reservation_path(db, &destination, &pending.restore_id)?;
     // The destination may be user-selected outside the controlled staging root;
     // it is only ever removed after the journal proves this restore owns it.
     let exists: bool = db.get()?.query_row(
@@ -1008,7 +1008,11 @@ fn no_replace_rename(_source: &Path, _destination: &Path) -> std::io::Result<()>
     ))
 }
 
-fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
+fn reservation_path(
+    db: &Database,
+    destination: &Path,
+    restore_id: &str,
+) -> ProjectBackupResult<PathBuf> {
     let name = destination
         .file_name()
         .and_then(|n| n.to_str())
@@ -1029,16 +1033,15 @@ fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<Pa
         .unwrap_or_else(|| Path::new("."))
         .join(".housecat-restores");
     std::fs::create_dir_all(&root)?;
-    let parent = destination
+    destination
         .parent()
-        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?
-        .canonicalize()?;
-    let name = destination
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| ProjectBackupError::Invalid("invalid destination name".into()))?;
-    let key = blake3::hash(format!("{}\\{}", parent.display(), name).as_bytes()).to_hex();
-    Ok(root.join(format!("{}.owner", key)))
+        .ok_or_else(|| ProjectBackupError::Invalid("destination has no parent".into()))?;
+    // Immutable per-restore reservation: it is never reused for a later
+    // restore targeting the same destination.
+    if restore_id.is_empty() || restore_id.contains(['/', '\\']) {
+        return Err(ProjectBackupError::Invalid("unsafe restore id".into()));
+    }
+    Ok(root.join(format!("{}.reservation", restore_id)))
 }
 
 fn remove_owned_reservation(path: &Path, token: &str) {
