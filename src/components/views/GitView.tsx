@@ -154,7 +154,7 @@ export function GitView() {
           gitApi.analyzeExtensions(currentProject.path, {
             notification: 'silent',
             operation: 'git-extension-probe',
-            context: { path: currentProject.path },
+            context: { projectId: currentProject.id },
           }).catch(() => []),
         ]);
         setCommitGraph(graph);
@@ -186,7 +186,7 @@ export function GitView() {
         gitApi.analyzeExtensions(currentProject.path, {
           notification: 'silent',
           operation: 'git-extension-probe',
-          context: { path: currentProject.path },
+          context: { projectId: currentProject.id },
         }).catch(() => []),
       ]);
       setCommitGraph(graph);
