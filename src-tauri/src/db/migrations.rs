@@ -118,6 +118,15 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
                 {created_expr}, {modified_expr}
          FROM character_cards_legacy c;"
     ))?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS project_character_cards (
+        project_id TEXT NOT NULL,
+        character_card_id TEXT NOT NULL,
+        PRIMARY KEY (project_id, character_card_id),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+        FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+    );
+    INSERT INTO project_character_cards (project_id, character_card_id)
+      SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
     if version == 4 {
         tx.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
         tx.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
@@ -214,6 +223,14 @@ CREATE TABLE IF NOT EXISTS character_cards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
+
+CREATE TABLE IF NOT EXISTS project_character_cards (
+    project_id TEXT NOT NULL,
+    character_card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, character_card_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS character_card_revisions (
     card_id TEXT NOT NULL,
@@ -375,6 +392,7 @@ mod tests {
         assert!(column_exists(&check, "character_cards", "data").unwrap());
         assert_eq!(check.query_row("SELECT data FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm, precise","voice_profile":"calm, precise"}"#);
         assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards_legacy WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
+        assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
         assert_eq!(check.query_row("SELECT created_at || ':' || modified_at FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), "2020-01-01:2020-02-02");
         assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
         drop(check);
