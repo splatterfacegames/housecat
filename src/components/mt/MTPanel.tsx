@@ -19,6 +19,8 @@ import type {
   MtProvider,
   VoiceContext,
   VoiceConsistencyResult,
+  Segment,
+  Project,
 } from '../../types';
 
 // MUI Icons
@@ -31,7 +33,6 @@ import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
 import { errorMessage } from '../../lib/errorMessage';
-import { shouldApplyVoiceContext } from './voiceContext';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
@@ -39,6 +40,78 @@ const PROVIDERS: { id: MtProvider; name: string; icon: string; description: stri
   { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
   { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
 ];
+
+// Keep the model that the backend supplies when the UI has no model selector
+// in the request identity. A later selector can replace this with its chosen
+// model without changing the identity contract.
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+
+/**
+ * A request result is only useful for the exact editor/configuration state
+ * that produced it.  The API key is represented by a one-way digest so it
+ * participates in identity without ever being copied into component state or
+ * logs.  This is deliberately local and deterministic; it is not a security
+ * primitive.
+ */
+function identityDigest(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+function mtRequestIdentity(
+  segment: Segment,
+  project: Project,
+  selectedProvider: MtProvider,
+  settings: { deepl: string; openai: string; ollamaEndpoint: string; ollamaModel: string },
+  context: VoiceContext | null,
+  includeVoice: boolean,
+  glossaryIds: string[]
+): string {
+  return JSON.stringify([
+    segment.id,
+    project.id,
+    project.source_lang,
+    project.target_lang,
+    selectedProvider,
+    DEFAULT_OPENAI_MODEL,
+    settings.ollamaEndpoint,
+    settings.ollamaModel,
+    identityDigest(settings.deepl),
+    identityDigest(settings.openai),
+    glossaryIds,
+    includeVoice,
+    context
+      ? [context.card_id, context.card_revision, context.character_name, context.brief]
+      : null,
+    segment.source,
+  ]);
+}
+
+function voiceRequestIdentity(
+  segment: Segment,
+  project: Project,
+  context: VoiceContext | null,
+  endpoint: string,
+  model: string
+): string {
+  return JSON.stringify([
+    segment.id,
+    project.id,
+    project.source_lang,
+    project.target_lang,
+    segment.source,
+    segment.target,
+    endpoint,
+    model,
+    context
+      ? [context.card_id, context.card_revision, context.character_name, context.brief]
+      : null,
+  ]);
+}
 
 export function MTPanel() {
   const {
@@ -75,35 +148,130 @@ export function MTPanel() {
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
 
   const segmentId = currentSegment?.id;
-  const latestSegmentId = useRef<string | undefined>(segmentId);
-  latestSegmentId.current = segmentId;
+  const translationToken = useRef(0);
+  const voiceToken = useRef(0);
+  const voiceContextToken = useRef(0);
+  const activeTranslationIdentityRef = useRef<string | null>(null);
+  const activeVoiceIdentityRef = useRef<string | null>(null);
+  const currentSegmentIdRef = useRef<string | undefined>(segmentId);
+  currentSegmentIdRef.current = segmentId;
+
+  const latestVoiceContextIdentityRef = useRef('');
+  latestVoiceContextIdentityRef.current = currentSegment
+    ? JSON.stringify([currentProject?.id, currentSegment.id])
+    : '';
+  const latestVoiceIdentityRef = useRef('');
+  latestVoiceIdentityRef.current =
+    currentSegment && currentProject
+      ? voiceRequestIdentity(
+          currentSegment,
+          currentProject,
+          voiceContext,
+          apiKeys.ollamaEndpoint,
+          apiKeys.ollamaModel
+        )
+      : '';
+  const latestTranslationIdentityRef = useRef('');
+  latestTranslationIdentityRef.current =
+    currentSegment && currentProject
+      ? mtRequestIdentity(
+          currentSegment,
+          currentProject,
+          provider,
+          apiKeys,
+          voiceContext,
+          useVoiceContext,
+          currentProject.settings.glossary_ids ?? []
+        )
+      : '';
+
+  // A selection/configuration change invalidates an in-flight operation and
+  // releases only that operation's loading indicator.  A newer operation owns
+  // its own identity, so an older finally block cannot clear it.
+  useEffect(() => {
+    if (
+      activeTranslationIdentityRef.current &&
+      activeTranslationIdentityRef.current !== latestTranslationIdentityRef.current
+    ) {
+      activeTranslationIdentityRef.current = null;
+      translationToken.current += 1;
+      setTranslating(false);
+    }
+  }, [
+    currentSegment,
+    currentProject,
+    provider,
+    apiKeys,
+    voiceContext,
+    useVoiceContext,
+    setTranslating,
+  ]);
 
   useEffect(() => {
+    if (
+      activeVoiceIdentityRef.current &&
+      activeVoiceIdentityRef.current !== latestVoiceIdentityRef.current
+    ) {
+      activeVoiceIdentityRef.current = null;
+      voiceToken.current += 1;
+      setIsCheckingVoice(false);
+    }
+  }, [
+    currentSegment,
+    currentProject?.id,
+    voiceContext,
+    apiKeys.ollamaEndpoint,
+    apiKeys.ollamaModel,
+  ]);
+
+  useEffect(() => {
+    const requestToken = ++voiceContextToken.current;
     const requestedSegmentId = segmentId;
+    const requestedIdentity = JSON.stringify([currentProject?.id, requestedSegmentId]);
     setVoiceResult(null);
     setVoiceError(null);
     setVoiceContext(null);
     if (!segmentId) {
       return;
     }
-    let cancelled = false;
     characterApi
       .getVoiceContext(segmentId)
       .then((context) => {
-        if (shouldApplyVoiceContext(requestedSegmentId!, latestSegmentId.current, cancelled)) {
+        if (
+          requestToken === voiceContextToken.current &&
+          requestedSegmentId === currentSegment?.id &&
+          requestedIdentity === latestVoiceContextIdentityRef.current
+        ) {
           setVoiceContext(context);
         }
       })
       .catch(() => {
-        if (!cancelled) setVoiceContext(null);
+        if (
+          requestToken === voiceContextToken.current &&
+          requestedSegmentId === currentSegment?.id &&
+          requestedIdentity === latestVoiceContextIdentityRef.current
+        ) {
+          setVoiceContext(null);
+        }
       });
     return () => {
-      cancelled = true;
+      // Incrementing the token in cleanup makes the invalidation synchronous
+      // with selection changes, before a deferred promise can settle.
+      voiceContextToken.current += 1;
     };
-  }, [segmentId]);
+  }, [segmentId, currentSegment?.id, currentProject?.id]);
 
   const checkVoice = useCallback(async () => {
-    if (!currentSegment || !voiceContext) return;
+    if (!currentSegment || !currentProject || !voiceContext) return;
+    const requestToken = ++voiceToken.current;
+    const requestedIdentity = voiceRequestIdentity(
+      currentSegment,
+      currentProject,
+      voiceContext,
+      apiKeys.ollamaEndpoint,
+      apiKeys.ollamaModel
+    );
+    activeVoiceIdentityRef.current = requestedIdentity;
     setIsCheckingVoice(true);
     setVoiceError(null);
     try {
@@ -114,16 +282,57 @@ export function MTPanel() {
         apiKeys.ollamaEndpoint,
         apiKeys.ollamaModel
       );
-      setVoiceResult(result);
+      if (
+        requestToken === voiceToken.current &&
+        currentSegment.id === currentSegmentIdRef.current &&
+        requestedIdentity === latestVoiceIdentityRef.current
+      ) {
+        setVoiceResult(result);
+      }
     } catch (error) {
-      setVoiceError(errorMessage(error, 'Voice check failed'));
+      if (
+        requestToken === voiceToken.current &&
+        currentSegment.id === currentSegmentIdRef.current &&
+        requestedIdentity === latestVoiceIdentityRef.current
+      ) {
+        setVoiceError(errorMessage(error, 'Voice check failed'));
+      }
     } finally {
-      setIsCheckingVoice(false);
+      if (
+        requestToken === voiceToken.current &&
+        currentSegment.id === currentSegmentIdRef.current &&
+        requestedIdentity === latestVoiceIdentityRef.current
+      ) {
+        setIsCheckingVoice(false);
+        activeVoiceIdentityRef.current = null;
+      }
     }
-  }, [currentSegment, voiceContext, apiKeys.ollamaEndpoint, apiKeys.ollamaModel]);
+  }, [currentSegment, currentProject, voiceContext, apiKeys.ollamaEndpoint, apiKeys.ollamaModel]);
 
   const translate = useCallback(async () => {
     if (!currentSegment || !currentProject) return;
+
+    const requestToken = ++translationToken.current;
+    const requestedSegment = currentSegment;
+    const requestedProject = currentProject;
+    const requestedProvider = provider;
+    const requestedApiKeys = { ...apiKeys };
+    const requestedVoiceContext = voiceContext;
+    const requestedUseVoiceContext = useVoiceContext;
+    const requestedGlossaryIds = [...(currentProject.settings.glossary_ids ?? [])];
+    const requestedIdentity = mtRequestIdentity(
+      requestedSegment,
+      requestedProject,
+      requestedProvider,
+      requestedApiKeys,
+      requestedVoiceContext,
+      requestedUseVoiceContext,
+      requestedGlossaryIds
+    );
+    activeTranslationIdentityRef.current = requestedIdentity;
+    const isCurrentRequest = () =>
+      requestToken === translationToken.current &&
+      requestedIdentity === latestTranslationIdentityRef.current;
 
     setTranslating(true);
     setError(null);
@@ -131,12 +340,12 @@ export function MTPanel() {
     try {
       // Get glossary hints for better translation
       let glossaryHints: GlossaryHint[] = [];
-      const glossaryIds = currentProject.settings.glossary_ids;
+      const glossaryIds = requestedGlossaryIds;
 
       if (glossaryIds?.length) {
         try {
           const entries = await glossaryApi.findMatchingTerms(
-            currentSegment.source,
+            requestedSegment.source,
             glossaryIds
           );
           glossaryHints = entries.map(e => ({
@@ -148,37 +357,39 @@ export function MTPanel() {
         }
       }
 
+      if (!isCurrentRequest()) return;
+
       const characterContext =
-        useVoiceContext && voiceContext
-          ? `${voiceContext.character_name} is speaking.\n${voiceContext.brief}`
+        requestedUseVoiceContext && requestedVoiceContext
+          ? `${requestedVoiceContext.character_name} is speaking.\n${requestedVoiceContext.brief}`
           : undefined;
 
       let response: TranslationResponse;
 
-      switch (provider) {
+      switch (requestedProvider) {
         case 'deepl':
-          if (!apiKeys.deepl) {
+          if (!requestedApiKeys.deepl) {
             throw new Error('DeepL API key not configured');
           }
           response = await mtApi.translateWithDeepL(
-            apiKeys.deepl,
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang,
+            requestedApiKeys.deepl,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
             undefined,
             characterContext
           );
           break;
 
         case 'openai':
-          if (!apiKeys.openai) {
+          if (!requestedApiKeys.openai) {
             throw new Error('OpenAI API key not configured');
           }
           response = await mtApi.translateWithOpenAI(
-            apiKeys.openai,
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang,
+            requestedApiKeys.openai,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
             undefined, // default model
             glossaryHints,
             characterContext
@@ -187,24 +398,31 @@ export function MTPanel() {
 
         case 'ollama':
           response = await mtApi.translateWithOllama(
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang,
-            apiKeys.ollamaEndpoint,
-            apiKeys.ollamaModel,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
+            requestedApiKeys.ollamaEndpoint,
+            requestedApiKeys.ollamaModel,
             characterContext
           );
           break;
 
         default:
-          throw new Error(`Unknown provider: ${provider}`);
+          throw new Error(`Unknown provider: ${requestedProvider}`);
       }
 
-      setResult(response, currentSegment.source);
-      setTranslating(false);
+      if (isCurrentRequest()) {
+        setResult(response, requestedSegment.source);
+      }
     } catch (error) {
-      setTranslating(false);
-      setError(errorMessage(error, 'Translation failed'));
+      if (isCurrentRequest()) {
+        setError(errorMessage(error, 'Translation failed'));
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        setTranslating(false);
+        activeTranslationIdentityRef.current = null;
+      }
     }
   }, [
     currentSegment,

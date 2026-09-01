@@ -282,23 +282,34 @@ export function PropagationDialog({
       const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
       onClose();
 
-      // Show success toast with undo action
-      toast.success(`Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`, {
-        title: 'Translation Propagated',
+      // Show one aggregate result with an undo action only for successful targets.
+      const failed = result.failed ?? 0;
+      const notify = failed > 0
+        ? result.count > 0 ? toast.warning : toast.error
+        : toast.success;
+      notify(
+        failed > 0
+          ? `${result.count} propagated; ${failed} failed`
+          : `Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`,
+        {
+        title: failed > 0
+          ? result.count > 0 ? 'Translation Partially Propagated' : 'Propagation Failed'
+          : 'Translation Propagated',
         duration: 8000,
-        action: {
+        dedupeKey: 'segment-propagation',
+        ...(result.count > 0 ? { action: {
           label: 'Undo',
           onClick: () => {
             undoLastPropagation().catch(err => {
               console.error('Undo failed:', err);
-              toast.error('Failed to undo propagation');
+              toast.error('Failed to undo propagation', { dedupeKey: 'segment-propagation-undo' });
             });
           },
-        },
+        } } : {}),
       });
     } catch (err) {
       console.error('Propagation failed:', err);
-      toast.error('Failed to propagate translation');
+      toast.error('Failed to propagate translation', { dedupeKey: 'segment-propagation' });
     } finally {
       setLoading(false);
     }

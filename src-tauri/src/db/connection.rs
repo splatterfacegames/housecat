@@ -21,6 +21,9 @@ pub enum DbError {
     #[error("Database not initialized")]
     NotInitialized,
 
+    #[error("Validation error: {0}")]
+    Validation(String),
+
     #[error("Migration error: {0}")]
     Migration(String),
 }

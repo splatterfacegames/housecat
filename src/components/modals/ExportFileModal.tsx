@@ -206,7 +206,11 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
     setExportError(null);
     setIsExporting(true);
     try {
-      await fileApi.export(fileId, destination, selectedFormat.id);
+      await fileApi.export(fileId, destination, selectedFormat.id, {
+        notify: false,
+        operation: 'file-export',
+        context: { fileId, format: selectedFormat.id },
+      });
       addNotification({
         type: 'success',
         title: 'Export successful',

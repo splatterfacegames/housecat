@@ -147,6 +147,7 @@ fn main() {
             housecat_lib::commands::save_settings,
             housecat_lib::commands::get_data_directory,
             housecat_lib::commands::open_logs_directory,
+            housecat_lib::commands::record_backend_failure,
             // File watcher commands
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,

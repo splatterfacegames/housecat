@@ -119,18 +119,29 @@ export function SegmentGrid() {
     setIsPropagating(true);
     try {
       const result = await batchPropagate();
-      if (result.propagated > 0) {
+      if (result.failed > 0 && result.propagated > 0) {
+        toast.warning(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}; ${result.failed} failed`, {
+          title: 'Batch Propagation Partially Completed',
+          dedupeKey: 'segment-batch-propagation',
+        });
+      } else if (result.failed > 0) {
+        toast.error(`Batch propagation failed for ${result.failed} segment${result.failed !== 1 ? 's' : ''}`, {
+          dedupeKey: 'segment-batch-propagation',
+        });
+      } else if (result.propagated > 0) {
         toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
           title: 'Batch Propagation Complete',
+          dedupeKey: 'segment-batch-propagation',
         });
       } else {
         toast.info('No segments to propagate', {
           title: 'Batch Propagation',
+          dedupeKey: 'segment-batch-propagation',
         });
       }
     } catch (err) {
       console.error('Batch propagation failed:', err);
-      toast.error('Batch propagation failed');
+      toast.error('Batch propagation failed', { dedupeKey: 'segment-batch-propagation' });
     } finally {
       setIsPropagating(false);
     }
@@ -141,18 +152,29 @@ export function SegmentGrid() {
     setIsConfirming(true);
     try {
       const result = await confirmAllSegments();
-      if (result.confirmed > 0) {
+      if (result.failed > 0 && result.confirmed > 0) {
+        toast.warning(`Confirmed ${result.confirmed} segment${result.confirmed !== 1 ? 's' : ''}; ${result.failed} failed`, {
+          title: 'Batch Confirm Partially Completed',
+          dedupeKey: 'segment-batch-confirm',
+        });
+      } else if (result.failed > 0) {
+        toast.error(`Batch confirm failed for ${result.failed} segment${result.failed !== 1 ? 's' : ''}`, {
+          dedupeKey: 'segment-batch-confirm',
+        });
+      } else if (result.confirmed > 0) {
         toast.success(`Confirmed ${result.confirmed} segment${result.confirmed !== 1 ? 's' : ''}`, {
           title: 'Batch Confirm Complete',
+          dedupeKey: 'segment-batch-confirm',
         });
       } else {
         toast.info('No segments to confirm', {
           title: 'Batch Confirm',
+          dedupeKey: 'segment-batch-confirm',
         });
       }
     } catch (err) {
       console.error('Batch confirm failed:', err);
-      toast.error('Batch confirm failed');
+      toast.error('Batch confirm failed', { dedupeKey: 'segment-batch-confirm' });
     } finally {
       setIsConfirming(false);
     }
@@ -167,18 +189,29 @@ export function SegmentGrid() {
     setIsClearing(true);
     try {
       const result = await clearAllTargets();
-      if (result.cleared > 0) {
+      if (result.failed > 0 && result.cleared > 0) {
+        toast.warning(`Cleared ${result.cleared} segment${result.cleared !== 1 ? 's' : ''}; ${result.failed} failed`, {
+          title: 'Clear Partially Completed',
+          dedupeKey: 'segment-batch-clear',
+        });
+      } else if (result.failed > 0) {
+        toast.error(`Clear all failed for ${result.failed} segment${result.failed !== 1 ? 's' : ''}`, {
+          dedupeKey: 'segment-batch-clear',
+        });
+      } else if (result.cleared > 0) {
         toast.success(`Cleared ${result.cleared} segment${result.cleared !== 1 ? 's' : ''}`, {
           title: 'Clear Complete',
+          dedupeKey: 'segment-batch-clear',
         });
       } else {
         toast.info('No segments to clear', {
           title: 'Clear All',
+          dedupeKey: 'segment-batch-clear',
         });
       }
     } catch (err) {
       console.error('Clear all failed:', err);
-      toast.error('Clear all failed');
+      toast.error('Clear all failed', { dedupeKey: 'segment-batch-clear' });
     } finally {
       setIsClearing(false);
     }

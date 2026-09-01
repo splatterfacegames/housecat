@@ -5,6 +5,29 @@ use serde::{Deserialize, Serialize};
 
 use super::AppState;
 
+/// Structured, non-sensitive details emitted by the frontend when a command
+/// fails.  The frontend applies an allow-list to `context`; this command keeps
+/// the envelope stable for log collectors and support bundles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendFailureDiagnostic {
+    pub command: String,
+    #[serde(default)]
+    pub operation: String,
+    pub operation_id: String,
+    pub correlation_id: String,
+    pub normalized_error: String,
+    #[serde(default)]
+    pub context: serde_json::Value,
+}
+
+#[tauri::command]
+pub async fn record_backend_failure(diagnostic: BackendFailureDiagnostic) -> Result<(), String> {
+    let encoded = serde_json::to_string(&diagnostic).map_err(|error| error.to_string())?;
+    log::error!(target: "housecat::diagnostic", "backend_failure {}", encoded);
+    Ok(())
+}
+
 /// Every field the settings UI writes has to live here: the payload is stored
 /// verbatim, so a field missing from this struct is silently dropped on save and
 /// comes back `undefined` on the next launch.

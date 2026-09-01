@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -15,6 +16,17 @@ use uuid::Uuid;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 use super::{Database, DbError};
+
+// Archive limits are intentionally conservative.  They bound both metadata
+// parsing and decompression before any archive-controlled size is used for an
+// allocation or filesystem write.
+const MAX_ARCHIVE_MEMBERS: usize = 4096;
+const MAX_TABLE_ROWS: usize = 1_000_000;
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TABLE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_EXPANDED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_COMPRESSION_RATIO: u64 = 200;
 
 const TABLES: &[(&str, &str)] = &[
     (
@@ -234,58 +246,84 @@ pub fn backup_project(
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default();
     zip.start_file("manifest.json", options)?;
-    zip.write_all(
-        serde_json::to_string_pretty(&ArchiveManifest {
-            format: 2,
-            project_id: id.clone(),
-            assets: assets
-                .iter()
-                .map(|(_, asset)| ManifestAsset {
-                    table: asset.table.clone(),
-                    row_id: asset.row_id.clone(),
-                    member: asset.member.clone(),
-                    restored_path: asset.restored_path.clone(),
-                })
-                .collect(),
-        })?
-        .as_bytes(),
+    let manifest = serialize_json_limited(
+        &ArchiveManifest {
+        format: 2,
+        project_id: id.clone(),
+        assets: assets
+            .iter()
+            .map(|(_, asset)| ManifestAsset {
+                table: asset.table.clone(),
+                row_id: asset.row_id.clone(),
+                member: asset.member.clone(),
+                restored_path: asset.restored_path.clone(),
+            })
+            .collect(),
+        },
+        MAX_MANIFEST_BYTES,
+        true,
     )?;
+    let mut archive_total = manifest.len() as u64;
+    zip.write_all(&manifest)?;
     for table in tables {
         zip.start_file(format!("{}.json", table.name), options)?;
-        zip.write_all(serde_json::to_vec(&table)?.as_slice())?;
+        let encoded = serialize_json_limited(&table, MAX_TABLE_BYTES, false).map_err(|error| {
+            match error {
+                ProjectBackupError::Invalid(message)
+                    if message == "serialized archive entry exceeds the size limit" =>
+                {
+                    ProjectBackupError::Invalid(format!(
+                        "backup table {} exceeds the size limit",
+                        table.name
+                    ))
+                }
+                other => other,
+            }
+        })?;
+        archive_total = archive_total
+            .checked_add(encoded.len() as u64)
+            .ok_or_else(|| ProjectBackupError::Invalid("archive size overflow".into()))?;
+        if archive_total > MAX_TOTAL_EXPANDED_BYTES {
+            return Err(ProjectBackupError::Invalid(
+                "backup exceeds the total expanded size limit".into(),
+            ));
+        }
+        zip.write_all(&encoded)?;
     }
     for (source, asset) in assets {
-        let mut bytes = Vec::new();
-        let mut input = File::open(&source)?;
-        std::io::Read::read_to_end(&mut input, &mut bytes)?;
-        if bytes.is_empty() {
+        let size = std::fs::metadata(&source)?.len();
+        if size == 0 {
             return Err(ProjectBackupError::Invalid(format!(
                 "required asset is empty: {}",
                 source.display()
             )));
         }
+        if size > MAX_ASSET_BYTES {
+            return Err(ProjectBackupError::Invalid(format!(
+                "asset exceeds the size limit: {}",
+                source.display()
+            )));
+        }
+        archive_total = archive_total
+            .checked_add(size)
+            .ok_or_else(|| ProjectBackupError::Invalid("asset size overflow".into()))?;
+        if archive_total > MAX_TOTAL_EXPANDED_BYTES {
+            return Err(ProjectBackupError::Invalid(
+                "backup assets exceed the total expanded size limit".into(),
+            ));
+        }
         zip.start_file(asset.member, options)?;
-        zip.write_all(&bytes)?;
+        let mut input = File::open(&source)?;
+        copy_limited(&mut input, &mut zip, MAX_ASSET_BYTES, size)?;
     }
     read_tx.commit()?;
-    zip.finish()?;
-    if destination.exists() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(ProjectBackupError::Invalid(
-            "backup destination already exists".into(),
-        ));
-    }
-    // hard_link is a no-replace publish primitive on supported local filesystems;
-    // unlike rename it cannot clobber a destination created after validation.
-    if let Err(error) = std::fs::hard_link(&temp, destination) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(ProjectBackupError::Io(error));
-    }
-    if let Err(error) = std::fs::remove_file(&temp) {
-        let _ = std::fs::remove_file(destination);
-        return Err(ProjectBackupError::Io(error));
-    }
-    std::mem::forget(temp_guard);
+    let archive = zip.finish()?;
+    archive.sync_all()?;
+    sync_parent(destination)?;
+    publish_backup_no_replace(&temp, destination)?;
+    // The guard is intentionally retained until this point.  It is harmless
+    // after a successful no-replace rename and cleans up copy-fallback temps.
+    drop(temp_guard);
     Ok(())
 }
 
@@ -401,11 +439,34 @@ pub fn restore_project_to(
     validate_archive_source(db, archive)?;
     let file = File::open(archive)?;
     let mut zip = ZipArchive::new(file)?;
-    let mut manifest = String::new();
-    zip.by_name("manifest.json")?
-        .read_to_string(&mut manifest)?;
-    let archive_manifest: ArchiveManifest = serde_json::from_str(&manifest)
+    if zip.len() > MAX_ARCHIVE_MEMBERS {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains too many members".into(),
+        ));
+    }
+    let mut member_names = HashSet::new();
+    for name in zip.file_names() {
+        if !member_names.insert(name.to_string()) {
+            return Err(ProjectBackupError::Invalid(format!(
+                "archive contains duplicate member: {}",
+                name
+            )));
+        }
+    }
+    let mut expanded_total = 0u64;
+    let manifest_bytes = read_zip_entry_limited(
+        &mut zip,
+        "manifest.json",
+        MAX_MANIFEST_BYTES,
+        &mut expanded_total,
+    )?;
+    let archive_manifest: ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ProjectBackupError::Invalid("manifest is corrupt".into()))?;
+    if archive_manifest.assets.len() > MAX_ARCHIVE_MEMBERS {
+        return Err(ProjectBackupError::Invalid(
+            "manifest contains too many assets".into(),
+        ));
+    }
     if archive_manifest.format != 2 {
         return Err(ProjectBackupError::Invalid(
             "unsupported manifest format".into(),
@@ -415,18 +476,44 @@ pub fn restore_project_to(
         .project_id
         .parse()
         .map_err(|_| ProjectBackupError::Invalid("manifest has invalid project_id".into()))?;
+    let mut declared_asset_total = 0u64;
     for asset in &archive_manifest.assets {
+        let Some(relative_member) = asset.member.strip_prefix("assets/") else {
+            return Err(ProjectBackupError::Invalid(format!(
+                "missing or unsafe asset member: {}",
+                asset.member
+            )));
+        };
         if (asset.table != "project_files" && asset.table != "character_cards")
             || asset.row_id.is_empty()
-            || !asset.member.starts_with("assets/")
-            || safe_relative(asset.member.strip_prefix("assets/").unwrap_or("")).is_none()
-            || safe_relative(&asset.restored_path).is_none()
-            || zip.by_name(&asset.member).is_err()
+            || safe_relative(relative_member)
+                .map_or(true, |path| path.as_os_str().is_empty())
+            || safe_relative(&asset.restored_path)
+                .map_or(true, |path| path.as_os_str().is_empty())
         {
             return Err(ProjectBackupError::Invalid(format!(
                 "missing or unsafe asset member: {}",
                 asset.member
             )));
+        }
+        let entry = zip.by_name(&asset.member)?;
+        check_zip_entry_limits(
+            &asset.member,
+            entry.size(),
+            entry.compressed_size(),
+            MAX_ASSET_BYTES,
+        )?;
+        let declared = entry.size();
+        declared_asset_total = declared_asset_total
+            .checked_add(declared)
+            .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
+        if expanded_total
+            .checked_add(declared_asset_total)
+            .map_or(true, |total| total > MAX_TOTAL_EXPANDED_BYTES)
+        {
+            return Err(ProjectBackupError::Invalid(
+                "archive exceeds the total expanded size limit".into(),
+            ));
         }
     }
     let mut conn = db.get()?;
@@ -441,12 +528,24 @@ pub fn restore_project_to(
     }
     let mut decoded = Vec::new();
     for (name, _) in TABLES {
-        let mut entry = zip.by_name(&format!("{}.json", name))?;
-        let mut bytes = String::new();
-        entry.read_to_string(&mut bytes)?;
+        let member = format!("{}.json", name);
+        let bytes = read_zip_entry_limited(
+            &mut zip,
+            &member,
+            MAX_TABLE_BYTES,
+            &mut expanded_total,
+        )?;
         decoded.push((
             (*name).to_string(),
-            serde_json::from_str::<ArchiveTable>(&bytes)?,
+            serde_json::from_slice::<ArchiveTable>(&bytes)?,
+        ));
+    }
+    if expanded_total
+        .checked_add(declared_asset_total)
+        .map_or(true, |total| total > MAX_TOTAL_EXPANDED_BYTES)
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive exceeds the total expanded size limit".into(),
         ));
     }
     validate_archive_ownership(&decoded, project_id)?;
@@ -478,10 +577,20 @@ pub fn restore_project_to(
         let temp = root.join(restore_id.to_string());
         std::fs::create_dir(&temp)?;
         std::fs::write(temp.join(".housecat-restore-owner"), &token)?;
+        let mut extracted_total = expanded_total;
         let result: ProjectBackupResult<()> = (|| {
             for declared in &archive_manifest.assets {
                 let mut entry = zip.by_name(&declared.member)?;
-                let relative = declared.member.strip_prefix("assets/").unwrap();
+                let relative = declared.member.strip_prefix("assets/").ok_or_else(|| {
+                    ProjectBackupError::Invalid("unsafe asset path".into())
+                })?;
+                check_zip_entry_limits(
+                    &declared.member,
+                    entry.size(),
+                    entry.compressed_size(),
+                    MAX_ASSET_BYTES,
+                )?;
+                let declared_size = entry.size();
                 let mut parts = relative.splitn(2, '/');
                 let Some(kind) = parts.next() else {
                     continue;
@@ -504,7 +613,15 @@ pub fn restore_project_to(
                     .write(true)
                     .create_new(true)
                     .open(target)?;
-                std::io::copy(&mut entry, &mut output)?;
+                let copied = copy_limited(&mut entry, &mut output, MAX_ASSET_BYTES, declared_size)?;
+                extracted_total = extracted_total
+                    .checked_add(copied)
+                    .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
+                if extracted_total > MAX_TOTAL_EXPANDED_BYTES {
+                    return Err(ProjectBackupError::Invalid(
+                        "archive exceeds the total expanded size limit".into(),
+                    ));
+                }
             }
             Ok(())
         })();
@@ -564,25 +681,29 @@ pub fn restore_project_to(
     };
     let read_conn = &conn;
     for (name, table) in &decoded {
-        let key = match name.as_str() {
+        let checks_ids = matches!(
+            name.as_str(),
             "projects"
-            | "project_files"
-            | "segments"
-            | "translation_memories"
-            | "translation_units"
-            | "glossaries"
-            | "glossary_entries"
-            | "character_cards"
-            | "character_card_revisions"
-            | "clients" => table
-                .rows
-                .iter()
-                .filter_map(|row| row.get("id"))
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
-        for value in key {
-            let id = value.as_str().unwrap_or_default();
+                | "project_files"
+                | "segments"
+                | "translation_memories"
+                | "translation_units"
+                | "glossaries"
+                | "glossary_entries"
+                | "character_cards"
+                | "character_card_revisions"
+                | "clients"
+        );
+        if !checks_ids {
+            continue;
+        }
+        for row in &table.rows {
+            let value = row.get("id").ok_or_else(|| {
+                ProjectBackupError::Invalid(format!("{} row is missing id", name))
+            })?;
+            let id = value.as_str().ok_or_else(|| {
+                ProjectBackupError::Invalid(format!("{} row has a non-string id", name))
+            })?;
             let exists: bool = read_conn.query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM {} WHERE id=?1)",
@@ -670,14 +791,22 @@ pub fn restore_project_to(
                 name,
                 columns
                     .iter()
-                    .map(|column| quote_identifier(column).unwrap())
-                    .collect::<Vec<_>>()
+                    .map(|column| quote_identifier(column))
+                    .collect::<Result<Vec<_>, _>>()?
                     .join(","),
                 placeholders
             );
             let values = columns
                 .iter()
-                .map(|c| json_to_sql(row.get(*c).unwrap()))
+                .map(|c| {
+                    row.get(*c).ok_or_else(|| {
+                        ProjectBackupError::Invalid(format!(
+                            "missing value for column {} in {}",
+                            c, name
+                        ))
+                    })
+                    .and_then(json_to_sql)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             tx.execute(&sql, params_from_iter(values))?;
         }
@@ -1638,7 +1767,11 @@ fn validate_manifest_assets(
         let rows = match asset.table.as_str() {
             "project_files" => files,
             "character_cards" => cards,
-            _ => unreachable!(),
+            _ => {
+                return Err(ProjectBackupError::Invalid(
+                    "manifest contains an unsupported asset table".into(),
+                ))
+            }
         };
         let row = rows
             .iter()
@@ -1652,7 +1785,12 @@ fn validate_manifest_assets(
             ));
         }
         if asset.table == "project_files" {
-            let path = row.get("relative_path").and_then(|v| v.as_str()).unwrap();
+            let path = row
+                .get("relative_path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    ProjectBackupError::Invalid("project file path is not a string".into())
+                })?;
             if asset.restored_path != path.replace('\\', "/") {
                 return Err(ProjectBackupError::Invalid(
                     "manifest file path mismatch".into(),
@@ -1722,15 +1860,23 @@ fn dump_rows(
         .iter()
         .map(|s| s.to_string())
         .collect::<Vec<_>>();
-    let rows = stmt
-        .query_map(params![id], |row| {
-            let mut out = BTreeMap::new();
-            for (i, column) in columns.iter().enumerate() {
-                out.insert(column.clone(), sql_to_json(row.get_ref(i)?));
-            }
-            Ok(out)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mapped = stmt.query_map(params![id], |row| {
+        let mut out = BTreeMap::new();
+        for (i, column) in columns.iter().enumerate() {
+            out.insert(column.clone(), sql_to_json(row.get_ref(i)?));
+        }
+        Ok(out)
+    })?;
+    let mut rows = Vec::new();
+    for row in mapped {
+        if rows.len() >= MAX_TABLE_ROWS {
+            return Err(ProjectBackupError::Invalid(format!(
+                "table {} exceeds the row limit",
+                table
+            )));
+        }
+        rows.push(row?);
+    }
     Ok(rows)
 }
 
@@ -1748,13 +1894,24 @@ fn json_to_sql(value: &serde_json::Value) -> ProjectBackupResult<SqlValue> {
     Ok(match value {
         serde_json::Value::Null => SqlValue::Null,
         serde_json::Value::Bool(v) => SqlValue::Integer(*v as i64),
-        serde_json::Value::Number(v) if v.is_i64() => SqlValue::Integer(v.as_i64().unwrap()),
-        serde_json::Value::Number(v) => SqlValue::Real(v.as_f64().unwrap()),
+        serde_json::Value::Number(v) if v.is_i64() => SqlValue::Integer(v
+            .as_i64()
+            .ok_or_else(|| ProjectBackupError::Invalid("invalid integer value".into()))?),
+        serde_json::Value::Number(v) => SqlValue::Real(v
+            .as_f64()
+            .ok_or_else(|| ProjectBackupError::Invalid("invalid real value".into()))?),
         serde_json::Value::String(v) => SqlValue::Text(v.clone()),
-        serde_json::Value::Object(v) if v.get("blob").is_some() => SqlValue::Blob(
-            hex::decode(v["blob"].as_str().unwrap())
-                .map_err(|e| ProjectBackupError::Invalid(e.to_string()))?,
-        ),
+        serde_json::Value::Object(v) if v.len() == 1 => {
+            let Some(blob) = v.get("blob").and_then(serde_json::Value::as_str) else {
+                return Err(ProjectBackupError::Invalid(
+                    "unsupported object value".into(),
+                ));
+            };
+            SqlValue::Blob(
+                hex::decode(blob)
+                    .map_err(|e| ProjectBackupError::Invalid(e.to_string()))?,
+            )
+        }
         _ => return Err(ProjectBackupError::Invalid("unsupported value".into())),
     })
 }
@@ -1812,11 +1969,213 @@ fn same_path(left: &Path, right: &Path) -> bool {
     left == right
 }
 
-use std::io::{Read, Write};
+/// Serialize archive metadata into a bounded buffer. serde_json writes
+/// incrementally, so a malformed or unexpectedly large database value cannot
+/// cause an unbounded temporary allocation before the archive limit is known.
+fn serialize_json_limited<T: Serialize>(
+    value: &T,
+    max_bytes: u64,
+    pretty: bool,
+) -> ProjectBackupResult<Vec<u8>> {
+    struct LimitedBuffer {
+        bytes: Vec<u8>,
+        max_bytes: u64,
+    }
+
+    impl Write for LimitedBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let next = (self.bytes.len() as u64)
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(|| std::io::Error::other("serialized archive size overflow"))?;
+            if next > self.max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "serialized archive entry exceeds the size limit",
+                ));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut buffer = LimitedBuffer {
+        bytes: Vec::new(),
+        max_bytes,
+    };
+    let result = if pretty {
+        serde_json::to_writer_pretty(&mut buffer, value)
+    } else {
+        serde_json::to_writer(&mut buffer, value)
+    };
+    result.map_err(|error| {
+        if error.is_io() {
+            ProjectBackupError::Invalid("serialized archive entry exceeds the size limit".into())
+        } else {
+            ProjectBackupError::Json(error)
+        }
+    })?;
+    Ok(buffer.bytes)
+}
+
+fn copy_limited<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    max_bytes: u64,
+    declared_size: u64,
+) -> ProjectBackupResult<u64> {
+    let mut buffer = [0u8; 64 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        copied = copied
+            .checked_add(read as u64)
+            .ok_or_else(|| ProjectBackupError::Invalid("expanded size overflow".into()))?;
+        if copied > max_bytes {
+            return Err(ProjectBackupError::Invalid(
+                "expanded entry exceeds the size limit".into(),
+            ));
+        }
+        writer.write_all(&buffer[..read])?;
+    }
+    if copied != declared_size {
+        return Err(ProjectBackupError::Invalid(
+            "entry size changed while it was being archived".into(),
+        ));
+    }
+    Ok(copied)
+}
+
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result<()> {
+    match no_replace_rename(temp, destination) {
+        Ok(()) => {
+            sync_parent(destination)?;
+            Ok(())
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::Unsupported || is_cross_device(&error) =>
+        {
+            // Filesystems without a no-replace rename still get strict
+            // no-clobber semantics through create_new.  The destination is
+            // opened only after the fully synced temporary archive exists.
+            let mut input = File::open(temp)?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)?;
+            if let Err(copy_error) = copy_limited(&mut input, &mut output, MAX_TOTAL_EXPANDED_BYTES, std::fs::metadata(temp)?.len()) {
+                let _ = std::fs::remove_file(destination);
+                return Err(match copy_error {
+                    ProjectBackupError::Io(error) => error,
+                    ProjectBackupError::Invalid(message) => {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+                    }
+                    other => std::io::Error::other(other.to_string()),
+                });
+            }
+            output.sync_all()?;
+            sync_parent(destination)?;
+            std::fs::remove_file(temp)?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn check_zip_entry_limits(
+    name: &str,
+    declared_size: u64,
+    compressed_size: u64,
+    max_size: u64,
+) -> ProjectBackupResult<()> {
+    if declared_size > max_size {
+        return Err(ProjectBackupError::Invalid(format!(
+            "archive entry {} exceeds the size limit",
+            name
+        )));
+    }
+    if declared_size > 0
+        && (compressed_size == 0
+            || declared_size
+                > compressed_size.saturating_mul(MAX_COMPRESSION_RATIO))
+    {
+        return Err(ProjectBackupError::Invalid(format!(
+            "archive entry {} has an unsafe compression ratio",
+            name
+        )));
+    }
+    Ok(())
+}
+
+fn read_zip_entry_limited(
+    zip: &mut ZipArchive<File>,
+    name: &str,
+    max_size: u64,
+    expanded_total: &mut u64,
+) -> ProjectBackupResult<Vec<u8>> {
+    let mut entry = zip.by_name(name)?;
+    let declared_size = entry.size();
+    check_zip_entry_limits(name, declared_size, entry.compressed_size(), max_size)?;
+    let capacity = usize::try_from(declared_size)
+        .map_err(|_| ProjectBackupError::Invalid(format!("archive entry {} is too large", name)))?;
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut buffer = [0u8; 64 * 1024];
+    let mut actual_size = 0u64;
+    loop {
+        let read = entry.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        actual_size = actual_size
+            .checked_add(read as u64)
+            .ok_or_else(|| ProjectBackupError::Invalid("expanded size overflow".into()))?;
+        if actual_size > max_size || actual_size > declared_size {
+            return Err(ProjectBackupError::Invalid(format!(
+                "archive entry {} exceeds its declared size",
+                name
+            )));
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    }
+    if actual_size != declared_size {
+        return Err(ProjectBackupError::Invalid(format!(
+            "archive entry {} has an invalid declared size",
+            name
+        )));
+    }
+    *expanded_total = expanded_total
+        .checked_add(actual_size)
+        .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
+    if *expanded_total > MAX_TOTAL_EXPANDED_BYTES {
+        return Err(ProjectBackupError::Invalid(
+            "archive exceeds the total expanded size limit".into(),
+        ));
+    }
+    Ok(bytes)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
     use tempfile::tempdir;
 
     #[test]
@@ -2105,5 +2464,80 @@ mod tests {
                 .exists());
             assert!(!staging.exists());
         }
+    }
+
+    #[test]
+    fn archive_limits_reject_oversized_and_zip_bomb_entries_at_the_boundary() {
+        assert!(check_zip_entry_limits(
+            "assets/files/dialogue.lua",
+            MAX_ASSET_BYTES,
+            MAX_ASSET_BYTES.div_ceil(MAX_COMPRESSION_RATIO),
+            MAX_ASSET_BYTES,
+        )
+        .is_ok());
+        assert!(check_zip_entry_limits(
+            "manifest.json",
+            MAX_MANIFEST_BYTES + 1,
+            1,
+            MAX_MANIFEST_BYTES,
+        )
+        .is_err());
+        assert!(check_zip_entry_limits(
+            "table.json",
+            201,
+            1,
+            MAX_TABLE_BYTES,
+        )
+        .is_err());
+        assert!(check_zip_entry_limits("empty", 0, 0, MAX_TABLE_BYTES).is_ok());
+    }
+
+    #[test]
+    fn bounded_copy_rejects_lying_sizes_without_unbounded_reads() {
+        let mut reader = Cursor::new(b"12345".to_vec());
+        let mut output = Vec::new();
+        assert!(matches!(
+            copy_limited(&mut reader, &mut output, 5, 4),
+            Err(ProjectBackupError::Invalid(message)) if message.contains("size changed")
+        ));
+
+        let mut reader = Cursor::new(b"12345".to_vec());
+        let mut output = Vec::new();
+        assert!(matches!(
+            copy_limited(&mut reader, &mut output, 4, 5),
+            Err(ProjectBackupError::Invalid(message)) if message.contains("size limit")
+        ));
+    }
+
+    #[test]
+    fn blob_json_requires_an_exact_string_wrapper() {
+        assert!(matches!(
+            json_to_sql(&serde_json::json!({"blob": "00ff"})),
+            Ok(SqlValue::Blob(bytes)) if bytes == vec![0, 255]
+        ));
+        for value in [
+            serde_json::json!({"blob": 7}),
+            serde_json::json!({"blob": "00", "extra": "reject"}),
+            serde_json::json!({"other": "00"}),
+        ] {
+            assert!(matches!(json_to_sql(&value), Err(ProjectBackupError::Invalid(_))));
+        }
+    }
+
+    #[test]
+    fn backup_publication_never_clobbers_an_existing_destination() {
+        let dir = tempdir().unwrap();
+        let temp = dir.path().join("archive.tmp");
+        let destination = dir.path().join("archive.housecat");
+        std::fs::write(&temp, b"new archive").unwrap();
+        std::fs::write(&destination, b"existing archive").unwrap();
+
+        let result = publish_backup_no_replace(&temp, &destination);
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(std::fs::read(&destination).unwrap(), b"existing archive");
+        assert!(temp.exists());
     }
 }

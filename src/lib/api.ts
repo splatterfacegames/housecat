@@ -99,16 +99,82 @@ let tauriInvoke: typeof import('@tauri-apps/api/core').invoke | null = null;
 /**
  * Invoke Tauri command (only used when in Tauri mode)
  */
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+interface InvokeOptions {
+  /** Interactive commands show one user-facing toast; background work opts out. */
+  notify?: boolean;
+  /** Stable operation name used for diagnostics and toast deduplication. */
+  operation?: string;
+  /** Non-sensitive context safe to include in diagnostics. */
+  context?: Record<string, unknown>;
+}
+
+function newCorrelationId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Fall through for older webviews.
+  }
+  return `hc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function diagnosticContext(context?: Record<string, unknown>): Record<string, unknown> {
+  if (!context) return {};
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(context)) {
+    // Context is an allow-list by shape: never forward text, credentials, or
+    // arbitrary payloads from a failed command into diagnostic logs.
+    if (
+      /(?:key|token|secret|password|credential|source|target|text|prompt|content)/i.test(key)
+    ) {
+      continue;
+    }
+    if (
+      typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'boolean' ||
+      value === null
+    ) {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
+async function invoke<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+  options: InvokeOptions = {}
+): Promise<T> {
   if (!tauriInvoke) {
     const tauri = await import('@tauri-apps/api/core');
     tauriInvoke = tauri.invoke;
   }
+  const correlationId = newCorrelationId();
+  const operation = options.operation ?? cmd;
   try {
     return await tauriInvoke<T>(cmd, args);
   } catch (error) {
     const message = backendErrorMessage(error);
-    toast.error(message, { title: 'HouseCat command failed', duration: 8000 });
+    const diagnostic = {
+      command: cmd,
+      operation,
+      operationId: operation,
+      correlationId,
+      normalizedError: message,
+      context: diagnosticContext(options.context),
+    };
+    // Recording diagnostics is best-effort and must never turn one backend
+    // failure into a second visible failure or an unhandled rejection.
+    void tauriInvoke('record_backend_failure', { diagnostic }).catch(() => undefined);
+    if (options.notify !== false) {
+      toast.error(message, {
+        title: 'HouseCat command failed',
+        duration: 8000,
+        dedupeKey: operation,
+      });
+    }
     throw new Error(message);
   }
 }
@@ -191,7 +257,11 @@ export const projectApi = {
 
   getStats: async (id: string): Promise<ProjectStats> => {
     if (isTauri()) {
-      return invoke('get_project_stats', { id });
+      return invoke(
+        'get_project_stats',
+        { id },
+        { notify: false, operation: 'project-stats-refresh', context: { projectId: id } }
+      );
     }
     await delay();
     const project = mockState.getProject(id);
@@ -200,7 +270,11 @@ export const projectApi = {
 
   calculateDetailedStats: async (projectId: string): Promise<DetailedProjectStats> => {
     if (isTauri()) {
-      return invoke('calculate_project_stats', { projectId });
+      return invoke(
+        'calculate_project_stats',
+        { projectId },
+        { notify: false, operation: 'project-detailed-stats-refresh', context: { projectId } }
+      );
     }
     await delay(300);
     return mockDetailedStats;
@@ -212,7 +286,15 @@ export const projectApi = {
     settings: PreTranslationSettings
   ): Promise<PreTranslationResult> => {
     if (isTauri()) {
-      return invoke('pretranslate_project', { projectId, tmIds, settings });
+      return invoke(
+        'pretranslate_project',
+        { projectId, tmIds, settings },
+        {
+          notify: false,
+          operation: 'project-pretranslation',
+          context: { projectId, tmCount: tmIds.length },
+        }
+      );
     }
     await delay(500);
     return {
@@ -261,18 +343,22 @@ export const segmentApi = {
   updateTarget: async (
     id: string,
     target: string,
-    status: SegmentStatus
+    status: SegmentStatus,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
   ): Promise<void> => {
     if (isTauri()) {
-      return invoke('update_segment_target', { id, target, status });
+      return invoke('update_segment_target', { id, target, status }, options);
     }
     await delay(50);
     mockState.updateSegment(id, target, status);
   },
 
-  confirm: async (id: string): Promise<void> => {
+  confirm: async (
+    id: string,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
+  ): Promise<void> => {
     if (isTauri()) {
-      return invoke('confirm_segment', { id });
+      return invoke('confirm_segment', { id }, options);
     }
     await delay(50);
     mockState.updateSegment(id, '', 'approved');
@@ -626,7 +712,15 @@ export const glossaryApi = {
     glossaryIds: string[]
   ): Promise<GlossaryEntry[]> => {
     if (isTauri()) {
-      return invoke('find_matching_terms', { text, glossaryIds });
+      return invoke(
+        'find_matching_terms',
+        { text, glossaryIds },
+        {
+          notify: false,
+          operation: 'glossary-match-refresh',
+          context: { glossaryCount: glossaryIds.length },
+        }
+      );
     }
     await delay();
     const textLower = text.toLowerCase();
@@ -656,9 +750,13 @@ export const gitApi = {
     return true;
   },
 
-  createCheckpoint: async (path: string, message: string): Promise<string> => {
+  createCheckpoint: async (
+    path: string,
+    message: string,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
+  ): Promise<string> => {
     if (isTauri()) {
-      return invoke('git_create_checkpoint', { path, message });
+      return invoke('git_create_checkpoint', { path, message }, options);
     }
     await delay(300);
     return Math.random().toString(36).substring(2, 10);
@@ -811,9 +909,12 @@ export const gitApi = {
     return true;
   },
 
-  getUntrackedFiles: async (path: string): Promise<UntrackedFile[]> => {
+  getUntrackedFiles: async (
+    path: string,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
+  ): Promise<UntrackedFile[]> => {
     if (isTauri()) {
-      return invoke('git_get_untracked_files', { path });
+      return invoke('git_get_untracked_files', { path }, options);
     }
     await delay();
     return [];
@@ -919,7 +1020,11 @@ export const gitApi = {
 export const fileApi = {
   import: async (projectId: string, filePath: string): Promise<ImportResult> => {
     if (isTauri()) {
-      return invoke('import_file', { projectId, filePath });
+      return invoke(
+        'import_file',
+        { projectId, filePath },
+        { notify: false, operation: 'file-import', context: { projectId } }
+      );
     }
     await delay(500);
     const filename = filePath.split(/[/\\]/).pop() || 'imported.xml';
@@ -932,7 +1037,11 @@ export const fileApi = {
 
   reimport: async (fileId: string): Promise<ImportResult> => {
     if (isTauri()) {
-      return invoke('reimport_file', { fileId });
+      return invoke(
+        'reimport_file',
+        { fileId },
+        { notify: false, operation: 'file-reimport', context: { fileId } }
+      );
     }
     await delay(500);
     return {
@@ -942,9 +1051,14 @@ export const fileApi = {
     };
   },
 
-  export: async (fileId: string, outputPath: string, format: string): Promise<void> => {
+  export: async (
+    fileId: string,
+    outputPath: string,
+    format: string,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
+  ): Promise<void> => {
     if (isTauri()) {
-      return invoke('export_file', { fileId, outputPath, format });
+      return invoke('export_file', { fileId, outputPath, format }, options);
     }
     await delay(500);
   },
@@ -966,7 +1080,11 @@ export const fileApi = {
 
   list: async (projectId: string): Promise<ProjectFile[]> => {
     if (isTauri()) {
-      return invoke('list_project_files', { projectId });
+      return invoke(
+        'list_project_files',
+        { projectId },
+        { notify: false, operation: 'project-files-refresh', context: { projectId } }
+      );
     }
     await delay();
     return mockFiles.filter(f => f.project_id === projectId);
@@ -1288,10 +1406,13 @@ export const characterApi = {
     cardId: string,
     data: CharacterCardData,
     avatarPath?: string | null,
-    note?: string
+    note?: string,
+    projectId?: string
   ): Promise<SaveCardResult> => {
     if (isTauri()) {
+      if (!projectId) throw new Error('An active project is required to save a character card');
       return invoke('save_character_card', {
+        projectId,
         cardId,
         data,
         avatarPath: avatarPath ?? null,
@@ -1308,18 +1429,22 @@ export const characterApi = {
     return { card, stale_segment_count: 3 };
   },
 
-  delete: async (cardId: string): Promise<void> => {
+  delete: async (cardId: string, projectId?: string): Promise<void> => {
     if (isTauri()) {
-      return invoke('delete_character_card', { cardId });
+      if (!projectId) throw new Error('An active project is required to delete a character card');
+      return invoke('delete_character_card', { projectId, cardId });
     }
     await delay();
     const idx = mockCharacterCards.findIndex(c => c.id === cardId);
     if (idx >= 0) mockCharacterCards.splice(idx, 1);
   },
 
-  listRevisions: async (cardId: string): Promise<CharacterCardRevision[]> => {
+  listRevisions: async (
+    cardId: string,
+    options: Pick<InvokeOptions, 'notify' | 'operation' | 'context'> = {}
+  ): Promise<CharacterCardRevision[]> => {
     if (isTauri()) {
-      return invoke('list_character_card_revisions', { cardId });
+      return invoke('list_character_card_revisions', { cardId }, options);
     }
     await delay();
     const card = mockCharacterCards.find(c => c.id === cardId);
@@ -1430,9 +1555,10 @@ export const characterApi = {
     };
   },
 
-  listStaleSegments: async (cardId: string): Promise<StaleSegment[]> => {
+  listStaleSegments: async (cardId: string, projectId?: string): Promise<StaleSegment[]> => {
     if (isTauri()) {
-      return invoke('list_stale_character_segments', { cardId });
+      if (!projectId) throw new Error('An active project is required to list stale segments');
+      return invoke('list_stale_character_segments', { projectId, cardId });
     }
     await delay();
     return mockSegments.slice(0, 3).map((segment, idx) => ({
@@ -1448,10 +1574,17 @@ export const characterApi = {
   requestRework: async (
     cardId: string,
     segmentIds: string[],
-    note?: string
+    note?: string,
+    projectId?: string
   ): Promise<number> => {
     if (isTauri()) {
-      return invoke('request_character_rework', { cardId, segmentIds, note: note ?? null });
+      if (!projectId) throw new Error('An active project is required to request character rework');
+      return invoke('request_character_rework', {
+        projectId,
+        cardId,
+        segmentIds,
+        note: note ?? null,
+      });
     }
     await delay();
     return segmentIds.length;

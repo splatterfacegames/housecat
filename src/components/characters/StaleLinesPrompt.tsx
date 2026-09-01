@@ -15,9 +15,10 @@ import { useCharacterStore } from '../../stores/characterStore';
 interface Props {
   card: CharacterCard;
   count: number;
+  projectId: string;
 }
 
-export function StaleLinesPrompt({ card, count }: Props) {
+export function StaleLinesPrompt({ card, count, projectId }: Props) {
   const {
     staleSegments,
     loadStaleSegments,
@@ -36,7 +37,7 @@ export function StaleLinesPrompt({ card, count }: Props) {
   }, [card.id, card.revision]);
 
   const handleReview = async () => {
-    await loadStaleSegments(card.id);
+    await loadStaleSegments(card.id, projectId);
     const segments = useCharacterStore.getState().staleSegments;
     setSelected(new Set(segments.map((s) => s.segment_id)));
     setExpanded(true);
@@ -52,7 +53,12 @@ export function StaleLinesPrompt({ card, count }: Props) {
   };
 
   const handleQueue = async () => {
-    const result = await requestRework(card.id, [...selected], note.trim() || undefined);
+    const result = await requestRework(
+      card.id,
+      [...selected],
+      note.trim() || undefined,
+      projectId
+    );
     if (result !== null) setQueued(result);
   };
 

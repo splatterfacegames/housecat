@@ -65,7 +65,10 @@ export function NewFilesNotification() {
         : `Import ${files.length} files`;
 
       console.log('[AutoImport] Creating checkpoint:', message);
-      await gitApi.createCheckpoint(currentProject.path, message);
+      await gitApi.createCheckpoint(currentProject.path, message, {
+        notify: false,
+        operation: 'auto-import-checkpoint',
+      });
       showToast(`${files.length} file${files.length > 1 ? 's' : ''}`, true, 'Checkpoint created', true);
     } catch (error) {
       console.error('[AutoImport] Failed to create checkpoint:', error);
@@ -114,7 +117,10 @@ export function NewFilesNotification() {
     if (!currentProject?.path) return;
 
     try {
-      const untracked = await gitApi.getUntrackedFiles(currentProject.path);
+      const untracked = await gitApi.getUntrackedFiles(currentProject.path, {
+        notify: false,
+        operation: 'auto-import-scan',
+      });
       const known = new Set(
         files.map((f) => f.relative_path.split(/[/\\]/).pop() || f.filename)
       );

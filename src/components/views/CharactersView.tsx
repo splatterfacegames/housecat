@@ -276,7 +276,7 @@ export function CharactersView() {
             Select a character card
           </div>
         ) : tab === 'card' ? (
-          <CharacterCardEditor card={selectedCard} />
+          <CharacterCardEditor card={selectedCard} projectId={currentProject.id} />
         ) : tab === 'preview' ? (
           <div style={{ flex: 1, overflowY: 'auto' }}>
             <CharacterCardPreview card={selectedCard} />

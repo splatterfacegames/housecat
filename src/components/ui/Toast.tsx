@@ -99,6 +99,8 @@ export interface Toast {
   duration?: number | undefined;
   dismissible?: boolean | undefined;
   action?: ToastAction | undefined;
+  /** Stable operation key used to collapse repeated refresh/background errors. */
+  dedupeKey?: string | undefined;
 }
 
 export interface ToastOptions {
@@ -107,7 +109,13 @@ export interface ToastOptions {
   duration?: number;
   dismissible?: boolean;
   action?: ToastAction;
+  /** Optional stable key; only one visible toast is kept for a key. */
+  dedupeKey?: string;
+  /** Alias accepted by callers that use the shorter name. */
+  key?: string;
 }
+
+const MAX_VISIBLE_TOASTS = 5;
 
 // Toast Context for provider pattern
 interface ToastContextValue {
@@ -163,9 +171,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       duration: options.duration ?? 5000,
       dismissible: options.dismissible ?? true,
       action: options.action,
+      dedupeKey: options.dedupeKey ?? options.key,
     };
 
-    setToasts((prev) => [...prev, newToast]);
+    setToasts((prev) => {
+      const key = newToast.dedupeKey;
+      if (key) {
+        const existingIndex = prev.findIndex((toast) => toast.dedupeKey === key);
+        if (existingIndex >= 0) {
+          const next = [...prev];
+          next[existingIndex] = { ...newToast, id: prev[existingIndex]!.id };
+          return next;
+        }
+      }
+      return [...prev, newToast].slice(-MAX_VISIBLE_TOASTS);
+    });
     return id;
   }, []);
 

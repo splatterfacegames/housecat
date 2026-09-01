@@ -81,6 +81,30 @@ impl<'a> CharacterRepository<'a> {
         Ok(card)
     }
 
+    /// Return a card only when it is visible from the active project.  A card
+    /// may either be owned by the project or be explicitly linked to it.
+    fn card_for_project_on(
+        conn: &Connection,
+        project_id: &Uuid,
+        id: &Uuid,
+    ) -> DbResult<Option<CharacterCard>> {
+        let Some(card) = Self::card_on(conn, id)? else {
+            return Ok(None);
+        };
+        if card.project_id == *project_id {
+            return Ok(Some(card));
+        }
+        let linked: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM project_character_cards
+                WHERE project_id = ? AND character_card_id = ?
+            )",
+            rusqlite::params![project_id.to_string(), id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(linked.then_some(card))
+    }
+
     pub fn list_cards(&self, project_id: &Uuid) -> DbResult<Vec<CharacterCard>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare(
@@ -143,9 +167,94 @@ impl<'a> CharacterRepository<'a> {
         Ok(saved)
     }
 
+    /// Save a card through an active project context.  Shared cards retain a
+    /// single global revision history, but the caller must prove that the
+    /// card is visible from this project before editing it.
+    pub fn save_card_for_project(
+        &self,
+        project_id: &Uuid,
+        id: &Uuid,
+        data: &CharacterCardData,
+        avatar_path: Option<&str>,
+        note: Option<&str>,
+    ) -> DbResult<CharacterCard> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        let Some(_visible) = Self::card_for_project_on(&tx, project_id, id)? else {
+            return Err(super::DbError::Validation(
+                "That character card is not available in the active project".to_string(),
+            ));
+        };
+
+        let current: u32 = tx.query_row(
+            "SELECT revision FROM character_cards WHERE id = ?",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        let revision = current.saturating_add(1);
+        let now = chrono::Utc::now();
+        let json = serde_json::to_string(data).unwrap_or_else(|_| "{}".to_string());
+
+        tx.execute(
+            "UPDATE character_cards
+             SET name = ?, data = ?, avatar_path = ?, revision = ?, modified_at = ?
+             WHERE id = ?",
+            params![
+                data.name,
+                json,
+                avatar_path,
+                revision,
+                now.to_rfc3339(),
+                id.to_string(),
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO character_card_revisions (card_id, revision, data, note, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+            params![id.to_string(), revision, json, note, now.to_rfc3339()],
+        )?;
+        let saved = Self::card_on(&tx, id)?.ok_or(super::DbError::NotInitialized)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     pub fn delete_card(&self, id: &Uuid) -> DbResult<()> {
         let conn = self.db.get()?;
         conn.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
+        Ok(())
+    }
+
+    /// Delete a card from an active project.  Deleting the owning project's
+    /// card removes the global card and its cascaded history.  Deleting a
+    /// shared card from another project only removes that project's link and
+    /// local speaker/rework rows.
+    pub fn delete_card_for_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        let Some(card) = Self::card_for_project_on(&tx, project_id, id)? else {
+            return Err(super::DbError::Validation(
+                "That character card is not available in the active project".to_string(),
+            ));
+        };
+
+        if card.project_id == *project_id {
+            tx.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
+        } else {
+            tx.execute(
+                "DELETE FROM project_character_cards
+                 WHERE project_id = ? AND character_card_id = ?",
+                params![project_id.to_string(), id.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
+                params![project_id.to_string(), id.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM rework_requests WHERE project_id = ? AND card_id = ?",
+                params![project_id.to_string(), id.to_string()],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -227,6 +336,11 @@ impl<'a> CharacterRepository<'a> {
         let conn = self.db.get()?;
         match card_id {
             Some(card_id) => {
+                if Self::card_for_project_on(&conn, project_id, card_id)?.is_none() {
+                    return Err(super::DbError::Validation(
+                        "That character card is not available in the active project".to_string(),
+                    ));
+                }
                 conn.execute(
                     "INSERT INTO speaker_card_links (project_id, speaker, card_id)
                      VALUES (?, ?, ?)
@@ -354,6 +468,74 @@ impl<'a> CharacterRepository<'a> {
             .collect())
     }
 
+    /// List stale lines using the active project for all scope checks.  This
+    /// matters for a shared card: each project has its own speaker links and
+    /// translated segments even though the card revision is global.
+    pub fn list_stale_segments_for_project(
+        &self,
+        project_id: &Uuid,
+        card_id: &Uuid,
+    ) -> DbResult<Vec<StaleSegment>> {
+        let conn = self.db.get()?;
+        let Some(card) = Self::card_for_project_on(&conn, project_id, card_id)? else {
+            return Err(super::DbError::Validation(
+                "That character card is not available in the active project".to_string(),
+            ));
+        };
+        let speakers: Vec<String> = Self::speaker_links_on(&conn, project_id)?
+            .into_iter()
+            .filter(|(_, id)| id == card_id)
+            .map(|(speaker, _)| speaker)
+            .collect();
+        if speakers.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT id, idx, source, target, metadata, modified_at
+             FROM segments
+             WHERE project_id = ? AND target != '' AND modified_at < ?
+             ORDER BY CAST(idx AS INTEGER)",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![project_id.to_string(), card.modified_at.to_rfc3339()],
+                |row| {
+                    let metadata: Option<SegmentMetadata> = row
+                        .get::<_, Option<String>>("metadata")?
+                        .and_then(|raw| serde_json::from_str(&raw).ok());
+                    let speaker = metadata
+                        .and_then(|metadata| metadata.resname)
+                        .as_deref()
+                        .and_then(speaker_from_resname);
+                    Ok((
+                        StaleSegment {
+                            segment_id: parse_uuid(row, "id")?,
+                            index: row.get::<_, i64>("idx")? as u32,
+                            source: row.get("source")?,
+                            target: row.get("target")?,
+                            speaker: speaker.clone().unwrap_or_default(),
+                            modified_at: crate::db::parse_datetime(
+                                &row.get::<_, String>("modified_at")?,
+                            ),
+                        },
+                        speaker,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows
+            .into_iter()
+            .filter(|(_, speaker)| {
+                speaker
+                    .as_ref()
+                    .is_some_and(|speaker| speakers.contains(speaker))
+            })
+            .map(|(segment, _)| segment)
+            .collect())
+    }
+
     /// Queue lines for rework against a card revision. Caller-driven only.
     ///
     /// Returns the number of requests created; segments that already have an
@@ -379,6 +561,62 @@ impl<'a> CharacterRepository<'a> {
                 params![
                     Uuid::new_v4().to_string(),
                     card.project_id.to_string(),
+                    segment_id.to_string(),
+                    card_id.to_string(),
+                    card.revision,
+                    note,
+                    now,
+                ],
+            )?;
+            created += rows as u32;
+        }
+        tx.commit()?;
+        Ok(created)
+    }
+
+    /// Queue requests in the active project.  Every segment is checked before
+    /// insertion so a request can never smuggle a foreign project's segment
+    /// into the queue, and the request's project is always the active one.
+    pub fn create_rework_requests_for_project(
+        &self,
+        project_id: &Uuid,
+        card_id: &Uuid,
+        segment_ids: &[Uuid],
+        note: Option<&str>,
+    ) -> DbResult<u32> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        let Some(card) = Self::card_for_project_on(&tx, project_id, card_id)? else {
+            return Err(super::DbError::Validation(
+                "That character card is not available in the active project".to_string(),
+            ));
+        };
+
+        for segment_id in segment_ids {
+            let segment_project: Option<String> = tx
+                .query_row(
+                    "SELECT project_id FROM segments WHERE id = ?",
+                    [segment_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if segment_project.as_deref() != Some(&project_id.to_string()) {
+                return Err(super::DbError::Validation(
+                    "Every rework segment must belong to the active project".to_string(),
+                ));
+            }
+        }
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut created = 0;
+        for segment_id in segment_ids {
+            let rows = tx.execute(
+                "INSERT OR IGNORE INTO rework_requests
+                 (id, project_id, segment_id, card_id, card_revision, status, assignee, note, created_at)
+                 VALUES (?, ?, ?, ?, ?, 'pending', 'unassigned', ?, ?)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    project_id.to_string(),
                     segment_id.to_string(),
                     card_id.to_string(),
                     card.revision,
@@ -801,5 +1039,111 @@ mod tests {
         assert!(repo.list_revisions(&card.id).unwrap().is_empty());
         assert!(repo.list_rework_requests(&project_id, None).unwrap().is_empty());
         assert!(repo.card_for_segment(&segment_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_card_operations_are_scoped_to_the_active_project() {
+        let (db, owner_project) = setup();
+        let shared_project = Uuid::new_v4();
+        let shared_file = Uuid::new_v4();
+        {
+            let conn = db.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, source_lang, target_lang, path, settings)
+                 VALUES (?, 'Shared project', 'en', 'ja', '/tmp/shared', '{}')",
+                [shared_project.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_files (id, project_id, filename, format, relative_path)
+                 VALUES (?, ?, 'shared.lua', 'lua', 'shared.lua')",
+                params![shared_file.to_string(), shared_project.to_string()],
+            )
+            .unwrap();
+        }
+
+        let repo = CharacterRepository::new(&db);
+        let card = card(&owner_project, "Ines");
+        repo.create_card(&card).unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO project_character_cards (project_id, character_card_id)
+                 VALUES (?, ?)",
+                params![shared_project.to_string(), card.id.to_string()],
+            )
+            .unwrap();
+        repo.set_speaker_link(&owner_project, "INES", Some(&card.id))
+            .unwrap();
+        repo.set_speaker_link(&shared_project, "INES", Some(&card.id))
+            .unwrap();
+
+        let owner_segment = insert_segment(
+            &db,
+            &owner_project,
+            1,
+            "old owner",
+            Some("INES, owner.moon"),
+            "2020-01-01T00:00:00Z",
+        );
+        let shared_segment = insert_segment(
+            &db,
+            &shared_project,
+            1,
+            "old shared",
+            Some("INES, shared.moon"),
+            "2020-01-01T00:00:00Z",
+        );
+        assert_ne!(owner_segment, shared_segment);
+
+        repo.save_card_for_project(&owner_project, &card.id, &card.data, None, None)
+            .unwrap();
+        let shared_data = CharacterCardData {
+            personality: "shared revision".to_string(),
+            ..card.data.clone()
+        };
+        let shared_saved = repo
+            .save_card_for_project(&shared_project, &card.id, &shared_data, None, None)
+            .unwrap();
+        assert_eq!(shared_saved.data.personality, "shared revision");
+        let rejected = repo.create_rework_requests_for_project(
+            &shared_project,
+            &card.id,
+            &[owner_segment],
+            Some("must reject foreign segment"),
+        );
+        assert!(matches!(rejected, Err(crate::db::DbError::Validation(message)) if message.contains("active project")));
+        assert!(repo.list_rework_requests(&shared_project, None).unwrap().is_empty());
+        let stale = repo
+            .list_stale_segments_for_project(&shared_project, &card.id)
+            .unwrap();
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].segment_id, shared_segment);
+
+        assert_eq!(
+            repo.create_rework_requests_for_project(
+                &shared_project,
+                &card.id,
+                &[shared_segment],
+                Some("shared voice")
+            )
+            .unwrap(),
+            1
+        );
+        let requests = repo.list_rework_requests(&shared_project, None).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].project_id, shared_project);
+
+        repo.delete_card_for_project(&shared_project, &card.id)
+            .unwrap();
+        assert!(repo.get_card(&card.id).unwrap().is_some());
+        assert_eq!(repo.list_cards(&shared_project).unwrap().len(), 0);
+        assert_eq!(repo.list_cards(&owner_project).unwrap().len(), 1);
+        assert!(repo.list_rework_requests(&shared_project, None).unwrap().is_empty());
+        assert!(repo.card_for_segment(&shared_segment).unwrap().is_none());
+        assert_eq!(
+            repo.card_for_segment(&owner_segment).unwrap().unwrap().id,
+            card.id
+        );
     }
 }

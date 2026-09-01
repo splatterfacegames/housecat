@@ -4,7 +4,7 @@
  * Clean Atlassian-style dialog for creating a new translation project.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
@@ -63,13 +63,26 @@ export function NewProjectModal() {
   const [sourceLang, setSourceLang] = useState('en');
   const [targetLang, setTargetLang] = useState('de');
   const [path, setPath] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const operationRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+    operationRef.current += 1;
+  }, []);
+
+  const isBusy = isLoading || isSubmitting;
 
   const handleClose = () => {
+    if (isBusy) return;
+    operationRef.current += 1;
     setPendingImportPath(null);
     closeNewProjectModal();
   };
 
   const handleSelectPath = async () => {
+    if (isBusy) return;
     try {
       const selected = await openDialog({
         directory: true,
@@ -84,33 +97,48 @@ export function NewProjectModal() {
   };
 
   const handleCreate = async () => {
-    if (!name.trim() || !path) return;
+    if (!name.trim() || !path || sourceLang === targetLang || isBusy) return;
+    const operation = ++operationRef.current;
+    const fileToImport = pendingImportPath;
+    setIsSubmitting(true);
 
     try {
       await createProject(name, sourceLang, targetLang, path);
-      const fileToImport = pendingImportPath;
+      if (!mountedRef.current || operation !== operationRef.current) return;
       setPendingImportPath(null);
-      closeNewProjectModal();
       if (fileToImport) {
         try {
           await importFile(fileToImport);
-          addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
+          if (mountedRef.current && operation === operationRef.current) {
+            addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
+          }
         } catch (importError) {
-          addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
+          if (mountedRef.current && operation === operationRef.current) {
+            addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
+          }
         }
+      }
+      if (mountedRef.current && operation === operationRef.current) {
+        closeNewProjectModal();
       }
     } catch {
       // Error is handled by the store
+    } finally {
+      if (mountedRef.current && operation === operationRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
-  const isValid = name.trim() && path && sourceLang !== targetLang;
+  const isValid = Boolean(name.trim() && path && sourceLang !== targetLang);
 
   return (
     <>
       {/* Backdrop */}
       <div
-        onClick={handleClose}
+        onClick={() => {
+          if (!isBusy) handleClose();
+        }}
         style={{
           position: 'fixed',
           inset: 0,
@@ -158,6 +186,7 @@ export function NewProjectModal() {
           </h2>
           <button
             onClick={handleClose}
+            disabled={isBusy}
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
@@ -266,6 +295,7 @@ export function NewProjectModal() {
               />
               <button
                 onClick={handleSelectPath}
+                disabled={isBusy}
                 className="btn btn-secondary"
                 title="Browse folders"
                 style={{
@@ -294,17 +324,18 @@ export function NewProjectModal() {
         >
           <button
             onClick={handleClose}
+            disabled={isBusy}
             className="btn btn-secondary"
           >
             Cancel
           </button>
           <button
             onClick={handleCreate}
-            disabled={!isValid || isLoading}
+            disabled={!isValid || isBusy}
             className="btn btn-primary"
-            style={{ opacity: !isValid || isLoading ? 0.5 : 1 }}
+            style={{ opacity: !isValid || isBusy ? 0.5 : 1 }}
           >
-            {isLoading ? 'Creating...' : 'Create project'}
+            {isLoading || isSubmitting ? 'Creating...' : 'Create project'}
           </button>
         </div>
       </div>

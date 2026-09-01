@@ -27,6 +27,10 @@ pub const TEMPLATE_KEY: &str = "lua_template";
 
 #[derive(Debug, Clone)]
 struct LuaEntry {
+    /// Identifier immediately to the left of the assignment (`t` in
+    /// `t[1] = ...`).  Keeping it until the file shape is known prevents an
+    /// unrelated table such as `config.title` from becoming a segment.
+    table: String,
     key: String,
     quote: char,
     value_span: Range<usize>,
@@ -487,6 +491,7 @@ impl LuaTableParser {
     ) -> ParserResult<Option<(LuaEntry, usize)>> {
         let bytes = content.as_bytes();
         let name_end = Self::identifier_end(bytes, start);
+        let table = content[start..name_end].to_string();
         let mut cursor = Self::skip_lua_whitespace(bytes, name_end);
         let lhs_key = match bytes.get(cursor).copied() {
             Some(b'.') => {
@@ -594,6 +599,7 @@ impl LuaTableParser {
         let key = Self::key_from_parts(&lhs_key.0, lhs_key.1)?;
         Ok(Some((
             LuaEntry {
+                table,
                 key,
                 quote: quote_byte as char,
                 value_span: value_start..value_end,
@@ -607,6 +613,12 @@ impl LuaTableParser {
     fn scan_entries(&self, content: &str) -> ParserResult<Vec<LuaEntry>> {
         let bytes = content.as_bytes();
         let mut entries = Vec::new();
+        let mut returned_roots = Vec::new();
+        // Unsupported assignment shapes are retained until the returned root
+        // is known.  A foreign table is outside the localization contract and
+        // must not make an otherwise valid returned-root file fail; the same
+        // shape on the returned root remains an error below.
+        let mut unsupported_assignments: Vec<(String, String)> = Vec::new();
         let mut index = 0;
         let mut line = 1;
         let mut statement_start = true;
@@ -647,12 +659,54 @@ impl LuaTableParser {
             }
 
             if statement_start && Self::is_identifier_start(bytes[index]) {
-                if let Some((entry, end)) = self.try_entry(content, index, line)? {
-                    line += Self::line_break_count(bytes, index, end);
-                    index = end;
-                    entries.push(entry);
+                let identifier_end = Self::identifier_end(bytes, index);
+                if &content[index..identifier_end] == "return" {
+                    let cursor = Self::skip_lua_whitespace(bytes, identifier_end);
+                    let Some(first) = bytes.get(cursor).copied() else {
+                        return Err(ParserError::Unsupported(
+                            "Lua return statement does not identify a table".to_string(),
+                        ));
+                    };
+                    if !Self::is_identifier_start(first) {
+                        return Err(ParserError::Unsupported(
+                            "Lua return expression is ambiguous; expected a table identifier"
+                                .to_string(),
+                        ));
+                    }
+                    let root_end = Self::identifier_end(bytes, cursor);
+                    let after_root = Self::skip_horizontal_whitespace(bytes, root_end);
+                    let valid_end = after_root == bytes.len()
+                        || Self::line_break_len(bytes, after_root) > 0
+                        || bytes.get(after_root) == Some(&b';')
+                        || bytes
+                            .get(after_root..)
+                            .is_some_and(|rest| rest.starts_with(b"--"));
+                    if !valid_end {
+                        return Err(ParserError::Unsupported(
+                            "Lua return expression is ambiguous; expected a table identifier"
+                                .to_string(),
+                        ));
+                    }
+                    returned_roots.push(content[cursor..root_end].to_string());
+                    index = root_end;
                     statement_start = false;
                     continue;
+                }
+                match self.try_entry(content, index, line) {
+                    Ok(Some((entry, end))) => {
+                        line += Self::line_break_count(bytes, index, end);
+                        index = end;
+                        entries.push(entry);
+                        statement_start = false;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        unsupported_assignments.push((
+                            content[index..identifier_end].to_string(),
+                            error.to_string(),
+                        ));
+                    }
                 }
                 index = Self::identifier_end(bytes, index);
                 statement_start = false;
@@ -688,6 +742,46 @@ impl LuaTableParser {
 
             index += Self::next_char_len(content, index);
             statement_start = false;
+        }
+
+        if returned_roots.len() > 1 {
+            return Err(ParserError::Unsupported(
+                "Lua file returns more than one table; the localization root is ambiguous"
+                    .to_string(),
+            ));
+        }
+
+        if let Some(root) = returned_roots.first() {
+            if let Some((_, error)) = unsupported_assignments
+                .iter()
+                .find(|(table, _)| table == root)
+            {
+                return Err(ParserError::Unsupported(error.clone()));
+            }
+            entries.retain(|entry| entry.table == *root);
+            if entries.is_empty() {
+                return Err(ParserError::Unsupported(
+                    "Lua table shape is unsupported; returned root has no translatable string entries"
+                        .to_string(),
+                ));
+            }
+        } else {
+            let mut roots = std::collections::HashSet::new();
+            for entry in &entries {
+                roots.insert(entry.table.as_str());
+            }
+            for (table, _) in &unsupported_assignments {
+                roots.insert(table.as_str());
+            }
+            if roots.len() > 1 {
+                return Err(ParserError::Unsupported(
+                    "Lua executable shape has no return and more than one assignment table"
+                        .to_string(),
+                ));
+            }
+            if let Some((_, error)) = unsupported_assignments.first() {
+                return Err(ParserError::Unsupported(error.clone()));
+            }
         }
 
         Ok(entries)
@@ -976,12 +1070,6 @@ impl BilingualParser for LuaTableParser {
         let content = String::from_utf8(data.to_vec())
             .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {}", e)))?;
         let parsed = self.parse_str(&content)?;
-        if parsed.segments.is_empty() && content.contains("return") {
-            return Err(ParserError::Unsupported(
-                "Lua table shape is unsupported; no translatable string entries were found"
-                    .to_string(),
-            ));
-        }
         self.validate_shape(&parsed)?;
         Ok(parsed)
     }
@@ -1003,6 +1091,7 @@ impl BilingualParser for LuaTableParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     const SAMPLE: &str = r#"-- header comment
 local t = {}
@@ -1048,6 +1137,57 @@ return t
         );
         assert_eq!(parsed.segments[0].source, "I can't do that.");
         assert!(parsed.segments.iter().all(|s| s.target.is_empty()));
+    }
+
+    #[test]
+    fn binds_entries_to_the_returned_root_and_ignores_unrelated_tables() {
+        let input = r#"local config = {}
+config.title = "Do not export this"
+config.options = {
+  { "also unrelated" },
+}
+local t = {}
+t[1] = "Source"
+return t
+"#;
+        let parsed = parse(input);
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("n:1"));
+
+        let mut translated = parsed.clone();
+        translated.segments[0].target = "翻訳".to_string();
+        let output = {
+            let path = std::env::temp_dir().join(format!("housecat-lua-root-{}.lua", Uuid::new_v4()));
+            LuaTableParser::new().write_file(&path, &translated).unwrap();
+            let output = std::fs::read_to_string(&path).unwrap();
+            let _ = std::fs::remove_file(path);
+            output
+        };
+        assert!(output.contains("config.title = \"Do not export this\""));
+        assert!(output.contains("t[1] = \"翻訳\""));
+    }
+
+    #[test]
+    fn rejects_unsupported_shapes_on_the_returned_root_but_not_foreign_roots() {
+        let parser = LuaTableParser::new();
+        let foreign_nested = "config.options = {\n  { \"ignored\" },\n}\nt[1] = \"Source\"\nreturn t\n";
+        assert_eq!(parser.parse_bytes(foreign_nested.as_bytes()).unwrap().segments.len(), 1);
+
+        let returned_nested = "t.options = {\n  { \"unsupported\" },\n}\nt[1] = \"Source\"\nreturn t\n";
+        assert!(parser.parse_bytes(returned_nested.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_return_and_no_return_executable_shapes() {
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"local a = {}\na.x = \"a\"\nlocal b = {}\nb.x = \"b\"\n")
+            .is_err());
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"local a = {}\na.x = \"a\"\nreturn a, b\n")
+            .is_err());
+        assert!(LuaTableParser::new()
+            .parse_bytes(b"local a = {}\na.x = \"a\"\nreturn build(a)\n")
+            .is_err());
     }
 
     #[test]

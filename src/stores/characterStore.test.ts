@@ -26,6 +26,21 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().revisions).toEqual(revisions);
   });
 
+  it('keeps a durably imported card when the optional history refresh fails', async () => {
+    const imported = card('history-refresh-fails');
+    const importCard = vi.spyOn(characterApi, 'import').mockResolvedValue(imported);
+    const refreshRevisions = vi.spyOn(characterApi, 'listRevisions').mockRejectedValue(new Error('database busy'));
+
+    const result = await useCharacterStore.getState().importCard('project', 'card.png');
+
+    expect(result).toEqual(imported);
+    expect(useCharacterStore.getState().cards.some((value) => value.id === imported.id)).toBe(true);
+    expect(useCharacterStore.getState().selectedCardId).toBe(imported.id);
+    expect(useCharacterStore.getState().error).toContain('history could not be refreshed');
+    expect(importCard).toHaveBeenCalledOnce();
+    expect(refreshRevisions).toHaveBeenCalledOnce();
+  });
+
   it('keeps the stale prompt when queueing fails', async () => {
     useCharacterStore.setState({ pendingStaleCount: 2 });
     vi.spyOn(characterApi, 'requestRework').mockRejectedValue(new Error('offline'));

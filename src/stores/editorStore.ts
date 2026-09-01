@@ -37,6 +37,8 @@ export interface PropagationResult {
   targetSegmentIds: string[];
   translatedText: string;
   count: number;
+  /** Number of selected targets whose backend update failed. */
+  failed?: number;
 }
 
 /** Undo/redo history entry */
@@ -118,11 +120,11 @@ interface EditorState {
   getIdenticalSegments: (segmentId: string) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
   undoLastPropagation: () => Promise<void>;
-  batchPropagate: () => Promise<{ propagated: number; skipped: number }>;
+  batchPropagate: () => Promise<{ propagated: number; skipped: number; failed: number }>;
   
   // Batch operations
-  confirmAllSegments: () => Promise<{ confirmed: number; skipped: number }>;
-  clearAllTargets: () => Promise<{ cleared: number; skipped: number }>;
+  confirmAllSegments: () => Promise<{ confirmed: number; skipped: number; failed: number }>;
+  clearAllTargets: () => Promise<{ cleared: number; skipped: number; failed: number }>;
   
   // Filter actions
   setFilterStatus: (status: SegmentStatusFilter) => void;
@@ -720,9 +722,15 @@ export const useEditorStore = create<EditorState>()(
 
         // Update each target segment
         const errors: string[] = [];
+        const successfulTargetIds: string[] = [];
         for (const targetId of toSegmentIds) {
           try {
-            await segmentApi.updateTarget(targetId, translatedText, targetStatus);
+            await segmentApi.updateTarget(targetId, translatedText, targetStatus, {
+              notify: false,
+              operation: 'segment-propagation',
+              context: { segmentId: targetId },
+            });
+            successfulTargetIds.push(targetId);
           } catch (err) {
             errors.push(`Failed to propagate to segment ${targetId}: ${errorText(err)}`);
           }
@@ -732,9 +740,9 @@ export const useEditorStore = create<EditorState>()(
           set({ error: errors.join('; ') });
         }
 
-        // Update local state
+        // Update local state only for targets that were persisted successfully.
         const updatedSegments = segments.map(s => {
-          if (toSegmentIds.includes(s.id)) {
+          if (successfulTargetIds.includes(s.id)) {
             return { ...s, target: translatedText, status: targetStatus };
           }
           return s;
@@ -744,9 +752,10 @@ export const useEditorStore = create<EditorState>()(
         
         const result: PropagationResult = {
           sourceSegmentId: fromSegmentId,
-          targetSegmentIds: toSegmentIds,
+          targetSegmentIds: successfulTargetIds,
           translatedText,
-          count: toSegmentIds.length - errors.length,
+          count: successfulTargetIds.length,
+          failed: errors.length,
         };
 
         set({
@@ -754,7 +763,7 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
           lastPropagation: result,
           // Update current segment if it was one of the targets
-          currentSegment: currentSegment && toSegmentIds.includes(currentSegment.id)
+          currentSegment: currentSegment && successfulTargetIds.includes(currentSegment.id)
             ? { ...currentSegment, target: translatedText, status: targetStatus }
             : currentSegment,
         });
@@ -770,11 +779,18 @@ export const useEditorStore = create<EditorState>()(
           throw new Error('No propagation to undo');
         }
 
-        // Clear targets on propagated segments
+        // Clear targets on propagated segments, retaining any target whose undo
+        // failed so the local state does not diverge from the backend.
         const errors: string[] = [];
+        const successfulUndoIds: string[] = [];
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
-            await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS);
+            await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
+              notify: false,
+              operation: 'segment-propagation-undo',
+              context: { segmentId: targetId },
+            });
+            successfulUndoIds.push(targetId);
           } catch (err) {
             errors.push(`Failed to undo propagation on segment ${targetId}: ${errorText(err)}`);
           }
@@ -786,7 +802,7 @@ export const useEditorStore = create<EditorState>()(
 
         // Update local state
         const updatedSegments = segments.map(s => {
-          if (lastPropagation.targetSegmentIds.includes(s.id)) {
+          if (successfulUndoIds.includes(s.id)) {
             return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
           return s;
@@ -797,8 +813,10 @@ export const useEditorStore = create<EditorState>()(
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          lastPropagation: null,
-          currentSegment: currentSegment && lastPropagation.targetSegmentIds.includes(currentSegment.id)
+          lastPropagation: successfulUndoIds.length === lastPropagation.targetSegmentIds.length
+            ? null
+            : { ...lastPropagation, targetSegmentIds: lastPropagation.targetSegmentIds.filter(id => !successfulUndoIds.includes(id)), count: lastPropagation.targetSegmentIds.length - successfulUndoIds.length },
+          currentSegment: currentSegment && successfulUndoIds.includes(currentSegment.id)
             ? { ...currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : currentSegment,
         });
@@ -822,6 +840,7 @@ export const useEditorStore = create<EditorState>()(
         }
         
         let propagated = 0;
+        let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
         const updatedSegmentIds = new Set<string>();
@@ -850,10 +869,15 @@ export const useEditorStore = create<EditorState>()(
             }
             
             try {
-              await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft');
+              await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
+                notify: false,
+                operation: 'segment-batch-propagation',
+                context: { segmentId: targetSegment.id },
+              });
               updatedSegmentIds.add(targetSegment.id);
               propagated++;
             } catch (err) {
+              failed++;
               errors.push(
                 `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`
               );
@@ -892,7 +916,7 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
         });
         
-        return { propagated, skipped };
+        return { propagated, skipped, failed };
       },
 
       // Confirm all segments with translations
@@ -909,16 +933,22 @@ export const useEditorStore = create<EditorState>()(
         );
         
         let confirmed = 0;
+        let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
         const confirmedIds = new Set<string>();
         
         for (const segment of segmentsToConfirm) {
           try {
-            await segmentApi.confirm(segment.id);
+            await segmentApi.confirm(segment.id, {
+              notify: false,
+              operation: 'segment-batch-confirm',
+              context: { segmentId: segment.id },
+            });
             confirmedIds.add(segment.id);
             confirmed++;
           } catch (err) {
+            failed++;
             errors.push(`Failed to confirm segment ${segment.segment_number + 1}: ${errorText(err)}`);
             skipped++;
           }
@@ -946,7 +976,7 @@ export const useEditorStore = create<EditorState>()(
             : currentSegment,
         });
         
-        return { confirmed, skipped };
+        return { confirmed, skipped, failed };
       },
 
       // Clear all targets (reset to empty)
@@ -961,16 +991,22 @@ export const useEditorStore = create<EditorState>()(
         );
         
         let cleared = 0;
+        let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
         const clearedIds = new Set<string>();
         
         for (const segment of segmentsToClear) {
           try {
-            await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS);
+            await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
+              notify: false,
+              operation: 'segment-batch-clear',
+              context: { segmentId: segment.id },
+            });
             clearedIds.add(segment.id);
             cleared++;
           } catch (err) {
+            failed++;
             errors.push(`Failed to clear segment ${segment.segment_number + 1}: ${errorText(err)}`);
             skipped++;
           }
@@ -999,7 +1035,7 @@ export const useEditorStore = create<EditorState>()(
             : currentSegment,
         });
         
-        return { cleared, skipped };
+        return { cleared, skipped, failed };
       },
 
       // Push to undo history (called when editing)

@@ -14,6 +14,7 @@ import { StaleLinesPrompt } from './StaleLinesPrompt';
 
 interface Props {
   card: CharacterCard;
+  projectId: string;
 }
 
 const inputStyle: React.CSSProperties = {
@@ -60,7 +61,7 @@ function Field({
   );
 }
 
-export function CharacterCardEditor({ card }: Props) {
+export function CharacterCardEditor({ card, projectId }: Props) {
   const {
     saveCard,
     deleteCard,
@@ -112,7 +113,13 @@ export function CharacterCardEditor({ card }: Props) {
   const handleSave = async () => {
     if (!canSave) return;
     setStatus(null);
-    const stale = await saveCard(card.id, nextData, avatarPath, note.trim() || undefined);
+    const stale = await saveCard(
+      card.id,
+      nextData,
+      avatarPath,
+      note.trim() || undefined,
+      projectId
+    );
     if (stale === null) return;
     setNote('');
     setStatus(
@@ -146,7 +153,7 @@ export function CharacterCardEditor({ card }: Props) {
     if (!window.confirm(`Delete the card for ${card.data.name}? Its revisions and open rework requests go with it.`)) {
       return;
     }
-    await deleteCard(card.id);
+    await deleteCard(card.id, projectId);
   };
 
   const greetingCount = draft.alternate_greetings.length;
@@ -154,7 +161,9 @@ export function CharacterCardEditor({ card }: Props) {
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px' }}>
-      {pendingStaleCount !== null && <StaleLinesPrompt card={card} count={pendingStaleCount} />}
+      {pendingStaleCount !== null && (
+        <StaleLinesPrompt card={card} count={pendingStaleCount} projectId={projectId} />
+      )}
       {pendingStaleCount === null && queuedReworkCount !== null && (
         <div style={{ marginBottom: '16px', padding: '12px 14px', borderRadius: '4px', fontSize: '13px', border: '1px solid var(--hc-border)', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text)' }}>
           Queued {queuedReworkCount} line{queuedReworkCount === 1 ? '' : 's'} for rework. The translations are unchanged.

@@ -3,7 +3,8 @@
 ## Tagged release
 
 Push a semantic-version tag (for example `v0.1.1`) after updating the version in
-`package.json` and `src-tauri/tauri.conf.json`:
+the three release manifests: `package.json`, `src-tauri/Cargo.toml`, and
+`src-tauri/tauri.conf.json`:
 
 ```sh
 git tag v0.1.1
@@ -11,7 +12,7 @@ git push origin v0.1.1
 ```
 
 The `Release installers` workflow accepts strict `vMAJOR.MINOR.PATCH` SemVer tags,
-verifies both manifests match the tag, builds Linux, Windows, and macOS artifacts,
+verifies all three manifests match the tag, builds Linux, Windows, and macOS artifacts,
 and attaches each platform's SHA-256 checksum file to a draft GitHub Release. Tags
 containing `-` are marked as GitHub prereleases. Review and publish the draft
 manually.

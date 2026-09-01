@@ -9,11 +9,12 @@
  * - Result summary
  */
 
-import { useEffect, useState, useCallback, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
+import { useUIStore } from '../../stores/uiStore';
 import { projectApi } from '../../lib/api';
 import type { PreTranslationSettings, PreTranslationResult } from '../../types';
 
@@ -297,6 +298,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
   const { currentProject, currentFile, refreshStats } = useProjectStore();
   const { tms, loadTms } = useTmStore();
   const { loadSegments, loadProjectSegments } = useEditorStore();
+  const { addNotification } = useUIStore();
 
   const [settings, setSettings] = useState<PreTranslationSettings>(DEFAULT_SETTINGS);
   const [selectedTmIds, setSelectedTmIds] = useState<string[]>([]);
@@ -305,7 +307,10 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
   const [error, setError] = useState<string | null>(null);
 
   // Initialize selected TMs from project settings
-  const projectTmIds = currentProject?.settings.tm_ids || [];
+  const projectTmIds = useMemo(
+    () => currentProject?.settings.tm_ids ?? [],
+    [currentProject?.settings.tm_ids]
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -345,6 +350,21 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
         await loadProjectSegments(currentProject.id);
       }
       await refreshStats();
+      const processed = result.processed_segments;
+      const total = result.total_segments;
+      if (result.errors.length > 0) {
+        addNotification({
+          type: processed > 0 ? 'warning' : 'error',
+          title: processed > 0 ? 'Pre-translation partially completed' : 'Pre-translation failed',
+          message: `${processed} of ${total} segments processed; ${result.errors.length} error(s).`,
+        });
+      } else {
+        addNotification({
+          type: 'success',
+          title: 'Pre-translation complete',
+          message: `${processed} of ${total} segments processed.`,
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Pre-translation failed');
       setState('settings');
@@ -358,6 +378,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
     loadSegments,
     loadProjectSegments,
     refreshStats,
+    addNotification,
   ]);
 
   const toggleTm = useCallback((tmId: string) => {
@@ -568,10 +589,29 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
         {/* Complete View */}
         {state === 'complete' && result && (
           <>
-            <div style={successBoxStyle}>
-              <CheckCircleOutlineIcon sx={{ fontSize: 24 }} style={{ color: '#16a34a' }} />
+            <div
+              style={
+                result.errors.length > 0
+                  ? {
+                      ...successBoxStyle,
+                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                    }
+                  : successBoxStyle
+              }
+            >
+              {result.errors.length > 0 ? (
+                <WarningAmberOutlinedIcon sx={{ fontSize: 24 }} style={{ color: '#d97706' }} />
+              ) : (
+                <CheckCircleOutlineIcon sx={{ fontSize: 24 }} style={{ color: '#16a34a' }} />
+              )}
               <div>
-                <p style={successTextStyle}>Pre-translation Complete</p>
+                <p style={successTextStyle}>
+                  {result.errors.length > 0
+                    ? result.processed_segments > 0
+                      ? 'Pre-translation completed with errors'
+                      : 'Pre-translation failed'
+                    : 'Pre-translation Complete'}
+                </p>
                 <p style={successSubtextStyle}>
                   {result.processed_segments} of {result.total_segments} segments processed
                 </p>

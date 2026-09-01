@@ -44,9 +44,10 @@ interface CharacterState {
     cardId: string,
     data: CharacterCardData,
     avatarPath?: string | null,
-    note?: string
+    note?: string,
+    projectId?: string
   ) => Promise<number | null>;
-  deleteCard: (cardId: string) => Promise<void>;
+  deleteCard: (cardId: string, projectId?: string) => Promise<void>;
   importCard: (projectId: string, path: string) => Promise<CharacterCard | null>;
   exportCard: (cardId: string, path: string, spec: CardSpec) => Promise<string | null>;
   setSpeakerCard: (
@@ -54,11 +55,12 @@ interface CharacterState {
     speaker: string,
     cardId: string | null
   ) => Promise<void>;
-  loadStaleSegments: (cardId: string) => Promise<void>;
+  loadStaleSegments: (cardId: string, projectId?: string) => Promise<void>;
   requestRework: (
     cardId: string,
     segmentIds: string[],
-    note?: string
+    note?: string,
+    projectId?: string
   ) => Promise<number | null>;
   loadReworkRequests: (projectId: string, status?: ReworkStatus) => Promise<void>;
   updateReworkRequest: (
@@ -117,7 +119,11 @@ export const useCharacterStore = create<CharacterState>()(
         });
         if (!cardId) return;
         try {
-          const revisions = await characterApi.listRevisions(cardId);
+          const revisions = await characterApi.listRevisions(cardId, {
+            notify: false,
+            operation: 'character-revision-refresh',
+            context: { cardId },
+          });
           set({ revisions });
         } catch (error) {
           set({ error: String(error) });
@@ -143,11 +149,15 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      saveCard: async (cardId, data, avatarPath, note) => {
+      saveCard: async (cardId, data, avatarPath, note, projectId) => {
         set({ isSaving: true, error: null });
         try {
-          const result = await characterApi.save(cardId, data, avatarPath, note);
-          const revisions = await characterApi.listRevisions(cardId);
+          const result = await characterApi.save(cardId, data, avatarPath, note, projectId);
+          const revisions = await characterApi.listRevisions(cardId, {
+            notify: false,
+            operation: 'character-revision-refresh',
+            context: { cardId },
+          });
           set((state) => ({
             cards: state.cards.map((c) => (c.id === cardId ? result.card : c)),
             revisions,
@@ -163,9 +173,9 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      deleteCard: async (cardId) => {
+      deleteCard: async (cardId, projectId) => {
         try {
-          await characterApi.delete(cardId);
+          await characterApi.delete(cardId, projectId);
           set((state) => {
             const cards = state.cards.filter((c) => c.id !== cardId);
             return {
@@ -198,8 +208,21 @@ export const useCharacterStore = create<CharacterState>()(
             pendingStaleCount: null,
             queuedReworkCount: null,
           }));
-          const revisions = await characterApi.listRevisions(card.id);
-          if (get().selectedCardId === card.id) set({ revisions });
+          try {
+            const revisions = await characterApi.listRevisions(card.id, {
+              notify: false,
+              operation: 'character-import-revision-refresh',
+              context: { cardId: card.id },
+            });
+            if (get().selectedCardId === card.id) set({ revisions });
+          } catch (revisionError) {
+            // The card is already durably imported.  Keep it in state and
+            // report the optional history refresh separately so a retry cannot
+            // import a duplicate card.
+            set({
+              error: `Card imported, but revision history could not be refreshed: ${String(revisionError)}`,
+            });
+          }
           return card;
         } catch (error) {
           set({ error: String(error) });
@@ -230,19 +253,19 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      loadStaleSegments: async (cardId) => {
+      loadStaleSegments: async (cardId, projectId) => {
         try {
-          const staleSegments = await characterApi.listStaleSegments(cardId);
+          const staleSegments = await characterApi.listStaleSegments(cardId, projectId);
           set({ staleSegments });
         } catch (error) {
           set({ error: String(error) });
         }
       },
 
-      requestRework: async (cardId, segmentIds, note) => {
+      requestRework: async (cardId, segmentIds, note, projectId) => {
         if (segmentIds.length === 0) return 0;
         try {
-          const queued = await characterApi.requestRework(cardId, segmentIds, note);
+          const queued = await characterApi.requestRework(cardId, segmentIds, note, projectId);
           set({ pendingStaleCount: null, queuedReworkCount: queued });
           return queued;
         } catch (error) {

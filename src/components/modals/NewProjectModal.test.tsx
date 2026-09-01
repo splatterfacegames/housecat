@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { NewProjectModal } from './NewProjectModal';
 
 const { createProject, importFile, closeNewProjectModal, setPendingImportPath, addNotification, openDialog } = vi.hoisted(() => ({
@@ -9,6 +10,8 @@ const { createProject, importFile, closeNewProjectModal, setPendingImportPath, a
 vi.mock('../../stores/projectStore', () => ({ useProjectStore: () => ({ createProject, importFile, isLoading: false, error: null }) }));
 vi.mock('../../stores/uiStore', () => ({ useUIStore: () => ({ closeNewProjectModal, pendingImportPath: 'C:/dialogue.lua', setPendingImportPath, addNotification }) }));
 vi.mock('../../lib/tauri', () => ({ openDialog }));
+
+afterEach(cleanup);
 
 describe('NewProjectModal pending import lifecycle', () => {
   beforeEach(() => {
@@ -35,5 +38,30 @@ describe('NewProjectModal pending import lifecycle', () => {
     expect(setPendingImportPath).toHaveBeenCalledWith(null);
     expect(closeNewProjectModal).toHaveBeenCalled();
     expect(createProject).not.toHaveBeenCalled();
+  });
+
+  it('keeps close controls disabled until deferred creation and import finish', async () => {
+    let resolveCreate!: () => void;
+    let resolveImport!: () => void;
+    createProject.mockReturnValueOnce(new Promise<void>(resolve => { resolveCreate = resolve; }));
+    importFile.mockReturnValueOnce(new Promise<void>(resolve => { resolveImport = resolve; }));
+
+    render(<NewProjectModal />);
+    fireEvent.change(screen.getByPlaceholderText('My Translation Project'), { target: { value: 'LocJAM' } });
+    fireEvent.click(screen.getByRole('button', { name: /Browse folders/i }));
+    await vi.waitFor(() => expect(screen.getByDisplayValue('C:/project')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    await vi.waitFor(() => expect(createProject).toHaveBeenCalled());
+
+    const cancel = screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!;
+    expect((cancel as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(cancel);
+    expect(closeNewProjectModal).not.toHaveBeenCalled();
+
+    resolveCreate();
+    await vi.waitFor(() => expect(importFile).toHaveBeenCalledWith('C:/dialogue.lua'));
+    expect(closeNewProjectModal).not.toHaveBeenCalled();
+    resolveImport();
+    await vi.waitFor(() => expect(closeNewProjectModal).toHaveBeenCalled());
   });
 });
