@@ -75,17 +75,35 @@ impl LuaTableParser {
         if (key.starts_with('"') && key.ends_with('"'))
             || (key.starts_with('\'') && key.ends_with('\''))
         {
-            let value = Self::unescape(&key[1..key.len() - 1]);
-            if value.parse::<f64>().is_ok() {
-                format!("str:{value}")
-            } else {
-                value
-            }
+            Self::string_identity(&Self::unescape(&key[1..key.len() - 1]))
         } else if key.starts_with('.') {
-            key[1..].to_string()
+            Self::string_identity(&key[1..])
+        } else if key.parse::<f64>().is_ok() {
+            format!("n:{}", Self::canonical_key(key))
         } else {
-            Self::canonical_key(key)
+            Self::string_identity(key)
         }
+    }
+
+    fn string_identity(value: &str) -> String {
+        let mut identity = String::from("s:");
+        for byte in value.as_bytes() {
+            identity.push_str(&format!("{byte:02x}"));
+        }
+        identity
+    }
+
+    fn decode_string_identity(identity: &str) -> Option<String> {
+        let bytes = identity.strip_prefix("s:")?;
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let decoded = (0..bytes.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&bytes[index..index + 2], 16))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        String::from_utf8(decoded).ok()
     }
 
     /// Lua compares numeric table keys by value, so equivalent spellings such
@@ -344,10 +362,10 @@ impl LuaTableParser {
             } else {
                 &segment.target
             };
-            let rendered_key = if let Some(string_key) = key.strip_prefix("str:") {
-                format!("\"{}\"", Self::escape(string_key))
-            } else if key.parse::<f64>().is_ok() {
-                key.to_string()
+            let rendered_key = if let Some(string_key) = Self::decode_string_identity(key) {
+                format!("\"{}\"", Self::escape(&string_key))
+            } else if let Some(number_key) = key.strip_prefix("n:") {
+                number_key.to_string()
             } else {
                 format!("\"{}\"", Self::escape(key))
             };
@@ -485,7 +503,7 @@ return t
                 .iter()
                 .map(|s| s.id.clone().unwrap())
                 .collect::<Vec<_>>(),
-            vec!["1", "10", "99", "100"]
+            vec!["n:1", "n:10", "n:99", "n:100"]
         );
         assert_eq!(parsed.segments[0].source, "I can't do that.");
         assert!(parsed.segments.iter().all(|s| s.target.is_empty()));
@@ -608,9 +626,9 @@ return t
         let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
 
         assert_eq!(parsed.segments.len(), 2);
-        assert_eq!(parsed.segments[0].id.as_deref(), Some("menu.play"));
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:6d656e752e706c6179"));
         assert_eq!(parsed.segments[0].source, "Play 'now'");
-        assert_eq!(parsed.segments[1].id.as_deref(), Some("pause"));
+        assert_eq!(parsed.segments[1].id.as_deref(), Some("s:7061757365"));
 
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.lua");
@@ -657,8 +675,8 @@ return t
         let mut parsed = parser
             .parse_bytes(b"t[1] = \"number\"\nt[\"1\"] = \"string\"\n")
             .unwrap();
-        assert_eq!(parsed.segments[0].id.as_deref(), Some("1"));
-        assert_eq!(parsed.segments[1].id.as_deref(), Some("str:1"));
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("n:1"));
+        assert_eq!(parsed.segments[1].id.as_deref(), Some("s:31"));
         parsed.segments[0].target = "N".to_string();
         parsed.segments[1].target = "S".to_string();
         parsed.metadata.properties.clear();
@@ -667,8 +685,8 @@ return t
         parser.write_file(&out, &parsed).unwrap();
         let reparsed = parser.parse_file(&out).unwrap();
         assert_eq!(reparsed.segments.iter().map(|s| s.source.as_str()).collect::<Vec<_>>(), ["N", "S"]);
-        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("1")));
-        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("str:1")));
+        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("n:1")));
+        assert!(reparsed.segments.iter().any(|s| s.id.as_deref() == Some("s:31")));
     }
 
     #[test]
@@ -676,6 +694,22 @@ return t
         assert!(LuaTableParser::new()
             .parse_bytes(b"t[-0] = \"a\"\nt[0.0] = \"b\"\n")
             .is_err());
+    }
+
+    #[test]
+    fn string_identity_is_reversible_and_identifier_aliases_collide() {
+        let parser = LuaTableParser::new();
+        assert!(parser
+            .parse_bytes(b"t.foo = \"a\"\nt[\"foo\"] = \"b\"\n")
+            .is_err());
+        let mut parsed = parser
+            .parse_bytes("t[\"s:1|\u{65e5}\u{672c}\"] = \"value\"\n".as_bytes())
+            .unwrap();
+        parsed.metadata.properties.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(parser.parse_file(&out).unwrap().segments[0].source, "value");
     }
 
     #[test]
