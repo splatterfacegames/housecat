@@ -97,8 +97,8 @@ npm run tauri:build
 
 Bundles are written to `src-tauri/target/release/bundle/` (`.msi`/`.exe` on Windows,
 `.dmg`/`.app` on macOS, `.deb`/`.AppImage`/`.rpm` on Linux). Bundles are unsigned by
-default; set `bundle.windows.certificateThumbprint` and `bundle.macOS.signingIdentity` in
-`src-tauri/tauri.conf.json` to sign them.
+default. See [docs/releasing.md](docs/releasing.md) for the tagged release workflow,
+clean-machine checklist, and signing/notarization policy.
 
 ## Layout
 
