@@ -65,7 +65,6 @@ export function useKeyboardShortcuts() {
   } = useUIStore();
   
   const { currentMatches, goToMatchSource } = useTmStore();
-  const { currentResult: mtResult, resultIdentity, resultOwned } = useMtStore();
   const { selectSegmentById } = useEditorStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
@@ -224,8 +223,16 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + M: Insert MT suggestion
       if (isMod && !e.shiftKey && e.key === 'm') {
         e.preventDefault();
-        if (hasOwnedMtResult(mtResult, resultIdentity, resultOwned)) {
-          insertMatch(mtResult.translated_text);
+        // Read the store at event time. During a keyed replacement React may
+        // run layout cleanup before the hook's passive listener cleanup, so a
+        // closure from the old panel must not retain its ownership decision.
+        const latestMtState = useMtStore.getState();
+        if (hasOwnedMtResult(
+          latestMtState.currentResult,
+          latestMtState.resultIdentity,
+          latestMtState.resultOwned
+        )) {
+          insertMatch(latestMtState.currentResult.translated_text);
         }
         return;
       }
@@ -591,9 +598,6 @@ export function useKeyboardShortcuts() {
     toggleBookmark,
     nextBookmark,
     previousBookmark,
-    mtResult,
-    resultIdentity,
-    resultOwned,
     goToMatchSource,
     selectSegmentById,
     commandPaletteOpen,

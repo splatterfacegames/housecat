@@ -77,11 +77,20 @@ vi.mock('../stores/tmStore', () => ({
 vi.mock('../stores/mtStore', () => ({
   hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>
     Boolean(result && identity && owned),
-  useMtStore: () => ({
-    currentResult: state.currentResult,
-    resultIdentity: state.resultIdentity,
-    resultOwned: state.resultOwned,
-  }),
+  useMtStore: Object.assign(
+    () => ({
+      currentResult: state.currentResult,
+      resultIdentity: state.resultIdentity,
+      resultOwned: state.resultOwned,
+    }),
+    {
+      getState: () => ({
+        currentResult: state.currentResult,
+        resultIdentity: state.resultIdentity,
+        resultOwned: state.resultOwned,
+      }),
+    }
+  ),
 }));
 
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';

@@ -21,12 +21,15 @@ interface MtState {
   isTranslating: boolean;
   error: string | null;
   provider: MtProvider;
+  /** Monotonic, non-secret generation for credentials and MT configuration. */
+  configurationRevision: number;
 
   // Actions
   setResult: (result: TranslationResponse, sourceText: string, identity: string) => void;
   setTranslating: (isTranslating: boolean) => void;
   setError: (error: string | null) => void;
   setProvider: (provider: MtProvider) => void;
+  bumpConfigurationRevision: () => void;
   setResultOwnership: (identity: string, owned: boolean, ownerToken: string) => void;
   clearResult: () => void;
 }
@@ -50,6 +53,7 @@ export const useMtStore = create<MtState>()(
       isTranslating: false,
       error: null,
       provider: 'deepl',
+      configurationRevision: 0,
 
       // Set MT result
       setResult: (result, sourceText, identity) => set({
@@ -68,7 +72,19 @@ export const useMtStore = create<MtState>()(
       setError: (error) => set({ error }),
 
       // Set provider
-      setProvider: (provider) => set({ provider }),
+      setProvider: (provider) => set((state) => state.provider === provider
+        ? state
+        : {
+            provider,
+            configurationRevision: state.configurationRevision + 1,
+          }),
+
+      // Advance the non-secret configuration generation whenever an API
+      // credential or model/endpoint setting changes. Keeping this in the
+      // shared store makes the generation survive panel remounts.
+      bumpConfigurationRevision: () => set((state) => ({
+        configurationRevision: state.configurationRevision + 1,
+      })),
 
       // Claim or release the identity that may be inserted. A release from an
       // older panel must not revoke a newer panel's ownership claim.

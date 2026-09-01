@@ -316,6 +316,8 @@ export function MTPanel() {
     setTranslating,
     setError,
     setProvider,
+    configurationRevision,
+    bumpConfigurationRevision,
     setResultOwnership,
   } = useMtStore();
 
@@ -328,13 +330,12 @@ export function MTPanel() {
     ollamaEndpoint: 'http://localhost:11434',
     ollamaModel: 'llama3.2',
   });
-  const [configurationRevision, setConfigurationRevision] = useState(0);
   const updateApiSetting = useCallback(
     (key: keyof typeof apiKeys, value: string) => {
       setApiKeys((previous) => ({ ...previous, [key]: value }));
-      setConfigurationRevision((revision) => revision + 1);
+      bumpConfigurationRevision();
     },
-    []
+    [bumpConfigurationRevision]
   );
 
   const { currentSegment, editingTarget, insertMatch } = useEditorStore();
@@ -531,26 +532,39 @@ export function MTPanel() {
     setResultOwnership,
   ]);
 
-  useEffect(() => {
-    return () => {
-      const ownedTranslationRequest = invalidateTranslationRequest(panelOwnerToken);
-      const ownedVoiceRequest = invalidateVoiceRequest(panelOwnerToken);
-      if (ownedTranslationRequest) {
-        setTranslating(false);
-      }
-      if (ownedVoiceRequest) {
-        setIsCheckingVoice(false);
-      }
-      if (latestResultIdentityRef.current) {
-        setResultOwnership(latestResultIdentityRef.current, false, panelOwnerToken);
-      }
-    };
+  const releasePanelLifecycle = useCallback(() => {
+    const ownedTranslationRequest = invalidateTranslationRequest(panelOwnerToken);
+    const ownedVoiceRequest = invalidateVoiceRequest(panelOwnerToken);
+    if (ownedTranslationRequest) {
+      setTranslating(false);
+    }
+    if (ownedVoiceRequest) {
+      setIsCheckingVoice(false);
+    }
+    if (latestResultIdentityRef.current) {
+      setResultOwnership(latestResultIdentityRef.current, false, panelOwnerToken);
+    }
   }, [
     panelOwnerToken,
     setResultOwnership,
     setTranslating,
     setIsCheckingVoice,
   ]);
+
+  // Layout cleanup runs before the replacement tree's layout effects. This
+  // closes the handoff window in which an old panel could still own a result
+  // while a global shortcut observes the new panel.
+  useLayoutEffect(() => () => {
+    releasePanelLifecycle();
+  }, [releasePanelLifecycle]);
+
+  useEffect(() => {
+    return () => {
+      // Keep passive cleanup as a backstop for non-layout teardown paths. The
+      // layout cleanup above performs the ownership transition synchronously.
+      releasePanelLifecycle();
+    };
+  }, [releasePanelLifecycle]);
 
   // A selection/configuration change invalidates an in-flight operation and
   // releases only that operation's loading indicator.  A newer operation owns

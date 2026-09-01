@@ -115,6 +115,7 @@ beforeEach(() => {
     isTranslating: false,
     error: null,
     provider: 'deepl',
+    configurationRevision: 0,
   });
   mocks.findMatchingTerms.mockResolvedValue([]);
   mocks.getVoiceContext.mockResolvedValue(voiceContext);
@@ -164,5 +165,25 @@ it('marks an accepted MT result stale when the live editing target changes', asy
   await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false));
 
   act(() => useEditorStore.getState().setEditingTarget('draft target'));
+  await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true));
+});
+
+it('does not revalidate an accepted result when credentials change during a no-segment remount', async () => {
+  const firstPanel = render(<MTPanel />);
+  await screen.findByRole('checkbox');
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.change(screen.getByPlaceholderText('Enter DeepL API key...'), { target: { value: 'key-one' } });
+  fireEvent.click(screen.getByRole('button', { name: /Translate with DeepL/i }));
+
+  await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', false));
+  firstPanel.unmount();
+
+  act(() => useEditorStore.setState({ currentSegment: null, editingTarget: '' }));
+  render(<MTPanel />);
+  fireEvent.click(screen.getByTitle('MT Settings'));
+  fireEvent.change(screen.getByPlaceholderText('Enter DeepL API key...'), { target: { value: 'key-two' } });
+
+  act(() => useEditorStore.setState({ currentSegment: segment, editingTarget: segment.target }));
+
   await waitFor(() => expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true));
 });

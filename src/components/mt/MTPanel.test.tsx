@@ -50,6 +50,7 @@ const state = vi.hoisted(() => ({
   resultOwnerToken: null as string | null,
   isTranslating: false,
   error: null as string | null,
+  configurationRevision: 0,
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -63,6 +64,7 @@ const mocks = vi.hoisted(() => ({
   setTranslating: vi.fn(),
   setError: vi.fn(),
   setProvider: vi.fn(),
+  bumpConfigurationRevision: vi.fn(),
   setResultOwnership: vi.fn(),
   clearResult: vi.fn(),
   insertMatch: vi.fn(),
@@ -89,6 +91,7 @@ vi.mock('../../stores/mtStore', () => ({
     resultOwnerToken: state.resultOwnerToken,
     isTranslating: state.isTranslating,
     error: state.error,
+    configurationRevision: state.configurationRevision,
     provider: state.provider,
     ...mocks,
   }),
@@ -132,6 +135,7 @@ beforeEach(() => {
   state.resultOwnerToken = null;
   state.isTranslating = false;
   state.error = null;
+  state.configurationRevision = 0;
   mocks.getVoiceContext.mockResolvedValue({ character_name: 'Ada', brief: 'precise', card_revision: 2 });
   mocks.checkVoiceConsistency.mockResolvedValue({
     verdict: 'in_voice',
@@ -159,6 +163,9 @@ beforeEach(() => {
   });
   mocks.setProvider.mockImplementation((value: 'deepl' | 'openai' | 'ollama') => {
     state.provider = value;
+  });
+  mocks.bumpConfigurationRevision.mockImplementation(() => {
+    state.configurationRevision += 1;
   });
   mocks.setResultOwnership.mockImplementation((identity: string | null, owned: boolean, ownerToken: string) => {
     if (!identity || identity !== state.resultIdentity) return;
