@@ -453,6 +453,92 @@ describe('characterStore import safety', () => {
     expect(save).toHaveBeenCalledOnce();
   });
 
+  it('reconciles an owner save into a stale linked-project cache without changing its view state', async () => {
+    const sharedRevisionOne = {
+      ...card('shared-save-visibility'),
+      project_id: 'project-a',
+      data: { ...card('shared-save-visibility').data, description: 'owner revision one' },
+    };
+    const sharedRevisionTwo = {
+      ...sharedRevisionOne,
+      revision: 2,
+      data: { ...sharedRevisionOne.data, description: 'owner revision two' },
+      modified_at: '2026-01-02T00:00:00Z',
+    };
+    const unrelated = { ...card('unrelated-save-visibility'), project_id: 'project-b' };
+    const priorRevision: CharacterCardRevision = {
+      ...sharedRevisionOne,
+      card_id: sharedRevisionOne.id,
+      note: 'B history stays local',
+    };
+    const speaker: SpeakerMapping = {
+      project_id: 'project-b',
+      speaker: 'INES',
+      card_id: sharedRevisionOne.id,
+      segment_count: 3,
+    };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi
+      .spyOn(characterApi, 'save')
+      .mockReturnValueOnce(saveResponse.promise)
+      .mockResolvedValueOnce({
+        card: { ...sharedRevisionTwo, revision: 3 },
+        stale_segment_count: 0,
+      });
+    const linkedLoad = deferred<CharacterCard[]>();
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === 'project-b' ? linkedLoad.promise : Promise.resolve([sharedRevisionTwo])
+    );
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([speaker]);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [],
+      speakers: [],
+      selectedCardId: null,
+      activeProjectId: 'project-b',
+      projectGeneration: 1,
+      revisions: [priorRevision],
+      pendingStaleCount: 7,
+      queuedReworkCount: 2,
+    });
+
+    const loading = useCharacterStore.getState().loadCards('project-b');
+    linkedLoad.resolve([sharedRevisionOne, unrelated]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toEqual([sharedRevisionOne, unrelated]);
+    expect(useCharacterStore.getState().selectedCardId).toBe(sharedRevisionOne.id);
+    useCharacterStore.setState({ error: 'B view warning' });
+
+    const saving = useCharacterStore
+      .getState()
+      .saveCard(sharedRevisionOne.id, sharedRevisionTwo.data, null, undefined, 'project-a');
+    saveResponse.resolve({ card: sharedRevisionTwo, stale_segment_count: 0 });
+    const result = await saving;
+
+    expect(result).toEqual({ card: sharedRevisionTwo, stale_segment_count: 0 });
+    expect(useCharacterStore.getState().cards).toEqual([sharedRevisionTwo, unrelated]);
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    expect(useCharacterStore.getState().selectedCardId).toBe(sharedRevisionOne.id);
+    expect(useCharacterStore.getState().speakers).toEqual([speaker]);
+    expect(useCharacterStore.getState().revisions).toEqual([priorRevision]);
+    expect(useCharacterStore.getState().pendingStaleCount).toBe(7);
+    expect(useCharacterStore.getState().queuedReworkCount).toBe(2);
+    expect(useCharacterStore.getState().error).toBe('B view warning');
+
+    await useCharacterStore
+      .getState()
+      .saveCard(sharedRevisionOne.id, useCharacterStore.getState().cards[0]!.data, null, undefined, 'project-b');
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      sharedRevisionOne.id,
+      sharedRevisionTwo.data,
+      null,
+      undefined,
+      'project-b'
+    );
+    expect(useCharacterStore.getState().cards[1]).toEqual(unrelated);
+  });
+
   it('clears project-owned card state when loading a different project', async () => {
     const projectA = 'project-a';
     const projectB = 'project-b';

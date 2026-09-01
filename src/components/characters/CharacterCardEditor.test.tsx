@@ -213,4 +213,87 @@ describe('CharacterCardEditor save lifecycle', () => {
     expect(screen.queryByText('save A failed')).toBeNull();
     expect(screen.queryByText('Saved. No existing lines predate this revision.')).toBeNull();
   });
+
+  it('preserves newer input when a same-revision reload supplies a cloned card during save', async () => {
+    const saved: CharacterCard = {
+      ...original,
+      revision: 2,
+      data: { ...original.data, description: 'saved A' },
+    };
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    render(<EditorHarness />);
+    const description = screen.getAllByRole('textbox')[5]! as HTMLTextAreaElement;
+    fireEvent.change(description, { target: { value: 'pending A' } });
+    fireEvent.change(screen.getByPlaceholderText('Softened her formality'), {
+      target: { value: 'pending note' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    fireEvent.change(description, { target: { value: 'newer unsaved description' } });
+    const note = screen.getByPlaceholderText('Softened her formality') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'newer unsaved note' } });
+
+    const clonedReload: CharacterCard = {
+      ...original,
+      data: { ...original.data },
+    };
+    useCharacterStore.setState({
+      cards: [clonedReload],
+      selectedCardId: clonedReload.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      requestGeneration: 0,
+    });
+
+    await waitFor(() => expect(description.value).toBe('newer unsaved description'));
+    expect(note.value).toBe('newer unsaved note');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+
+    saveResponse.resolve({ card: saved, stale_segment_count: 0 });
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('keeps edits and shows inline failure when cloned reload precedes save failure', async () => {
+    const saveResponse = deferred<{ card: CharacterCard; stale_segment_count: number }>();
+    const save = vi.spyOn(characterApi, 'save').mockReturnValue(saveResponse.promise);
+
+    render(<EditorHarness />);
+    const description = screen.getAllByRole('textbox')[5]! as HTMLTextAreaElement;
+    fireEvent.change(description, { target: { value: 'pending A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save card' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    fireEvent.change(description, { target: { value: 'edits kept after failure' } });
+    const note = screen.getByPlaceholderText('Softened her formality') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'note kept after failure' } });
+
+    const clonedReload: CharacterCard = {
+      ...original,
+      data: { ...original.data },
+    };
+    useCharacterStore.setState({
+      cards: [clonedReload],
+      selectedCardId: clonedReload.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      requestGeneration: 0,
+    });
+
+    await waitFor(() => expect(description.value).toBe('edits kept after failure'));
+    expect(note.value).toBe('note kept after failure');
+
+    saveResponse.reject(new Error('save A failed'));
+    await waitFor(() =>
+      expect(screen.getByText('Save failed. Your changes are still here.')).toBeTruthy()
+    );
+    expect(description.value).toBe('edits kept after failure');
+    expect(note.value).toBe('note kept after failure');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(save).toHaveBeenCalledOnce();
+  });
 });

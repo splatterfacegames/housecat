@@ -338,32 +338,35 @@ export const useCharacterStore = create<CharacterState>()(
             get().requestGeneration === requestGeneration &&
             (get().selectedCardId === null || get().selectedCardId === cardId);
 
-          if (isSaveProjectActive()) {
-            set((state) => {
-              if (!isActiveProject(savedProjectId)) return {};
-              const cards = state.cards.some((card) => card.id === cardId)
-                ? state.cards.map((card) =>
-                    card.id === cardId && card.revision <= result.card.revision
-                      ? result.card
-                      : card
-                  )
-                : [...state.cards, result.card];
-              if (!isLatestSave()) return { cards };
-              return {
-                cards,
-                isSaving: isSavePendingForProject(state.activeProjectId),
-                ...(canPublishSaveDetails()
-                  ? {
-                      pendingStaleCount:
-                        result.stale_segment_count !== null && result.stale_segment_count > 0
-                          ? result.stale_segment_count
-                          : null,
-                      queuedReworkCount: null,
-                    }
-                  : {}),
-              };
-            });
-          }
+          const saveProjectIsActive = isSaveProjectActive();
+          set((state) => {
+            const hasCachedCard = state.cards.some((card) => card.id === cardId);
+            // A shared card is canonical across projects. Reconcile an owner
+            // save into any already-loaded linked-project cache, while only
+            // appending a card when the saved project is the active view.
+            if (!hasCachedCard && !saveProjectIsActive) return {};
+            const cards = hasCachedCard
+              ? state.cards.map((card) =>
+                  card.id === cardId && card.revision <= result.card.revision
+                    ? result.card
+                    : card
+                )
+              : [...state.cards, result.card];
+            if (!isLatestSave()) return { cards };
+            return {
+              cards,
+              isSaving: isSavePendingForProject(state.activeProjectId),
+              ...(canPublishSaveDetails()
+                ? {
+                    pendingStaleCount:
+                      result.stale_segment_count !== null && result.stale_segment_count > 0
+                        ? result.stale_segment_count
+                        : null,
+                    queuedReworkCount: null,
+                  }
+                : {}),
+            };
+          });
 
           // Revision history is derived UI data.  Refresh it after publishing
           // the committed card, and ignore late results from another project,

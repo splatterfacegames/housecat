@@ -87,7 +87,9 @@ export function CharacterCardEditor({ card, projectId }: Props) {
     inputGeneration: number;
   } | null>(null);
   const editorIdentity = `${projectId}:${card.id}`;
+  const cardSnapshotIdentity = `${projectId}:${card.id}:${card.revision}`;
   const previousEditorIdentity = useRef(editorIdentity);
+  const previousCardSnapshotIdentity = useRef(cardSnapshotIdentity);
   if (previousEditorIdentity.current !== editorIdentity) {
     previousEditorIdentity.current = editorIdentity;
     saveOperation.current += 1;
@@ -97,6 +99,12 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const isOwnerCard = card.project_id === projectId;
 
   useEffect(() => {
+    // Deserialization can replace the card object without changing the
+    // logical snapshot. Only a project/card/revision change is authoritative
+    // enough to reset local inputs; matching save ownership and newer input
+    // are handled below when a genuinely newer revision arrives.
+    if (previousCardSnapshotIdentity.current === cardSnapshotIdentity) return;
+    previousCardSnapshotIdentity.current = cardSnapshotIdentity;
     const commit = committedSave.current;
     const isOwnCommit =
       commit?.cardId === card.id && commit.revision === card.revision;
@@ -111,7 +119,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
       setStatus(null);
     }
     if (isOwnCommit) committedSave.current = null;
-  }, [card.id, card.revision, card.data, card.avatar_path]);
+  }, [cardSnapshotIdentity, card.id, card.revision, card.data, card.avatar_path]);
 
   const tags = useMemo(
     () =>
@@ -164,6 +172,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
     if (operation !== saveOperation.current) return;
     if (result === null) {
       committedSave.current = null;
+      setStatus('Save failed. Your changes are still here.');
       return;
     }
     if (inputGeneration.current !== inputAtStart) {
