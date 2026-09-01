@@ -314,6 +314,7 @@ pub const MIGRATIONS: &[Migration] = &[
 mod tests {
     use super::*;
     use crate::db::Database;
+    use rusqlite::OptionalExtension;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -395,7 +396,9 @@ mod tests {
             INSERT INTO character_cards VALUES ('c1','Hero','calm, precise','2020-01-01','2020-02-02');
             CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id, character_card_id));
             INSERT INTO project_character_cards VALUES ('p1','c1');
-            INSERT INTO project_character_cards VALUES ('p2','c1');").unwrap();
+            INSERT INTO project_character_cards VALUES ('p2','c1');
+            CREATE TABLE segment_revisions(id TEXT PRIMARY KEY, character_card_id TEXT NOT NULL, body TEXT NOT NULL, FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
+            INSERT INTO segment_revisions VALUES ('sr1','c1','old translation');").unwrap();
         drop(conn);
 
         let db = Database::new(path.clone()).unwrap();
@@ -404,6 +407,9 @@ mod tests {
         assert_eq!(check.query_row("SELECT data FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"name":"Hero","description":"calm, precise","voice_profile":"calm, precise"}"#);
         assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards_legacy WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
         assert_eq!(check.query_row("SELECT COUNT(*) FROM project_character_cards WHERE character_card_id='c1'", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
+        assert_eq!(check.query_row("SELECT body FROM segment_revisions WHERE id='sr1'", [], |r| r.get::<_, String>(0)).unwrap(), "old translation");
+        assert_eq!(check.query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0)).optional().unwrap(), None);
+        assert!(check.query_row("SELECT COUNT(*) FROM pragma_foreign_key_list('project_character_cards')", [], |r| r.get::<_, i32>(0)).unwrap() >= 2);
         assert_eq!(check.query_row("SELECT created_at || ':' || modified_at FROM character_cards WHERE id='c1'", [], |r| r.get::<_, String>(0)).unwrap(), "2020-01-01:2020-02-02");
         assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
         drop(check);
