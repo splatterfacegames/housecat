@@ -149,8 +149,22 @@ impl<'a> ProjectRepository<'a> {
 
     /// Delete project
     pub fn delete_project(&self, id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        // Move shared cards' canonical owner before the project's cascading
+        // delete, so cards linked to another project remain usable there.
+        tx.execute(
+            "UPDATE character_cards SET project_id = (
+               SELECT pcc.character_card_id FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
+             ) WHERE project_id = ? AND EXISTS (
+               SELECT 1 FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ?
+             )",
+            rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
+        )?;
+        tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        tx.commit()?;
         Ok(())
     }
 
