@@ -609,7 +609,11 @@ export function MTPanel() {
       return;
     }
     characterApi
-      .getVoiceContext(segmentId)
+      .getVoiceContext(segmentId, {
+        notification: 'silent',
+        operation: 'voice-context-lookup',
+        context: { segmentId },
+      })
       .then((context) => {
         if (
           requestToken === voiceContextToken.current &&

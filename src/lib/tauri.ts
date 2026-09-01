@@ -112,6 +112,9 @@ export async function openLogsDirectory(): Promise<void> {
     requireDevBuild('Opening application logs');
     return;
   }
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('open_logs_directory');
+  const { invoke } = await import('./api');
+  await invoke<void>('open_logs_directory', undefined, {
+    notification: 'silent',
+    operation: 'open-logs-directory',
+  });
 }

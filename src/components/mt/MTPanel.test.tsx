@@ -301,6 +301,13 @@ it('disables insertion when the same source moves to another segment and speaker
 
   const { rerender } = render(<MTPanel />);
   await screen.findByRole('checkbox');
+  await waitFor(() => {
+    expect(mocks.getVoiceContext).toHaveBeenCalledWith('s1', {
+      notification: 'silent',
+      operation: 'voice-context-lookup',
+      context: { segmentId: 's1' },
+    });
+  });
   await configureDeepLAndTranslate();
   first.resolve({ translated_text: 'stale result', provider: 'deepl' });
   await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());

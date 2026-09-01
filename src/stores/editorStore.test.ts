@@ -81,7 +81,12 @@ describe('editor store', () => {
 
   it('keeps a successful selection when its silent context refresh fails', async () => {
     const segments = [seg('s1'), seg('s2')];
-    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0]! });
+    useEditorStore.setState({
+      segments,
+      filteredSegments: segments,
+      currentSegment: segments[0]!,
+      segmentContext: { current: segments[0]!, previous: segments[0]!, next: segments[0]! },
+    });
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
     invoke.mockImplementation((command: string) => {
       if (command === 'get_segment_with_context') {
@@ -102,6 +107,7 @@ describe('editor store', () => {
       );
       expect(recordBackendFailureCalls).toHaveLength(1);
     });
+    expect(useEditorStore.getState().segmentContext).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

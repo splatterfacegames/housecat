@@ -1,7 +1,8 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/ui/Toast';
-import { projectApi, segmentApi } from './api';
+import { characterApi, gitApi, mtApi, projectApi, qaApi, segmentApi, tmApi } from './api';
+import { openLogsDirectory } from './tauri';
 
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -73,4 +74,28 @@ it('deduplicates repeated interactive failures under an explicit aggregate opera
     ([command]) => command === 'record_backend_failure'
   );
   expect(recordBackendFailureCalls).toHaveLength(2);
+});
+
+it('keeps automatic wrapper fallbacks silent while recording each backend failure', async () => {
+  render(<ToastProvider><div /></ToastProvider>);
+
+  const failures = [
+    tmApi.findMatches('Hello', 'en', 'ja', [], 'project-id', undefined, undefined, undefined, { notification: 'silent' }),
+    qaApi.runCheck('segment-id', undefined, { notification: 'silent' }),
+    mtApi.detectOllama({ notification: 'silent' }),
+    characterApi.readAvatar('card-id', { notification: 'silent' }),
+    characterApi.getVoiceContext('segment-id', { notification: 'silent' }),
+    gitApi.isLfsAvailable({ notification: 'silent' }),
+    gitApi.analyzeExtensions('project-path', { notification: 'silent' }),
+    openLogsDirectory(),
+  ];
+
+  await Promise.all(failures.map((failure) => expect(failure).rejects.toThrow('Database is locked')));
+  await waitFor(() => {
+    const recordBackendFailureCalls = invoke.mock.calls.filter(
+      ([command]) => command === 'record_backend_failure'
+    );
+    expect(recordBackendFailureCalls).toHaveLength(8);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
 });

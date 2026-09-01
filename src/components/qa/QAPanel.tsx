@@ -8,6 +8,7 @@
 import { useState, useEffect } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { qaApi } from '../../lib/api';
+import type { ApiInvokeOptions } from '../../lib/api';
 import type { QaResult, QaIssue } from '../../types';
 import { CollapsiblePanel } from '../common/CollapsiblePanel';
 
@@ -40,7 +41,11 @@ export function QAPanel() {
     if (currentSegment) {
       const segmentIgnored = ignoredIssuesStore.get(currentSegment.id) || new Set();
       setIgnoredIssues(segmentIgnored);
-      runQaCheck();
+      runQaCheck({
+        notification: 'silent',
+        operation: 'qa-auto-check',
+        context: { segmentId: currentSegment.id },
+      });
     } else {
       setQaResult(null);
       setIgnoredIssues(new Set());
@@ -69,12 +74,12 @@ export function QAPanel() {
     return ignoredIssues.has(issueKey);
   };
 
-  const runQaCheck = async () => {
+  const runQaCheck = async (options: ApiInvokeOptions) => {
     if (!currentSegment) return;
 
     setIsLoading(true);
     try {
-      const result = await qaApi.runCheck(currentSegment.id);
+      const result = await qaApi.runCheck(currentSegment.id, undefined, options);
       setQaResult(result);
     } catch (error) {
       console.error('QA check failed:', error);
@@ -111,7 +116,7 @@ export function QAPanel() {
         <button
           onClick={(e) => {
             e.stopPropagation();
-            runQaCheck();
+            runQaCheck({ notification: 'interactive' });
           }}
           disabled={isLoading}
           style={{

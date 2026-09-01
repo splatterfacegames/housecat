@@ -45,7 +45,11 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
     setError(null);
 
     try {
-      const result = await qaApi.runCheck(currentSegment.id);
+      const result = await qaApi.runCheck(currentSegment.id, undefined, {
+        notification: 'silent',
+        operation: 'qa-auto-check',
+        context: { segmentId: currentSegment.id },
+      });
       setQaResult(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QA check failed');

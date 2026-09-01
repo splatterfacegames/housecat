@@ -41,7 +41,10 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   useEffect(() => {
     const checkOllama = async () => {
       try {
-        const result = await mtApi.detectOllama();
+        const result = await mtApi.detectOllama({
+          notification: 'silent',
+          operation: 'ollama-detection',
+        });
         setOllamaAvailable(result.running);
         if (result.models.length > 0) {
           // Check localStorage for saved preference, otherwise use defaults

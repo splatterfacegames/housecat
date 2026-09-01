@@ -147,8 +147,15 @@ export function GitView() {
       if (repoExists) {
         const [graph, lfsCheck, extensions] = await Promise.all([
           gitApi.getCommitGraph(currentProject.path, 100),
-          gitApi.isLfsAvailable().catch(() => false),
-          gitApi.analyzeExtensions(currentProject.path).catch(() => []),
+          gitApi.isLfsAvailable({
+            notification: 'silent',
+            operation: 'git-lfs-probe',
+          }).catch(() => false),
+          gitApi.analyzeExtensions(currentProject.path, {
+            notification: 'silent',
+            operation: 'git-extension-probe',
+            context: { path: currentProject.path },
+          }).catch(() => []),
         ]);
         setCommitGraph(graph);
         setLfsAvailable(lfsCheck);
@@ -172,8 +179,15 @@ export function GitView() {
       // Load the commit graph and check for extensions after initialization
       const [graph, lfsCheck, extensions] = await Promise.all([
         gitApi.getCommitGraph(currentProject.path, 100),
-        gitApi.isLfsAvailable().catch(() => false),
-        gitApi.analyzeExtensions(currentProject.path).catch(() => []),
+        gitApi.isLfsAvailable({
+          notification: 'silent',
+          operation: 'git-lfs-probe',
+        }).catch(() => false),
+        gitApi.analyzeExtensions(currentProject.path, {
+          notification: 'silent',
+          operation: 'git-extension-probe',
+          context: { path: currentProject.path },
+        }).catch(() => []),
       ]);
       setCommitGraph(graph);
       setLfsAvailable(lfsCheck);

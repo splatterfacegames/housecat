@@ -99,9 +99,9 @@ let tauriInvoke: typeof import('@tauri-apps/api/core').invoke | null = null;
 /**
  * Invoke Tauri command (only used when in Tauri mode)
  */
-type NotificationPolicy = 'interactive' | 'silent';
+export type NotificationPolicy = 'interactive' | 'silent';
 
-interface InvokeOptions {
+export interface InvokeOptions {
   /** Whether a failed command should be surfaced to the user. */
   notification: NotificationPolicy;
   /** Stable operation name used for diagnostics and toast deduplication. */
@@ -110,7 +110,7 @@ interface InvokeOptions {
   context?: Record<string, unknown>;
 }
 
-type ApiInvokeOptions = Pick<InvokeOptions, 'notification' | 'operation' | 'context'>;
+export type ApiInvokeOptions = Pick<InvokeOptions, 'notification' | 'operation' | 'context'>;
 
 function newCorrelationId(): string {
   try {
@@ -146,7 +146,7 @@ function diagnosticContext(context?: Record<string, unknown>): Record<string, un
   return safe;
 }
 
-async function invoke<T>(
+export async function invoke<T>(
   cmd: string,
   args: Record<string, unknown> | undefined,
   options: InvokeOptions
@@ -169,6 +169,8 @@ async function invoke<T>(
       normalizedError: message,
       context: diagnosticContext(options.context),
     };
+    // Deliberately bypass this policy for the diagnostic write: routing it
+    // through invoke would recurse when the backend is already failing.
     // Recording diagnostics is best-effort and must never turn one backend
     // failure into a second visible failure or an unhandled rejection.
     void tauriInvoke('record_backend_failure', { diagnostic }).catch(() => undefined);
@@ -510,15 +512,16 @@ export const tmApi = {
     targetLang: string,
     tmIds: string[],
     projectId: string,
-    precedingSource?: string,
-    followingSource?: string,
-    fuzzyThreshold?: number
+    precedingSource: string | undefined,
+    followingSource: string | undefined,
+    fuzzyThreshold: number | undefined,
+    options: ApiInvokeOptions
   ): Promise<TmMatch[]> => {
     if (isTauri()) {
       return invoke('find_tm_matches', {
         request: { sourceText, sourceLang, targetLang, tmIds, projectId,
           precedingSource, followingSource, fuzzyThreshold },
-      }, { notification: 'interactive' });
+      }, options);
     }
     await delay(150);
     // Return mock matches that roughly match the source
@@ -865,9 +868,12 @@ export const gitApi = {
     return true;
   },
 
-  analyzeExtensions: async (path: string): Promise<ExtensionAnalysis[]> => {
+  analyzeExtensions: async (
+    path: string,
+    options: ApiInvokeOptions
+  ): Promise<ExtensionAnalysis[]> => {
     if (isTauri()) {
-      return invoke('git_analyze_extensions', { path }, { notification: 'interactive' });
+      return invoke('git_analyze_extensions', { path }, options);
     }
     await delay(200);
     // Mock data for browser mode
@@ -905,9 +911,9 @@ export const gitApi = {
     await delay();
   },
 
-  isLfsAvailable: async (): Promise<boolean> => {
+  isLfsAvailable: async (options: ApiInvokeOptions): Promise<boolean> => {
     if (isTauri()) {
-      return invoke('git_is_lfs_available', undefined, { notification: 'interactive' });
+      return invoke('git_is_lfs_available', undefined, options);
     }
     await delay();
     return true;
@@ -1204,9 +1210,9 @@ export const mtApi = {
     return true;
   },
 
-  detectOllama: async (): Promise<OllamaDetectionResult> => {
+  detectOllama: async (options: ApiInvokeOptions): Promise<OllamaDetectionResult> => {
     if (isTauri()) {
-      return invoke('detect_ollama_server', undefined, { notification: 'interactive' });
+      return invoke('detect_ollama_server', undefined, options);
     }
     // Mock: simulate Ollama running locally
     await delay(200);
@@ -1277,10 +1283,11 @@ export interface OllamaDetectionResult {
 export const qaApi = {
   runCheck: async (
     segmentId: string,
-    profile?: QaProfile
+    profile: QaProfile | undefined,
+    options: ApiInvokeOptions
   ): Promise<QaResult> => {
     if (isTauri()) {
-      return invoke('run_qa_check', { segmentId, profile }, { notification: 'interactive' });
+      return invoke('run_qa_check', { segmentId, profile }, options);
     }
     await delay(100);
     return { ...mockQaResult, segment_id: segmentId };
@@ -1494,9 +1501,9 @@ export const characterApi = {
   },
 
   /** Avatar as a data URL; the webview cannot load local paths directly. */
-  readAvatar: async (cardId: string): Promise<string | null> => {
+  readAvatar: async (cardId: string, options: ApiInvokeOptions): Promise<string | null> => {
     if (isTauri()) {
-      return invoke('read_character_avatar', { cardId }, { notification: 'interactive' });
+      return invoke('read_character_avatar', { cardId }, options);
     }
     await delay();
     return null;
@@ -1532,9 +1539,12 @@ export const characterApi = {
   },
 
   /** Voice reference for a segment's speaker, or null when there is nothing to send. */
-  getVoiceContext: async (segmentId: string): Promise<VoiceContext | null> => {
+  getVoiceContext: async (
+    segmentId: string,
+    options: ApiInvokeOptions
+  ): Promise<VoiceContext | null> => {
     if (isTauri()) {
-      return invoke('get_segment_voice_context', { segmentId }, { notification: 'interactive' });
+      return invoke('get_segment_voice_context', { segmentId }, options);
     }
     await delay();
     const card = mockCharacterCards[0];

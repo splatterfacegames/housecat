@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { TranslationMemory, TranslationUnit, TmMatch } from '../types';
 import { tmApi, fileApi } from '../lib/api';
+import type { ApiInvokeOptions } from '../lib/api';
 
 interface TmState {
   // State
@@ -37,8 +38,9 @@ interface TmState {
     targetLang: string,
     tmIds: string[],
     projectId: string,
-    precedingSource?: string,
-    followingSource?: string
+    precedingSource: string | undefined,
+    followingSource: string | undefined,
+    options: ApiInvokeOptions
   ) => Promise<void>;
   clearMatches: () => void;
   selectMatch: (index: number) => void;
@@ -146,7 +148,8 @@ export const useTmStore = create<TmState>()(
         tmIds,
         projectId,
         precedingSource,
-        followingSource
+        followingSource,
+        options
       ) => {
         if (!sourceText.trim()) {
           set({ currentMatches: [] });
@@ -162,7 +165,9 @@ export const useTmStore = create<TmState>()(
             tmIds,
             projectId,
             precedingSource,
-            followingSource
+            followingSource,
+            undefined,
+            options
           );
           set({ currentMatches: matches, isSearching: false });
         } catch (error) {

@@ -572,7 +572,10 @@ function MTSettings() {
     const detectOllama = async () => {
       try {
         const { mtApi } = await import('../../lib/api');
-        const result = await mtApi.detectOllama();
+        const result = await mtApi.detectOllama({
+          notification: 'silent',
+          operation: 'ollama-detection',
+        });
 
         // Load saved preferences or find best defaults
         const savedTranslationModel = localStorage.getItem('housecat_ollama_translation_model');

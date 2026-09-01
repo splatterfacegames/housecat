@@ -274,6 +274,7 @@ export const useEditorStore = create<EditorState>()(
           currentSegment: segment,
           editingTarget: segment.target,
           isDirty: false,
+          segmentContext: null,
           navigationHistory: newHistory,
           navigationHistoryIndex: -1, // Reset to latest
         });

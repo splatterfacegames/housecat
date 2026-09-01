@@ -57,7 +57,12 @@ export function EditorView() {
         tmIds,
         currentProject.id,
         segmentContext?.previous?.source,
-        segmentContext?.next?.source
+        segmentContext?.next?.source,
+        {
+          notification: 'silent',
+          operation: 'tm-match-refresh',
+          context: { segmentId: currentSegment.id },
+        }
       );
     } else {
       clearMatches();

@@ -63,7 +63,11 @@ export function CharacterCardPreview({ card }: Props) {
       return;
     }
     characterApi
-      .readAvatar(card.id)
+      .readAvatar(card.id, {
+        notification: 'silent',
+        operation: 'character-avatar-lookup',
+        context: { cardId: card.id },
+      })
       .then((src) => {
         if (!cancelled) setAvatarSrc(src);
       })
