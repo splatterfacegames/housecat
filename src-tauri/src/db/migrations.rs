@@ -54,6 +54,45 @@ pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
     Ok(())
 }
 
+/// Repair character-card tables from pre-project-card builds. This is kept
+/// independent of schema_version because some affected databases recorded v3.
+pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<()> {
+    if !table_exists(conn, "character_cards")? {
+        return Ok(());
+    }
+    if column_exists(conn, "character_cards", "project_id")?
+        && column_exists(conn, "character_cards", "avatar_path")?
+        && column_exists(conn, "character_cards", "revision")?
+        && column_exists(conn, "character_cards", "created_at")?
+        && column_exists(conn, "character_cards", "modified_at")?
+    {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    if !table_exists(&tx, "projects")? {
+        return Err(MigrationError::MigrationFailed(3, "Cannot map legacy character cards: projects table is missing".into()));
+    }
+    let fallback: String = tx.query_row("SELECT id FROM projects ORDER BY id LIMIT 1", [], |row| row.get(0))
+        .map_err(|_| MigrationError::MigrationFailed(3, "Cannot map legacy character cards: no projects exist".into()))?;
+    let has_group = column_exists(&tx, "character_cards", "group_id")?;
+    tx.execute_batch("ALTER TABLE character_cards RENAME TO character_cards_legacy;")?;
+    tx.execute_batch(CHARACTER_CARD_TABLES)?;
+    let project_expr = if has_group {
+        format!("COALESCE((SELECT id FROM projects WHERE id = c.group_id), '{}')", fallback.replace('\'', "''"))
+    } else {
+        format!("'{}'", fallback.replace('\'', "''"))
+    };
+    tx.execute_batch(&format!(
+        "INSERT INTO character_cards (id, project_id, name, data, avatar_path, revision, created_at, modified_at)
+         SELECT c.id, {project_expr}, c.name, c.data, NULL, 1,
+                strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now')
+         FROM character_cards_legacy c;
+         DROP TABLE character_cards_legacy;"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Run a specific migration
 fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
     let tx = conn.transaction()?;
@@ -112,6 +151,15 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> MigrationResul
     let count: i32 = conn.query_row(
         "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
         [table, column],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
+    let count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
         |row| row.get(0),
     )?;
     Ok(count > 0)
@@ -281,15 +329,6 @@ mod tests {
             .unwrap()
             > 0;
         assert!(index_exists);
-    }
-
-    fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
-        let count: i32 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [table],
-            |row| row.get(0),
-        )?;
-        Ok(count > 0)
     }
 
     #[test]
