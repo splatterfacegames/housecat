@@ -10,6 +10,7 @@ import { devtools } from 'zustand/middleware';
 import type { Project, ProjectFile, ImportResult } from '../types';
 import { projectApi, fileApi } from '../lib/api';
 import type { ProjectStats } from '../types';
+import { errorMessage } from '../lib/errors';
 
 export interface ProjectProgress { segment: number; word: number; }
 
@@ -212,7 +213,7 @@ export const useProjectStore = create<ProjectState>()(
           return result;
         } catch (error) {
           set({
-            error: error instanceof Error ? error.message : 'Failed to import file',
+            error: `${filePath.split(/[\\/]/).pop() || filePath}: ${errorMessage(error, 'Failed to import file')}`,
             isLoading: false,
           });
           throw error;
