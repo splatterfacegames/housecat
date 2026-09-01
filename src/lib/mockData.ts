@@ -126,7 +126,7 @@ export const mockProjects: Project[] = [
 // Mock Segments
 // =============================================================================
 
-export const mockSegments: Segment[] = [
+export const mockSegments = [
   {
     id: 'seg-1',
     file_id: 'file-1',
@@ -247,7 +247,7 @@ export const mockSegments: Segment[] = [
     created_at: now(),
     modified_at: now(),
   },
-];
+] as Segment[];
 
 // =============================================================================
 // Mock Files

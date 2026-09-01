@@ -10,13 +10,13 @@ export interface Segment {
   status: SegmentStatus;
   locked: boolean;
   staged: boolean;
-  match_info?: MatchInfo;
+  match_info: MatchInfo | null;
   metadata: SegmentMetadata;
   notes: SegmentNote[];
   created_at: string;
   modified_at: string;
-  /** Rust model includes the optional actor that last changed the segment. */
-  modified_by?: string | null;
+  /** Rust model always emits this nullable actor field. */
+  modified_by: string | null;
 }
 
 /** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
@@ -36,10 +36,8 @@ export type SegmentStatusFilter = SegmentStatus | 'all' | 'untranslated';
 export interface MatchInfo {
   match_type: MatchType;
   match_percentage: number;
-  tu_id?: string;
-  tm_id?: string;
-  origin?: string;
-  /** Backend metadata retained when a TM match is applied. */
+  tu_id: string;
+  tm_id: string;
   from_client_tm: boolean;
   original_source: string | null;
 }
@@ -53,13 +51,12 @@ export type MatchType =
   | 'none';
 
 export interface SegmentMetadata {
-  resname?: string | null;
-  original_id?: string | null;
-  max_length?: number | null;
-  context_key?: string | null;
-  context_group?: string | null;
-  state_qualifier?: string | null;
-  size_unit?: string | null;
+  original_id: string | null;
+  context_group: string | null;
+  resname: string | null;
+  max_length: number | null;
+  size_unit: string | null;
+  state_qualifier: string | null;
   properties: Record<string, string>;
 }
 

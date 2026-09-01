@@ -359,4 +359,19 @@ mod tests {
         segment.confirm();
         assert_eq!(segment.status, SegmentStatus::Reviewed);
     }
+
+    #[test]
+    fn serialized_shape_matches_shared_typescript_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../src/types/segment.contract.json")).unwrap();
+        let segment = Segment::new(Uuid::nil(), Uuid::nil(), 1, "Hello".to_string());
+        let encoded = serde_json::to_value(segment).unwrap();
+        for key in fixture.as_object().unwrap().keys() {
+            assert!(encoded.get(key).is_some(), "Rust Segment is missing {key}");
+        }
+        for key in fixture["metadata"].as_object().unwrap().keys() {
+            assert!(encoded["metadata"].get(key).is_some(), "Rust metadata is missing {key}");
+        }
+        assert!(encoded["match_info"].is_null());
+        assert!(encoded["modified_by"].is_null());
+    }
 }

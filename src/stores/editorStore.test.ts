@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { segmentApi } from '../lib/api';
 import { useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
+import { useProjectStore } from './projectStore';
 import type { Segment } from '../types';
 
-const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, metadata: { properties: {} }, notes: [], created_at: '', modified_at: '' });
+const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null });
 
 describe('editor store', () => {
   beforeEach(() => {
@@ -49,12 +50,17 @@ describe('editor store', () => {
   });
 
   it('keeps selection while project statistics refresh is scheduled', async () => {
+    vi.useFakeTimers();
     const segments = [seg('s1'), seg('s2')];
     useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[1], currentSegmentIndex: 1 });
     useEditorStore.getState().setEditingTarget('Deux');
     vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+    const refresh = vi.spyOn(useProjectStore.getState(), 'refreshStats').mockResolvedValue();
     await useEditorStore.getState().saveSegment();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
     expect(useEditorStore.getState().currentSegmentIndex).toBe(1);
+    vi.useRealTimers();
   });
 });
