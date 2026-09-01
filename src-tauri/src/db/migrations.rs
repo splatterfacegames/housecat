@@ -65,18 +65,15 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
     }
 
-    // Restore publication metadata was added after the original journal
-    // table. Keep this compatibility repair idempotent for existing v3 DBs.
-    ensure_restore_publish_columns(conn)?;
+    // Keep compatibility repair and every pending migration in one transaction.
+    // This prevents a later failure from leaving DDL/data changes behind.
+    let tx = conn.transaction()?;
+    ensure_restore_publish_columns(&tx)?;
     if current == SCHEMA_VERSION {
+        tx.commit()?;
         println!("Database is up to date, no migrations needed");
         return Ok(());
     }
-
-    // Keep every pending migration in one transaction. This prevents an error
-    // in a later migration from leaving the database at a partially-upgraded
-    // schema version.
-    let tx = conn.transaction()?;
     println!(
         "Running migrations from {} to {}",
         current + 1,
@@ -395,6 +392,36 @@ mod tests {
     }
 
     #[test]
+    fn later_migration_failure_rolls_back_an_earlier_ddl_and_compatibility_repair() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        conn.execute_batch(
+            "DROP TABLE rework_requests;
+             DROP TABLE speaker_card_links;
+             DROP TABLE character_card_revisions;
+             DROP TABLE character_cards;
+             ALTER TABLE segments DROP COLUMN staged;
+             ALTER TABLE restore_journal DROP COLUMN publish_path;
+             ALTER TABLE restore_journal DROP COLUMN publish_state;
+             DELETE FROM schema_version WHERE version >= 2;
+             CREATE TABLE character_cards (id TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        assert!(!column_exists(&conn, "segments", "staged").unwrap());
+        assert!(!column_exists(&conn, "restore_journal", "publish_path").unwrap());
+
+        let error = migrate(&mut conn).unwrap_err();
+        assert!(matches!(error, MigrationError::Sqlite(_)));
+        assert_eq!(get_version(&conn).unwrap(), 1);
+        assert!(!column_exists(&conn, "segments", "staged").unwrap());
+        assert!(!column_exists(&conn, "restore_journal", "publish_path").unwrap());
+        // The pre-existing conflicting object is unchanged; no partial v3
+        // objects were created by the failed operation.
+        assert!(table_exists(&conn, "character_cards").unwrap());
+        assert!(!table_exists(&conn, "character_card_revisions").unwrap());
+    }
+
+    #[test]
     fn migration_3_creates_character_card_tables_on_an_older_database() {
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
@@ -526,6 +553,58 @@ mod tests {
             )
             .unwrap();
         assert_eq!(target, "さようなら");
+        assert_eq!(
+            conn.query_row(
+                "SELECT target FROM translation_units WHERE id='tu-v2'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "さようなら"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_term FROM glossary_entries WHERE id='entry-v2'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "犬"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT priority FROM project_tm_links WHERE project_id='project-v2'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT model FROM mt_configs WHERE id='mt-v2'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "legacy-model-v2"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT name FROM voice_profiles WHERE id='voice-v2'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "Legacy voice v2"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT max_examples FROM style_references WHERE id='style-v2'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            6
+        );
     }
 
     #[test]
@@ -575,6 +654,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(target, "こんにちは");
+        let checks: (String, String, String, i64, i64, String) = migrated
+            .query_row("SELECT tm.name,tu.target,ge.target_term,pl.priority,pgl.priority,mt.model FROM translation_memories tm JOIN translation_units tu ON tu.tm_id=tm.id JOIN glossary_entries ge ON ge.id='entry-v1' JOIN project_tm_links pl ON pl.tm_id=tm.id JOIN project_glossary_links pgl ON pgl.glossary_id=ge.glossary_id JOIN mt_configs mt ON mt.id='mt-v1' WHERE tm.id='tm-v1'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))
+            .unwrap();
+        assert_eq!(
+            checks,
+            (
+                "Legacy TM".into(),
+                "こんにちは".into(),
+                "猫".into(),
+                2,
+                3,
+                "legacy-model".into()
+            )
+        );
+        assert_eq!(
+            migrated
+                .query_row(
+                    "SELECT name FROM voice_profiles WHERE id='voice-v1'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "Legacy voice"
+        );
+        assert_eq!(
+            migrated
+                .query_row(
+                    "SELECT max_examples FROM style_references WHERE id='style-v1'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            7
+        );
         assert!(fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)

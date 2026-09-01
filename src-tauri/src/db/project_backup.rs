@@ -539,18 +539,10 @@ pub fn restore_project_to(
         // every failure is covered by RestoreCleanup and cannot leave stale
         // recovery state behind.
         let reservation = reservation_path(db, destination, &restore_id.to_string())?;
-        let mut reservation_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&reservation)?;
-        std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
+        acquire_owned_lock(&reservation, &token)?;
         guard.reservation = Some(reservation);
         let destination_lock = destination_lock_path(db, destination)?;
-        let mut lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination_lock)?;
-        std::io::Write::write_all(&mut lock, token.as_bytes())?;
+        acquire_owned_lock(&destination_lock, &token)?;
         guard.destination_lock = Some(destination_lock);
         guard
     } else {
@@ -826,6 +818,23 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     }
     let staging = root.join(&pending.restore_id);
     let reservation = reservation_path(db, &destination, &pending.restore_id)?;
+    // Cross-device publication builds an unjournaled sibling until its owner
+    // sentinel is present, then atomically renames it to publish_path. Remove
+    // only the deterministic work path for this authenticated restore.
+    if let Some(path) = &publish_path {
+        let incomplete = path.with_extension(format!(
+            "incomplete-{}",
+            blake3::hash(token.trim().as_bytes()).to_hex()
+        ));
+        if incomplete.exists() {
+            let owned = std::fs::read_to_string(incomplete.join(".housecat-restore-owner"))
+                .ok()
+                .is_some_and(|value| value.trim() == token);
+            if owned || !incomplete.join(".housecat-restore-owner").exists() {
+                let _ = std::fs::remove_dir_all(incomplete);
+            }
+        }
+    }
     // The destination may be user-selected outside the controlled staging root;
     // it is only ever removed after the journal proves this restore owns it.
     let exists: bool = db.get()?.query_row(
@@ -948,7 +957,16 @@ fn publish_staged(
     destination: &Path,
     persisted_publish_path: Option<&Path>,
 ) -> std::io::Result<()> {
-    match no_replace_rename(staging, destination) {
+    publish_checkpoint(0)?;
+    let initial_rename = if force_cross_device() {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::CrossesDevices,
+            "injected cross-device rename",
+        ))
+    } else {
+        no_replace_rename(staging, destination)
+    };
+    match initial_rename {
         Ok(()) => {
             if let Some(path) = persisted_publish_path {
                 let owner = std::fs::read_to_string(destination.join(".housecat-restore-owner"))?;
@@ -978,8 +996,12 @@ fn publish_staged(
                 .unwrap_or_else(|| {
                     parent.join(format!(".housecat-restore-publish-{}", Uuid::new_v4()))
                 });
+            let expected = std::fs::read_to_string(staging.join(".housecat-restore-owner"))?;
+            let incomplete = temp.with_extension(format!(
+                "incomplete-{}",
+                blake3::hash(expected.trim().as_bytes()).to_hex()
+            ));
             if temp.exists() {
-                let expected = std::fs::read_to_string(staging.join(".housecat-restore-owner"))?;
                 if std::fs::read_to_string(temp.join(".housecat-restore-owner"))
                     .ok()
                     .as_deref()
@@ -990,31 +1012,120 @@ fn publish_staged(
                         "publish sibling is not owned by restore",
                     ));
                 }
-            } else {
-                std::fs::create_dir(&temp)?;
-            }
-            let result = (|| {
-                std::fs::copy(
-                    staging.join(".housecat-restore-owner"),
-                    temp.join(".housecat-restore-owner"),
-                )?;
+                // Resume a sibling that was authenticated before the crash.
                 for entry in std::fs::read_dir(staging)? {
                     let entry = entry?;
-                    if entry.file_name() == ".housecat-restore-owner" {
-                        continue;
+                    if entry.file_name() != ".housecat-restore-owner" {
+                        copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
                     }
-                    copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
                 }
+            }
+            if !temp.exists() {
+                if incomplete.exists() {
+                    match std::fs::read_to_string(incomplete.join(".housecat-restore-owner")) {
+                        Ok(owner) if owner.trim() == expected.trim() => {}
+                        Ok(_) => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::AlreadyExists,
+                                "publish work is not owned by restore",
+                            ))
+                        }
+                        Err(_) => {
+                            std::fs::remove_dir_all(&incomplete)?;
+                            std::fs::create_dir(&incomplete)?;
+                        }
+                    }
+                } else {
+                    std::fs::create_dir(&incomplete)?;
+                }
+                if incomplete.exists()
+                    && !temp.exists()
+                    && incomplete.join(".housecat-restore-owner").exists()
+                {
+                    // The work directory is authenticated before it becomes
+                    // the journaled sibling.
+                    no_replace_rename(&incomplete, &temp)?;
+                }
+                publish_checkpoint(1)?;
+                let result = (|| {
+                    if temp.exists() {
+                        for entry in std::fs::read_dir(staging)? {
+                            let entry = entry?;
+                            if entry.file_name() != ".housecat-restore-owner" {
+                                copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
+                            }
+                        }
+                        publish_checkpoint(3)?;
+                        return Ok(());
+                    }
+                    std::fs::copy(
+                        staging.join(".housecat-restore-owner"),
+                        incomplete.join(".housecat-restore-owner"),
+                    )?;
+                    publish_checkpoint(2)?;
+                    for entry in std::fs::read_dir(staging)? {
+                        let entry = entry?;
+                        if entry.file_name() == ".housecat-restore-owner" {
+                            continue;
+                        }
+                        copy_tree(&entry.path(), &incomplete.join(entry.file_name()))?;
+                    }
+                    publish_checkpoint(3)?;
+                    no_replace_rename(&incomplete, &temp)
+                })();
+                if let Err(error) = result {
+                    // An injected interruption models a process death: retain
+                    // the incomplete work so retry/recovery can resume it.
+                    if error.kind() != std::io::ErrorKind::Interrupted {
+                        let _ = std::fs::remove_dir_all(&incomplete);
+                    }
+                    return Err(error);
+                }
+            }
+            let result = (|| {
+                publish_checkpoint(4)?;
                 no_replace_rename(&temp, destination)
             })();
             if let Err(error) = result {
-                let _ = std::fs::remove_dir_all(&temp);
                 return Err(error);
             }
+            publish_checkpoint(5)?;
             std::fs::remove_dir_all(staging)
         }
         Err(error) => Err(error),
     }
+}
+
+#[cfg(test)]
+fn publish_checkpoint(step: usize) -> std::io::Result<()> {
+    if PUBLISH_INTERRUPT_AT.with(|value| value.get()) == step {
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(usize::MAX));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "injected interruption",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn publish_checkpoint(_step: usize) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+#[cfg(test)]
+thread_local! { static PUBLISH_FORCE_EXDEV: Cell<bool> = const { Cell::new(false) }; }
+#[cfg(test)]
+thread_local! { static PUBLISH_INTERRUPT_AT: Cell<usize> = const { Cell::new(usize::MAX) }; }
+#[cfg(test)]
+fn force_cross_device() -> bool {
+    PUBLISH_FORCE_EXDEV.with(Cell::get)
+}
+#[cfg(not(test))]
+fn force_cross_device() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -1145,9 +1256,9 @@ fn reservation_path(
 }
 
 fn remove_owned_reservation(path: &Path, token: &str) {
-    // Lock and inspect the same handle.  Unlinking while this exclusive lock
-    // is held prevents a competing writer from replacing the pathname between
-    // token verification and removal.
+    // Lock and inspect the same handle. Never unlink this shared pathname:
+    // keeping the inode in place prevents an old handle from deleting a later
+    // generation (ABA). An empty file is the released state.
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1157,17 +1268,37 @@ fn remove_owned_reservation(path: &Path, token: &str) {
             let mut contents = String::new();
             use std::io::Read;
             if file.read_to_string(&mut contents).is_ok() && contents == token {
-                // Rename the inode while holding its lock. A competitor may
-                // create the original pathname only after this atomic move,
-                // so cleanup can never unlink a replacement (ABA race).
-                let retired = path.with_extension(format!("released-{}", Uuid::new_v4()));
-                if std::fs::rename(path, &retired).is_ok() {
-                    let _ = std::fs::remove_file(retired);
-                }
+                use std::io::Seek;
+                let _ = file.set_len(0);
+                let _ = file.seek(std::io::SeekFrom::Start(0));
             }
             let _ = file.unlock();
         }
     }
+}
+
+fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)?;
+    file.lock_exclusive()?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    if !contents.is_empty() {
+        let _ = file.unlock();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "owned lock is held",
+        ));
+    }
+    file.set_len(0)?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(token.as_bytes())?;
+    file.flush()?;
+    file.unlock()
 }
 
 fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
@@ -1179,6 +1310,8 @@ fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResu
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| ProjectBackupError::Invalid("invalid destination name".into()))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    let name = name.to_lowercase();
     let root = db
         .path()
         .parent()
@@ -1734,12 +1867,39 @@ mod tests {
         let lock = destination_lock_path(&db, &destination).unwrap();
         std::fs::write(&lock, b"project-a-token").unwrap();
         let second = destination_lock_path(&db, &destination).unwrap();
-        let result = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(second);
+        let result = acquire_owned_lock(&second, "project-b-token");
         assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
-        let _ = std::fs::remove_file(lock);
+    }
+
+    #[test]
+    fn released_lock_cannot_be_deleted_by_an_old_handle_after_replacement() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let destination = dir.path().join("shared-destination");
+        let lock = destination_lock_path(&db, &destination).unwrap();
+        acquire_owned_lock(&lock, "old-token").unwrap();
+        let old_handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+            .unwrap();
+        remove_owned_reservation(&lock, "old-token");
+        acquire_owned_lock(&lock, "new-token").unwrap();
+        drop(old_handle);
+        assert_eq!(std::fs::read_to_string(lock).unwrap(), "new-token");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn destination_lock_is_case_normalized_on_case_insensitive_filesystems() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        let lower = dir.path().join("published");
+        let upper = dir.path().join("PUBLISHED");
+        assert_eq!(
+            destination_lock_path(&db, &lower).unwrap(),
+            destination_lock_path(&db, &upper).unwrap()
+        );
     }
 
     #[test]
@@ -1781,5 +1941,78 @@ mod tests {
             b"complete"
         );
         assert!(!sibling.exists());
+    }
+
+    #[test]
+    fn recovery_preserves_unauthenticated_publish_sibling() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"safe").unwrap();
+        let sibling = destination
+            .parent()
+            .unwrap()
+            .join(".housecat-restore-publish-r");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(sibling.join("competitor"), b"do-not-delete").unwrap();
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES ('r','token',?1,?2,?3,?4)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects", id.to_string())]).unwrap(), sibling.to_string_lossy().to_string()]).unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "token".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: Some(sibling.to_string_lossy().to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        PUBLISH_FORCE_EXDEV.with(|value| value.set(true));
+        assert!(recover_pending_restore(&db, &marker).is_err());
+        PUBLISH_FORCE_EXDEV.with(|value| value.set(false));
+        assert_eq!(
+            std::fs::read(sibling.join("competitor")).unwrap(),
+            b"do-not-delete"
+        );
+    }
+
+    #[test]
+    fn cross_device_publish_retries_after_interruption_at_each_copy_step() {
+        for step in 0..5 {
+            let dir = tempdir().unwrap();
+            let staging = dir.path().join("staging");
+            let destination = dir.path().join("published");
+            let sibling = dir.path().join(".housecat-restore-publish-r");
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+            std::fs::write(staging.join("payload"), b"payload").unwrap();
+            PUBLISH_FORCE_EXDEV.with(|value| value.set(true));
+            PUBLISH_INTERRUPT_AT.with(|value| value.set(step));
+            let interrupted = publish_staged(&staging, &destination, Some(&sibling));
+            assert!(
+                matches!(interrupted, Err(error) if error.kind() == std::io::ErrorKind::Interrupted)
+            );
+            publish_staged(&staging, &destination, Some(&sibling))
+                .unwrap_or_else(|error| panic!("step {step}: {error}"));
+            PUBLISH_FORCE_EXDEV.with(|value| value.set(false));
+            assert_eq!(
+                std::fs::read(destination.join("payload"))
+                    .unwrap_or_else(|error| panic!("step {step} payload: {error}")),
+                b"payload"
+            );
+            assert!(!sibling.exists());
+            assert!(!sibling
+                .with_extension(format!("incomplete-{}", blake3::hash(b"token").to_hex()))
+                .exists());
+            assert!(!staging.exists());
+        }
     }
 }
