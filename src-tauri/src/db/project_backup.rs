@@ -1081,4 +1081,40 @@ mod tests {
             matches!(collision, ProjectBackupError::Invalid(message) if message.contains("collision"))
         );
     }
+
+    #[test]
+    fn pending_restore_recovery_rolls_back_partial_publish() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join("partial"), b"x").unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        let marker = dir.path().join("published.housecat-restore-pending");
+        let id = Uuid::new_v4();
+        let db = Database::in_memory().unwrap();
+        db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                project_id: id.to_string(),
+                destination: destination.to_string_lossy().into_owned(),
+                staging: staging.to_string_lossy().into_owned(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        recover_pending_restore(&db, &marker).unwrap();
+        assert!(!destination.exists());
+        assert!(!marker.exists());
+        assert!(!db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                [id.to_string()],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
 }
