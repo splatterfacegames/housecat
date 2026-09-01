@@ -36,7 +36,7 @@ requires adding the organization’s certificate/thumbprint step and secret to t
 workflow. Until those credentials and a reproducible certificate-rotation process
 exist, label each release as unsigned.
 
-The macOS job targets `macos-14` (Apple Silicon), producing an Apple-Silicon `.dmg`,
+The macOS job targets `macos-15` (Apple Silicon), producing an Apple-Silicon `.dmg`,
 not a universal binary. An Intel/universal release needs an additional reviewed
 runner/target and must be called out in its release notes.
 
