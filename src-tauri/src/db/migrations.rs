@@ -76,6 +76,17 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         && column_exists(conn, "character_cards", "created_at")?
         && column_exists(conn, "character_cards", "modified_at")?
     {
+        if table_exists(conn, "project_character_cards_legacy")?
+            && !table_exists(conn, "project_character_cards")?
+        {
+            conn.execute_batch("CREATE TABLE project_character_cards (
+                project_id TEXT NOT NULL, character_card_id TEXT NOT NULL,
+                PRIMARY KEY (project_id, character_card_id),
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+            );
+            INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
+        }
         if version == 4 {
             conn.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
             conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", [SCHEMA_VERSION])?;
@@ -397,8 +408,12 @@ mod tests {
         assert_eq!(check.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
         drop(check);
         drop(db);
+        let normalized = Connection::open(&path).unwrap();
+        normalized.execute_batch("DROP TABLE project_character_cards;").unwrap();
+        drop(normalized);
         let db2 = Database::new(path.clone()).unwrap();
         assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(db2.get().unwrap().query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r.get::<_, i32>(0)).unwrap(), 2);
         let _ = std::fs::remove_file(path);
     }
 }

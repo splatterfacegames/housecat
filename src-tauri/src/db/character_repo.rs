@@ -84,10 +84,14 @@ impl<'a> CharacterRepository<'a> {
     pub fn list_cards(&self, project_id: &Uuid) -> DbResult<Vec<CharacterCard>> {
         let conn = self.db.get()?;
         let mut stmt = conn.prepare(
-            "SELECT * FROM character_cards WHERE project_id = ? ORDER BY name COLLATE NOCASE",
+            "SELECT c.* FROM character_cards c
+             WHERE c.project_id = ? OR EXISTS (
+               SELECT 1 FROM project_character_cards pcc
+               WHERE pcc.project_id = ? AND pcc.character_card_id = c.id
+             ) ORDER BY c.name COLLATE NOCASE",
         )?;
         let cards = stmt
-            .query_map([project_id.to_string()], Self::row_to_card)?
+            .query_map(rusqlite::params![project_id.to_string(), project_id.to_string()], Self::row_to_card)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(cards)
     }
