@@ -66,7 +66,7 @@ impl LuaTableParser {
             .find_map(|pattern| pattern.captures(line))
     }
 
-    fn key(caps: &regex::Captures<'_>) -> String {
+    fn key(caps: &regex::Captures<'_>) -> ParserResult<String> {
         let key = caps
             .name("key")
             .or_else(|| caps.name("key_field"))
@@ -75,35 +75,186 @@ impl LuaTableParser {
         if (key.starts_with('"') && key.ends_with('"'))
             || (key.starts_with('\'') && key.ends_with('\''))
         {
-            Self::string_identity(&Self::unescape(&key[1..key.len() - 1]))
-        } else if key.starts_with('.') {
-            Self::string_identity(&key[1..])
+            let quote = key.chars().next().unwrap();
+            let value = Self::decode_key_literal(&key[1..key.len() - 1], quote)?;
+            Ok(Self::string_identity_bytes(&value))
+        } else if let Some(field) = key.strip_prefix('.') {
+            Ok(Self::string_identity(field))
         } else if key.parse::<f64>().is_ok() {
-            format!("n:{}", Self::canonical_key(key))
+            Ok(format!("n:{}", Self::canonical_key(key)))
         } else {
-            Self::string_identity(key)
+            Ok(Self::string_identity(key))
         }
     }
 
     fn string_identity(value: &str) -> String {
+        Self::string_identity_bytes(value.as_bytes())
+    }
+
+    fn string_identity_bytes(value: &[u8]) -> String {
         let mut identity = String::from("s:");
-        for byte in value.as_bytes() {
+        for byte in value {
             identity.push_str(&format!("{byte:02x}"));
         }
         identity
     }
 
-    fn decode_string_identity(identity: &str) -> Option<String> {
+    fn decode_string_identity_bytes(identity: &str) -> Option<Vec<u8>> {
         let bytes = identity.strip_prefix("s:")?;
         if bytes.len() % 2 != 0 {
             return None;
         }
-        let decoded = (0..bytes.len())
+        (0..bytes.len())
             .step_by(2)
             .map(|index| u8::from_str_radix(&bytes[index..index + 2], 16))
             .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        String::from_utf8(decoded).ok()
+            .ok()
+    }
+
+    /// Decode a Lua short-string literal used as a table key.
+    ///
+    /// This deliberately does not share [`Self::unescape`], whose permissive
+    /// handling is part of the translation-value round-trip contract. Keys
+    /// need strict Lua semantics so equivalent spellings receive one identity
+    /// and malformed spellings cannot pass semantic collision validation.
+    fn decode_key_literal(value: &str, _quote: char) -> ParserResult<Vec<u8>> {
+        let mut out = Vec::with_capacity(value.len());
+        let mut chars = value.chars().peekable();
+
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                let mut encoded = [0; 4];
+                out.extend_from_slice(c.encode_utf8(&mut encoded).as_bytes());
+                continue;
+            }
+
+            let Some(escaped) = chars.next() else {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains a key with a trailing escape".to_string(),
+                ));
+            };
+
+            match escaped {
+                'a' => out.push(0x07),
+                'b' => out.push(0x08),
+                'f' => out.push(0x0c),
+                'n' => out.push(b'\n'),
+                'r' => out.push(b'\r'),
+                't' => out.push(b'\t'),
+                'v' => out.push(0x0b),
+                '\\' => out.push(b'\\'),
+                '"' => out.push(b'"'),
+                '\'' => out.push(b'\''),
+                '\n' => out.push(b'\n'),
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    out.push(b'\n');
+                }
+                'z' => {
+                    while chars
+                        .peek()
+                        .is_some_and(|next| next.is_ascii_whitespace())
+                    {
+                        chars.next();
+                    }
+                }
+                'x' => {
+                    let Some(first) = chars.next() else {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an incomplete hexadecimal key escape".to_string(),
+                        ));
+                    };
+                    let Some(second) = chars.next() else {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an incomplete hexadecimal key escape".to_string(),
+                        ));
+                    };
+                    let Some(first) = first.to_digit(16) else {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an invalid hexadecimal key escape".to_string(),
+                        ));
+                    };
+                    let Some(second) = second.to_digit(16) else {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an invalid hexadecimal key escape".to_string(),
+                        ));
+                    };
+                    out.push((first * 16 + second) as u8);
+                }
+                digit @ '0'..='9' => {
+                    let mut number = digit.to_digit(10).unwrap();
+                    for _ in 0..2 {
+                        let Some(next) = chars.peek().copied() else {
+                            break;
+                        };
+                        let Some(next) = next.to_digit(10) else {
+                            break;
+                        };
+                        chars.next();
+                        number = number * 10 + next;
+                    }
+                    if number > u8::MAX as u32 {
+                        return Err(ParserError::Unsupported(
+                            "Lua table contains an out-of-range decimal key escape".to_string(),
+                        ));
+                    }
+                    out.push(number as u8);
+                }
+                _ => {
+                    return Err(ParserError::Unsupported(
+                        "Lua table contains an invalid key escape".to_string(),
+                    ));
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Encode key bytes deterministically for a standalone double-quoted Lua
+    /// string. Unlike [`Self::escape`], every literal backslash is escaped so
+    /// a key containing the two characters `\\n` cannot become a newline key.
+    fn escape_key(value: &[u8], quote: char) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut index = 0;
+
+        while index < value.len() {
+            let byte = value[index];
+            match byte {
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                0x07 => out.push_str("\\a"),
+                0x08 => out.push_str("\\b"),
+                0x0b => out.push_str("\\v"),
+                0x0c => out.push_str("\\f"),
+                0 => out.push_str("\\x00"),
+                b if b == quote as u8 => {
+                    out.push('\\');
+                    out.push(quote);
+                }
+                0x20..=0x7e => out.push(byte as char),
+                _ => {
+                    let remaining = &value[index..];
+                    if let Ok(text) = std::str::from_utf8(remaining) {
+                        if let Some(character) = text.chars().next() {
+                            if !character.is_control() {
+                                out.push(character);
+                                index += character.len_utf8();
+                                continue;
+                            }
+                        }
+                    }
+                    out.push_str(&format!("\\x{byte:02X}"));
+                }
+            }
+            index += 1;
+        }
+
+        out
     }
 
     /// Lua compares numeric table keys by value, so equivalent spellings such
@@ -149,8 +300,7 @@ impl LuaTableParser {
             }
             return out;
         }
-        let escaped = Self::escape(value);
-        escaped
+        Self::escape(value)
     }
 
     /// Decode a Lua double-quoted string body.
@@ -237,7 +387,7 @@ impl LuaTableParser {
         (tag, file)
     }
 
-    fn parse_str(&self, content: &str) -> ParsedFile {
+    fn parse_str(&self, content: &str) -> ParserResult<ParsedFile> {
         let mut segments = Vec::new();
 
         for (index, line) in content.lines().enumerate() {
@@ -245,7 +395,7 @@ impl LuaTableParser {
                 continue;
             };
 
-            let key = Self::key(&caps);
+            let key = Self::key(&caps)?;
             let source = Self::unescape(&caps["value"]);
             let comment = caps.name("comment").map(|m| m.as_str().to_string());
             let (tag, origin) = comment
@@ -294,18 +444,18 @@ impl LuaTableParser {
             .properties
             .insert(TEMPLATE_KEY.to_string(), content.to_string());
 
-        ParsedFile {
+        Ok(ParsedFile {
             segments,
             source_lang: None,
             target_lang: None,
             format: FileFormat::Lua,
             metadata,
-        }
+        })
     }
 
     /// Rewrite the strings of `template` with the translated text of `file`,
     /// leaving every other line (comments, non-string fields) untouched.
-    fn render_with_template(&self, template: &str, file: &ParsedFile) -> String {
+    fn render_with_template(&self, template: &str, file: &ParsedFile) -> ParserResult<String> {
         let translations: std::collections::HashMap<String, (&str, bool)> = file
             .segments
             .iter()
@@ -328,7 +478,7 @@ impl LuaTableParser {
                 None => (chunk, ""),
             };
             match self.entry(line) {
-                Some(caps) => match translations.get(&Self::key(&caps)) {
+                Some(caps) => match translations.get(&Self::key(&caps)?) {
                     Some((_, false)) => out.push_str(line),
                     Some((text, true)) => {
                         out.push_str(&caps["indent"]);
@@ -346,7 +496,7 @@ impl LuaTableParser {
             out.push_str(eol);
         }
 
-        out
+        Ok(out)
     }
 
     /// Build a Lua table file from scratch, used when no template is available.
@@ -362,12 +512,12 @@ impl LuaTableParser {
             } else {
                 &segment.target
             };
-            let rendered_key = if let Some(string_key) = Self::decode_string_identity(key) {
-                format!("\"{}\"", Self::escape(&string_key))
+            let rendered_key = if let Some(string_key) = Self::decode_string_identity_bytes(key) {
+                format!("\"{}\"", Self::escape_key(&string_key, '"'))
             } else if let Some(number_key) = key.strip_prefix("n:") {
                 number_key.to_string()
             } else {
-                format!("\"{}\"", Self::escape(key))
+                format!("\"{}\"", Self::escape_key(key.as_bytes(), '"'))
             };
             out.push_str(&format!("t[{}] = \"{}\"", rendered_key, Self::escape(text)));
             if let Some(ref context) = segment.context {
@@ -426,7 +576,7 @@ impl BilingualParser for LuaTableParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8(data.to_vec())
             .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {}", e)))?;
-        let parsed = self.parse_str(&content);
+        let parsed = self.parse_str(&content)?;
         if parsed.segments.is_empty() && content.contains("return") {
             return Err(ParserError::Unsupported(
                 "Lua table shape is unsupported; no translatable string entries were found"
@@ -447,7 +597,7 @@ impl BilingualParser for LuaTableParser {
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
         let output = match file.metadata.properties.get(TEMPLATE_KEY) {
-            Some(template) => self.render_with_template(template, file),
+            Some(template) => self.render_with_template(template, file)?,
             None => self.render_standalone(file),
         };
         std::fs::write(path, output)?;
@@ -764,5 +914,127 @@ return t
         ] {
             assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn identifier_and_decimal_escaped_string_keys_collide() {
+        let parser = LuaTableParser::new();
+        assert!(parser
+            .parse_bytes(b"t.foo = \"identifier\"\nt[\"\\102oo\"] = \"escaped\"\n")
+            .is_err());
+    }
+
+    #[test]
+    fn equivalent_decimal_and_hex_key_escapes_collide() {
+        let parser = LuaTableParser::new();
+        for input in [
+            b"t[\"A\"] = \"literal\"\nt[\"\\65\"] = \"short decimal\"\n".as_slice(),
+            b"t[\"A\"] = \"literal\"\nt[\"\\065\"] = \"padded decimal\"\n".as_slice(),
+            b"t[\"foo\"] = \"literal\"\nt[\"\\x66oo\"] = \"hex\"\n".as_slice(),
+        ] {
+            assert!(parser.parse_bytes(input).is_err());
+        }
+    }
+
+    #[test]
+    fn decodes_lua_z_whitespace_key_escape() {
+        let parser = LuaTableParser::new();
+        let parsed = parser
+            .parse_bytes(b"t[\"a\\z   b\"] = \"value\"\n")
+            .unwrap();
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:6162"));
+    }
+
+    #[test]
+    fn rejects_invalid_or_out_of_range_key_escapes() {
+        let parser = LuaTableParser::new();
+        for input in [
+            b"t[\"bad\\q\"] = \"unknown\"\n".as_slice(),
+            b"t[\"bad\\256\"] = \"out of range\"\n".as_slice(),
+            b"t[\"bad\\x0\"] = \"short hex\"\n".as_slice(),
+            b"t[\"bad\\xGG\"] = \"invalid hex\"\n".as_slice(),
+        ] {
+            assert!(parser.parse_bytes(input).is_err());
+        }
+    }
+
+    #[test]
+    fn standalone_key_codec_keeps_newline_and_literal_backslash_n_distinct() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(b"t[\"line\\n\"] = \"newline\"\nt[\"line\\\\n\"] = \"slash-n\"\n")
+            .unwrap();
+        assert_ne!(parsed.segments[0].id, parsed.segments[1].id);
+        parsed.metadata.properties.clear();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains(r#"t["line\n"] = "newline""#));
+        assert!(written.contains(r#"t["line\\n"] = "slash-n""#));
+
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments.len(), 2);
+        assert_eq!(reparsed.segments[0].id, parsed.segments[0].id);
+        assert_eq!(reparsed.segments[1].id, parsed.segments[1].id);
+    }
+
+    #[test]
+    fn standalone_key_codec_round_trips_quotes_backslashes_controls_and_unicode() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(
+                "t[\"quote\\\" slash\\\\ tab\\t bell\\007 日本語\"] = \"value\"\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        parsed.metadata.properties.clear();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let reparsed = parser.parse_file(&out).unwrap();
+        assert_eq!(reparsed.segments[0].id, parsed.segments[0].id);
+    }
+
+    #[test]
+    fn standalone_key_codec_preserves_typed_prefix_text() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(
+                b"t[\"n:1\"] = \"string n\"\nt[\"s:31\"] = \"string s\"\nt[1] = \"number\"\n",
+            )
+            .unwrap();
+        parsed.metadata.properties.clear();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        let reparsed = parser.parse_file(&out).unwrap();
+        let ids = reparsed
+            .segments
+            .iter()
+            .map(|segment| segment.id.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["s:6e3a31", "s:733a3331", "n:1"]);
+    }
+
+    #[test]
+    fn template_translation_uses_decoded_key_identity() {
+        let parser = LuaTableParser::new();
+        let mut parsed = parser
+            .parse_bytes(b"t[\"\\102oo\"] = \"source\"\n")
+            .unwrap();
+        assert_eq!(parsed.segments[0].id.as_deref(), Some("s:666f6f"));
+        parsed.segments[0].target = "translated".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "t[\"\\102oo\"] = \"translated\"\n"
+        );
     }
 }
