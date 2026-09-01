@@ -351,6 +351,7 @@ export function MTPanel() {
           glossaryHints = entries.map(e => ({
             source: e.source_term,
             target: e.target_term,
+            ...(e.notes !== undefined ? { notes: e.notes } : {}),
           }));
         } catch {
           // Glossary hints are optional, continue without them

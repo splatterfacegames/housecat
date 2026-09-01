@@ -95,6 +95,8 @@ pub enum Formality {
 pub struct GlossaryHint {
     pub source: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 /// MT response
