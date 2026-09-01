@@ -14,13 +14,13 @@ use super::schema::SCHEMA_SQL;
 pub enum DbError {
     #[error("Database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    
+
     #[error("Connection pool error: {0}")]
     Pool(#[from] r2d2::Error),
-    
+
     #[error("Database not initialized")]
     NotInitialized,
-    
+
     #[error("Migration error: {0}")]
     Migration(String),
 }
@@ -36,6 +36,42 @@ pub struct Database {
 impl Database {
     /// Create a new database connection pool
     pub fn new(path: PathBuf) -> DbResult<Self> {
+        // A legacy database may be changed by SCHEMA_SQL below (CREATE TABLE
+        // IF NOT EXISTS can add modern tables), so snapshot it first.
+        if path != PathBuf::from(":memory:")
+            && path.exists()
+            && std::fs::metadata(&path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
+            let needs_backup =
+                rusqlite::Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .ok()
+                    .and_then(|conn| {
+                        conn.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                            row.get::<_, i32>(0)
+                        })
+                        .ok()
+                    })
+                    .map(|version| {
+                        if version > super::schema::SCHEMA_VERSION {
+                            // Never let SCHEMA_SQL run against a database newer than
+                            // this build; it may destroy data needed by that schema.
+                            return Err(DbError::Migration(format!(
+                                "database schema version {} is newer than supported version {}",
+                                version,
+                                super::schema::SCHEMA_VERSION
+                            )));
+                        }
+                        Ok(version < super::schema::SCHEMA_VERSION)
+                    })
+                    .transpose()?
+                    .unwrap_or(true);
+            if needs_backup {
+                super::migrations::backup_before_schema_initialization(&path)
+                    .map_err(|e| DbError::Migration(e.to_string()))?;
+            }
+        }
         let manager = SqliteConnectionManager::file(&path)
             .with_flags(
                 OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -67,11 +103,10 @@ impl Database {
 
     /// Create an in-memory database (for testing)
     pub fn in_memory() -> DbResult<Self> {
-        let manager = SqliteConnectionManager::memory()
-            .with_init(|conn| {
-                conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-                Ok(())
-            });
+        let manager = SqliteConnectionManager::memory().with_init(|conn| {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            Ok(())
+        });
 
         let pool = Pool::builder().max_size(1).build(manager)?;
 
@@ -117,10 +152,10 @@ impl Database {
     pub fn backup(&self, dest_path: &PathBuf) -> DbResult<()> {
         let src = self.get()?;
         let mut dest = rusqlite::Connection::open(dest_path)?;
-        
+
         let backup = rusqlite::backup::Backup::new(&src, &mut dest)?;
         backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
-        
+
         Ok(())
     }
 
@@ -134,24 +169,12 @@ impl Database {
     /// Get database statistics
     pub fn stats(&self) -> DbResult<DbStats> {
         let conn = self.get()?;
-        
-        let page_count: i64 = conn.query_row(
-            "PRAGMA page_count;",
-            [],
-            |row| row.get(0),
-        )?;
-        
-        let page_size: i64 = conn.query_row(
-            "PRAGMA page_size;",
-            [],
-            |row| row.get(0),
-        )?;
-        
-        let freelist_count: i64 = conn.query_row(
-            "PRAGMA freelist_count;",
-            [],
-            |row| row.get(0),
-        )?;
+
+        let page_count: i64 = conn.query_row("PRAGMA page_count;", [], |row| row.get(0))?;
+
+        let page_size: i64 = conn.query_row("PRAGMA page_size;", [], |row| row.get(0))?;
+
+        let freelist_count: i64 = conn.query_row("PRAGMA freelist_count;", [], |row| row.get(0))?;
 
         Ok(DbStats {
             size_bytes: page_count * page_size,
@@ -206,24 +229,28 @@ mod tests {
     #[test]
     fn test_transaction() {
         let db = Database::in_memory().unwrap();
-        
-        let result = db.transaction(|conn| {
-            conn.execute(
-                "INSERT INTO app_settings (key, value) VALUES ('test', 'value')",
-                [],
-            )?;
-            Ok(42)
-        }).unwrap();
-        
+
+        let result = db
+            .transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES ('test', 'value')",
+                    [],
+                )?;
+                Ok(42)
+            })
+            .unwrap();
+
         assert_eq!(result, 42);
-        
+
         let conn = db.get().unwrap();
-        let value: String = conn.query_row(
-            "SELECT value FROM app_settings WHERE key = 'test'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
         assert_eq!(value, "value");
     }
 }

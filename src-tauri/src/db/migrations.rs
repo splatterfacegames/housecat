@@ -1,6 +1,8 @@
 //! Database migrations
 
 use rusqlite::Connection;
+use std::fs;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::schema::SCHEMA_VERSION;
@@ -9,32 +11,55 @@ use super::schema::SCHEMA_VERSION;
 pub enum MigrationError {
     #[error("Database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    
+
     #[error("Migration {0} failed: {1}")]
     MigrationFailed(i32, String),
-    
+
     #[error("Cannot downgrade from version {0} to {1}")]
     CannotDowngrade(i32, i32),
+
+    #[error("Failed to back up database before migration: {0}")]
+    Backup(#[source] std::io::Error),
+
+    #[error("Cannot back up an in-memory database")]
+    InMemoryBackup,
 }
 
 pub type MigrationResult<T> = Result<T, MigrationError>;
 
 /// Get current database schema version
 pub fn get_version(conn: &Connection) -> MigrationResult<i32> {
-    let version: i32 = conn.query_row(
-        "SELECT MAX(version) FROM schema_version",
-        [],
-        |row| row.get(0),
-    ).unwrap_or(0);
-    
+    let version: i32 = conn
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap_or(0);
+
     Ok(version)
 }
 
 /// Run all pending migrations
 pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
+    migrate_transaction(conn)
+}
+
+/// Migrate a file-backed database, creating a durable copy before changing it.
+/// The backup is named `database.bak-v<N>` where N is the current schema version.
+pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> MigrationResult<()> {
+    let current = get_version(conn)?;
+    if current < SCHEMA_VERSION {
+        create_migration_backup(conn, database_path, current)?;
+    }
+    migrate_transaction(conn)
+}
+
+fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
 
-    println!("Database schema version: current={}, target={}", current, SCHEMA_VERSION);
+    println!(
+        "Database schema version: current={}, target={}",
+        current, SCHEMA_VERSION
+    );
 
     if current > SCHEMA_VERSION {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
@@ -45,38 +70,46 @@ pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
         return Ok(());
     }
 
-    // Run migrations sequentially
-    println!("Running migrations from {} to {}", current + 1, SCHEMA_VERSION);
+    // Keep every pending migration in one transaction. This prevents an error
+    // in a later migration from leaving the database at a partially-upgraded
+    // schema version.
+    let tx = conn.transaction()?;
+    println!(
+        "Running migrations from {} to {}",
+        current + 1,
+        SCHEMA_VERSION
+    );
     for version in (current + 1)..=SCHEMA_VERSION {
-        run_migration(conn, version)?;
+        run_migration(&tx, version)?;
     }
+    tx.commit()?;
 
     Ok(())
 }
 
 /// Run a specific migration
-fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
-    let tx = conn.transaction()?;
-    
+fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
     match version {
         // Version 1 is the initial schema, handled by schema.rs
-        1 => {},
+        1 => {}
 
         // Version 2: Add staged column to segments for commit flow
         2 => {
             // A database created from the current schema already has the column;
             // only databases created before it need the ALTER.
-            if !column_exists(&tx, "segments", "staged")? {
-                tx.execute_batch(r#"
+            if !column_exists(conn, "segments", "staged")? {
+                conn.execute_batch(
+                    r#"
                     ALTER TABLE segments ADD COLUMN staged INTEGER NOT NULL DEFAULT 0;
-                "#)?;
+                "#,
+                )?;
             }
-        },
+        }
 
         // Version 3: Character cards, card revisions, speaker links, rework queue
         3 => {
-            tx.execute_batch(CHARACTER_CARD_TABLES)?;
-        },
+            conn.execute_batch(CHARACTER_CARD_TABLES)?;
+        }
 
         _ => {
             return Err(MigrationError::MigrationFailed(
@@ -85,17 +118,107 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
             ));
         }
     }
-    
+
     // Record migration
-    tx.execute(
+    conn.execute(
         "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
         [version],
     )?;
-    
-    tx.commit()?;
-    
+
     log::info!("Applied migration version {}", version);
     Ok(())
+}
+
+const MAX_MIGRATION_BACKUPS: usize = 5;
+
+fn create_migration_backup(
+    conn: &Connection,
+    database_path: &Path,
+    current_version: i32,
+) -> MigrationResult<PathBuf> {
+    if database_path == Path::new(":memory:") {
+        return Err(MigrationError::InMemoryBackup);
+    }
+    let parent = database_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(MigrationError::Backup)?;
+    let file_name = database_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("housecat.db");
+    let backup_path = loop {
+        let candidate = unique_backup_path(parent, file_name, current_version);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => break candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(MigrationError::Backup(error)),
+        }
+    };
+    let mut dest = Connection::open(&backup_path)
+        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+    let backup = rusqlite::backup::Backup::new(conn, &mut dest)
+        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+    backup
+        .run_to_completion(100, std::time::Duration::from_millis(10), None)
+        .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
+
+    let prefix = format!("{}.bak-v", file_name);
+    let mut backups: Vec<_> = fs::read_dir(parent)
+        .map_err(MigrationError::Backup)?
+        .filter_map(Result::ok)
+        .filter(|entry| is_owned_backup_name(&entry.file_name().to_string_lossy(), &prefix))
+        .collect();
+    backups.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+    while backups.len() > MAX_MIGRATION_BACKUPS {
+        let old = backups.remove(0);
+        fs::remove_file(old.path()).map_err(MigrationError::Backup)?;
+    }
+    Ok(backup_path)
+}
+
+/// Snapshot an existing database before schema creation can mutate it.
+pub fn backup_before_schema_initialization(database_path: &Path) -> MigrationResult<PathBuf> {
+    if database_path == Path::new(":memory:") || !database_path.exists() {
+        return Err(MigrationError::InMemoryBackup);
+    }
+    let source =
+        Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let current = get_version(&source).unwrap_or(0);
+    create_migration_backup(&source, database_path, current)
+}
+
+fn unique_backup_path(parent: &Path, file_name: &str, version: i32) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut path = parent.join(format!("{}.bak-v{}-{}", file_name, version, stamp));
+    let mut attempt = 0u32;
+    while path.exists() {
+        attempt += 1;
+        path = parent.join(format!(
+            "{}.bak-v{}-{}-{}",
+            file_name, version, stamp, attempt
+        ));
+    }
+    path
+}
+
+fn is_owned_backup_name(name: &str, prefix: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts = suffix.split('-');
+    parts
+        .next()
+        .is_some_and(|version| !version.is_empty() && version.chars().all(|c| c.is_ascii_digit()))
+        && parts
+            .next()
+            .is_some_and(|stamp| !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit()))
+        && parts.next().is_none()
 }
 
 /// Whether `table` already has a column named `column`
@@ -196,6 +319,7 @@ pub const MIGRATIONS: &[Migration] = &[
 mod tests {
     use super::*;
     use crate::db::Database;
+    use tempfile::tempdir;
 
     #[test]
     fn test_get_version() {
@@ -220,7 +344,8 @@ mod tests {
     fn migration_2_adds_staged_when_missing() {
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
-        conn.execute_batch("ALTER TABLE segments DROP COLUMN staged;").unwrap();
+        conn.execute_batch("ALTER TABLE segments DROP COLUMN staged;")
+            .unwrap();
         assert!(!column_exists(&conn, "segments", "staged").unwrap());
 
         migrate(&mut conn).unwrap();
@@ -268,5 +393,134 @@ mod tests {
         migrate(&mut conn).unwrap();
 
         assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn file_migration_creates_a_versioned_backup_with_surviving_data() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("housecat.db");
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('sentinel', 'keep')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_version WHERE version >= 2", [])
+            .unwrap();
+        drop(conn);
+        drop(db);
+
+        let db = Database::new(path.clone()).unwrap();
+        let mut conn = db.get().unwrap();
+        migrate_with_backup(&mut conn, &path).unwrap();
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("housecat.db.bak-v1-")
+            })
+            .unwrap();
+        let backup_conn = Connection::open(backup).unwrap();
+        let value: String = backup_conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='sentinel'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "keep");
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v2_fixture_migration_creates_v2_backup() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("housecat.db");
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('v2-data', 'keep')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_version (version) VALUES (2)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_version WHERE version >= 3", [])
+            .unwrap();
+        drop(conn);
+        drop(db);
+
+        let db = Database::new(path.clone()).unwrap();
+        let mut conn = db.get().unwrap();
+        migrate_with_backup(&mut conn, &path).unwrap();
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("housecat.db.bak-v2-")
+            })
+            .unwrap();
+        let backup_conn = Connection::open(backup).unwrap();
+        let value: String = backup_conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='v2-data'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "keep");
+    }
+
+    #[test]
+    fn migration_refuses_to_run_when_backup_destination_cannot_be_written() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        let dir = tempdir().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        let destination = blocker.join("housecat.db");
+        let error = migrate_with_backup(&mut conn, &destination).unwrap_err();
+        assert!(matches!(error, MigrationError::Backup(_)));
+        assert_eq!(get_version(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn raw_v1_fixture_is_backed_up_before_schema_initialization_and_survives() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy-v1.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES (1); CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT); CREATE TABLE project_files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, filename TEXT NOT NULL, format TEXT NOT NULL, relative_path TEXT NOT NULL, imported_at TEXT NOT NULL DEFAULT '', modified_at TEXT NOT NULL DEFAULT '', stats TEXT NOT NULL DEFAULT '{}'); CREATE TABLE segments (id TEXT PRIMARY KEY, file_id TEXT NOT NULL, project_id TEXT NOT NULL, idx INTEGER NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', locked INTEGER NOT NULL DEFAULT 0); INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES ('p','Legacy','en','ja','/portable','{}'); INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES ('f','p','a.xlf','xliff','a.xlf'); INSERT INTO segments (id,file_id,project_id,idx,source,target) VALUES ('s','f','p',0,'source','target');").unwrap();
+        drop(conn);
+        let db = Database::new(path.clone()).unwrap();
+        let mut migrated = db.get().unwrap();
+        migrate_with_backup(&mut migrated, &path).unwrap();
+        assert_eq!(get_version(&migrated).unwrap(), SCHEMA_VERSION);
+        let target: String = migrated
+            .query_row("SELECT target FROM segments WHERE id='s'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(target, "target");
+        assert!(fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("legacy-v1.db.bak-v1-")));
     }
 }
