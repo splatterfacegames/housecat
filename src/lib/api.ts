@@ -975,7 +975,8 @@ export const mtApi = {
     text: string,
     sourceLang: string,
     targetLang: string,
-    formality?: string
+    formality?: string,
+    characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
       return invoke('translate_with_deepl', {
@@ -984,6 +985,7 @@ export const mtApi = {
         sourceLang,
         targetLang,
         formality,
+        characterContext,
       });
     }
     await delay(500);
