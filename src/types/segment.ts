@@ -63,7 +63,7 @@ export interface SegmentMetadata {
 export interface SegmentNote {
   id: string;
   content: string;
-  author?: string | null;
+  author: string | null;
   created_at: string;
   note_type: NoteType;
 }

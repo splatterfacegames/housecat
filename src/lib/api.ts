@@ -307,6 +307,7 @@ export const segmentApi = {
     return {
       id: Math.random().toString(36).substring(2),
       content,
+      author: null,
       note_type: noteType,
       created_at: new Date().toISOString(),
     };
@@ -321,6 +322,7 @@ export const segmentApi = {
       {
         id: 'note-1',
         content: 'Check terminology with client',
+        author: null,
         note_type: 'comment',
         created_at: new Date().toISOString(),
       },
