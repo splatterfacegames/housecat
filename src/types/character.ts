@@ -15,7 +15,23 @@ export interface CharacterCardData {
   tags: string[];
   creator: string;
   character_version: string;
+  character_book?: CharacterBook;
   extensions?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface CharacterBookEntry {
+  keys: string[];
+  content: string;
+  insertion_order: number;
+  enabled: boolean;
+  [key: string]: unknown;
+}
+
+export interface CharacterBook {
+  name?: string;
+  description?: string;
+  entries: CharacterBookEntry[];
   [key: string]: unknown;
 }
 

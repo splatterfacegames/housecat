@@ -109,7 +109,8 @@ export function MTPanel() {
       );
       setVoiceResult(result);
     } catch (error) {
-      setVoiceError(error instanceof Error ? error.message : 'Voice check failed');
+      const message = error instanceof Error ? error.message : String(error);
+      setVoiceError(message && message !== 'undefined' ? `Voice check failed: ${message}` : 'Voice check failed. Check that Ollama is reachable and the selected model is installed.');
     } finally {
       setIsCheckingVoice(false);
     }
@@ -142,7 +143,7 @@ export function MTPanel() {
       }
 
       const characterContext =
-        useVoiceContext && voiceContext
+        useVoiceContext && provider !== 'deepl' && voiceContext
           ? `${voiceContext.character_name} is speaking.\n${voiceContext.brief}`
           : undefined;
 
@@ -431,10 +432,13 @@ export function MTPanel() {
               type="checkbox"
               checked={useVoiceContext}
               onChange={(e) => setUseVoiceContext(e.target.checked)}
+              disabled={provider === 'deepl'}
             />
             <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
             <span>
-              Use {voiceContext.character_name}&apos;s card (rev {voiceContext.card_revision}) as context
+              {provider === 'deepl'
+                ? 'Character-card context is unavailable with DeepL'
+                : `Use ${voiceContext.character_name}'s card (rev ${voiceContext.card_revision}) as context`}
             </span>
           </label>
 

@@ -311,6 +311,10 @@ export function CharactersView() {
                     {new Date(revision.created_at).toLocaleString()}
                     {revision.note ? ` · ${revision.note}` : ''}
                   </div>
+                  <details style={{ marginTop: '8px' }}>
+                    <summary style={{ fontSize: '12px', color: 'var(--hc-primary)', cursor: 'pointer' }}>View snapshot</summary>
+                    <pre style={{ whiteSpace: 'pre-wrap', fontSize: '12px', color: 'var(--hc-text-subtle)', margin: '8px 0 0' }}>{JSON.stringify(revision.data, null, 2)}</pre>
+                  </details>
                 </div>
               ))
             )}

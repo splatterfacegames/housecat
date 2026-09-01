@@ -125,7 +125,12 @@ impl Database {
 
     /// Initialize the database schema
     fn initialize(&self) -> DbResult<()> {
-        let conn = self.get()?;
+        let mut conn = self.get()?;
+        // Repair legacy card tables before the current schema's project index
+        // is created; this also covers databases whose version was recorded as
+        // current by an earlier build.
+        super::migrations::repair_legacy_character_cards(&mut *conn)
+            .map_err(|e| DbError::Migration(e.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(())
     }

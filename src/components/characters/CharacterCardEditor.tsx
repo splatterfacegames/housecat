@@ -68,6 +68,8 @@ export function CharacterCardEditor({ card }: Props) {
     isSaving,
     revisions,
     pendingStaleCount,
+    queuedReworkCount,
+    dismissStalePrompt,
   } = useCharacterStore();
 
   const [draft, setDraft] = useState<CharacterCardData>(card.data);
@@ -148,10 +150,17 @@ export function CharacterCardEditor({ card }: Props) {
   };
 
   const greetingCount = draft.alternate_greetings.length;
+  const avatarIsPng = !avatarPath || /\.png$/i.test(avatarPath);
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px' }}>
       {pendingStaleCount !== null && <StaleLinesPrompt card={card} count={pendingStaleCount} />}
+      {pendingStaleCount === null && queuedReworkCount !== null && (
+        <div style={{ marginBottom: '16px', padding: '12px 14px', borderRadius: '4px', fontSize: '13px', border: '1px solid var(--hc-border)', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text)' }}>
+          Queued {queuedReworkCount} line{queuedReworkCount === 1 ? '' : 's'} for rework. The translations are unchanged.
+          <button onClick={dismissStalePrompt} className="btn btn-secondary" style={{ marginLeft: '12px' }}>Dismiss</button>
+        </div>
+      )}
 
       {status && (
         <div
@@ -375,9 +384,9 @@ export function CharacterCardEditor({ card }: Props) {
         <button
           onClick={() => handleExport('png')}
           className="btn btn-secondary"
-          disabled={!avatarPath}
-          title={avatarPath ? 'Embed the card in its avatar PNG' : 'A PNG card needs an avatar image'}
-          style={{ opacity: avatarPath ? 1 : 0.5 }}
+          disabled={!avatarPath || !avatarIsPng}
+          title={!avatarPath ? 'A PNG card needs an avatar image' : avatarIsPng ? 'Embed the card in its avatar PNG' : 'PNG export requires a PNG avatar'}
+          style={{ opacity: avatarPath && avatarIsPng ? 1 : 0.5 }}
         >
           Export PNG
         </button>

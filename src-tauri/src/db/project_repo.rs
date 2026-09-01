@@ -149,8 +149,22 @@ impl<'a> ProjectRepository<'a> {
 
     /// Delete project
     pub fn delete_project(&self, id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        // Move shared cards' canonical owner before the project's cascading
+        // delete, so cards linked to another project remain usable there.
+        tx.execute(
+            "UPDATE character_cards SET project_id = (
+               SELECT pcc.project_id FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
+             ) WHERE project_id = ? AND EXISTS (
+               SELECT 1 FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ?
+             )",
+            rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
+        )?;
+        tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -593,5 +607,31 @@ mod tests {
         
         let loaded = repo.get_client(&client.id).unwrap().unwrap();
         assert_eq!(loaded.name, "Test Client");
+    }
+
+    #[test]
+    fn deleting_project_preserves_shared_cards_but_removes_private_cards() {
+        let db = Database::in_memory().unwrap();
+        let repo = ProjectRepository::new(&db);
+        let p1 = Project::new("One".into(), LanguageCode::new_unchecked("en"), LanguageCode::new_unchecked("ja"), PathBuf::from("/one"));
+        let p2 = Project::new("Two".into(), LanguageCode::new_unchecked("en"), LanguageCode::new_unchecked("ja"), PathBuf::from("/two"));
+        repo.create_project(&p1).unwrap();
+        repo.create_project(&p2).unwrap();
+        let shared = Uuid::new_v4();
+        let private = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        for (id, project) in [(shared, p1.id), (private, p1.id)] {
+            conn.execute("INSERT INTO character_cards (id,project_id,name,data) VALUES (?,?,?,?)", rusqlite::params![id.to_string(), project.to_string(), "Card", "{}"] ).unwrap();
+        }
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p1.id.to_string(), shared.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p2.id.to_string(), shared.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p1.id.to_string(), private.to_string()]).unwrap();
+        drop(conn);
+
+        repo.delete_project(&p1.id).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(conn.query_row("SELECT project_id FROM character_cards WHERE id=?", [shared.to_string()], |r| r.get::<_, String>(0)).unwrap(), p2.id.to_string());
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_character_cards WHERE project_id=? AND character_card_id=?", rusqlite::params![p2.id.to_string(), shared.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM character_cards WHERE id=?", [private.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 0);
     }
 }

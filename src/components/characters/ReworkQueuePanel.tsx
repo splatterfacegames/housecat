@@ -41,6 +41,11 @@ export function ReworkQueuePanel({ projectId }: Props) {
   const cardName = (cardId: string) =>
     cards.find((c) => c.id === cardId)?.data.name ?? 'Unknown character';
 
+  const updateAndRefresh = async (requestId: string, status: ReworkStatus, assignee: ReworkAssignee) => {
+    await updateReworkRequest(requestId, status, assignee);
+    await loadReworkRequests(projectId, filter === 'all' ? undefined : filter);
+  };
+
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '16px 24px' }}>
       <div style={{ display: 'flex', gap: '4px', marginBottom: '16px' }}>
@@ -103,7 +108,7 @@ export function ReworkQueuePanel({ projectId }: Props) {
             <select
               value={request.assignee}
               onChange={(e) =>
-                updateReworkRequest(
+                  updateAndRefresh(
                   request.id,
                   request.status,
                   e.target.value as ReworkAssignee
@@ -128,7 +133,7 @@ export function ReworkQueuePanel({ projectId }: Props) {
             <select
               value={request.status}
               onChange={(e) =>
-                updateReworkRequest(
+                updateAndRefresh(
                   request.id,
                   e.target.value as ReworkStatus,
                   request.assignee
