@@ -79,13 +79,15 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         if table_exists(conn, "project_character_cards_legacy")?
             && !table_exists(conn, "project_character_cards")?
         {
-            conn.execute_batch("CREATE TABLE project_character_cards (
+            let tx = conn.transaction()?;
+            tx.execute_batch("CREATE TABLE project_character_cards (
                 project_id TEXT NOT NULL, character_card_id TEXT NOT NULL,
                 PRIMARY KEY (project_id, character_card_id),
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
                 FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
             );
             INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
+            tx.commit()?;
         }
         if version == 4 {
             conn.execute("DELETE FROM schema_version WHERE version > ?", [SCHEMA_VERSION])?;
@@ -394,7 +396,7 @@ mod tests {
             INSERT INTO projects (id,name,source_lang,target_lang,path,settings,stats,client_id) VALUES ('p2','Two','en','ja','/two','{}','{}',NULL);
             CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             INSERT INTO character_cards VALUES ('c1','Hero','calm, precise','2020-01-01','2020-02-02');
-            CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id, character_card_id));
+            CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id, character_card_id), FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
             INSERT INTO project_character_cards VALUES ('p1','c1');
             INSERT INTO project_character_cards VALUES ('p2','c1');
             CREATE TABLE segment_revisions(id TEXT PRIMARY KEY, character_card_id TEXT NOT NULL, body TEXT NOT NULL, FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
