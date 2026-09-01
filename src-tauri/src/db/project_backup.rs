@@ -74,6 +74,7 @@ struct RestoreCleanup {
     marker: Option<PathBuf>,
     committed: bool,
     owner_token: Option<String>,
+    reservation: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -101,6 +102,9 @@ impl Drop for RestoreCleanup {
             let _ = std::fs::remove_dir_all(path);
         }
         if let Some(path) = self.marker.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(path) = self.reservation.take() {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -480,6 +484,7 @@ pub fn restore_project_to(
             marker: None,
             committed: false,
             owner_token: None,
+            reservation: None,
         };
         // A marker makes the post-commit publication recoverable if the
         // process dies between the SQL commit and directory publication.
@@ -505,7 +510,14 @@ pub fn restore_project_to(
             .collect::<Vec<_>>();
         conn.execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES (?1,?2,?3,?4,?5)", params![restore_id.to_string(), token, project_id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&row_ids)?])?;
         guard.marker = Some(marker);
-        guard.owner_token = Some(token);
+        guard.owner_token = Some(token.clone());
+        let reservation = reservation_path(db, destination, &restore_id.to_string())?;
+        let mut reservation_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&reservation)?;
+        std::io::Write::write_all(&mut reservation_file, token.as_bytes())?;
+        guard.reservation = Some(reservation);
         guard
     } else {
         RestoreCleanup {
@@ -514,6 +526,7 @@ pub fn restore_project_to(
             marker: None,
             committed: false,
             owner_token: None,
+            reservation: None,
         }
     };
     let read_conn = &conn;
@@ -646,15 +659,11 @@ pub fn restore_project_to(
         )?;
     }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
-        let token = cleanup.owner_token.as_deref().unwrap_or("");
-        let reservation = reservation_path(db, destination, restore_id.as_deref().unwrap_or(""))?;
-        if let Err(error) = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&reservation)
-            .and_then(|_| std::fs::write(&reservation, token.as_bytes()))
-            .and_then(|_| publish_staged(&temp, destination))
-        {
+        let reservation = cleanup
+            .reservation
+            .take()
+            .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
+        if let Err(error) = publish_staged(&temp, destination) {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 if let Some(id) = &restore_id {
                     let _ = conn.execute(
@@ -822,8 +831,16 @@ fn publish_staged(staging: &Path, destination: &Path) -> std::io::Result<()> {
                 ));
             }
             std::fs::create_dir(destination)?;
+            // Establish ownership before copying any user asset.
+            std::fs::copy(
+                staging.join(".housecat-restore-owner"),
+                destination.join(".housecat-restore-owner"),
+            )?;
             for entry in std::fs::read_dir(staging)? {
                 let entry = entry?;
+                if entry.file_name() == ".housecat-restore-owner" {
+                    continue;
+                }
                 copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
             }
             std::fs::remove_dir_all(staging)
