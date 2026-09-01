@@ -97,6 +97,10 @@ impl Database {
 
         let db = Self { pool, path };
         db.initialize()?;
+        if db.path != PathBuf::from(":memory:") {
+            super::project_backup::recover_pending_restores(&db)
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+        }
 
         Ok(db)
     }

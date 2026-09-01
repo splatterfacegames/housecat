@@ -80,6 +80,8 @@ struct PendingRestore {
     project_id: String,
     destination: String,
     staging: String,
+    #[serde(default)]
+    row_ids: Vec<(String, String)>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -461,6 +463,16 @@ pub fn restore_project_to(
             project_id: project_id.to_string(),
             destination: destination.to_string_lossy().into_owned(),
             staging: temp.to_string_lossy().into_owned(),
+            row_ids: decoded
+                .iter()
+                .flat_map(|(table, t)| {
+                    t.rows.iter().filter_map(|r| {
+                        r.get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|id| (table.clone(), id.to_owned()))
+                    })
+                })
+                .collect(),
         };
         let mut marker_file = std::fs::OpenOptions::new()
             .write(true)
@@ -618,6 +630,25 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         .map_err(|_| ProjectBackupError::Invalid("corrupt pending restore marker".into()))?;
     let destination = PathBuf::from(&pending.destination);
     let staging = PathBuf::from(&pending.staging);
+    let root = marker
+        .parent()
+        .ok_or_else(|| ProjectBackupError::Invalid("marker has no parent".into()))?
+        .canonicalize()?;
+    if destination
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .as_deref()
+        != Some(&root)
+        || staging
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .as_deref()
+            != Some(&root)
+    {
+        return Err(ProjectBackupError::Invalid(
+            "pending restore path escapes controlled root".into(),
+        ));
+    }
     let exists: bool = db.get()?.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
         [&pending.project_id],
@@ -629,8 +660,13 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         return Ok(());
     }
     if destination.exists() {
-        db.get()?
-            .execute("DELETE FROM projects WHERE id=?1", [&pending.project_id])?;
+        let conn = db.get()?;
+        for (table, id) in pending.row_ids.iter().rev() {
+            conn.execute(
+                &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
+                [id],
+            )?;
+        }
         let _ = std::fs::remove_dir_all(&destination);
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_file(marker);
@@ -648,6 +684,17 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     }
     std::fs::remove_dir(&staging)?;
     std::fs::remove_file(marker)?;
+    Ok(())
+}
+
+pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
+    let parent = db.path().parent().unwrap_or_else(|| Path::new("."));
+    for entry in std::fs::read_dir(parent)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("housecat-restore-pending") {
+            recover_pending_restore(db, &path)?;
+        }
+    }
     Ok(())
 }
 
@@ -1100,6 +1147,7 @@ mod tests {
                 project_id: id.to_string(),
                 destination: destination.to_string_lossy().into_owned(),
                 staging: staging.to_string_lossy().into_owned(),
+                row_ids: vec![("projects".into(), id.to_string())],
             })
             .unwrap(),
         )
