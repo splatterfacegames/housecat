@@ -750,10 +750,8 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             return Ok(());
         }
         let owner = destination.join(".housecat-restore-owner");
-        let reservation = reservation_path(db, &destination, &pending.restore_id)?;
         if state != "rolling_back"
             && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
-            && std::fs::read_to_string(&reservation).ok().as_deref() != Some(token.as_str())
         {
             return Err(ProjectBackupError::Invalid(
                 "pending destination is not owned by restore".into(),
@@ -778,7 +776,6 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if staging.exists() {
             std::fs::remove_dir_all(&staging)?;
         }
-        let _ = std::fs::remove_file(reservation);
         std::fs::remove_file(marker)?;
         conn.execute(
             "DELETE FROM restore_journal WHERE restore_id=?1",
