@@ -1041,8 +1041,16 @@ fn reservation_path(db: &Database, destination: &Path) -> ProjectBackupResult<Pa
 }
 
 fn remove_owned_reservation(path: &Path, token: &str) {
-    if std::fs::read_to_string(path).ok().as_deref() == Some(token) {
-        let _ = std::fs::remove_file(path);
+    // Rename first: ownership is checked on the atomically detached inode, so
+    // a concurrent replacement cannot cause us to delete the replacement.
+    let tombstone = path.with_extension(format!("retired-{}", Uuid::new_v4()));
+    if std::fs::rename(path, &tombstone).is_ok() {
+        if std::fs::read_to_string(&tombstone).ok().as_deref() == Some(token) {
+            let _ = std::fs::remove_file(&tombstone);
+        } else {
+            // Never delete an untrusted tombstone; leave it for inspection.
+            let _ = std::fs::rename(&tombstone, path);
+        }
     }
 }
 
