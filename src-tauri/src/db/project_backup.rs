@@ -1157,7 +1157,13 @@ fn remove_owned_reservation(path: &Path, token: &str) {
             let mut contents = String::new();
             use std::io::Read;
             if file.read_to_string(&mut contents).is_ok() && contents == token {
-                let _ = std::fs::remove_file(path);
+                // Rename the inode while holding its lock. A competitor may
+                // create the original pathname only after this atomic move,
+                // so cleanup can never unlink a replacement (ABA race).
+                let retired = path.with_extension(format!("released-{}", Uuid::new_v4()));
+                if std::fs::rename(path, &retired).is_ok() {
+                    let _ = std::fs::remove_file(retired);
+                }
             }
             let _ = file.unlock();
         }
@@ -1179,7 +1185,10 @@ fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResu
         .unwrap_or_else(|| Path::new("."))
         .join(".housecat-restores");
     std::fs::create_dir_all(&root)?;
-    let key = blake3::hash(format!("{}\\{}", parent.display(), name).as_bytes()).to_hex();
+    let parent_identity = parent.to_string_lossy();
+    #[cfg(any(windows, target_os = "macos"))]
+    let parent_identity = parent_identity.to_lowercase();
+    let key = blake3::hash(format!("{}\\{}", parent_identity, name).as_bytes()).to_hex();
     Ok(root.join(format!("{}.destination-lock", key)))
 }
 
