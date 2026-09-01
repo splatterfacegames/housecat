@@ -1,7 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { useCharacterStore } from './characterStore';
 import { characterApi } from '../lib/api';
-import { emptyCardData, type CharacterCard, type CharacterCardRevision } from '../types';
+import {
+  emptyCardData,
+  type CharacterCard,
+  type CharacterCardRevision,
+  type ReworkRequest,
+  type StaleSegment,
+} from '../types';
 
 const card = (id: string): CharacterCard => ({
   id, project_id: 'project', data: emptyCardData(id), avatar_path: null,
@@ -71,5 +77,54 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().pendingStaleCount).toBe(4);
     expect(save).toHaveBeenCalledOnce();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('clears project-owned card state when loading a different project', async () => {
+    const projectA = 'project-a';
+    const projectB = 'project-b';
+    const shared = { ...card('shared-card'), project_id: projectA };
+    const staleSegment: StaleSegment = {
+      segment_id: 'stale-segment',
+      index: 1,
+      source: 'old source',
+      target: 'old target',
+      speaker: 'INES',
+      modified_at: '2020-01-01T00:00:00Z',
+    };
+    const request: ReworkRequest = {
+      id: 'rework-request',
+      project_id: projectA,
+      segment_id: staleSegment.segment_id,
+      card_id: shared.id,
+      card_revision: 1,
+      status: 'pending',
+      assignee: 'unassigned',
+      note: 'old project',
+      created_at: '2026-01-01T00:00:00Z',
+      resolved_at: null,
+    };
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+
+    await useCharacterStore.getState().loadCards(projectA);
+    useCharacterStore.setState({
+      revisions: [{ ...shared, card_id: shared.id, note: 'old revision' }],
+      staleSegments: [staleSegment],
+      pendingStaleCount: 2,
+      queuedReworkCount: 3,
+      reworkRequests: [request],
+    });
+
+    await useCharacterStore.getState().loadCards(projectB);
+
+    const state = useCharacterStore.getState() as ReturnType<
+      typeof useCharacterStore.getState
+    > & { activeProjectId: string | null };
+    expect(state.activeProjectId).toBe(projectB);
+    expect(state.revisions).toEqual([]);
+    expect(state.staleSegments).toEqual([]);
+    expect(state.pendingStaleCount).toBeNull();
+    expect(state.queuedReworkCount).toBeNull();
+    expect(state.reworkRequests).toEqual([]);
   });
 });

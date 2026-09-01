@@ -78,6 +78,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   const [tagsText, setTagsText] = useState(card.data.tags.join(', '));
   const [note, setNote] = useState('');
   const [status, setStatus] = useState<string | null>(null);
+  const isOwnerCard = card.project_id === projectId;
 
   useEffect(() => {
     setDraft(card.data);
@@ -150,10 +151,13 @@ export function CharacterCardEditor({ card, projectId }: Props) {
   };
 
   const handleDelete = async () => {
-    if (!window.confirm(`Delete the card for ${card.data.name}? Its revisions and open rework requests go with it.`)) {
+    const confirmation = isOwnerCard
+      ? `Delete the card for ${card.data.name} globally? The card, revisions, rework requests, speaker mappings, and links in every project will be deleted.`
+      : `Remove the card for ${card.data.name} from this project? The shared card will remain available in its owning project and other linked projects.`;
+    if (!window.confirm(confirmation)) {
       return;
     }
-    await deleteCard(card.id, projectId);
+    await deleteCard(card.id, projectId, isOwnerCard ? 'global' : 'unlink');
   };
 
   const greetingCount = draft.alternate_greetings.length;
@@ -400,7 +404,7 @@ export function CharacterCardEditor({ card, projectId }: Props) {
           Export PNG
         </button>
         <button onClick={handleDelete} className="btn btn-secondary">
-          Delete
+          {isOwnerCard ? 'Delete globally' : 'Remove from this project'}
         </button>
       </div>
     </div>

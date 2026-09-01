@@ -34,7 +34,8 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
     setExpanded(false);
     setSelected(new Set());
     setQueued(null);
-  }, [card.id, card.revision]);
+    setNote('');
+  }, [card.id, card.revision, projectId]);
 
   const handleReview = async () => {
     await loadStaleSegments(card.id, projectId);

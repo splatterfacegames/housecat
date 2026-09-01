@@ -218,17 +218,9 @@ impl<'a> CharacterRepository<'a> {
         Ok(saved)
     }
 
-    pub fn delete_card(&self, id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
-        Ok(())
-    }
-
-    /// Delete a card from an active project.  Deleting the owning project's
-    /// card removes the global card and its cascaded history.  Deleting a
-    /// shared card from another project only removes that project's link and
-    /// local speaker/rework rows.
-    pub fn delete_card_for_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
+    /// Remove a shared card from one project without touching its owner or any
+    /// other project's state.
+    pub fn unlink_card_from_project(&self, project_id: &Uuid, id: &Uuid) -> DbResult<()> {
         let mut conn = self.db.get()?;
         let tx = conn.transaction()?;
         let Some(card) = Self::card_for_project_on(&tx, project_id, id)? else {
@@ -238,22 +230,50 @@ impl<'a> CharacterRepository<'a> {
         };
 
         if card.project_id == *project_id {
-            tx.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
-        } else {
-            tx.execute(
-                "DELETE FROM project_character_cards
-                 WHERE project_id = ? AND character_card_id = ?",
-                params![project_id.to_string(), id.to_string()],
-            )?;
-            tx.execute(
-                "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
-                params![project_id.to_string(), id.to_string()],
-            )?;
-            tx.execute(
-                "DELETE FROM rework_requests WHERE project_id = ? AND card_id = ?",
-                params![project_id.to_string(), id.to_string()],
-            )?;
+            return Err(super::DbError::Validation(
+                "The owning project cannot unlink its character card".to_string(),
+            ));
         }
+
+        let removed = tx.execute(
+            "DELETE FROM project_character_cards
+             WHERE project_id = ? AND character_card_id = ?",
+            params![project_id.to_string(), id.to_string()],
+        )?;
+        if removed == 0 {
+            return Err(super::DbError::Validation(
+                "That character card is not linked to the active project".to_string(),
+            ));
+        }
+        tx.execute(
+            "DELETE FROM speaker_card_links WHERE project_id = ? AND card_id = ?",
+            params![project_id.to_string(), id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM rework_requests WHERE project_id = ? AND card_id = ?",
+            params![project_id.to_string(), id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete a card and every dependent row, but only when the supplied
+    /// project is the card's owner.
+    pub fn delete_card_globally(&self, owner_project_id: &Uuid, id: &Uuid) -> DbResult<()> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        let Some(card) = Self::card_on(&tx, id)? else {
+            return Err(super::DbError::Validation(
+                "That character card does not exist".to_string(),
+            ));
+        };
+        if card.project_id != *owner_project_id {
+            return Err(super::DbError::Validation(
+                "Only the owning project can delete a character card globally".to_string(),
+            ));
+        }
+
+        tx.execute("DELETE FROM character_cards WHERE id = ?", [id.to_string()])?;
         tx.commit()?;
         Ok(())
     }
@@ -1033,12 +1053,65 @@ mod tests {
         repo.create_rework_requests(&card.id, &[segment_id], None)
             .unwrap();
 
-        repo.delete_card(&card.id).unwrap();
+        repo.delete_card_globally(&project_id, &card.id).unwrap();
 
         assert!(repo.get_card(&card.id).unwrap().is_none());
         assert!(repo.list_revisions(&card.id).unwrap().is_empty());
         assert!(repo.list_rework_requests(&project_id, None).unwrap().is_empty());
         assert!(repo.card_for_segment(&segment_id).unwrap().is_none());
+    }
+
+    fn linked_project_count(conn: &Connection, card_id: Uuid) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM project_character_cards WHERE character_card_id = ?",
+            [card_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shared_card_unlink_and_global_delete_are_distinct() {
+        let (db, owner_project) = setup();
+        let shared_project = Uuid::new_v4();
+        {
+            let conn = db.get().unwrap();
+            conn.execute(
+                "INSERT INTO projects (id, name, source_lang, target_lang, path, settings)
+                 VALUES (?, 'Shared project', 'en', 'ja', '/tmp/shared', '{}')",
+                [shared_project.to_string()],
+            )
+            .unwrap();
+        }
+
+        let repo = CharacterRepository::new(&db);
+        let card = card(&owner_project, "Ines");
+        repo.create_card(&card).unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO project_character_cards (project_id, character_card_id)
+                 VALUES (?, ?)",
+                params![shared_project.to_string(), card.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(repo
+            .unlink_card_from_project(&owner_project, &card.id)
+            .is_err());
+        repo.unlink_card_from_project(&shared_project, &card.id)
+            .unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(linked_project_count(&conn, card.id), 0);
+        drop(conn);
+        assert!(repo.get_card(&card.id).unwrap().is_some());
+
+        assert!(repo
+            .delete_card_globally(&shared_project, &card.id)
+            .is_err());
+        repo.delete_card_globally(&owner_project, &card.id)
+            .unwrap();
+        assert!(repo.get_card(&card.id).unwrap().is_none());
     }
 
     #[test]
@@ -1134,7 +1207,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].project_id, shared_project);
 
-        repo.delete_card_for_project(&shared_project, &card.id)
+        repo.unlink_card_from_project(&shared_project, &card.id)
             .unwrap();
         assert!(repo.get_card(&card.id).unwrap().is_some());
         assert_eq!(repo.list_cards(&shared_project).unwrap().len(), 0);

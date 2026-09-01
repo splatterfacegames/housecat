@@ -23,6 +23,8 @@ import type {
 } from '../types';
 import { characterApi } from '../lib/api';
 
+export type CharacterCardRemovalScope = 'unlink' | 'global';
+
 interface CharacterState {
   cards: CharacterCard[];
   speakers: SpeakerMapping[];
@@ -30,6 +32,7 @@ interface CharacterState {
   staleSegments: StaleSegment[];
   reworkRequests: ReworkRequest[];
   selectedCardId: string | null;
+  activeProjectId: string | null;
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
   queuedReworkCount: number | null;
@@ -47,7 +50,11 @@ interface CharacterState {
     note?: string,
     projectId?: string
   ) => Promise<number | null>;
-  deleteCard: (cardId: string, projectId?: string) => Promise<void>;
+  deleteCard: (
+    cardId: string,
+    projectId: string,
+    scope: CharacterCardRemovalScope
+  ) => Promise<void>;
   importCard: (projectId: string, path: string) => Promise<CharacterCard | null>;
   exportCard: (cardId: string, path: string, spec: CardSpec) => Promise<string | null>;
   setSpeakerCard: (
@@ -81,6 +88,7 @@ export const useCharacterStore = create<CharacterState>()(
       staleSegments: [],
       reworkRequests: [],
       selectedCardId: null,
+      activeProjectId: null,
       pendingStaleCount: null,
       queuedReworkCount: null,
       isLoading: false,
@@ -88,12 +96,30 @@ export const useCharacterStore = create<CharacterState>()(
       error: null,
 
       loadCards: async (projectId) => {
-        set({ isLoading: true, error: null });
+        const projectChanged = get().activeProjectId !== projectId;
+        if (projectChanged) {
+          set({
+            activeProjectId: projectId,
+            cards: [],
+            speakers: [],
+            revisions: [],
+            staleSegments: [],
+            reworkRequests: [],
+            selectedCardId: null,
+            pendingStaleCount: null,
+            queuedReworkCount: null,
+            isLoading: true,
+            error: null,
+          });
+        } else {
+          set({ isLoading: true, error: null });
+        }
         try {
           const [cards, speakers] = await Promise.all([
             characterApi.list(projectId),
             characterApi.listSpeakers(projectId),
           ]);
+          if (get().activeProjectId !== projectId) return;
           const { selectedCardId } = get();
           set({
             cards,
@@ -105,6 +131,7 @@ export const useCharacterStore = create<CharacterState>()(
                 : (cards[0]?.id ?? null),
           });
         } catch (error) {
+          if (get().activeProjectId !== projectId) return;
           set({ error: String(error), isLoading: false });
         }
       },
@@ -124,9 +151,9 @@ export const useCharacterStore = create<CharacterState>()(
             operation: 'character-revision-refresh',
             context: { cardId },
           });
-          set({ revisions });
+          if (get().selectedCardId === cardId) set({ revisions });
         } catch (error) {
-          set({ error: String(error) });
+          if (get().selectedCardId === cardId) set({ error: String(error) });
         }
       },
 
@@ -139,8 +166,8 @@ export const useCharacterStore = create<CharacterState>()(
             selectedCardId: card.id,
             revisions: [],
             staleSegments: [],
-          pendingStaleCount: null,
-          queuedReworkCount: null,
+            pendingStaleCount: null,
+            queuedReworkCount: null,
           }));
           return card;
         } catch (error) {
@@ -158,6 +185,10 @@ export const useCharacterStore = create<CharacterState>()(
             operation: 'character-revision-refresh',
             context: { cardId },
           });
+          if (projectId && get().activeProjectId !== projectId) {
+            set({ isSaving: false });
+            return null;
+          }
           set((state) => ({
             cards: state.cards.map((c) => (c.id === cardId ? result.card : c)),
             revisions,
@@ -173,9 +204,13 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      deleteCard: async (cardId, projectId) => {
+      deleteCard: async (cardId, projectId, scope) => {
         try {
-          await characterApi.delete(cardId, projectId);
+          if (scope === 'unlink') {
+            await characterApi.unlink(projectId, cardId);
+          } else {
+            await characterApi.deleteGlobally(projectId, cardId);
+          }
           set((state) => {
             const cards = state.cards.filter((c) => c.id !== cardId);
             return {
@@ -189,6 +224,9 @@ export const useCharacterStore = create<CharacterState>()(
                   : state.selectedCardId,
               revisions: state.selectedCardId === cardId ? [] : state.revisions,
               staleSegments: state.selectedCardId === cardId ? [] : state.staleSegments,
+              reworkRequests: [],
+              pendingStaleCount: state.selectedCardId === cardId ? null : state.pendingStaleCount,
+              queuedReworkCount: state.selectedCardId === cardId ? null : state.queuedReworkCount,
             };
           });
         } catch (error) {
@@ -205,6 +243,7 @@ export const useCharacterStore = create<CharacterState>()(
             selectedCardId: card.id,
             revisions: [],
             staleSegments: [],
+            reworkRequests: [],
             pendingStaleCount: null,
             queuedReworkCount: null,
           }));
@@ -245,7 +284,9 @@ export const useCharacterStore = create<CharacterState>()(
           await characterApi.setSpeakerCard(projectId, speaker, cardId);
           set((state) => ({
             speakers: state.speakers.map((s) =>
-              s.speaker === speaker ? { ...s, card_id: cardId } : s
+              s.project_id === projectId && s.speaker === speaker
+                ? { ...s, card_id: cardId }
+                : s
             ),
           }));
         } catch (error) {
@@ -256,8 +297,11 @@ export const useCharacterStore = create<CharacterState>()(
       loadStaleSegments: async (cardId, projectId) => {
         try {
           const staleSegments = await characterApi.listStaleSegments(cardId, projectId);
+          if (projectId && get().activeProjectId !== projectId) return;
+          if (get().selectedCardId && get().selectedCardId !== cardId) return;
           set({ staleSegments });
         } catch (error) {
+          if (projectId && get().activeProjectId !== projectId) return;
           set({ error: String(error) });
         }
       },
@@ -266,9 +310,11 @@ export const useCharacterStore = create<CharacterState>()(
         if (segmentIds.length === 0) return 0;
         try {
           const queued = await characterApi.requestRework(cardId, segmentIds, note, projectId);
+          if (projectId && get().activeProjectId !== projectId) return null;
           set({ pendingStaleCount: null, queuedReworkCount: queued });
           return queued;
         } catch (error) {
+          if (projectId && get().activeProjectId !== projectId) return null;
           set({ error: String(error) });
           return null;
         }
@@ -277,8 +323,10 @@ export const useCharacterStore = create<CharacterState>()(
       loadReworkRequests: async (projectId, status) => {
         try {
           const reworkRequests = await characterApi.listReworkRequests(projectId, status);
+          if (get().activeProjectId !== projectId) return;
           set({ reworkRequests });
         } catch (error) {
+          if (get().activeProjectId !== projectId) return;
           set({ error: String(error) });
         }
       },

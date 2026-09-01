@@ -1429,14 +1429,29 @@ export const characterApi = {
     return { card, stale_segment_count: 3 };
   },
 
-  delete: async (cardId: string, projectId?: string): Promise<void> => {
+  unlink: async (projectId: string, cardId: string): Promise<void> => {
     if (isTauri()) {
-      if (!projectId) throw new Error('An active project is required to delete a character card');
-      return invoke('delete_character_card', { projectId, cardId });
+      return invoke('unlink_character_card', { projectId, cardId });
+    }
+    await delay();
+    const card = mockCharacterCards.find(c => c.id === cardId);
+    if (card?.project_id === projectId) {
+      throw new Error('The owning project cannot unlink its character card');
+    }
+  },
+
+  deleteGlobally: async (ownerProjectId: string, cardId: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('delete_character_card_globally', { ownerProjectId, cardId });
     }
     await delay();
     const idx = mockCharacterCards.findIndex(c => c.id === cardId);
-    if (idx >= 0) mockCharacterCards.splice(idx, 1);
+    const card = idx >= 0 ? mockCharacterCards[idx] : undefined;
+    if (!card) throw new Error('That character card does not exist');
+    if (card.project_id !== ownerProjectId) {
+      throw new Error('Only the owning project can delete a character card globally');
+    }
+    mockCharacterCards.splice(idx, 1);
   },
 
   listRevisions: async (

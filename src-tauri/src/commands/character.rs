@@ -111,7 +111,7 @@ pub async fn save_character_card(
 }
 
 #[tauri::command]
-pub async fn delete_character_card(
+pub async fn unlink_character_card(
     state: State<'_, AppState>,
     project_id: String,
     card_id: String,
@@ -119,7 +119,20 @@ pub async fn delete_character_card(
     let project_id = parse_id(&project_id)?;
     let card_id = parse_id(&card_id)?;
     CharacterRepository::new(&state.db)
-        .delete_card_for_project(&project_id, &card_id)
+        .unlink_card_from_project(&project_id, &card_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_character_card_globally(
+    state: State<'_, AppState>,
+    owner_project_id: String,
+    card_id: String,
+) -> Result<(), String> {
+    let owner_project_id = parse_id(&owner_project_id)?;
+    let card_id = parse_id(&card_id)?;
+    CharacterRepository::new(&state.db)
+        .delete_card_globally(&owner_project_id, &card_id)
         .map_err(|e| e.to_string())
 }
 

@@ -1,0 +1,66 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyCardData, type CharacterCard, type StaleSegment } from '../../types';
+import { useCharacterStore } from '../../stores/characterStore';
+import { StaleLinesPrompt } from './StaleLinesPrompt';
+
+const card: CharacterCard = {
+  id: 'shared-card',
+  project_id: 'project-a',
+  data: emptyCardData('Ines'),
+  avatar_path: null,
+  revision: 2,
+  created_at: '2026-01-01T00:00:00Z',
+  modified_at: '2026-01-01T00:00:00Z',
+};
+
+const staleSegment: StaleSegment = {
+  segment_id: 'stale-segment',
+  index: 1,
+  source: 'old source',
+  target: 'old target',
+  speaker: 'INES',
+  modified_at: '2020-01-01T00:00:00Z',
+};
+
+describe('StaleLinesPrompt project scope', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useCharacterStore.setState({
+      staleSegments: [staleSegment],
+      loadStaleSegments: vi.fn().mockResolvedValue(undefined),
+      requestRework: vi.fn().mockResolvedValue(1),
+      dismissStalePrompt: vi.fn(),
+    });
+  });
+
+  it('resets expanded selection, note, and queued state when project changes', async () => {
+    const { rerender } = render(
+      <StaleLinesPrompt card={card} count={1} projectId="project-a" />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() =>
+      expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    );
+    fireEvent.change(screen.getByPlaceholderText('Why this rework is needed (optional)'), {
+      target: { value: 'old project note' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Request rework for 1 line/ }));
+    await waitFor(() => expect(screen.getByText(/Queued 1 line for rework/)).toBeTruthy());
+
+    rerender(<StaleLinesPrompt card={card} count={1} projectId="project-b" />);
+
+    expect(screen.getByRole('button', { name: 'Review affected lines' })).toBeTruthy();
+    expect(screen.queryByText(/Queued 1 line for rework/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+    await waitFor(() =>
+      expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
+    );
+    expect(
+      (screen.getByPlaceholderText('Why this rework is needed (optional)') as HTMLInputElement)
+        .value
+    ).toBe('');
+  });
+});
