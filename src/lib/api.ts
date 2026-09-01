@@ -77,6 +77,8 @@ import {
   mockCharacterCards,
   mockSpeakers,
 } from './mockData';
+import { backendErrorMessage } from './errors';
+import { useUIStore } from '../stores/uiStore';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -102,7 +104,18 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
     const tauri = await import('@tauri-apps/api/core');
     tauriInvoke = tauri.invoke;
   }
-  return tauriInvoke<T>(cmd, args);
+  try {
+    return await tauriInvoke<T>(cmd, args);
+  } catch (error) {
+    const message = backendErrorMessage(error);
+    useUIStore.getState().addNotification({
+      type: 'error',
+      title: 'HouseCat command failed',
+      message,
+      duration: 8000,
+    });
+    throw new Error(message);
+  }
 }
 
 /**

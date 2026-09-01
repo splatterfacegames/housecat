@@ -10,12 +10,15 @@ import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
 import type { AppSettings, Theme } from '../../types';
 import type { OllamaModel } from '../../lib/api';
+import { openLogsDirectory } from '../../lib/tauri';
+import { errorMessage } from '../../lib/errors';
 
 export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
   const { closeSettingsModal, setTheme } = useUIStore();
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [activeTab, setActiveTab] = useState<'general' | 'editor' | 'display' | 'mt'>('general');
+  const [logsError, setLogsError] = useState<string | null>(null);
 
   const handleSave = async () => {
     await saveSettings(localSettings);
@@ -146,7 +149,18 @@ export function SettingsModal() {
           }}
         >
           {activeTab === 'general' && (
-            <GeneralSettings settings={localSettings} updateSetting={updateSetting} />
+            <>
+              <GeneralSettings settings={localSettings} updateSetting={updateSetting} />
+              <div style={sectionStyle}>
+                <label style={labelStyle}>Diagnostics</label>
+                <button className="btn btn-secondary" onClick={async () => {
+                  setLogsError(null);
+                  try { await openLogsDirectory(); }
+                  catch (error) { setLogsError(errorMessage(error, 'Could not open the log directory')); }
+                }}>Open log folder</button>
+                {logsError && <p role="alert" style={{ color: 'var(--hc-danger)', fontSize: '12px', marginTop: '8px' }}>{logsError}</p>}
+              </div>
+            </>
           )}
           {activeTab === 'editor' && (
             <EditorSettings settings={localSettings} updateSetting={updateSetting} />
