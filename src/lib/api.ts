@@ -618,21 +618,21 @@ export const tmApi = {
 
 /**
  * The native glossary model intentionally keeps the richer Rust field names
- * instead of accepting the UI's compact import shape. Keeping this mapping at
- * the IPC boundary prevents `match_type`, `definition`, and `domain` from
- * silently disappearing when an imported entry receives its optional update.
+ * instead of accepting the UI's compact shape. Keep this one adapter at the
+ * IPC boundary so every native read, write, match refresh, and import shares
+ * the same lossless field mapping.
  */
 type NativeGlossaryEntry = {
   id: string;
   glossary_id: string;
   source_term: string;
   target_term: string;
-  pos: null;
+  pos: string | null;
   status: GlossaryEntry['status'];
   source_definition: string | null;
-  target_definition: null;
-  source_example: null;
-  target_example: null;
+  target_definition: string | null;
+  source_example: string | null;
+  target_example: string | null;
   forbidden_terms: string[];
   source_synonyms: string[];
   target_synonyms: string[];
@@ -644,21 +644,53 @@ type NativeGlossaryEntry = {
   modified_at: string;
 };
 
+function fromNativeGlossaryEntry(entry: NativeGlossaryEntry): GlossaryEntry {
+  return {
+    id: entry.id,
+    glossary_id: entry.glossary_id,
+    source_term: entry.source_term,
+    target_term: entry.target_term,
+    ...(entry.pos === null || entry.pos === undefined ? {} : { pos: entry.pos }),
+    ...(entry.source_definition === null || entry.source_definition === undefined
+      ? {}
+      : { definition: entry.source_definition }),
+    ...(entry.target_definition === null || entry.target_definition === undefined
+      ? {}
+      : { target_definition: entry.target_definition }),
+    ...(entry.source_example === null || entry.source_example === undefined
+      ? {}
+      : { source_example: entry.source_example }),
+    ...(entry.target_example === null || entry.target_example === undefined
+      ? {}
+      : { target_example: entry.target_example }),
+    forbidden_terms: [...(entry.forbidden_terms ?? [])],
+    source_synonyms: [...(entry.source_synonyms ?? [])],
+    target_synonyms: [...(entry.target_synonyms ?? [])],
+    ...(entry.subject === null || entry.subject === undefined ? {} : { domain: entry.subject }),
+    ...(entry.notes === null || entry.notes === undefined ? {} : { notes: entry.notes }),
+    case_sensitive: entry.case_sensitive,
+    match_type: entry.exact_match ? 'exact' : 'contains',
+    status: entry.status,
+    created_at: entry.created_at,
+    modified_at: entry.modified_at,
+  };
+}
+
 function toNativeGlossaryEntry(entry: GlossaryEntry): NativeGlossaryEntry {
   return {
     id: entry.id,
     glossary_id: entry.glossary_id,
     source_term: entry.source_term,
     target_term: entry.target_term,
-    pos: null,
+    pos: entry.pos ?? null,
     status: entry.status,
     source_definition: entry.definition ?? null,
-    target_definition: null,
-    source_example: null,
-    target_example: null,
-    forbidden_terms: [],
-    source_synonyms: [],
-    target_synonyms: [],
+    target_definition: entry.target_definition ?? null,
+    source_example: entry.source_example ?? null,
+    target_example: entry.target_example ?? null,
+    forbidden_terms: [...(entry.forbidden_terms ?? [])],
+    source_synonyms: [...(entry.source_synonyms ?? [])],
+    target_synonyms: [...(entry.target_synonyms ?? [])],
     subject: entry.domain ?? null,
     notes: entry.notes ?? null,
     case_sensitive: entry.case_sensitive,
@@ -682,20 +714,6 @@ export class GlossaryImportError extends Error {
     this.name = 'GlossaryImportError';
     this.committedEntries = committedEntries;
   }
-}
-
-function committedGlossaryEntry(entry: GlossaryEntry): GlossaryEntry {
-  return {
-    id: entry.id,
-    glossary_id: entry.glossary_id,
-    source_term: entry.source_term,
-    target_term: entry.target_term,
-    case_sensitive: entry.case_sensitive,
-    match_type: entry.match_type,
-    status: entry.status,
-    created_at: entry.created_at,
-    modified_at: entry.modified_at,
-  };
 }
 
 export const glossaryApi = {
@@ -752,7 +770,12 @@ export const glossaryApi = {
     targetTerm: string
   ): Promise<GlossaryEntry> => {
     if (isTauri()) {
-      return invoke('add_glossary_entry', { glossaryId, sourceTerm, targetTerm }, { notification: 'interactive' });
+      const nativeEntry = await invoke<NativeGlossaryEntry>(
+        'add_glossary_entry',
+        { glossaryId, sourceTerm, targetTerm },
+        { notification: 'interactive' }
+      );
+      return fromNativeGlossaryEntry(nativeEntry);
     }
     await delay();
     const entry: GlossaryEntry = {
@@ -772,7 +795,12 @@ export const glossaryApi = {
 
   listEntries: async (glossaryId: string): Promise<GlossaryEntry[]> => {
     if (isTauri()) {
-      return invoke('list_glossary_entries', { glossaryId }, { notification: 'interactive' });
+      const nativeEntries = await invoke<NativeGlossaryEntry[]>(
+        'list_glossary_entries',
+        { glossaryId },
+        { notification: 'interactive' }
+      );
+      return nativeEntries.map(fromNativeGlossaryEntry);
     }
     await delay();
     return mockGlossaryEntries.filter(e => e.glossary_id === glossaryId);
@@ -803,7 +831,10 @@ export const glossaryApi = {
   /**
    * Import entries through the same CRUD contract used by the native backend.
    * The current backend exposes entry CRUD rather than a bulk command, so the
-   * native path persists each entry and then applies the optional fields.
+   * native path persists each entry and then applies the complete requested
+   * entry. The add command only accepts the source/target pair, so the update
+   * is required even when the only non-default fields are status, matching,
+   * or case sensitivity.
    */
   importEntries: async (entries: GlossaryEntry[]): Promise<GlossaryEntry[]> => {
     if (isTauri()) {
@@ -815,18 +846,17 @@ export const glossaryApi = {
             entry.source_term,
             entry.target_term
           );
-          const persisted = { ...entry, id: added.id };
+          const persisted: GlossaryEntry = {
+            ...entry,
+            id: added.id,
+            glossary_id: added.glossary_id,
+          };
           // The add command has already committed the base term. If the
-          // optional-field update fails, expose that base row as durable too.
-          imported.push(committedGlossaryEntry(persisted));
-          if (
-            persisted.notes !== undefined ||
-            persisted.definition !== undefined ||
-            persisted.domain !== undefined
-          ) {
-            await glossaryApi.updateEntry(persisted);
-            imported[imported.length - 1] = persisted;
-          }
+          // complete semantic update fails, expose that returned native row
+          // as durable rather than claiming the requested values were saved.
+          imported.push(added);
+          await glossaryApi.updateEntry(persisted);
+          imported[imported.length - 1] = { ...added, ...persisted };
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -851,7 +881,7 @@ export const glossaryApi = {
     glossaryIds: string[]
   ): Promise<GlossaryEntry[]> => {
     if (isTauri()) {
-      return invoke(
+      const nativeEntries = await invoke<NativeGlossaryEntry[]>(
         'find_matching_terms',
         { text, glossaryIds },
         {
@@ -860,6 +890,7 @@ export const glossaryApi = {
           context: { glossaryCount: glossaryIds.length },
         }
       );
+      return nativeEntries.map(fromNativeGlossaryEntry);
     }
     await delay();
     const textLower = text.toLowerCase();

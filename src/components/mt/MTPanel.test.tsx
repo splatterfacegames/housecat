@@ -387,6 +387,51 @@ it('canonicalizes reversed glossary matches while preserving duplicate hints', a
   ]);
 });
 
+it('canonicalizes absent and empty notes independently of backend order', async () => {
+  state.provider = 'ollama';
+  state.project = {
+    ...state.project,
+    settings: { glossary_ids: ['g1'] },
+  };
+  const absentNotes = {
+    ...matchedGlossaryEntry(),
+    id: 'entry-absent-notes',
+    source_term: 'same',
+    target_term: '同じ',
+  };
+  const emptyNotes = {
+    ...absentNotes,
+    id: 'entry-empty-notes',
+    notes: '',
+  };
+  mocks.findMatchingTerms
+    .mockResolvedValueOnce([emptyNotes, absentNotes])
+    .mockResolvedValueOnce([absentNotes, emptyNotes]);
+
+  render(<MTPanel />);
+  await configureOllamaAndTranslate();
+
+  const canonicalHints = [
+    { source: 'same', target: '同じ' },
+    { source: 'same', target: '同じ', notes: '' },
+  ];
+  await waitFor(() => expect(mocks.translateWithOllama).toHaveBeenCalledWith(
+    'Hello',
+    'EN',
+    'JA',
+    'http://localhost:11434',
+    'llama3.2',
+    canonicalHints,
+    undefined,
+  ));
+  await waitFor(() => expect(mocks.setResult).toHaveBeenCalled());
+  const identity = JSON.parse(state.resultIdentity ?? '{}') as { glossaryHints?: unknown[][] };
+  expect(identity.glossaryHints).toEqual([
+    ['same', '同じ', null],
+    ['same', '同じ', ''],
+  ]);
+});
+
 function matchedGlossaryEntry(overrides: Partial<{
   target_term: string;
   notes: string;

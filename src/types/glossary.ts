@@ -16,7 +16,14 @@ export interface GlossaryEntry {
   glossary_id: string;
   source_term: string;
   target_term: string;
+  pos?: string;
   definition?: string;
+  target_definition?: string;
+  source_example?: string;
+  target_example?: string;
+  forbidden_terms?: string[];
+  source_synonyms?: string[];
+  target_synonyms?: string[];
   notes?: string;
   case_sensitive: boolean;
   match_type: TermMatchType;
@@ -36,7 +43,8 @@ export type TermMatchType =
 export type TermStatus =
   | 'approved'
   | 'pending'
-  | 'deprecated';
+  | 'deprecated'
+  | 'forbidden';
 
 // For highlighting terms in editor
 export interface TermMatch {

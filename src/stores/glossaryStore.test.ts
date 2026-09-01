@@ -75,13 +75,26 @@ describe('glossary content revision', () => {
   });
 
   it('applies a durable committed prefix and advances revision when import rejects', async () => {
-    const committed = { ...entry, id: 'committed-first', source_term: 'first' };
+    const committed = {
+      ...entry,
+      id: 'committed-first',
+      source_term: 'first',
+      status: 'approved' as const,
+      case_sensitive: false,
+      match_type: 'contains' as const,
+    };
+    const requested = {
+      ...entry,
+      status: 'pending' as const,
+      case_sensitive: true,
+      match_type: 'exact' as const,
+    };
     useGlossaryStore.setState({ entries: [] });
     mocks.importEntries.mockRejectedValueOnce(Object.assign(new Error('later import failed'), {
       committedEntries: [committed],
     }));
 
-    await expect(useGlossaryStore.getState().importEntries([committed, entry]))
+    await expect(useGlossaryStore.getState().importEntries([requested, entry]))
       .rejects.toThrow('later import failed');
 
     expect(useGlossaryStore.getState().entries).toEqual([committed]);

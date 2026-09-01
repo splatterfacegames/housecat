@@ -139,9 +139,11 @@ function compareGlossaryHintText(left: string, right: string): number {
 /**
  * Match responses are not required to preserve backend row order. Keep one
  * canonical order at the MT boundary so provider payloads, refresh checks,
- * and result identities all describe the same snapshot. The original index
- * is the final tie-breaker, preserving duplicate multiplicity and making the
- * sort deterministic even on runtimes without a stable Array#sort.
+ * and result identities all describe the same snapshot. Notes presence is
+ * ordered before its value so an omitted note and an explicitly empty note
+ * cannot be confused. The original index is the final tie-breaker, preserving
+ * duplicate multiplicity and making the sort deterministic even on runtimes
+ * without a stable Array#sort.
  */
 function canonicalizeGlossaryHints(glossaryHints: GlossaryHint[]): GlossaryHint[] {
   return glossaryHints
@@ -151,6 +153,9 @@ function canonicalizeGlossaryHints(glossaryHints: GlossaryHint[]): GlossaryHint[
       if (sourceOrder !== 0) return sourceOrder;
       const targetOrder = compareGlossaryHintText(left.hint.target, right.hint.target);
       if (targetOrder !== 0) return targetOrder;
+      const leftHasNotes = left.hint.notes !== undefined;
+      const rightHasNotes = right.hint.notes !== undefined;
+      if (leftHasNotes !== rightHasNotes) return leftHasNotes ? 1 : -1;
       const leftNotes = left.hint.notes ?? '';
       const rightNotes = right.hint.notes ?? '';
       const notesOrder = compareGlossaryHintText(leftNotes, rightNotes);
