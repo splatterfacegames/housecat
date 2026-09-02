@@ -457,6 +457,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           onClick={() => !isCommitting && setShowCommitDialog(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: 'var(--hc-bg-card)',
               borderRadius: '12px',
