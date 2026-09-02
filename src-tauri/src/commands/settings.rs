@@ -100,19 +100,23 @@ fn known_category(value: &str) -> &str {
     }
 }
 
-fn opaque_identifier(value: &str) -> Option<&str> {
-    (!value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)))
-    .then_some(value)
-}
-
 fn correlation_identifier(value: &str) -> &str {
-    if uuid::Uuid::parse_str(value).is_ok()
-        || (value.starts_with("hc-") && opaque_identifier(value).is_some())
-    {
+    let local = value.strip_prefix("hc-").and_then(|rest| {
+        let mut parts = rest.split('-');
+        let timestamp = parts.next()?;
+        let suffix = parts.next()?;
+        (parts.next().is_none()
+            && (1..=16).contains(&timestamp.len())
+            && suffix.len() == 8
+            && timestamp
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+        .then_some(())
+    });
+    if uuid::Uuid::parse_str(value).is_ok() || local.is_some() {
         value
     } else {
         UNKNOWN_CODE
@@ -125,19 +129,11 @@ fn redact_context(value: serde_json::Value) -> serde_json::Value {
     };
     let mut safe = serde_json::Map::new();
     for (key, value) in object {
-        let allowed_id = matches!(
-            key.as_str(),
-            "projectId" | "fileId" | "segmentId" | "tmId" | "glossaryId" | "cardId"
-        );
         let allowed_count = matches!(
             key.as_str(),
             "projectCount" | "fileCount" | "tmCount" | "glossaryCount" | "segmentCount"
         );
-        if allowed_id {
-            if let Some(id) = value.as_str().and_then(opaque_identifier) {
-                safe.insert(key.clone(), serde_json::Value::String(id.to_string()));
-            }
-        } else if allowed_count {
+        if allowed_count {
             if let Some(count) = value.as_u64().filter(|count| *count <= 1_000_000) {
                 safe.insert(key.clone(), serde_json::Value::Number(count.into()));
             }
@@ -356,8 +352,44 @@ mod tests {
         assert_eq!(diagnostic.normalized_error, FIXED_ERROR_CODE);
         assert_eq!(diagnostic.error_category, "backend");
         assert_eq!(diagnostic.context, serde_json::json!({
-            "projectId": "project-opaque-id",
             "tmCount": 3,
         }));
+    }
+
+    #[test]
+    fn drops_string_context_ids_and_rejects_path_like_correlations() {
+        for correlation_id in [
+            "C:secret.txt",
+            "hc-C:secret.txt",
+            "DIAGNOSTIC_SECRET_SOURCE_TARGET_GLOSSARY_RESPONSE",
+        ] {
+            let diagnostic = redact_backend_failure(BackendFailureDiagnostic {
+                command: "git_analyze_extensions".to_string(),
+                operation: "git-extension-probe".to_string(),
+                operation_id: "git-extension-probe".to_string(),
+                correlation_id: correlation_id.to_string(),
+                normalized_error: "untrusted error".to_string(),
+                error_category: "backend".to_string(),
+                context: serde_json::json!({
+                    "projectId": "DIAGNOSTIC_SECRET_SOURCE_TARGET_GLOSSARY_RESPONSE",
+                    "fileId": "file-opaque-id",
+                    "tmCount": 2,
+                }),
+            });
+
+            assert_eq!(diagnostic.correlation_id, UNKNOWN_CODE);
+            assert_eq!(diagnostic.context, serde_json::json!({ "tmCount": 2 }));
+        }
+
+        let long_local_id = format!("hc-{}-12345678", "a".repeat(64));
+        assert_eq!(correlation_identifier(&long_local_id), UNKNOWN_CODE);
+        assert_eq!(
+            correlation_identifier("hc-mcr5l6x0-a1b2c3d4"),
+            "hc-mcr5l6x0-a1b2c3d4"
+        );
+        assert_eq!(
+            correlation_identifier("123e4567-e89b-12d3-a456-426614174000"),
+            "123e4567-e89b-12d3-a456-426614174000"
+        );
     }
 }

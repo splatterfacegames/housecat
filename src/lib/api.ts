@@ -137,6 +137,53 @@ const DIAGNOSTIC_CONTEXT_KEYS = new Set([
   'segmentCount',
 ]);
 
+const DIAGNOSTIC_COMMAND_CODES = new Set([
+  'create_project', 'get_project', 'list_projects', 'update_project', 'delete_project',
+  'backup_project', 'restore_project', 'restore_project_portable', 'list_project_files',
+  'get_project_stats', 'calculate_project_stats', 'pretranslate_project', 'get_segment',
+  'list_segments_by_file', 'list_segments_by_project', 'update_segment_target',
+  'confirm_segment', 'lock_segment', 'get_segment_with_context', 'add_segment_note',
+  'get_segment_notes', 'find_in_project', 'replace_in_project', 'create_tm', 'get_tm',
+  'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
+  'create_glossary', 'get_glossary', 'list_glossaries', 'delete_glossary',
+  'add_glossary_entry', 'list_glossary_entries', 'update_glossary_entry',
+  'delete_glossary_entry', 'find_matching_terms', 'list_character_cards',
+  'get_character_card', 'create_character_card', 'save_character_card',
+  'unlink_character_card', 'delete_character_card_globally', 'list_character_card_revisions',
+  'import_character_card', 'export_character_card', 'read_character_avatar',
+  'list_project_speakers', 'set_speaker_card', 'get_segment_character_card',
+  'get_segment_voice_context', 'check_voice_consistency', 'list_stale_character_segments',
+  'request_character_rework', 'list_rework_requests', 'update_rework_request', 'git_init',
+  'git_is_repo', 'git_create_checkpoint', 'git_get_history', 'git_get_commit_graph',
+  'git_list_branches', 'git_current_branch', 'git_create_branch', 'git_switch_branch',
+  'git_merge_branch', 'git_delete_branch', 'git_rollback_to', 'git_compare', 'git_has_changes',
+  'git_analyze_extensions', 'git_track_extension_lfs', 'git_track_extension_text',
+  'git_is_lfs_available', 'git_get_untracked_files', 'git_get_uncommitted_changes',
+  'git_stage_segments', 'git_unstage_segments', 'git_get_staged_segments',
+  'git_commit_translation_changes', 'import_file', 'reimport_file', 'export_file', 'import_tmx',
+  'import_bilingual_to_tm', 'export_tmx', 'translate_with_deepl', 'translate_with_openai',
+  'translate_with_ollama', 'test_deepl_connection', 'test_openai_connection',
+  'test_ollama_connection', 'detect_ollama_server', 'list_ollama_server_models',
+  'generate_commit_message', 'run_qa_check', 'run_batch_qa', 'get_default_qa_profile',
+  'get_settings', 'save_settings', 'get_data_directory', 'open_logs_directory',
+  'start_watching_project', 'stop_watching_project', 'is_watching_project',
+]);
+
+const DIAGNOSTIC_OPERATION_CODES = new Set([
+  'project-stats-refresh', 'project-detailed-stats-refresh', 'project-pretranslation',
+  'glossary-match-refresh', 'file-import', 'file-reimport', 'project-files-refresh',
+  'git-lfs-probe', 'git-extension-probe', 'segment-batch-save', 'tm-match-refresh',
+  'qa-auto-check', 'character-revision-refresh', 'character-import-revision-refresh',
+  'character-avatar-lookup', 'voice-context-lookup', 'ollama-detection',
+  'auto-import-checkpoint', 'auto-import-scan', 'file-export', 'open-logs-directory',
+  'segment-batch-clear', 'segment-batch-confirm', 'segment-batch-propagation',
+  'segment-propagation', 'segment-propagation-undo',
+]);
+
+function diagnosticCode(value: string, allowlist: Set<string>): string {
+  return allowlist.has(value) ? value : 'unknown';
+}
+
 type DiagnosticCategory =
   | 'authentication'
   | 'rate_limit'
@@ -200,9 +247,9 @@ export async function invoke<T>(
     const message = backendErrorMessage(error);
     const category = diagnosticCategory(error);
     const diagnostic = {
-      command: cmd,
-      operation,
-      operationId: operation,
+      command: diagnosticCode(cmd, DIAGNOSTIC_COMMAND_CODES),
+      operation: diagnosticCode(operation, DIAGNOSTIC_OPERATION_CODES),
+      operationId: diagnosticCode(operation, DIAGNOSTIC_OPERATION_CODES),
       correlationId,
       normalizedError: 'backend_command_failed',
       errorCategory: category,

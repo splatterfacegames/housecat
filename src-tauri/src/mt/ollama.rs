@@ -5,9 +5,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    serialize_prompt_reference, INERT_REFERENCE_POLICY, MtError, MtProvider, MtResult,
-    provider_http_error,
-    TranslationRequest, TranslationResponse,
+    provider_http_error, serialize_prompt_reference, MtError, MtProvider, MtResult,
+    TranslationRequest, TranslationResponse, INERT_REFERENCE_POLICY,
 };
 
 /// Ollama MT provider (local LLM)
@@ -116,12 +115,15 @@ impl MtProvider for OllamaProvider {
             }),
         };
 
-        let response = self.client
+        let response = self
+            .client
             .post(&url)
             .json(&body)
-        .send()
-        .await
-            .map_err(|_| MtError::Api("Failed to connect to Ollama. Is Ollama running?".to_string()))?;
+            .send()
+            .await
+            .map_err(|_| {
+                MtError::Api("Failed to connect to Ollama. Is Ollama running?".to_string())
+            })?;
 
         if !response.status().is_success() {
             return Err(provider_http_error("Ollama", response.status().as_u16()));

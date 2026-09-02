@@ -135,3 +135,29 @@ it('redacts backend error text and sensitive context before recording diagnostic
     expect(diagnostic.normalizedError).toBe('backend_command_failed');
   });
 });
+
+it('does not send unallowlisted command or operation codes to diagnostics', async () => {
+  render(<ToastProvider><div /></ToastProvider>);
+  const sentinel = 'C:\\private\\FOREIGN_COMMAND_SECRET';
+  invoke.mockImplementation((command: string) => {
+    if (command === 'record_backend_failure') return Promise.resolve();
+    return Promise.reject(new Error('backend failure'));
+  });
+
+  await expect(
+    gitApi.analyzeExtensions('project-path', {
+      notification: 'silent',
+      operation: sentinel,
+    })
+  ).rejects.toThrow('backend failure');
+
+  await waitFor(() => {
+    const call = invoke.mock.calls.find(([command]) => command === 'record_backend_failure');
+    expect(call).toBeDefined();
+    const diagnostic = call?.[1]?.diagnostic;
+    expect(diagnostic.command).toBe('git_analyze_extensions');
+    expect(diagnostic.operation).toBe('unknown');
+    expect(diagnostic.operationId).toBe('unknown');
+    expect(JSON.stringify(diagnostic)).not.toContain(sentinel);
+  });
+});
