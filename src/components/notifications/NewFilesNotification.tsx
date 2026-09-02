@@ -31,7 +31,7 @@ interface ImportToast {
 }
 
 export function NewFilesNotification() {
-  const { currentProject, files, importFile } = useProjectStore();
+  const { currentProject, files, importFile, isImportOperationOwned } = useProjectStore();
   const [toasts, setToasts] = useState<ImportToast[]>([]);
   const importingRef = useRef<Set<string>>(new Set());
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -99,8 +99,8 @@ export function NewFilesNotification() {
 
     try {
       console.log('[AutoImport] Importing:', file.filename);
-      await importFile(file.path);
-      if (useProjectStore.getState().currentProject?.id !== projectId) return;
+      const result = await importFile(file.path);
+      if (!result.owned || !isImportOperationOwned(result.operationToken, projectId ?? '')) return;
       showToast(file.filename, true);
 
       // Track this file for batched commit
@@ -113,7 +113,7 @@ export function NewFilesNotification() {
     } finally {
       importingRef.current.delete(file.path);
     }
-  }, [currentProject?.id, importFile, showToast, scheduleCommit]);
+  }, [currentProject?.id, importFile, isImportOperationOwned, showToast, scheduleCommit]);
 
   // Check for untracked files and auto-import them
   const checkAndImport = useCallback(async () => {

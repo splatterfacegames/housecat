@@ -14,6 +14,12 @@ import { errorMessage } from '../lib/errors';
 import { useTmStore } from './tmStore';
 import { useEditorStore } from './editorStore';
 
+export type ImportOperationResult = ImportResult & {
+  /** True only for the invocation that still owns the active project/file UI. */
+  owned: boolean;
+  operationToken: string;
+};
+
 export interface ProjectProgress { segment: number; word: number; }
 
 let projectOpenRequestToken = 0;
@@ -80,8 +86,9 @@ interface ProjectState {
   deleteProject: (id: string) => Promise<void>;
   
   // File actions
-  importFile: (filePath: string) => Promise<ImportResult>;
-  reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportResult>;
+  importFile: (filePath: string) => Promise<ImportOperationResult>;
+  reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportOperationResult>;
+  isImportOperationOwned: (operationToken: string, projectId: string) => boolean;
   selectFile: (file: ProjectFile | null) => void;
   
   // Utility
@@ -216,6 +223,13 @@ export const useProjectStore = create<ProjectState>()(
         const mutationToken = ++projectMutationRequestToken;
         const projectOwnerToken = projectOpenRequestToken;
         const ownsUi = () => mutationToken === projectMutationRequestToken && projectOwnerToken === projectOpenRequestToken;
+        const current = get().currentProject;
+        if (current?.id === project.id && JSON.stringify(current.settings) !== JSON.stringify(project.settings)) {
+          // Settings are an ownership boundary for TM/concordance requests,
+          // even while the project update is still awaiting the backend.
+          useTmStore.getState().clearMatches();
+          useTmStore.getState().clearConcordance();
+        }
         set({ isLoading: true, error: null });
         try {
           await projectApi.update(project);
@@ -293,6 +307,7 @@ export const useProjectStore = create<ProjectState>()(
         const projectId = currentProject.id;
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
+        const operationToken = `${projectOwnerToken}:${requestToken}`;
         const ownsRequest = () =>
           requestToken === projectFileRequestToken &&
           projectOpenRequestToken === projectOwnerToken &&
@@ -308,9 +323,17 @@ export const useProjectStore = create<ProjectState>()(
           // project's canonical file-list reconciliation.
           await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
           if (ownsRequest()) set({ isLoading: false });
-          return result;
+          return { ...result, owned: ownsRequest(), operationToken };
         } catch (error) {
-          if (!ownsRequest()) throw error;
+          if (!ownsRequest()) {
+            return {
+              file_id: '',
+              filename: filePath.split(/[\\/]/).pop() || filePath,
+              segment_count: 0,
+              owned: false,
+              operationToken,
+            };
+          }
           set({
             error: `${filePath.split(/[\\/]/).pop() || filePath}: ${errorMessage(error, 'Failed to import file')}`,
             isLoading: false,
@@ -333,6 +356,7 @@ export const useProjectStore = create<ProjectState>()(
         const projectId = currentProject.id;
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
+        const operationToken = `${projectOwnerToken}:${requestToken}`;
         const ownsRequest = () =>
           requestToken === projectFileRequestToken &&
           projectOpenRequestToken === projectOwnerToken &&
@@ -356,9 +380,17 @@ export const useProjectStore = create<ProjectState>()(
             }
           }
 
-          return result;
+          return { ...result, owned: ownsRequest(), operationToken };
         } catch (error) {
-          if (!ownsRequest()) throw error;
+          if (!ownsRequest()) {
+            return {
+              file_id: fileId,
+              filename: fileId,
+              segment_count: 0,
+              owned: false,
+              operationToken,
+            };
+          }
           set({
             error: error instanceof Error ? error.message : 'Failed to reimport file',
             isLoading: false,
@@ -379,6 +411,14 @@ export const useProjectStore = create<ProjectState>()(
           return;
         }
         set({ currentFile: file, isLoading: false });
+      },
+
+      isImportOperationOwned: (operationToken, projectId) => {
+        const [ownerToken, requestToken] = operationToken.split(':').map(Number);
+        return Number.isFinite(ownerToken) && Number.isFinite(requestToken) &&
+          ownerToken === projectOpenRequestToken &&
+          requestToken === projectFileRequestToken &&
+          get().currentProject?.id === projectId;
       },
 
       // Clear error

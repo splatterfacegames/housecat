@@ -41,6 +41,63 @@ describe('editor store', () => {
     expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
   });
 
+  it('does not apply a stale select index after a dirty-save filter replacement', async () => {
+    const first = seg('s1', 'one');
+    const second = seg('s2', 'two');
+    useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: first, currentSegmentIndex: 0, editingTarget: 'edited', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: second });
+
+    const selecting = useEditorStore.getState().selectSegment(1);
+    await Promise.resolve();
+    useEditorStore.getState().setSearchQuery('Source s1');
+    resolveSave();
+    await selecting;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+    expect(useEditorStore.getState().filteredSegments.map(s => s.id)).toEqual(['s1']);
+  });
+
+  it('does not navigate history to a row removed while the draft save waits', async () => {
+    const first = seg('s1', 'one');
+    const second = seg('s2', 'two');
+    useEditorStore.setState({
+      segments: [first, second], filteredSegments: [first, second], currentSegment: second,
+      currentSegmentIndex: 1, editingTarget: 'edited', isDirty: true,
+      navigationHistory: [toIdentityForTest(first), toIdentityForTest(second)], navigationHistoryIndex: -1,
+    });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    const navigating = useEditorStore.getState().historyBack();
+    await Promise.resolve();
+    useEditorStore.getState().setSearchQuery('Source s2');
+    resolveSave();
+    await navigating;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    expect(useEditorStore.getState().navigationHistoryIndex).toBe(-1);
+  });
+
+  it('does not navigate to a bookmark removed while the draft save waits', async () => {
+    const first = seg('s1', 'one');
+    const second = seg('s2', 'two');
+    useEditorStore.setState({
+      segments: [first, second], filteredSegments: [first, second], currentSegment: first,
+      currentSegmentIndex: 0, editingTarget: 'edited', isDirty: true,
+      bookmarkedSegments: new Set(['p\u0000f\u0000s2']),
+    });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    const navigating = useEditorStore.getState().nextBookmark();
+    await Promise.resolve();
+    useEditorStore.getState().setSearchQuery('Source s1');
+    resolveSave();
+    await navigating;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+  });
+
   it('confirms and advances to the next untranslated segment when configured', async () => {
     const first = seg('s1', 'Bonjour'); const translated = seg('s2', 'Salut'); const untranslated = seg('s3');
     useEditorStore.setState({ segments: [first, translated, untranslated], filteredSegments: [first, translated, untranslated], currentSegment: first, editingTarget: 'Bonjour' });

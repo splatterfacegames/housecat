@@ -49,6 +49,7 @@ export function EditorView() {
   const currentSegmentSource = currentSegment?.source;
   const currentProjectSourceLang = currentProject?.source_lang;
   const currentProjectTargetLang = currentProject?.target_lang;
+  const matchThreshold = currentProject?.settings.match_threshold ?? 75;
   const segmentContextStatus = segmentContextRequest?.status;
 
   // Keyed on ids: the project object is replaced whenever its stats refresh,
@@ -74,6 +75,7 @@ export function EditorView() {
         currentProjectId,
         segmentContext?.previous?.source,
         segmentContext?.next?.source,
+        matchThreshold,
         {
           notification: 'silent',
           operation: 'tm-match-refresh',
@@ -85,12 +87,13 @@ export function EditorView() {
           segmentId: currentSegmentId,
           selectionGeneration,
           selectionToken,
+          matchThreshold,
         }
       );
     } else {
       clearMatches();
     }
-  }, [currentSegmentId, currentSegmentProjectId, currentSegmentFileId, currentSegmentSource, currentProjectId, currentProjectSourceLang, currentProjectTargetLang, tmIdsKey, tmIds, segmentContext, segmentContextStatus, selectionGeneration, selectionToken, findMatches, clearMatches]);
+  }, [currentSegmentId, currentSegmentProjectId, currentSegmentFileId, currentSegmentSource, currentProjectId, currentProjectSourceLang, currentProjectTargetLang, matchThreshold, tmIdsKey, tmIds, segmentContext, segmentContextStatus, selectionGeneration, selectionToken, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {

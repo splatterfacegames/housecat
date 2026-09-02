@@ -30,7 +30,7 @@ interface FileContextMenuPosition {
 }
 
 export function Sidebar() {
-  const { currentProject, files, currentFile, selectFile, reimportFile } = useProjectStore();
+  const { currentProject, files, currentFile, selectFile, reimportFile, isImportOperationOwned } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const {
     currentView,
@@ -89,6 +89,7 @@ export function Sidebar() {
 
     try {
       const result = await reimportFile(fileId, { projectId: projectId ?? '', fileId });
+      if (!result.owned || !isImportOperationOwned(result.operationToken, projectId ?? '')) return;
       console.log(`Reimported ${result.filename}: ${result.segment_count} segments`);
 
       // Reload segments if this was the current file
@@ -104,7 +105,7 @@ export function Sidebar() {
     } finally {
       setIsReimporting(false);
     }
-  }, [contextMenu, currentFile, currentProject?.id, reimportFile, loadSegments, closeContextMenu]);
+  }, [contextMenu, currentFile, currentProject?.id, reimportFile, isImportOperationOwned, loadSegments, closeContextMenu]);
 
   if (!currentProject || !leftPanelOpen) return null;
 

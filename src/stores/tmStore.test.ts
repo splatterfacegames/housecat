@@ -46,6 +46,7 @@ function resetStore() {
     currentMatches: [],
     concordanceResults: [],
     concordanceProjectId: null,
+    concordanceSettingsKey: null,
     selectedMatchIndex: 0,
     matchRequest: null,
     isSearching: false,
@@ -68,10 +69,10 @@ describe('TM request ownership', () => {
 
     const find = useTmStore.getState().findMatches;
     const options = { notification: 'silent' as const };
-    const requestA = find('A', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, options, ownerA);
+    const requestA = find('A', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, 70, options, ownerA);
     expect(useTmStore.getState().currentMatches).toEqual([]);
 
-    const requestB = find('B', 'en', 'ja', ['tm-1'], ownerB.projectId, undefined, undefined, options, ownerB);
+    const requestB = find('B', 'en', 'ja', ['tm-1'], ownerB.projectId, undefined, undefined, 70, options, ownerB);
     expect(useTmStore.getState().currentMatches).toEqual([]);
     expect(useTmStore.getState().matchRequest?.segmentId).toBe(ownerB.segmentId);
 
@@ -87,6 +88,22 @@ describe('TM request ownership', () => {
       requestToken: useTmStore.getState().matchRequest?.token,
     })).toBe(true);
     expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
+  });
+
+  it('passes the configured fuzzy threshold and binds it to match ownership', async () => {
+    findMatches.mockResolvedValue([match('threshold')]);
+    await useTmStore.getState().findMatches(
+      'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined,
+      50, { notification: 'silent' }, ownerA
+    );
+
+    expect(findMatches).toHaveBeenCalledWith(
+      'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, 50, expect.anything()
+    );
+    const request = useTmStore.getState().matchRequest!;
+    expect(request.matchThreshold).toBe(50);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, requestToken: request.token, matchThreshold: 50 })).toBe(true);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, requestToken: request.token, matchThreshold: 99 })).toBe(false);
   });
 
   it('does not let a pre-create TM list overwrite the durable created TM', async () => {
@@ -120,7 +137,7 @@ describe('TM request ownership', () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(
       'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined,
-      { notification: 'silent' }, ownerA
+      70, { notification: 'silent' }, ownerA
     );
     expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, {
       ...ownerA,
@@ -232,5 +249,23 @@ describe('TM request ownership', () => {
     await pending;
     expect(useTmStore.getState().concordanceResults).toEqual([]);
     expect(useTmStore.getState().isSearching).toBe(false);
+  });
+
+  it('rejects a same-project concordance response after TM settings change', async () => {
+    vi.mocked(tmApi.concordanceSearch).mockReset();
+    let resolveOld!: (value: TranslationUnit[]) => void;
+    vi.mocked(tmApi.concordanceSearch)
+      .mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce([]);
+    const oldSearch = useTmStore.getState().concordanceSearch('term', 'en', 'ja', ['tm-old'], 'project-a', 'settings-old');
+    expect(useTmStore.getState().concordanceResults).toEqual([]);
+
+    const newSearch = useTmStore.getState().concordanceSearch('term', 'en', 'ja', ['tm-new'], 'project-a', 'settings-new');
+    expect(useTmStore.getState().concordanceResults).toEqual([]);
+    resolveOld([match('stale settings') as unknown as TranslationUnit]);
+    await oldSearch;
+    await newSearch;
+    expect(useTmStore.getState().concordanceResults).toEqual([]);
+    expect(useTmStore.getState().concordanceSettingsKey).toBe('settings-new');
   });
 });

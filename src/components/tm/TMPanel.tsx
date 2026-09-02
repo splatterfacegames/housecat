@@ -6,7 +6,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -29,10 +29,19 @@ export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
   const concordanceInputRef = useRef<HTMLInputElement>(null);
 
-  const { currentMatches, matchRequest, concordanceResults, isSearching, concordanceSearch } = useTmStore();
+  const { currentMatches, matchRequest, concordanceResults, isSearching, concordanceSearch, clearConcordance } = useTmStore();
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
+  const concordanceSettingsKey = currentProject
+    ? JSON.stringify({ tmIds: currentProject.settings.tm_ids || [], source: currentProject.source_lang, target: currentProject.target_lang, threshold: currentProject.settings.match_threshold })
+    : null;
+
+  // Revoke settled and pending concordance results before a settings/project
+  // replacement can render or act on the old source.
+  useLayoutEffect(() => {
+    clearConcordance();
+  }, [currentProject?.id, concordanceSettingsKey, clearConcordance]);
 
   const insertOwnedMatch = (match: TmMatch, renderedRequestToken?: string) => {
     const latestEditor = useEditorStore.getState();
@@ -46,6 +55,7 @@ export function TMPanel() {
       segmentId: segment.id,
       selectionGeneration: latestEditor.selectionGeneration,
       selectionToken: latestEditor.selectionToken,
+      matchThreshold: activeProject.settings.match_threshold,
       requestToken: renderedRequestToken,
     })) return;
     const authorizedMatch = latestTm.currentMatches.find(candidate => candidate.tu.id === match.tu.id);
@@ -69,7 +79,8 @@ export function TMPanel() {
       currentProject.source_lang,
       currentProject.target_lang,
       tmIds,
-      currentProject.id
+      currentProject.id,
+      concordanceSettingsKey ?? undefined
     );
   };
 

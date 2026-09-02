@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileApi, projectApi } from '../lib/api';
 import { deriveProjectProgress, useProjectStore } from './projectStore';
+import { useTmStore } from './tmStore';
 import type { ImportResult, ProjectFile } from '../types';
 
 const project = {
@@ -33,6 +34,24 @@ describe('project store', () => {
     await useProjectStore.getState().refreshStats();
     expect(useProjectStore.getState().currentProject?.stats.translated_segments).toBe(8);
     expect(useProjectStore.getState().projects[0]?.stats.translated_segments).toBe(8);
+  });
+
+  it('invalidates TM results synchronously when project TM settings change', async () => {
+    useProjectStore.setState({ currentProject: project });
+    useTmStore.setState({
+      currentMatches: [{} as never],
+      concordanceResults: [{} as never],
+      concordanceProjectId: 'p1',
+      concordanceSettingsKey: 'old-settings',
+    });
+    vi.spyOn(projectApi, 'update').mockResolvedValue();
+
+    const updated = { ...project, settings: { ...project.settings, tm_ids: ['tm-new'], match_threshold: 99 } };
+    const updating = useProjectStore.getState().updateProject(updated);
+
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+    expect(useTmStore.getState().concordanceResults).toEqual([]);
+    await updating;
   });
 
   it('derives segment and word progress, including empty projects', () => {
@@ -176,6 +195,26 @@ describe('project store', () => {
     expect(useProjectStore.getState().currentProject).toBeNull();
     expect(useProjectStore.getState().files).toEqual([]);
     expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('marks an old import callback stale after A→B→A and retains the backend file id', async () => {
+    const projectA = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'same.po' } as unknown as ProjectFile;
+    let resolveImport!: (value: ImportResult) => void;
+    vi.spyOn(fileApi, 'import').mockImplementation(() => new Promise(resolve => { resolveImport = resolve; }));
+    vi.spyOn(fileApi, 'list').mockResolvedValue([fileA]);
+    useProjectStore.setState({ currentProject: projectA });
+
+    const importing = useProjectStore.getState().importFile('/old/same.po');
+    useProjectStore.getState().closeProject();
+    // Simulate reopening the same project identity: the open token is still
+    // different, so the original modal continuation must remain stale.
+    useProjectStore.setState({ currentProject: projectA });
+    resolveImport({ file_id: 'file-a', filename: 'same.po', segment_count: 1 });
+    const result = await importing;
+
+    expect(result).toMatchObject({ file_id: 'file-a', owned: false });
+    expect(useProjectStore.getState().files).toEqual([]);
   });
 
   it('does not publish a reimport file list after switching projects', async () => {

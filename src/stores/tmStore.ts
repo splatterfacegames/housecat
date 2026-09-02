@@ -19,6 +19,8 @@ export interface TmMatchOwner {
   selectionToken?: string | undefined;
   /** Token captured by a rendered/actionable surface for this exact lookup. */
   requestToken?: string | null | undefined;
+  /** Match settings used by this lookup (part of request ownership). */
+  matchThreshold?: number | undefined;
 }
 
 export interface TmMatchRequest extends TmMatchOwner {
@@ -46,6 +48,7 @@ export function isTmMatchOwnedBy(
       request.segmentId === owner.segmentId &&
       request.selectionGeneration === owner.selectionGeneration &&
       (!owner.selectionToken || request.selectionToken === owner.selectionToken) &&
+      (owner.matchThreshold === undefined || request.matchThreshold === owner.matchThreshold) &&
       typeof owner.requestToken === 'string' &&
       request.token === owner.requestToken,
   );
@@ -68,6 +71,7 @@ interface TmState {
   selectedMatchIndex: number;  // Currently selected match (0-based)
   concordanceResults: TranslationUnit[];
   concordanceProjectId: string | null;
+  concordanceSettingsKey: string | null;
   isLoading: boolean;
   isSearching: boolean;
   isMatchSearching: boolean;
@@ -93,6 +97,7 @@ interface TmState {
     projectId: string,
     precedingSource: string | undefined,
     followingSource: string | undefined,
+    fuzzyThreshold: number | undefined,
     options: ApiInvokeOptions,
     owner: TmMatchOwner
   ) => Promise<void>;
@@ -106,7 +111,8 @@ interface TmState {
     sourceLang: string,
     targetLang: string,
     tmIds: string[],
-    projectId?: string
+    projectId?: string,
+    settingsKey?: string
   ) => Promise<void>;
   clearConcordance: () => void;
   
@@ -143,6 +149,7 @@ export const useTmStore = create<TmState>()(
       selectedMatchIndex: 0,
       concordanceResults: [],
       concordanceProjectId: null,
+      concordanceSettingsKey: null,
       isLoading: false,
       isSearching: false,
       isMatchSearching: false,
@@ -218,14 +225,15 @@ export const useTmStore = create<TmState>()(
         sourceLang,
         targetLang,
         tmIds,
-        projectId,
-        precedingSource,
-        followingSource,
-        options,
-        owner
+      projectId,
+      precedingSource,
+      followingSource,
+      fuzzyThreshold,
+      options,
+      owner
       ) => {
         const token = `tm-match-${++nextMatchRequestToken}`;
-        const request: TmMatchRequest = { ...owner, requestToken: token, token, status: 'pending' };
+        const request: TmMatchRequest = { ...owner, matchThreshold: fuzzyThreshold, requestToken: token, token, status: 'pending' };
 
         // Invalidate the prior result before yielding to the API. This keeps
         // navigation/filter replacement from displaying an actionable A
@@ -247,7 +255,7 @@ export const useTmStore = create<TmState>()(
             projectId,
             precedingSource,
             followingSource,
-            undefined,
+            fuzzyThreshold,
             options
           );
           const currentRequest = get().matchRequest;
@@ -285,15 +293,16 @@ export const useTmStore = create<TmState>()(
       },
 
       // Concordance search
-      concordanceSearch: async (query, sourceLang, targetLang, tmIds, projectId) => {
+      concordanceSearch: async (query, sourceLang, targetLang, tmIds, projectId, settingsKey) => {
         const requestToken = ++concordanceRequestToken;
         const requestProjectId = projectId ?? null;
+        const requestSettingsKey = settingsKey ?? null;
         if (!query.trim()) {
-          set(state => ({ concordanceResults: [], concordanceProjectId: null, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
+          set(state => ({ concordanceResults: [], concordanceProjectId: null, concordanceSettingsKey: null, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
           return;
         }
 
-        set({ concordanceProjectId: requestProjectId, isConcordanceSearching: true, isSearching: true, error: null });
+        set({ concordanceResults: [], concordanceProjectId: requestProjectId, concordanceSettingsKey: requestSettingsKey, isConcordanceSearching: true, isSearching: true, error: null });
         try {
           const results = await tmApi.concordanceSearch(
             query,
@@ -302,10 +311,10 @@ export const useTmStore = create<TmState>()(
             tmIds,
             50
           );
-          if (requestToken !== concordanceRequestToken || get().concordanceProjectId !== requestProjectId) return;
-          set(state => ({ concordanceResults: results, concordanceProjectId: requestProjectId, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
+          if (requestToken !== concordanceRequestToken || get().concordanceProjectId !== requestProjectId || get().concordanceSettingsKey !== requestSettingsKey) return;
+          set(state => ({ concordanceResults: results, concordanceProjectId: requestProjectId, concordanceSettingsKey: requestSettingsKey, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
         } catch (error) {
-          if (requestToken !== concordanceRequestToken || get().concordanceProjectId !== requestProjectId) return;
+          if (requestToken !== concordanceRequestToken || get().concordanceProjectId !== requestProjectId || get().concordanceSettingsKey !== requestSettingsKey) return;
           set(state => ({
             error: error instanceof Error ? error.message : 'Concordance search failed',
             isConcordanceSearching: false,
@@ -317,7 +326,7 @@ export const useTmStore = create<TmState>()(
       // Clear concordance results
       clearConcordance: () => {
         concordanceRequestToken += 1;
-        set(state => ({ concordanceResults: [], concordanceProjectId: null, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
+        set(state => ({ concordanceResults: [], concordanceProjectId: null, concordanceSettingsKey: null, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
       },
 
       // Import TMX file

@@ -534,6 +534,8 @@ export const useEditorStore = create<EditorState>()(
       selectSegment: async (index) => {
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
         const selectionOwnerBeforeSave = get().selectionOwnerToken;
+        const editingTargetBeforeSave = get().editingTarget;
+        const filteredGenerationBeforeSave = get().selectionGeneration;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) return null;
@@ -545,8 +547,18 @@ export const useEditorStore = create<EditorState>()(
         // Auto-save if dirty
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, currentSegment) || get().selectionOwnerToken !== selectionOwnerBeforeSave) return null;
+          if (!saved || !sameSegment(get().currentSegment, currentSegment) || get().selectionOwnerToken !== selectionOwnerBeforeSave || get().editingTarget !== editingTargetBeforeSave) return null;
         }
+        // Filter/search changes can replace the visible list while the save is
+        // pending. Re-resolve the requested composite row rather than applying
+        // its stale numeric index to a new list.
+        const latestSelection = get();
+        const resolvedIndex = latestSelection.selectionGeneration === filteredGenerationBeforeSave
+          ? index
+          : latestSelection.filteredSegments.findIndex(candidate => sameSegment(candidate, segment));
+        if (resolvedIndex < 0 || resolvedIndex >= latestSelection.filteredSegments.length) return null;
+        const resolvedSegment = latestSelection.filteredSegments[resolvedIndex];
+        if (!resolvedSegment) return null;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
         const invocationSelectionToken = get().selectionToken;
@@ -560,7 +572,7 @@ export const useEditorStore = create<EditorState>()(
           newHistory.push(currentIdentity);
         }
         // Add the new position
-        const nextIdentity = toIdentity(segment);
+        const nextIdentity = toIdentity(resolvedSegment);
         if (newHistory.length === 0 || !sameHistoryEntry(newHistory[newHistory.length - 1], nextIdentity)) {
           newHistory.push(nextIdentity);
         }
@@ -570,9 +582,9 @@ export const useEditorStore = create<EditorState>()(
         }
         
         set({
-          currentSegmentIndex: index,
-          currentSegment: segment,
-          editingTarget: segment.target,
+          currentSegmentIndex: resolvedIndex,
+          currentSegment: resolvedSegment,
+          editingTarget: resolvedSegment.target,
           isDirty: false,
           segmentContext: null,
           segmentContextRequest: null,
@@ -583,17 +595,17 @@ export const useEditorStore = create<EditorState>()(
         // Load context
         const contextToken = ++contextRequestToken;
         const contextRequest = {
-          projectId: segment.project_id,
-          fileId: segment.file_id,
-          segmentId: segment.id,
+          projectId: resolvedSegment.project_id,
+          fileId: resolvedSegment.file_id,
+          segmentId: resolvedSegment.id,
           token: `segment-context-${contextToken}`,
           status: 'pending' as const,
         };
         set({ segmentContextRequest: contextRequest });
         try {
-          const context = await segmentApi.getWithContext(segment.id, {
+          const context = await segmentApi.getWithContext(resolvedSegment.id, {
             notification: 'silent',
-            context: { segmentId: segment.id },
+            context: { segmentId: resolvedSegment.id },
           });
           const current = get().currentSegment;
           if (
@@ -613,7 +625,9 @@ export const useEditorStore = create<EditorState>()(
             set({ segmentContext: null, segmentContextRequest: { ...contextRequest, status: 'failed' } });
           }
         }
-        return invocationSelectionToken;
+        return requestToken === selectionRequestToken && sameSegment(get().currentSegment, resolvedSegment)
+          ? invocationSelectionToken
+          : null;
       },
 
       // Select segment by ID
@@ -1905,6 +1919,7 @@ export const useEditorStore = create<EditorState>()(
       // Navigate back in history
       historyBack: async () => {
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
+        const filteredGenerationBeforeSave = get().selectionGeneration;
         
         if (navigationHistory.length === 0) return;
         
@@ -1916,18 +1931,26 @@ export const useEditorStore = create<EditorState>()(
         if (currentIdx <= 0) return; // Already at the beginning
         
         const newIdx = currentIdx - 1;
-        const targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], filteredSegments);
+        let targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], filteredSegments);
         if (targetSegmentIndex === -1) return;
-        const segment = filteredSegments[targetSegmentIndex];
+        let segment = filteredSegments[targetSegmentIndex];
         if (!segment) return;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || segment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || segment.file_id !== activeFile.id))) return;
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
+        const savedFromTarget = get().editingTarget;
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken) return;
+          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+        }
+        const latestNavigation = get();
+        if (latestNavigation.selectionGeneration !== filteredGenerationBeforeSave) {
+          targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
+          if (targetSegmentIndex === -1) return;
+          segment = latestNavigation.filteredSegments[targetSegmentIndex];
+          if (!segment) return;
         }
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
@@ -1975,24 +1998,33 @@ export const useEditorStore = create<EditorState>()(
       // Navigate forward in history
       historyForward: async () => {
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
+        const filteredGenerationBeforeSave = get().selectionGeneration;
         
         if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {
           return; // Already at the latest
         }
         
         const newIdx = navigationHistoryIndex + 1;
-        const targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], filteredSegments);
+        let targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], filteredSegments);
         if (targetSegmentIndex === -1) return;
-        const segment = filteredSegments[targetSegmentIndex];
+        let segment = filteredSegments[targetSegmentIndex];
         if (!segment) return;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || segment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || segment.file_id !== activeFile.id))) return;
         const savedFromSegment = get().currentSegment;
         const savedFromOwnerToken = get().selectionOwnerToken;
+        const savedFromTarget = get().editingTarget;
         if (isDirty) {
           const saved = await get().saveSegment();
-          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken) return;
+          if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+        }
+        const latestNavigation = get();
+        if (latestNavigation.selectionGeneration !== filteredGenerationBeforeSave) {
+          targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
+          if (targetSegmentIndex === -1) return;
+          segment = latestNavigation.filteredSegments[targetSegmentIndex];
+          if (!segment) return;
         }
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
@@ -2101,16 +2133,24 @@ export const useEditorStore = create<EditorState>()(
         const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
         
         if (bookmarkedSegments.size === 0) return;
+
+        const savedFromSegment = get().currentSegment;
+        const savedFromOwnerToken = get().selectionOwnerToken;
+        const savedFromTarget = get().editingTarget;
+        const moveToBookmark = async (candidate: Segment) => {
+          if (isDirty) {
+            const saved = await get().saveSegment();
+            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+          }
+          const targetIndex = get().filteredSegments.findIndex(row => sameSegment(row, candidate));
+          if (targetIndex !== -1) await get().selectSegment(targetIndex);
+        };
         
         // Find next bookmarked segment after current position
         for (let i = currentSegmentIndex + 1; i < filteredSegments.length; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(compositeKey(segment))) {
-            if (isDirty) {
-              const saved = await get().saveSegment();
-              if (!saved) return;
-            }
-            await get().selectSegment(i);
+            await moveToBookmark(segment);
             return;
           }
         }
@@ -2119,11 +2159,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = 0; i < currentSegmentIndex; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(compositeKey(segment))) {
-            if (isDirty) {
-              const saved = await get().saveSegment();
-              if (!saved) return;
-            }
-            await get().selectSegment(i);
+            await moveToBookmark(segment);
             return;
           }
         }
@@ -2134,16 +2170,24 @@ export const useEditorStore = create<EditorState>()(
         const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
         
         if (bookmarkedSegments.size === 0) return;
+
+        const savedFromSegment = get().currentSegment;
+        const savedFromOwnerToken = get().selectionOwnerToken;
+        const savedFromTarget = get().editingTarget;
+        const moveToBookmark = async (candidate: Segment) => {
+          if (isDirty) {
+            const saved = await get().saveSegment();
+            if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
+          }
+          const targetIndex = get().filteredSegments.findIndex(row => sameSegment(row, candidate));
+          if (targetIndex !== -1) await get().selectSegment(targetIndex);
+        };
         
         // Find previous bookmarked segment before current position
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(compositeKey(segment))) {
-            if (isDirty) {
-              const saved = await get().saveSegment();
-              if (!saved) return;
-            }
-            await get().selectSegment(i);
+            await moveToBookmark(segment);
             return;
           }
         }
@@ -2152,11 +2196,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = filteredSegments.length - 1; i > currentSegmentIndex; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(compositeKey(segment))) {
-            if (isDirty) {
-              const saved = await get().saveSegment();
-              if (!saved) return;
-            }
-            await get().selectSegment(i);
+            await moveToBookmark(segment);
             return;
           }
         }

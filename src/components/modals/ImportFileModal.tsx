@@ -110,7 +110,7 @@ const SUPPORTED_FORMATS: FileFormat[] = [
 const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);
 
 export function ImportFileModal() {
-  const { currentProject, importFile, selectFile, refreshStats, isLoading, error } =
+  const { currentProject, importFile, selectFile, refreshStats, isImportOperationOwned, isLoading, error } =
     useProjectStore();
   const { loadSegments } = useEditorStore();
   const { closeImportFileModal, addNotification } = useUIStore();
@@ -158,15 +158,17 @@ export function ImportFileModal() {
 
     try {
       const result = await importFile(selectedFile);
-      if (useProjectStore.getState().currentProject?.id !== projectId) return;
+      if (result.owned === false || (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId))) return;
       const imported = useProjectStore
         .getState()
-        .files.find((f) => f.filename === result.filename);
+        .files.find((f) => f.id === result.file_id && f.project_id === projectId);
       if (imported) {
         selectFile(imported);
         await loadSegments(imported.id);
       }
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
       await refreshStats();
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
       addNotification({
         type: 'success',
         title: 'File imported successfully',
