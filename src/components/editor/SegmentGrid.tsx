@@ -100,6 +100,7 @@ export function SegmentGrid() {
     batchPropagate,
     confirmAllSegments,
     clearAllTargets,
+    selectionOwnerToken,
   } = useEditorStore();
 
   // Calculate segment stats
@@ -113,12 +114,37 @@ export function SegmentGrid() {
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const aggregateOperationRef = useRef(0);
+  const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
+
+  const beginAggregate = () => {
+    const operationToken = ++aggregateOperationRef.current;
+    return {
+      operationToken,
+      projectId: currentProject?.id ?? null,
+      fileId: currentFile?.id ?? null,
+      sessionToken: getProjectSessionToken(),
+      selectionOwnerToken,
+    };
+  };
+  const ownsAggregate = (owner: ReturnType<typeof beginAggregate>) => {
+    const projectState = useProjectStore.getState();
+    const editorState = useEditorStore.getState();
+    return owner.operationToken === aggregateOperationRef.current &&
+      owner.projectId !== null &&
+      projectState.currentProject?.id === owner.projectId &&
+      projectState.getProjectSessionToken() === owner.sessionToken &&
+      (owner.fileId === null ? projectState.currentFile === null : projectState.currentFile?.id === owner.fileId) &&
+      editorState.selectionOwnerToken === owner.selectionOwnerToken;
+  };
 
   // Handle batch propagation
   const handleBatchPropagate = async () => {
+    const owner = beginAggregate();
     setIsPropagating(true);
     try {
       const result = await batchPropagate();
+      if (!ownsAggregate(owner)) return;
       if (result.failed > 0 && result.propagated > 0) {
         toast.warning(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Batch Propagation Partially Completed',
@@ -141,6 +167,7 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Batch propagation failed:', err);
+      if (!ownsAggregate(owner)) return;
       toast.error('Batch propagation failed', { dedupeKey: 'segment-batch-propagation' });
     } finally {
       setIsPropagating(false);
@@ -149,9 +176,11 @@ export function SegmentGrid() {
 
   // Handle confirm all
   const handleConfirmAll = async () => {
+    const owner = beginAggregate();
     setIsConfirming(true);
     try {
       const result = await confirmAllSegments();
+      if (!ownsAggregate(owner)) return;
       if (result.failed > 0 && result.confirmed > 0) {
         toast.warning(`Confirmed ${result.confirmed} segment${result.confirmed !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Batch Confirm Partially Completed',
@@ -174,6 +203,7 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Batch confirm failed:', err);
+      if (!ownsAggregate(owner)) return;
       toast.error('Batch confirm failed', { dedupeKey: 'segment-batch-confirm' });
     } finally {
       setIsConfirming(false);
@@ -186,9 +216,11 @@ export function SegmentGrid() {
       return;
     }
 
+    const owner = beginAggregate();
     setIsClearing(true);
     try {
       const result = await clearAllTargets();
+      if (!ownsAggregate(owner)) return;
       if (result.failed > 0 && result.cleared > 0) {
         toast.warning(`Cleared ${result.cleared} segment${result.cleared !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Clear Partially Completed',
@@ -211,13 +243,12 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Clear all failed:', err);
+      if (!ownsAggregate(owner)) return;
       toast.error('Clear all failed', { dedupeKey: 'segment-batch-clear' });
     } finally {
       setIsClearing(false);
     }
   };
-
-  const { currentProject } = useProjectStore();
 
   // Get the current segment for glossary lookup
   const currentSegment = currentSegmentIndex >= 0 ? filteredSegments[currentSegmentIndex] : null;
