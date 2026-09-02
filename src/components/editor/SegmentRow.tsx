@@ -76,53 +76,63 @@ export const SegmentRow = memo(function SegmentRow({
   const [isHovered, setIsHovered] = useState(false);
 
   // Get identical segments count for this segment
-  const identicalSegments = getIdenticalSegments(segment.id);
+  const identicalSegments = getIdenticalSegments(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
 
   // Check if this segment has QA issues
-  const hasQaIssues = segmentsWithQaIssues.has(segment.id);
+  const hasQaIssues = segmentsWithQaIssues.has(`${segment.project_id}\u0000${segment.file_id}\u0000${segment.id}`);
 
   // Check if this segment is bookmarked
-  const segmentIsBookmarked = isBookmarked(segment.id);
+  const segmentIsBookmarked = isBookmarked(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
 
   // Handle bookmark toggle
   const handleToggleBookmark = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    toggleBookmark(segment.id);
-  }, [segment.id, toggleBookmark]);
+    toggleBookmark(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
+  }, [segment.id, segment.project_id, segment.file_id, toggleBookmark]);
 
   // Handle right-click
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     // First select this segment
-    selectSegmentById(segment.id);
-    // Then show context menu
-    setContextMenuPosition({ x: e.clientX, y: e.clientY });
-  }, [segment.id, selectSegmentById]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) setContextMenuPosition({ x: e.clientX, y: e.clientY });
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById]);
 
   // Context menu handlers
   const handleCopySource = useCallback(() => {
-    selectSegmentById(segment.id).then(() => copySourceToTarget());
-  }, [segment.id, selectSegmentById, copySourceToTarget]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) copySourceToTarget();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, copySourceToTarget]);
 
   const handlePropagate = useCallback(() => {
-    selectSegmentById(segment.id).then(() => openPropagationModal());
-  }, [segment.id, selectSegmentById, openPropagationModal]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) openPropagationModal();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, openPropagationModal]);
 
   const handleToggleLock = useCallback(() => {
-    selectSegmentById(segment.id).then(() => lockSegment(!segment.locked));
-  }, [segment.id, segment.locked, selectSegmentById, lockSegment]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) void lockSegment(!segment.locked);
+    });
+  }, [segment.id, segment.project_id, segment.file_id, segment.locked, selectSegmentById, lockSegment]);
 
   const handleConfirm = useCallback(() => {
-    selectSegmentById(segment.id).then(() => confirmSegment());
-  }, [segment.id, selectSegmentById, confirmSegment]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) void confirmSegment();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, confirmSegment]);
 
   const handleClearTarget = useCallback(() => {
-    selectSegmentById(segment.id).then(() => setEditingTarget(''));
-  }, [segment.id, selectSegmentById, setEditingTarget]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) setEditingTarget('');
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, setEditingTarget]);
 
   // Handle status change
   const handleStatusChange = (newStatus: SegmentStatus) => {
-    setSegmentStatus(segment.id, newStatus);
+    setSegmentStatus(segment.id, newStatus, { projectId: segment.project_id, fileId: segment.file_id });
   };
 
   // Check if segment has notes

@@ -11,9 +11,10 @@
  * Triggered by Ctrl+F keyboard shortcut.
  */
 
-import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 
 // MUI Icons
@@ -32,12 +33,15 @@ type SearchScope = 'both' | 'source' | 'target';
 interface SearchMatch {
   segmentIndex: number;
   segmentId: string;
+  projectId: string;
+  fileId: string;
   segmentNumber: number;
   resname?: string | undefined;
   matchInSource: boolean;
   matchInTarget: boolean;
   sourceText: string;
   targetText: string;
+  searchRevision: number;
 }
 
 // Styles
@@ -273,7 +277,8 @@ const highlightStyle: CSSProperties = {
 };
 
 export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProps) {
-  const { segments, filteredSegments, selectSegment } = useEditorStore();
+  const { segments, selectSegmentById } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
   const { setLastSearch, lastSearch } = useUIStore();
 
   // Search options - initialize from last search if available
@@ -287,9 +292,27 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [regexError, setRegexError] = useState<string | null>(null);
+  const searchRevisionRef = useRef(0);
+
+  const ownerForSegment = useCallback((match: SearchMatch) => {
+    const segment = segments.find(candidate =>
+      candidate.id === match.segmentId &&
+      candidate.project_id === match.projectId &&
+      candidate.file_id === match.fileId
+    );
+    if (!segment || currentProject?.id !== match.projectId || (currentFile && (currentFile.project_id !== match.projectId || currentFile.id !== match.fileId))) return null;
+    return { projectId: match.projectId, fileId: match.fileId };
+  }, [segments, currentProject, currentFile]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+
+  const invalidateSearch = useCallback(() => {
+    searchRevisionRef.current += 1;
+    setMatches([]);
+    setCurrentMatchIndex(0);
+    setRegexError(null);
+  }, []);
 
   // Focus input when dialog opens
   useEffect(() => {
@@ -299,7 +322,8 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
   }, [isOpen]);
 
   // Perform search
-  const performSearch = useCallback(() => {
+  const performSearch = useCallback((revision: number) => {
+    if (!isOpen || revision !== searchRevisionRef.current) return;
     if (!searchText.trim()) {
       setMatches([]);
       setCurrentMatchIndex(0);
@@ -348,12 +372,15 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
           results.push({
             segmentIndex: index,
             segmentId: segment.id,
+            projectId: segment.project_id,
+            fileId: segment.file_id,
             segmentNumber: segment.segment_number + 1,
             resname: segment.metadata?.original_id || segment.metadata?.resname || undefined,
             matchInSource,
             matchInTarget,
             sourceText: segment.source,
             targetText: segment.target,
+            searchRevision: revision,
           });
         }
       });
@@ -372,52 +399,67 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
       // Auto-jump to first result
       if (results.length > 0 && results[0]) {
-        jumpToMatch(results[0]);
+        const owner = ownerForSegment(results[0]);
+        if (owner && revision === searchRevisionRef.current) void selectSegmentById(results[0].segmentId, owner);
       }
     } catch (e) {
       setRegexError(e instanceof Error ? e.message : 'Search error');
       setMatches([]);
     }
-  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments]);
+  }, [isOpen, searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById, ownerForSegment]);
+
+  // Closing is an immediate ownership boundary. Layout-time invalidation
+  // removes old rows before a same-tick click or a segment-list update can
+  // reuse them, and the debounced effect below cannot start while closed.
+  useLayoutEffect(() => {
+    if (!isOpen) invalidateSearch();
+  }, [isOpen, invalidateSearch]);
 
   // Debounced search on text/option change
   useEffect(() => {
+    if (!isOpen) {
+      invalidateSearch();
+      return;
+    }
+    const revision = ++searchRevisionRef.current;
+    setMatches([]);
+    setCurrentMatchIndex(0);
+    setRegexError(null);
     const timer = setTimeout(() => {
-      performSearch();
+      performSearch(revision);
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [performSearch]);
+  }, [isOpen, performSearch, invalidateSearch]);
 
   // Jump to a specific match
   const jumpToMatch = useCallback((match: SearchMatch) => {
-    // Find the index in filtered segments
-    const filteredIndex = filteredSegments.findIndex(s => s.id === match.segmentId);
-    if (filteredIndex !== -1) {
-      selectSegment(filteredIndex);
-    }
-  }, [filteredSegments, selectSegment]);
+    if (!isOpen || match.searchRevision !== searchRevisionRef.current) return;
+    const owner = ownerForSegment(match);
+    if (owner) void selectSegmentById(match.segmentId, owner);
+  }, [isOpen, ownerForSegment, selectSegmentById]);
 
   // Navigate to next match
   const nextMatch = useCallback(() => {
-    if (matches.length === 0) return;
+    if (!isOpen || matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
     const newIndex = (currentMatchIndex + 1) % matches.length;
     setCurrentMatchIndex(newIndex);
     const match = matches[newIndex];
     if (match) jumpToMatch(match);
-  }, [matches, currentMatchIndex, jumpToMatch]);
+  }, [isOpen, matches, currentMatchIndex, jumpToMatch]);
 
   // Navigate to previous match
   const previousMatch = useCallback(() => {
-    if (matches.length === 0) return;
+    if (!isOpen || matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
     const newIndex = (currentMatchIndex - 1 + matches.length) % matches.length;
     setCurrentMatchIndex(newIndex);
     const match = matches[newIndex];
     if (match) jumpToMatch(match);
-  }, [matches, currentMatchIndex, jumpToMatch]);
+  }, [isOpen, matches, currentMatchIndex, jumpToMatch]);
 
   // Handle key press
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (e.shiftKey) {
@@ -505,7 +547,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             ref={inputRef}
             type="text"
             value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
+            onChange={(e) => { invalidateSearch(); setSearchText(e.target.value); }}
             onKeyDown={handleKeyDown}
             placeholder="Enter search text or regex pattern..."
             style={inputStyle}
@@ -564,7 +606,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             <span style={labelStyle}>Search in:</span>
             <select
               value={searchScope}
-              onChange={(e) => setSearchScope(e.target.value as SearchScope)}
+              onChange={(e) => { invalidateSearch(); setSearchScope(e.target.value as SearchScope); }}
               style={selectStyle}
             >
               <option value="both">Source & Target</option>
@@ -578,7 +620,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             <input
               type="checkbox"
               checked={useRegex}
-              onChange={(e) => setUseRegex(e.target.checked)}
+              onChange={(e) => { invalidateSearch(); setUseRegex(e.target.checked); }}
               style={checkboxStyle}
             />
             <span style={checkboxTextStyle}>Regex</span>
@@ -588,7 +630,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             <input
               type="checkbox"
               checked={caseSensitive}
-              onChange={(e) => setCaseSensitive(e.target.checked)}
+              onChange={(e) => { invalidateSearch(); setCaseSensitive(e.target.checked); }}
               style={checkboxStyle}
             />
             <span style={checkboxTextStyle}>Case sensitive</span>
@@ -598,7 +640,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
             <input
               type="checkbox"
               checked={wholeWord}
-              onChange={(e) => setWholeWord(e.target.checked)}
+              onChange={(e) => { invalidateSearch(); setWholeWord(e.target.checked); }}
               disabled={useRegex}
               style={checkboxStyle}
             />

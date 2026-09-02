@@ -1,5 +1,5 @@
-import { fireEvent, render } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   currentResult: { translated_text: 'MT suggestion', provider: 'deepl' } as { translated_text: string; provider: string } | null,
@@ -7,8 +7,18 @@ const state = vi.hoisted(() => ({
   resultOwned: true,
 }));
 
+const tmState = vi.hoisted(() => ({
+  currentMatches: [{ tu: { id: 'tu-a', target: 'A target' } }],
+  matchRequest: {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
+    token: 'tm-match-a', status: 'ready' as const,
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
   insertMatch: vi.fn(),
+  selectSegmentById: vi.fn(),
+  goToMatchSource: vi.fn(),
   noop: vi.fn(),
 }));
 
@@ -29,7 +39,8 @@ const editorState = vi.hoisted(() => ({
   redo: mocks.noop,
   canUndo: () => false,
   canRedo: () => false,
-  currentSegment: null,
+  currentSegment: null as { id: string; project_id: string; file_id: string } | null,
+  selectionGeneration: 1,
   lockSegment: mocks.noop,
   setEditingTarget: mocks.noop,
   cycleCase: mocks.noop,
@@ -41,10 +52,11 @@ const editorState = vi.hoisted(() => ({
   toggleBookmark: mocks.noop,
   nextBookmark: mocks.noop,
   previousBookmark: mocks.noop,
+  selectSegmentById: mocks.selectSegmentById,
 }));
 
 vi.mock('../stores/editorStore', () => ({
-  useEditorStore: () => editorState,
+  useEditorStore: Object.assign(() => editorState, { getState: () => editorState }),
 }));
 vi.mock('../stores/uiStore', () => ({
   useUIStore: Object.assign(() => ({
@@ -71,8 +83,17 @@ vi.mock('../stores/uiStore', () => ({
     getState: () => ({ lastSearch: null }),
   }),
 }));
+vi.mock('../stores/projectStore', () => ({
+  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a' }, currentFile: null }), {
+    getState: () => ({ currentProject: { id: 'project-a' }, currentFile: null }),
+  }),
+}));
 vi.mock('../stores/tmStore', () => ({
-  useTmStore: () => ({ currentMatches: [], goToMatchSource: () => null }),
+  useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: mocks.goToMatchSource }), {
+    getState: () => tmState,
+  }),
+  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number; requestToken?: string | null }) =>
+    Boolean(request && request.status === 'ready' && typeof owner.requestToken === 'string' && request.token === owner.requestToken && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
 }));
 vi.mock('../stores/mtStore', () => ({
   hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>
@@ -105,7 +126,20 @@ beforeEach(() => {
   state.currentResult = { translated_text: 'MT suggestion', provider: 'deepl' };
   state.resultIdentity = 'request-a';
   state.resultOwned = true;
+  tmState.currentMatches = [{ tu: { id: 'tu-a', target: 'A target' } }];
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
+    token: 'tm-match-a', status: 'ready',
+  };
+  editorState.currentSegment = {
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a',
+  };
+  editorState.selectionGeneration = 1;
+  mocks.goToMatchSource.mockReset();
+  mocks.goToMatchSource.mockReturnValue(null);
 });
+
+afterEach(cleanup);
 
 it('does not let the global MT shortcut insert after result ownership changes', () => {
   const { rerender } = render(<Harness />);
@@ -120,4 +154,40 @@ it('does not let the global MT shortcut insert after result ownership changes', 
   fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
 
   expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
+});
+
+it('does not insert or save a TM result after the current segment ownership changes', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+  expect(mocks.insertMatch).toHaveBeenCalledWith('A target');
+  expect(editorState.saveSegment).toHaveBeenCalledTimes(1);
+
+  vi.clearAllMocks();
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2,
+    token: 'tm-match-b', status: 'ready',
+  };
+  tmState.currentMatches = [];
+  editorState.currentSegment = {
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-a',
+  };
+  editorState.selectionGeneration = 2;
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  expect(editorState.saveSegment).not.toHaveBeenCalled();
+});
+
+it('navigates to a proven cross-file TM source in project-wide scope', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+  mocks.goToMatchSource.mockReturnValue({ projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b' });
+
+  fireEvent.keyDown(target, { key: 'M', ctrlKey: true, shiftKey: true });
+
+  expect(mocks.selectSegmentById).toHaveBeenCalledWith('segment-b', {
+    projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b',
+  });
 });

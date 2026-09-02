@@ -9,9 +9,9 @@
  * Triggered by Ctrl+Space or automatically on typing.
  */
 
-import { useState, useEffect, useCallback, useRef, memo, useMemo, type CSSProperties } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, memo, useMemo, type CSSProperties } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
-import { useTmStore } from '../../stores/tmStore';
+import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
 import type { GlossaryEntry } from '../../types';
@@ -30,11 +30,22 @@ interface AutoCompleteProps {
   /** Cursor position in the editor */
   cursorPosition: number;
   /** Callback when a suggestion is selected */
-  onSelect: (text: string) => void;
+  onSelect: (text: string, ownership: SuggestionOwnership) => void;
   /** Callback to close the popup */
   onClose: () => void;
   /** Position for the popup (relative to cursor) */
   position: { top: number; left: number };
+}
+
+export interface SuggestionOwnership {
+  projectId: string;
+  fileId: string;
+  segmentId: string;
+  selectionGeneration: number;
+  selectionToken?: string;
+  requestToken: string | null;
+  matchId: string | null;
+  glossaryRequestToken?: number;
 }
 
 interface Suggestion {
@@ -43,6 +54,7 @@ interface Suggestion {
   source?: string;
   matchPercentage?: number;
   glossaryEntry?: GlossaryEntry;
+  ownership: SuggestionOwnership;
 }
 
 /**
@@ -123,14 +135,61 @@ export const AutoComplete = memo(function AutoComplete({
   onClose,
   position,
 }: AutoCompleteProps) {
-  const { currentSegment } = useEditorStore();
-  const { currentMatches } = useTmStore();
+  const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
+  const { currentMatches, matchRequest } = useTmStore();
   const { currentProject } = useProjectStore();
+  const currentSegmentSource = currentSegment?.source;
+  const currentSegmentId = currentSegment?.id;
+
+  const selectionOwnership = useMemo((): Omit<SuggestionOwnership, 'requestToken' | 'matchId'> | null => {
+    if (!currentSegment || !currentProject) return null;
+    return {
+      projectId: currentProject.id,
+      fileId: currentSegment.file_id,
+      segmentId: currentSegment.id,
+      selectionGeneration,
+      selectionToken,
+    };
+  }, [currentSegment, currentProject, selectionGeneration, selectionToken]);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
-  const [translationHistory, setTranslationHistory] = useState<string[]>([]);
+  const [glossaryOwnerToken, setGlossaryOwnerToken] = useState<string | null>(null);
+  const [glossaryOwnerRevision, setGlossaryOwnerRevision] = useState<number | null>(null);
+  const glossaryRequestRevisionRef = useRef(0);
+  const [translationHistory, setTranslationHistory] = useState<Array<{ text: string; ownership: SuggestionOwnership }>>([]);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const selectSuggestion = useCallback((suggestion: Suggestion) => {
+    const latestEditor = useEditorStore.getState();
+    const latestProject = useProjectStore.getState().currentProject;
+    const latestSegment = latestEditor.currentSegment;
+    const activeFile = useProjectStore.getState().currentFile;
+    const ownership = suggestion.ownership;
+    if (
+      !latestProject ||
+      !latestSegment ||
+      latestProject.id !== ownership.projectId ||
+      latestSegment.project_id !== ownership.projectId ||
+      latestSegment.file_id !== ownership.fileId ||
+      latestSegment.id !== ownership.segmentId ||
+      (activeFile && (activeFile.project_id !== latestProject.id || activeFile.id !== latestSegment.file_id)) ||
+      latestEditor.selectionGeneration !== ownership.selectionGeneration
+      || (ownership.selectionToken && latestEditor.selectionToken !== ownership.selectionToken)
+    ) return;
+    let selectedText = suggestion.text;
+    const latestTm = useTmStore.getState();
+    if (ownership.requestToken && !isTmMatchOwnedBy(latestTm.matchRequest, ownership)) return;
+    if (ownership.glossaryRequestToken !== undefined &&
+      (ownership.glossaryRequestToken !== glossaryOwnerRevision ||
+        ownership.glossaryRequestToken !== glossaryRequestRevisionRef.current)) return;
+    if (ownership.matchId) {
+      const authorizedMatch = latestTm.currentMatches.find(match => match.tu.id === ownership.matchId);
+      if (!authorizedMatch) return;
+      selectedText = authorizedMatch.tu.target;
+    }
+    onSelect(selectedText, ownership);
+  }, [onSelect, glossaryOwnerRevision]);
 
   // Get the word being typed
   const currentWord = useMemo(
@@ -139,27 +198,66 @@ export const AutoComplete = memo(function AutoComplete({
   );
 
   // Load glossary terms when source segment changes
-  useEffect(() => {
-    if (!currentSegment || !currentProject?.settings.glossary_ids?.length) {
-      setGlossaryTerms([]);
+  useLayoutEffect(() => {
+    const requestRevision = ++glossaryRequestRevisionRef.current;
+    setGlossaryTerms([]);
+    setGlossaryOwnerToken(null);
+    setGlossaryOwnerRevision(null);
+    if (!currentSegmentSource || !currentProject?.settings.glossary_ids?.length) {
       return;
     }
 
+    const requestedOwner = selectionOwnership;
+    // The old glossary list must not remain actionable during the async gap.
     glossaryApi.findMatchingTerms(
-      currentSegment.source,
+      currentSegmentSource,
       currentProject.settings.glossary_ids
-    ).then(setGlossaryTerms).catch(() => setGlossaryTerms([]));
-  }, [currentSegment?.source, currentProject?.settings.glossary_ids]);
+    ).then(terms => {
+      const latestEditor = useEditorStore.getState();
+      const latestProject = useProjectStore.getState().currentProject;
+      const latestFile = useProjectStore.getState().currentFile;
+      if (
+        requestedOwner && latestProject?.id === requestedOwner.projectId &&
+        requestRevision === glossaryRequestRevisionRef.current &&
+        latestEditor.selectionGeneration === requestedOwner.selectionGeneration &&
+        latestEditor.selectionToken === requestedOwner.selectionToken &&
+        latestEditor.currentSegment?.project_id === requestedOwner.projectId &&
+        latestEditor.currentSegment.file_id === requestedOwner.fileId &&
+        latestEditor.currentSegment.id === requestedOwner.segmentId &&
+        (!latestFile || (latestFile.project_id === requestedOwner.projectId && latestFile.id === requestedOwner.fileId))
+      ) {
+        setGlossaryTerms(terms);
+        setGlossaryOwnerToken(requestedOwner.selectionToken ?? null);
+        setGlossaryOwnerRevision(requestRevision);
+      }
+    }).catch(() => {
+      // A failed/stale glossary request must not clear suggestions for a newer
+      // selection.
+      const latestEditor = useEditorStore.getState();
+      if (requestedOwner && requestRevision === glossaryRequestRevisionRef.current && latestEditor.selectionToken === requestedOwner.selectionToken) {
+        setGlossaryTerms([]);
+        setGlossaryOwnerToken(null);
+        setGlossaryOwnerRevision(null);
+      }
+    });
+  }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids, selectionOwnership]);
 
   // Build translation history from TM
   useEffect(() => {
     // Use recent targets from TM matches as history
+    if (!selectionOwnership || !matchRequest || matchRequest.status !== 'ready') {
+      setTranslationHistory([]);
+      return;
+    }
     const history = currentMatches
       .filter(m => m.tu.target)
-      .map(m => m.tu.target)
+      .map(m => ({
+        text: m.tu.target,
+        ownership: { ...selectionOwnership, requestToken: matchRequest.token, matchId: m.tu.id },
+      }))
       .slice(0, 5);
     setTranslationHistory(history);
-  }, [currentMatches]);
+  }, [currentMatches, matchRequest, selectionOwnership]);
 
   // Build suggestions list
   const suggestions = useMemo(() => {
@@ -167,14 +265,16 @@ export const AutoComplete = memo(function AutoComplete({
     const lowerWord = currentWord.toLowerCase();
 
     // Add glossary suggestions (target terms that match the word being typed)
-    glossaryTerms.forEach(entry => {
+    if (glossaryOwnerRevision !== null && glossaryOwnerRevision === glossaryRequestRevisionRef.current && glossaryOwnerToken === (selectionOwnership?.selectionToken ?? null)) glossaryTerms.forEach(entry => {
       const target = entry.target_term.toLowerCase();
       if (lowerWord.length === 0 || target.startsWith(lowerWord) || entry.source_term.toLowerCase().includes(lowerWord)) {
+        if (!selectionOwnership) return;
         results.push({
           type: 'glossary',
           text: entry.target_term,
           source: entry.source_term,
           glossaryEntry: entry,
+          ownership: { ...selectionOwnership, requestToken: null, matchId: null, glossaryRequestToken: glossaryOwnerRevision },
         });
       }
     });
@@ -187,30 +287,33 @@ export const AutoComplete = memo(function AutoComplete({
           match.tu.source.toLowerCase().includes(lowerWord)) {
         // Check for duplicates
         if (!results.some(r => r.text === match.tu.target)) {
-          results.push({
+        if (!selectionOwnership || !matchRequest) return;
+        results.push({
             type: 'tm',
             text: match.tu.target,
             source: match.tu.source,
-            matchPercentage: match.match_percentage,
+          matchPercentage: match.match_percentage,
+          ownership: { ...selectionOwnership, requestToken: matchRequest.token, matchId: match.tu.id },
           });
         }
       }
     });
 
     // Add history suggestions
-    translationHistory.forEach(text => {
-      if (!results.some(r => r.text === text)) {
-        if (lowerWord.length === 0 || text.toLowerCase().includes(lowerWord)) {
-          results.push({
-            type: 'history',
-            text,
+    translationHistory.forEach(history => {
+      if (!results.some(r => r.text === history.text)) {
+        if (lowerWord.length === 0 || history.text.toLowerCase().includes(lowerWord)) {
+        results.push({
+          type: 'history',
+          text: history.text,
+          ownership: history.ownership,
           });
         }
       }
     });
 
     return results.slice(0, MAX_SUGGESTIONS);
-  }, [currentWord, glossaryTerms, currentMatches, translationHistory]);
+  }, [currentWord, glossaryTerms, glossaryOwnerToken, glossaryOwnerRevision, currentMatches, matchRequest, selectionOwnership, translationHistory]);
 
   // Reset selection when suggestions change
   useEffect(() => {
@@ -234,7 +337,7 @@ export const AutoComplete = memo(function AutoComplete({
       case 'Tab':
         if (suggestions[selectedIndex]) {
           e.preventDefault();
-          onSelect(suggestions[selectedIndex].text);
+          selectSuggestion(suggestions[selectedIndex]);
         }
         break;
       case 'Escape':
@@ -242,7 +345,7 @@ export const AutoComplete = memo(function AutoComplete({
         onClose();
         break;
     }
-  }, [isOpen, suggestions, selectedIndex, onSelect, onClose]);
+  }, [isOpen, suggestions, selectedIndex, selectSuggestion, onClose]);
 
   // Add keyboard listener
   useEffect(() => {
@@ -342,7 +445,7 @@ export const AutoComplete = memo(function AutoComplete({
           <button
             key={`${suggestion.type}-${index}`}
             data-index={index}
-            onClick={() => onSelect(suggestion.text)}
+            onClick={() => selectSuggestion(suggestion)}
             onMouseEnter={() => setSelectedIndex(index)}
             style={getSuggestionStyle(index === selectedIndex)}
           >

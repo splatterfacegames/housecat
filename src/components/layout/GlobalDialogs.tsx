@@ -50,7 +50,7 @@ export function GlobalDialogs() {
         isOpen={propagationModalOpen}
         onClose={closePropagationModal}
         sourceSegment={currentSegment}
-        identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id) : []}
+        identicalSegments={currentSegment ? getIdenticalSegments(currentSegment.id, { projectId: currentSegment.project_id, fileId: currentSegment.file_id }) : []}
       />
       <JumpToSegmentDialog isOpen={jumpToSegmentModalOpen} onClose={closeJumpToSegmentModal} />
       <SearchSegmentDialog isOpen={searchSegmentModalOpen} onClose={closeSearchSegmentModal} />

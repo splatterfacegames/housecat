@@ -56,7 +56,7 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, importFile, isLoading, error } = useProjectStore();
+  const { createProject, importFile, getProjectSessionToken, isLoading, error } = useProjectStore();
   const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
@@ -67,9 +67,14 @@ export function NewProjectModal() {
   const operationRef = useRef(0);
   const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    operationRef.current += 1;
+  useEffect(() => {
+    // StrictMode replays effects; restore the mounted flag on the setup pass
+    // so a legitimate second mount is not permanently treated as detached.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationRef.current += 1;
+    };
   }, []);
 
   const isBusy = isLoading || isSubmitting;
@@ -100,24 +105,59 @@ export function NewProjectModal() {
     if (!name.trim() || !path || sourceLang === targetLang || isBusy) return;
     const operation = ++operationRef.current;
     const fileToImport = pendingImportPath;
+    // Capture the project session at invocation, before createProject awaits.
+    // A→B→A must not be mistaken for the original continuation.
+    const importSessionToken = getProjectSessionToken();
     setIsSubmitting(true);
 
     try {
-      await createProject(name, sourceLang, targetLang, path);
+      const createdProject = await createProject(name, sourceLang, targetLang, path);
       if (!mountedRef.current || operation !== operationRef.current) return;
-      setPendingImportPath(null);
+      const storeSnapshot = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
+        ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
+        : null;
+      const createdSessionToken = createdProject?.operationToken ?? importSessionToken;
+      const ownsCreatedProject = !createdProject || !storeSnapshot
+        ? true
+        : storeSnapshot.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken;
+      if (!ownsCreatedProject) return;
       if (fileToImport) {
         try {
-          await importFile(fileToImport);
+          const importOwner = createdProject && typeof getProjectSessionToken === 'function'
+            ? { projectId: createdProject.id, sessionToken: createdSessionToken }
+            : undefined;
+          const imported = importOwner
+            ? await importFile(fileToImport, importOwner)
+            : await importFile(fileToImport);
+          // An import that outlived the project/session is a silent stale
+          // completion. Do not toast or close a modal now owned by another
+          // project. Older test/dev adapters may return void and remain
+          // compatible until they adopt the structured result.
+          if (imported?.owned === false) {
+            const currentAfterImport = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
+              ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
+              : null;
+            const ownsImportContinuation = mountedRef.current && operation === operationRef.current &&
+              (!currentAfterImport || (createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken));
+            if (imported.reconciliationPending && ownsImportContinuation) {
+              setPendingImportPath(null);
+              addNotification({ type: 'info', title: 'Project created', message: 'The project was created, but the imported file list needs a refresh.' });
+              closeNewProjectModal();
+            }
+            return;
+          }
+          setPendingImportPath(null);
           if (mountedRef.current && operation === operationRef.current) {
             addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
           }
         } catch (importError) {
           if (mountedRef.current && operation === operationRef.current) {
+            setPendingImportPath(null);
             addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
           }
         }
       }
+      if (!fileToImport) setPendingImportPath(null);
       if (mountedRef.current && operation === operationRef.current) {
         closeNewProjectModal();
       }
