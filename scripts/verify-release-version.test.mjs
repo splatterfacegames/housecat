@@ -89,11 +89,8 @@ test('does not treat commented or echoed CI commands as MSRV validation', () => 
 test('requires the platform matrix to use the declared MSRV toolchain', () => {
   const inputs = msrvInputs();
   inputs.ciWorkflow = inputs.ciWorkflow.replace(
-    '  platform-compile:\n',
-    '  platform-compile:\n',
-  ).replace(
-    /(?=  platform-compile:\n)[\s\S]*?toolchain: 1\.88\.0/,
-    (block) => block.replace('toolchain: 1.88.0', 'toolchain: stable'),
+    /(^  platform-compile:\r?\n[\s\S]*?toolchain:) 1\.88\.0/m,
+    '$1 stable',
   );
   const result = validateMsrvAlignment(inputs);
   assert.equal(result.ok, false);

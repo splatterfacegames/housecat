@@ -118,7 +118,7 @@ export function useKeyboardShortcuts() {
     // Window listeners run after bubbling component handlers, so this guard
     // prevents a modal action (for example Add Glossary Term) from also
     // confirming the background segment or moving focus globally.
-    if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]') || document.querySelector('[data-autocomplete-open="true"]')) {
+    if ((typeof target?.closest === 'function' && target.closest('[role="dialog"]')) || document.querySelector('[role="dialog"]') || document.querySelector('[data-autocomplete-open="true"]')) {
       return;
     }
 
