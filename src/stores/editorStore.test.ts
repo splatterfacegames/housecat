@@ -826,6 +826,9 @@ describe('editor store', () => {
     await Promise.all([batch, newerSave]);
 
     expect(useEditorStore.getState().segments.find(s => s.id === 's2')?.target).toBe('newer-save');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('newer-save');
+    expect(useEditorStore.getState().editingTarget).toBe('newer-save');
+    expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
   it('does not publish a batch failure after a newer same-key save intent', async () => {

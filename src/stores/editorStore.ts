@@ -1282,7 +1282,8 @@ export const useEditorStore = create<EditorState>()(
         const currentTargetKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
         const currentTargetVersion = currentTargetKey ? targetMutationVersions.get(currentTargetKey) : undefined;
         const currentWasUpdated = Boolean(currentTargetKey && currentTargetVersion !== undefined &&
-          successfulTargetKeys.has(currentTargetKey));
+          successfulTargetKeys.has(currentTargetKey) &&
+          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentTargetVersion));
         const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         const updatedSegments = latest.segments.map(s => {
           const key = compositeKey(s);
@@ -1406,7 +1407,7 @@ export const useEditorStore = create<EditorState>()(
         const currentUndoKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
         const currentUndoVersion = currentUndoKey ? undoMutationVersions.get(currentUndoKey) : undefined;
         const currentWasUndone = Boolean(currentUndoKey && currentUndoVersion !== undefined &&
-          successfulUndoKeys.has(currentUndoKey) && ownsMutation(mutationKey(latest.currentSegment!, 'target'), currentUndoVersion));
+          successfulUndoKeys.has(currentUndoKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentUndoVersion));
         // A target selected while undo is pending still owns the durable result
         // once its exact composite mutation completes. Only preserve a draft
         // when the user changed it after that target became current.
@@ -1577,7 +1578,9 @@ export const useEditorStore = create<EditorState>()(
         
         const filtered = applyFilters(updatedSegments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
         const currentBatchKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentWasUpdated = Boolean(currentBatchKey && updatedSegmentKeys.has(currentBatchKey));
+        const currentBatchVersion = currentBatchKey ? batchMutationVersions.get(currentBatchKey) : undefined;
+        const currentWasUpdated = Boolean(currentBatchKey && currentBatchVersion !== undefined && updatedSegmentKeys.has(currentBatchKey) &&
+          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentBatchVersion));
         const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         
         set({
