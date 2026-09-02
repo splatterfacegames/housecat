@@ -56,6 +56,21 @@ struct PrefixAnalysis {
     cursor: usize,
 }
 
+#[derive(Debug)]
+struct TrailingComment {
+    text: Option<String>,
+    end: usize,
+    line_breaks: usize,
+}
+
+#[derive(Debug)]
+struct ParsedLuaEntry {
+    entry: LuaEntry,
+    end: usize,
+    line_breaks: usize,
+    starts_next_statement: bool,
+}
+
 /// Characters that form a valid escape sequence after a backslash.
 fn is_escape_char(c: char) -> bool {
     matches!(
@@ -467,34 +482,39 @@ impl LuaTableParser {
         index
     }
 
-    fn trailing_comment(content: &str, start: usize) -> ParserResult<(Option<String>, usize)> {
+    fn trailing_comment(content: &str, start: usize) -> ParserResult<TrailingComment> {
         let bytes = content.as_bytes();
         if !bytes
             .get(start..)
             .is_some_and(|rest| rest.starts_with(b"--"))
         {
-            return Ok((None, start));
+            return Ok(TrailingComment {
+                text: None,
+                end: start,
+                line_breaks: 0,
+            });
         }
         let comment_start = start + 2;
         if let Some(open_end) = Self::long_string_open_end(bytes, comment_start) {
             let equals = open_end - comment_start - 2;
-            let comment_end = Self::long_string_close_end(bytes, open_end, equals).ok_or_else(
-                || {
+            let comment_end =
+                Self::long_string_close_end(bytes, open_end, equals).ok_or_else(|| {
                     ParserError::Unsupported(
                         "Lua table contains an unterminated trailing comment".to_string(),
                     )
-                },
-            )?;
-            return Ok((
-                Some(content[comment_start..comment_end].to_string()),
-                comment_end,
-            ));
+                })?;
+            return Ok(TrailingComment {
+                text: Some(content[comment_start..comment_end].to_string()),
+                end: comment_end,
+                line_breaks: Self::line_break_count(bytes, start, comment_end),
+            });
         }
         let comment_end = Self::skip_line_comment(bytes, comment_start);
-        Ok((
-            Some(content[comment_start..comment_end].to_string()),
-            comment_end,
-        ))
+        Ok(TrailingComment {
+            text: Some(content[comment_start..comment_end].to_string()),
+            end: comment_end,
+            line_breaks: 0,
+        })
     }
 
     fn skip_lua_trivia(content: &str, mut index: usize) -> (usize, bool) {
@@ -810,7 +830,7 @@ impl LuaTableParser {
         content: &str,
         start: usize,
         line: usize,
-    ) -> ParserResult<Option<(LuaEntry, usize)>> {
+    ) -> ParserResult<Option<ParsedLuaEntry>> {
         let bytes = content.as_bytes();
         let name_end = Self::identifier_end(bytes, start);
         let table = content[start..name_end].to_string();
@@ -914,12 +934,16 @@ impl LuaTableParser {
         let (value_start, value_end) =
             Self::short_string_end(content, cursor, quote_byte, "value")?;
         let after_value = Self::skip_horizontal_whitespace(bytes, value_end + 1);
-        let (comment, end) = if bytes.get(after_value) == Some(&b'\r')
+        let trailing = if bytes.get(after_value) == Some(&b'\r')
             || bytes.get(after_value) == Some(&b'\n')
             || bytes.get(after_value) == Some(&b';')
             || after_value == bytes.len()
         {
-            (None, after_value)
+            TrailingComment {
+                text: None,
+                end: after_value,
+                line_breaks: 0,
+            }
         } else if bytes
             .get(after_value..)
             .is_some_and(|rest| rest.starts_with(b"--"))
@@ -932,17 +956,20 @@ impl LuaTableParser {
         };
 
         let key = Self::key_from_parts(&lhs_key.0, lhs_key.1)?;
-        Ok(Some((
-            LuaEntry {
+        let line_breaks = Self::line_break_count(bytes, start, trailing.end);
+        Ok(Some(ParsedLuaEntry {
+            entry: LuaEntry {
                 table,
                 key,
                 quote: quote_byte as char,
                 value_span: value_start..value_end,
-                comment,
+                comment: trailing.text,
                 line,
             },
-            end,
-        )))
+            end: trailing.end,
+            line_breaks,
+            starts_next_statement: trailing.line_breaks > 0,
+        }))
     }
 
     fn scan_entries(&self, content: &str) -> ParserResult<Vec<LuaEntry>> {
@@ -1048,11 +1075,11 @@ impl LuaTableParser {
                     continue;
                 }
                 match self.try_entry(content, index, line) {
-                    Ok(Some((entry, end))) => {
-                        line += Self::line_break_count(bytes, index, end);
-                        index = end;
-                        entries.push(entry);
-                        statement_start = false;
+                    Ok(Some(parsed)) => {
+                        line += parsed.line_breaks;
+                        index = parsed.end;
+                        entries.push(parsed.entry);
+                        statement_start = parsed.starts_next_statement;
                         continue;
                     }
                     Ok(None) => {}
@@ -1754,6 +1781,97 @@ return t
                 .map(|segment| segment.source.as_str())
                 .collect::<Vec<_>>(),
             ["A", "B"]
+        );
+    }
+
+    #[test]
+    fn multiline_trailing_comments_start_the_next_lua_assignment() {
+        let parser = LuaTableParser::new();
+        let input = concat!(
+            "local t = {}\n",
+            "t.first = 'A' --[[\n",
+            "bridge\n",
+            "]]t.second = 'B' -- {SECOND, file.lua}\n",
+            "return t\n",
+        );
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.segments[0].source, "A");
+        assert_eq!(parsed.segments[1].source, "B");
+        assert_eq!(
+            parsed.segments[1].properties.get("line"),
+            Some(&"4".to_string())
+        );
+        assert_eq!(
+            parsed.segments[1].context.as_deref(),
+            Some("SECOND, file.lua")
+        );
+    }
+
+    #[test]
+    fn trailing_comment_boundaries_cover_grouped_dotted_and_numeric_entries() {
+        let parser = LuaTableParser::new();
+        let input = concat!(
+            "local t = {}\n",
+            "(t.factory)() --[[\n",
+            "bridge\n",
+            "]]t.first = \"A\" --[[\n",
+            "bridge\n",
+            "]]t[1] = \"B\"\n",
+            "return t\n",
+        );
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(
+            parsed
+                .segments
+                .iter()
+                .map(|segment| segment.source.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+    }
+
+    #[test]
+    fn trailing_comment_controls_distinguish_line_and_external_newlines() {
+        let parser = LuaTableParser::new();
+        let line_comment = "local t = {}\nt.first = 'A' -- line\nt.second = 'B'\nreturn t\n";
+        let external_newline = "local t = {}\nt.first = 'A'\nt.second = 'B'\nreturn t\n";
+        for input in [line_comment, external_newline] {
+            let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+            assert_eq!(parsed.segments.len(), 2);
+        }
+
+        let zero_newline = "local t = {}\nt.first = 'A' --[[]]t.second = 'B'\nreturn t\n";
+        let parsed = parser.parse_bytes(zero_newline.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+    }
+
+    #[test]
+    fn multiline_trailing_comment_export_preserves_bytes() {
+        let parser = LuaTableParser::new();
+        let input = concat!(
+            "local t = {}\r\n",
+            "t.first = 'A' --[[\r\n",
+            "bridge\r\n",
+            "]]t[1] = \"B\" -- tail\r\n",
+            "return t\r\n",
+        );
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "X".to_string();
+        parsed.segments[1].target = "Y".to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("trailing-comment.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out).unwrap(),
+            concat!(
+                "local t = {}\r\n",
+                "t.first = 'X' --[[\r\n",
+                "bridge\r\n",
+                "]]t[1] = \"Y\" -- tail\r\n",
+                "return t\r\n",
+            )
         );
     }
 
