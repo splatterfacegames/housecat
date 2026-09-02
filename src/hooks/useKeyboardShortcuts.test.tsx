@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -121,6 +121,11 @@ function Harness() {
   return <textarea aria-label="target" />;
 }
 
+function ModalHarness() {
+  useKeyboardShortcuts();
+  return <div role="dialog"><button type="button">Confirm</button></div>;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.currentResult = { translated_text: 'MT suggestion', provider: 'deepl' };
@@ -190,4 +195,15 @@ it('navigates to a proven cross-file TM source in project-wide scope', () => {
   expect(mocks.selectSegmentById).toHaveBeenCalledWith('segment-b', {
     projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b',
   });
+});
+
+it('defers global confirm and tab ownership while a modal is mounted', () => {
+  render(<ModalHarness />);
+  const dialog = screen.getByRole('dialog');
+
+  fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true });
+  fireEvent.keyDown(dialog, { key: 'Tab' });
+  fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+
+  expect(editorState.confirmSegment).not.toHaveBeenCalled();
 });
