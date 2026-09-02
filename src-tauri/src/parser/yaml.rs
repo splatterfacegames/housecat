@@ -534,7 +534,7 @@ fn locate_yaml_structural(
         let current = if parent.is_empty() {
             key.to_string()
         } else {
-            format!("{}.{}", parent, key)
+            format!("{parent}.{key}")
         };
         let value = trimmed[colon + 1..].trim_start();
         let value_offset = offset + leading + colon + 1 + trimmed[colon + 1..].len() - value.len();
@@ -626,7 +626,7 @@ fn locate_flow_scalar_in(
         let child = if prefix.is_empty() {
             key.to_string()
         } else {
-            format!("{}.{}", prefix, key)
+            format!("{prefix}.{key}")
         };
         let raw = &rest[..value_end];
         let item = raw.trim();
@@ -682,7 +682,7 @@ fn locate_flow_sequence_in(
         let raw = &body[cursor..cursor + end_value];
         let item = raw.trim();
         let item_offset = offset + 1 + cursor + raw.len() - raw.trim_start().len();
-        let child = format!("{}[{}]", prefix, index);
+        let child = format!("{prefix}[{index}]");
         if let Some(span) = yaml_plain_span(item, item_offset) {
             *scalar_count += 1;
             if child == wanted || ordinal == Some(*scalar_count) {

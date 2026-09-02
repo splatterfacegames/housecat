@@ -922,8 +922,8 @@ pub fn restore_project_to(
         let publish_path = destination
             .parent()
             .ok_or_else(|| std::io::Error::other("destination has no parent"))?
-            .join(format!(".housecat-restore-publish-{}", restore_id));
-        let marker = root.join(format!("{}.json", restore_id));
+            .join(format!(".housecat-restore-publish-{restore_id}"));
+        let marker = root.join(format!("{restore_id}.json"));
         // Publish the authenticated marker before creating staging or taking
         // locks.  Startup recovery can now distinguish an active pre-journal
         // restore from abandoned work if the process dies during extraction.
@@ -1035,9 +1035,7 @@ pub fn restore_project_to(
             sync_parent(&temp)?;
             Ok(())
         })();
-        if let Err(error) = result {
-            return Err(error);
-        }
+        result?;
         // Acquire the destination reservation before inserting the journal so
         // every failure is covered by RestoreCleanup and cannot leave stale
         // recovery state behind.
@@ -1085,8 +1083,7 @@ pub fn restore_project_to(
         for row in &table.rows {
             if required_columns.iter().any(|column| !row.contains_key(column)) {
                 return Err(ProjectBackupError::Invalid(format!(
-                    "{} row is missing required columns",
-                    name
+                    "{name} row is missing required columns"
                 )));
             }
             let Some(key) = archive_row_key(name, row)? else {
@@ -1405,7 +1402,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if active || root.join(&pending.restore_id).exists() {
             return Ok(());
         }
-        let _ = marker_file.unlock();
+        let _ = fs2::FileExt::unlock(&marker_file);
         let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
         // A crash can leave the marker before the journal insert.  Only remove
         // a reservation when its contents prove it belongs to this marker.
@@ -3216,8 +3213,7 @@ fn existing_row_matches(
     // shared resource and must not be allowed to adopt an existing row.
     if columns.iter().any(|column| !row.contains_key(column)) {
         return Err(ProjectBackupError::Invalid(format!(
-            "{} row is missing required columns",
-            table
+            "{table} row is missing required columns"
         )));
     }
     let sql = format!(

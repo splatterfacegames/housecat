@@ -992,7 +992,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let second = output.find("mid=\"2\"").unwrap();
         let first = output.find("mid=\"1\"").unwrap();
-        assert!(output[second..].find("SECOND EDIT").is_some());
-        assert!(output[first..].find("FIRST EDIT").is_some());
+        assert!(output[second..].contains("SECOND EDIT"));
+        assert!(output[first..].contains("FIRST EDIT"));
     }
 }
