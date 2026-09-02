@@ -26,6 +26,7 @@ export function EditorView() {
     loadSegments,
     loadProjectSegments,
     currentSegment,
+    selectionToken,
     segmentContext,
     segmentContextRequest,
     selectionGeneration,
@@ -50,7 +51,7 @@ export function EditorView() {
   }, [currentFile?.id, currentProject?.id, loadSegments, loadProjectSegments]);
 
   useEffect(() => {
-    if (currentSegment && currentProject && !segmentContextRequest) {
+    if (currentSegment && currentProject && segmentContextRequest?.status !== 'pending') {
       const tmIds = currentProject.settings.tm_ids || [];
       findMatches(
         currentSegment.source,
@@ -70,6 +71,7 @@ export function EditorView() {
           fileId: currentSegment.file_id,
           segmentId: currentSegment.id,
           selectionGeneration,
+          selectionToken,
         }
       );
     } else {

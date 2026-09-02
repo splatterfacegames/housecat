@@ -16,6 +16,9 @@ export interface TmMatchOwner {
   fileId: string;
   segmentId: string;
   selectionGeneration: number;
+  selectionToken?: string | undefined;
+  /** Token captured by a rendered/actionable surface for this exact lookup. */
+  requestToken?: string | null | undefined;
 }
 
 export interface TmMatchRequest extends TmMatchOwner {
@@ -35,7 +38,10 @@ export function isTmMatchOwnedBy(
       request.projectId === owner.projectId &&
       request.fileId === owner.fileId &&
       request.segmentId === owner.segmentId &&
-      request.selectionGeneration === owner.selectionGeneration,
+      request.selectionGeneration === owner.selectionGeneration &&
+      (!owner.selectionToken || request.selectionToken === owner.selectionToken) &&
+      typeof owner.requestToken === 'string' &&
+      request.token === owner.requestToken,
   );
 }
 
@@ -186,7 +192,7 @@ export const useTmStore = create<TmState>()(
         owner
       ) => {
         const token = `tm-match-${++nextMatchRequestToken}`;
-        const request: TmMatchRequest = { ...owner, token, status: 'pending' };
+        const request: TmMatchRequest = { ...owner, requestToken: token, token, status: 'pending' };
 
         // Invalidate the prior result before yielding to the API. This keeps
         // navigation/filter replacement from displaying an actionable A

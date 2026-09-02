@@ -42,6 +42,7 @@ export interface SuggestionOwnership {
   fileId: string;
   segmentId: string;
   selectionGeneration: number;
+  selectionToken?: string;
   requestToken: string | null;
   matchId: string | null;
 }
@@ -133,7 +134,7 @@ export const AutoComplete = memo(function AutoComplete({
   onClose,
   position,
 }: AutoCompleteProps) {
-  const { currentSegment } = useEditorStore();
+  const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
   const { currentMatches, matchRequest } = useTmStore();
   const { currentProject } = useProjectStore();
   const currentSegmentSource = currentSegment?.source;
@@ -145,9 +146,10 @@ export const AutoComplete = memo(function AutoComplete({
       projectId: currentProject.id,
       fileId: currentSegment.file_id,
       segmentId: currentSegment.id,
-      selectionGeneration: useEditorStore.getState().selectionGeneration,
+      selectionGeneration,
+      selectionToken,
     };
-  }, [currentSegment, currentProject]);
+  }, [currentSegment, currentProject, selectionGeneration, selectionToken]);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);

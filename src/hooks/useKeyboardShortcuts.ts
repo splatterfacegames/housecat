@@ -71,7 +71,7 @@ export function useKeyboardShortcuts() {
   const ownedMatchesAtEvent = useCallback(() => {
     const latestEditor = typeof useEditorStore.getState === 'function'
       ? useEditorStore.getState()
-      : { currentSegment, selectionGeneration: 0 };
+      : { currentSegment, selectionGeneration: 0, selectionToken: '' };
     const latestTm = typeof useTmStore.getState === 'function'
       ? useTmStore.getState()
       : { currentMatches, matchRequest: null };
@@ -82,6 +82,8 @@ export function useKeyboardShortcuts() {
       fileId: segment.file_id,
       segmentId: segment.id,
       selectionGeneration: latestEditor.selectionGeneration,
+      selectionToken: latestEditor.selectionToken,
+      requestToken: latestTm.matchRequest?.token,
     })) return [];
     return latestTm.currentMatches;
   }, [currentMatches, currentSegment]);

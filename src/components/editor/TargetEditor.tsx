@@ -46,7 +46,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     lockSegment,
   } = useEditorStore();
 
-  const { currentMatches } = useTmStore();
+  const { currentMatches, matchRequest } = useTmStore();
 
   // Read both stores at event time. A navigation/filter replacement can occur
   // between render and click/keydown, so a match captured by this component
@@ -68,12 +68,15 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       fileId: latestSegment.file_id,
       segmentId: latestSegment.id,
       selectionGeneration: latestEditor.selectionGeneration,
+      selectionToken: latestEditor.selectionToken,
+      requestToken: latestTm.matchRequest?.token,
     };
     return isTmMatchOwnedBy(latestTm.matchRequest, owner) ? latestTm.currentMatches : [];
   }, [segment.id, segment.project_id, segment.file_id]);
 
-  const insertOwnedMatch = useCallback((matchTarget: string, matchId?: string) => {
+  const insertOwnedMatch = useCallback((matchTarget: string, matchId?: string, renderedRequestToken?: string) => {
     const matches = currentOwnedMatches();
+    if (renderedRequestToken && renderedRequestToken !== useTmStore.getState().matchRequest?.token) return;
     const match = matches.find(candidate => !matchId || candidate.tu.id === matchId);
     if (!match) return;
     insertMatch(match.tu.target || matchTarget);
@@ -536,7 +539,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           {/* Insert best match */}
           {currentMatches.length > 0 && currentMatches[0] && (
             <button
-              onClick={() => insertOwnedMatch(currentMatches[0]!.tu.target, currentMatches[0]!.tu.id)}
+              onClick={() => insertOwnedMatch(currentMatches[0]!.tu.target, currentMatches[0]!.tu.id, matchRequest?.token)}
               disabled={segment.locked}
               style={{
                 display: 'flex',

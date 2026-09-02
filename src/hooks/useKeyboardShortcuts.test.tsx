@@ -89,8 +89,8 @@ vi.mock('../stores/tmStore', () => ({
   useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: () => null }), {
     getState: () => tmState,
   }),
-  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number }) =>
-    Boolean(request && request.status === 'ready' && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
+  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number; requestToken?: string | null }) =>
+    Boolean(request && request.status === 'ready' && typeof owner.requestToken === 'string' && request.token === owner.requestToken && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
 }));
 vi.mock('../stores/mtStore', () => ({
   hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>

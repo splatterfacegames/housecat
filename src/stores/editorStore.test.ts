@@ -160,7 +160,7 @@ describe('editor store', () => {
 
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
     expect(useEditorStore.getState().editingTarget).toBe('B');
-    expect(useEditorStore.getState().isDirty).toBe(true);
+    expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
   it('invalidates TM results when the active project is torn down', () => {
@@ -196,5 +196,50 @@ describe('editor store', () => {
     expect(useEditorStore.getState().segmentContext?.current.file_id).toBe('f');
     expect(getContext).toHaveBeenCalledTimes(1);
     expect(getContext).toHaveBeenCalledWith('same', expect.anything());
+  });
+
+  it('preserves a dirty draft when a filter retains the exact current segment', () => {
+    const segments = [seg('s1', 'saved'), seg('s2', 'other')];
+    useEditorStore.setState({
+      segments,
+      filteredSegments: segments,
+      currentSegment: segments[0]!,
+      currentSegmentIndex: 0,
+      editingTarget: 'draft in s1',
+      isDirty: true,
+    });
+
+    useEditorStore.getState().setSearchQuery('Source s1');
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+    expect(useEditorStore.getState().editingTarget).toBe('draft in s1');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
+  it('does not repopulate segments when a project load resolves after teardown', async () => {
+    const project = { id: 'p' } as never;
+    useProjectStore.setState({ currentProject: project });
+    let resolveList!: (value: Segment[]) => void;
+    vi.spyOn(segmentApi, 'listByProject').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+
+    const loading = useEditorStore.getState().loadProjectSegments('p');
+    useProjectStore.getState().closeProject();
+    resolveList([seg('late')]);
+    await loading;
+
+    expect(useEditorStore.getState().segments).toEqual([]);
+    expect(useEditorStore.getState().currentSegment).toBeNull();
+  });
+
+  it('settles a failed context request and leaves TM lookup eligible with null context', async () => {
+    const segment = seg('s1');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never });
+    useEditorStore.setState({ currentSegment: segment, selectionGeneration: 4 });
+    vi.spyOn(segmentApi, 'getWithContext').mockRejectedValue(new Error('context unavailable'));
+
+    await useEditorStore.getState().refreshContext(segment, 4);
+
+    expect(useEditorStore.getState().segmentContext).toBeNull();
+    expect(useEditorStore.getState().segmentContextRequest?.status).toBe('failed');
   });
 });

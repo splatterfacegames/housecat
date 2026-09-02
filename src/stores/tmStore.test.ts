@@ -17,8 +17,8 @@ vi.mock('../lib/api', () => ({
 
 import { isTmMatchOwnedBy, useTmStore } from './tmStore';
 
-const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1 };
-const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2 };
+const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1, requestToken: 'tm-match-a' };
+const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2, requestToken: 'tm-match-b' };
 
 const match = (target: string): TmMatch => ({
   tu: {
@@ -76,7 +76,10 @@ describe('TM request ownership', () => {
     resolveB([match('current B')]);
     await requestB;
     expect(useTmStore.getState().currentMatches[0]?.tu.target).toBe('current B');
-    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerB)).toBe(true);
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, {
+      ...ownerB,
+      requestToken: useTmStore.getState().matchRequest?.token,
+    })).toBe(true);
     expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
   });
 
@@ -86,7 +89,10 @@ describe('TM request ownership', () => {
       'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined,
       { notification: 'silent' }, ownerA
     );
-    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(true);
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, {
+      ...ownerA,
+      requestToken: useTmStore.getState().matchRequest?.token,
+    })).toBe(true);
 
     useTmStore.getState().clearMatches();
 
@@ -102,5 +108,23 @@ describe('TM request ownership', () => {
     };
     expect(isTmMatchOwnedBy(request, ownerA)).toBe(true);
     expect(isTmMatchOwnedBy(request, { ...ownerA, selectionGeneration: 2 })).toBe(false);
+  });
+
+  it('requires the exact TM request token, even when segment identity is unchanged', () => {
+    const request = { ...ownerA, token: ownerA.requestToken, status: 'ready' as const };
+    expect(isTmMatchOwnedBy(request, ownerA)).toBe(true);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, requestToken: 'tm-match-old' })).toBe(false);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, requestToken: undefined })).toBe(false);
+  });
+
+  it('rejects a result from an older selection operation with the same segment identity', () => {
+    const request = {
+      ...ownerA,
+      selectionToken: 'selection-new',
+      token: ownerA.requestToken,
+      status: 'ready' as const,
+    };
+    expect(isTmMatchOwnedBy(request, { ...ownerA, selectionToken: 'selection-old' })).toBe(false);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, selectionToken: 'selection-new' })).toBe(true);
   });
 });

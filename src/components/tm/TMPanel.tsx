@@ -29,12 +29,12 @@ export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
   const concordanceInputRef = useRef<HTMLInputElement>(null);
 
-  const { currentMatches, concordanceResults, isSearching, concordanceSearch } = useTmStore();
+  const { currentMatches, matchRequest, concordanceResults, isSearching, concordanceSearch } = useTmStore();
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
 
-  const insertOwnedMatch = (match: TmMatch) => {
+  const insertOwnedMatch = (match: TmMatch, renderedRequestToken?: string) => {
     const latestEditor = useEditorStore.getState();
     const latestTm = useTmStore.getState();
     const segment = latestEditor.currentSegment;
@@ -44,6 +44,8 @@ export function TMPanel() {
       fileId: segment.file_id,
       segmentId: segment.id,
       selectionGeneration: latestEditor.selectionGeneration,
+      selectionToken: latestEditor.selectionToken,
+      requestToken: renderedRequestToken,
     })) return;
     const authorizedMatch = latestTm.currentMatches.find(candidate => candidate.tu.id === match.tu.id);
     if (!authorizedMatch) return;
@@ -122,7 +124,7 @@ export function TMPanel() {
       {/* Content */}
       <div style={{ flex: 1, overflow: 'hidden' }}>
         {tmPanelTab === 'matches' ? (
-          <MatchList matches={currentMatches} onInsert={insertOwnedMatch} />
+          <MatchList matches={currentMatches} requestToken={matchRequest?.token} onInsert={insertOwnedMatch} />
         ) : (
           <ConcordancePanel
             query={concordanceQuery}
@@ -140,10 +142,11 @@ export function TMPanel() {
 
 interface MatchListProps {
   matches: TmMatch[];
-  onInsert: (match: TmMatch) => void;
+  requestToken?: string | undefined;
+  onInsert: (match: TmMatch, requestToken?: string) => void;
 }
 
-function MatchList({ matches, onInsert }: MatchListProps) {
+function MatchList({ matches, requestToken, onInsert }: MatchListProps) {
   const { currentSegment } = useEditorStore();
   const currentSource = currentSegment?.source || '';
 
@@ -206,6 +209,7 @@ function MatchList({ matches, onInsert }: MatchListProps) {
           key={match.tu.id}
           match={match}
           index={index}
+          requestToken={requestToken}
           onInsert={onInsert}
         />
       ))}
@@ -216,10 +220,11 @@ function MatchList({ matches, onInsert }: MatchListProps) {
 interface MatchCardProps {
   match: TmMatch;
   index: number;
-  onInsert: (match: TmMatch) => void;
+  requestToken?: string | undefined;
+  onInsert: (match: TmMatch, requestToken?: string) => void;
 }
 
-function MatchCard({ match, index, onInsert }: MatchCardProps) {
+function MatchCard({ match, index, requestToken, onInsert }: MatchCardProps) {
   const [isHovered, setIsHovered] = useState(false);
 
   return (
@@ -233,7 +238,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
         overflow: 'hidden',
         cursor: 'pointer',
       }}
-      onClick={() => onInsert(match)}
+      onClick={() => onInsert(match, requestToken)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -290,7 +295,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
           title="Insert (Ctrl+Num)"
           onClick={(e) => {
             e.stopPropagation();
-            onInsert(match);
+            onInsert(match, requestToken);
           }}
         >
           <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
