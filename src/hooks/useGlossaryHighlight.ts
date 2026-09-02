@@ -5,7 +5,7 @@
  * Used to highlight terms in the editor.
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useLayoutEffect, useRef } from 'react';
 import { glossaryApi } from '../lib/api';
 import type { GlossaryEntry } from '../types';
 
@@ -43,7 +43,10 @@ export function useGlossaryHighlight(
   const requestIdRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Invalidate the previous owner before debounce/API work starts. This
+    // closes the render-to-effect gap where old terms could remain visible.
+    const currentRequestId = ++requestIdRef.current;
     // Clear previous timer
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
@@ -53,12 +56,16 @@ export function useGlossaryHighlight(
     if (!enabled || !sourceText?.trim() || !glossaryIds?.length) {
       setTerms([]);
       setError(null);
+      setIsLoading(false);
       return;
     }
 
+    setTerms([]);
+    setError(null);
+
     // Debounce the request
     debounceTimerRef.current = setTimeout(async () => {
-      const currentRequestId = ++requestIdRef.current;
+      if (currentRequestId !== requestIdRef.current) return;
       setIsLoading(true);
       setError(null);
 

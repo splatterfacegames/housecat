@@ -92,10 +92,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   }, [segment.id]);
 
   // Push history only when the value differs from last pushed value
-  const maybePushHistory = useCallback((currentValue: string, actionType: string) => {
-    if (lastPushedValueRef.current !== currentValue) {
-      pushHistory(currentValue, actionType);
-      lastPushedValueRef.current = currentValue;
+  const maybePushHistory = useCallback((previousValue: string, newValue: string) => {
+    if (previousValue !== newValue && lastPushedValueRef.current !== previousValue) {
+      pushHistory(previousValue, newValue);
+      lastPushedValueRef.current = previousValue;
     }
   }, [pushHistory]);
 
@@ -121,12 +121,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     const nextTag = getNextTagToInsert(segment.source, editingTarget);
     if (!nextTag || !textareaRef.current) return;
 
-    // Push history before inserting tag
-    maybePushHistory(editingTarget, 'insert_tag');
-
     const textarea = textareaRef.current;
     const cursorPos = textarea.selectionStart;
     const newValue = editingTarget.slice(0, cursorPos) + nextTag.content + editingTarget.slice(cursorPos);
+    maybePushHistory(editingTarget, newValue);
 
     setEditingTarget(newValue);
 
@@ -142,13 +140,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const insertAllMissingTags = useCallback(() => {
     if (missingTags.length === 0 || !textareaRef.current) return;
 
-    // Push history before inserting tags
-    maybePushHistory(editingTarget, 'insert_all_tags');
-
     const textarea = textareaRef.current;
     const cursorPos = textarea.selectionStart;
     const allTags = missingTags.map(t => t.content).join('');
     const newValue = editingTarget.slice(0, cursorPos) + allTags + editingTarget.slice(cursorPos);
+    maybePushHistory(editingTarget, newValue);
 
     setEditingTarget(newValue);
 
@@ -163,14 +159,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const insertSourceAtCursor = useCallback(() => {
     if (!textareaRef.current) return;
 
-    // Push history before inserting source
-    maybePushHistory(editingTarget, 'insert_source');
-
     const textarea = textareaRef.current;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const textToInsert = segment.source;
     const newValue = editingTarget.slice(0, start) + textToInsert + editingTarget.slice(end);
+    maybePushHistory(editingTarget, newValue);
 
     setEditingTarget(newValue);
 
@@ -185,13 +179,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const insertMatchAtCursor = useCallback((matchTarget: string) => {
     if (!textareaRef.current) return;
 
-    // Push history before inserting match
-    maybePushHistory(editingTarget, 'insert_match');
-
     const textarea = textareaRef.current;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const newValue = editingTarget.slice(0, start) + matchTarget + editingTarget.slice(end);
+    maybePushHistory(editingTarget, newValue);
 
     setEditingTarget(newValue);
 
@@ -428,12 +420,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         <textarea
           ref={textareaRef}
           value={editingTarget}
-          onChange={(e) => setEditingTarget(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onFocus={() => {
-            // Capture state when user starts typing
-            maybePushHistory(editingTarget, 'typing');
+          onChange={(e) => {
+            maybePushHistory(editingTarget, e.target.value);
+            setEditingTarget(e.target.value);
           }}
+          onKeyDown={handleKeyDown}
           disabled={segment.locked}
           placeholder="Enter translation..."
           style={{
@@ -487,11 +478,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
 
           if (textareaRef.current) {
             const latestTarget = latestEditor.editingTarget;
-            maybePushHistory(latestTarget, 'autocomplete');
             const textarea = textareaRef.current;
             const start = textarea.selectionStart;
             const end = textarea.selectionEnd;
             const newValue = latestTarget.slice(0, start) + authorizedText + latestTarget.slice(end);
+            maybePushHistory(latestTarget, newValue);
             setEditingTarget(newValue);
             setTimeout(() => {
               const newPos = start + authorizedText.length;

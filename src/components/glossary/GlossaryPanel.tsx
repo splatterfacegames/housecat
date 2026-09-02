@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -18,53 +18,54 @@ import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
 
 export function GlossaryPanel() {
-  const { currentSegment } = useEditorStore();
+  const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { openAddGlossaryTermModal } = useUIStore();
   const [matchingTerms, setMatchingTerms] = useState<GlossaryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<GlossaryEntry[]>([]);
+  const matchRequestRef = useRef(0);
+  const searchRequestRef = useRef(0);
 
   useEffect(() => {
+    const requestId = ++matchRequestRef.current;
+    setMatchingTerms([]);
+    setIsLoading(false);
     if (currentSegment && currentProject?.settings.glossary_ids?.length) {
-      findMatchingTerms();
-    } else {
-      setMatchingTerms([]);
+      const projectId = currentProject.id;
+      const fileId = currentSegment.file_id;
+      const segmentId = currentSegment.id;
+      setIsLoading(true);
+      glossaryApi.findMatchingTerms(currentSegment.source, currentProject.settings.glossary_ids)
+        .then(terms => {
+          const latest = useEditorStore.getState();
+          if (requestId === matchRequestRef.current &&
+            latest.selectionGeneration === selectionGeneration && latest.selectionToken === selectionToken &&
+            latest.currentSegment?.project_id === projectId && latest.currentSegment.file_id === fileId && latest.currentSegment.id === segmentId &&
+            useProjectStore.getState().currentProject?.id === projectId) setMatchingTerms(terms);
+        })
+        .catch(() => { /* stale/failed panel refresh is non-critical */ })
+        .finally(() => { if (requestId === matchRequestRef.current) setIsLoading(false); });
     }
-  }, [currentSegment?.source, currentProject?.settings.glossary_ids]);
-
-  const findMatchingTerms = async () => {
-    if (!currentSegment || !currentProject?.settings.glossary_ids?.length) return;
-
-    setIsLoading(true);
-    try {
-      const terms = await glossaryApi.findMatchingTerms(
-        currentSegment.source,
-        currentProject.settings.glossary_ids
-      );
-      setMatchingTerms(terms);
-    } catch (error) {
-      console.error('Failed to find matching terms:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, [currentSegment, currentSegment?.id, currentSegment?.file_id, currentSegment?.project_id, currentSegment?.source, currentProject?.id, currentProject?.settings?.glossary_ids, selectionGeneration, selectionToken]);
 
   const handleSearch = async () => {
+    const requestId = ++searchRequestRef.current;
+    setSearchResults([]);
     if (!searchQuery.trim() || !currentProject?.settings.glossary_ids?.length) {
-      setSearchResults([]);
       return;
     }
 
     try {
+      const projectId = currentProject.id;
       const terms = await glossaryApi.findMatchingTerms(
         searchQuery,
         currentProject.settings.glossary_ids
       );
-      setSearchResults(terms);
+      if (requestId === searchRequestRef.current && useProjectStore.getState().currentProject?.id === projectId) setSearchResults(terms);
     } catch (error) {
-      console.error('Search failed:', error);
+      if (requestId === searchRequestRef.current) console.error('Search failed:', error);
     }
   };
 
@@ -142,7 +143,7 @@ export function GlossaryPanel() {
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { searchRequestRef.current += 1; setSearchResults([]); setSearchQuery(e.target.value); }}
             onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
             placeholder="Search terms..."
             style={{

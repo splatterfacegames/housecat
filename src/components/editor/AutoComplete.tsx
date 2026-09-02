@@ -9,7 +9,7 @@
  * Triggered by Ctrl+Space or automatically on typing.
  */
 
-import { useState, useEffect, useCallback, useRef, memo, useMemo, type CSSProperties } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, memo, useMemo, type CSSProperties } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -45,6 +45,7 @@ export interface SuggestionOwnership {
   selectionToken?: string;
   requestToken: string | null;
   matchId: string | null;
+  glossaryRequestToken?: number;
 }
 
 interface Suggestion {
@@ -154,6 +155,8 @@ export const AutoComplete = memo(function AutoComplete({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
   const [glossaryOwnerToken, setGlossaryOwnerToken] = useState<string | null>(null);
+  const [glossaryOwnerRevision, setGlossaryOwnerRevision] = useState<number | null>(null);
+  const glossaryRequestRevisionRef = useRef(0);
   const [translationHistory, setTranslationHistory] = useState<Array<{ text: string; ownership: SuggestionOwnership }>>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -177,13 +180,16 @@ export const AutoComplete = memo(function AutoComplete({
     let selectedText = suggestion.text;
     const latestTm = useTmStore.getState();
     if (ownership.requestToken && !isTmMatchOwnedBy(latestTm.matchRequest, ownership)) return;
+    if (ownership.glossaryRequestToken !== undefined &&
+      (ownership.glossaryRequestToken !== glossaryOwnerRevision ||
+        ownership.glossaryRequestToken !== glossaryRequestRevisionRef.current)) return;
     if (ownership.matchId) {
       const authorizedMatch = latestTm.currentMatches.find(match => match.tu.id === ownership.matchId);
       if (!authorizedMatch) return;
       selectedText = authorizedMatch.tu.target;
     }
     onSelect(selectedText, ownership);
-  }, [onSelect]);
+  }, [onSelect, glossaryOwnerRevision]);
 
   // Get the word being typed
   const currentWord = useMemo(
@@ -192,17 +198,17 @@ export const AutoComplete = memo(function AutoComplete({
   );
 
   // Load glossary terms when source segment changes
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const requestRevision = ++glossaryRequestRevisionRef.current;
+    setGlossaryTerms([]);
+    setGlossaryOwnerToken(null);
+    setGlossaryOwnerRevision(null);
     if (!currentSegmentSource || !currentProject?.settings.glossary_ids?.length) {
-      setGlossaryTerms([]);
-      setGlossaryOwnerToken(null);
       return;
     }
 
     const requestedOwner = selectionOwnership;
     // The old glossary list must not remain actionable during the async gap.
-    setGlossaryTerms([]);
-    setGlossaryOwnerToken(null);
     glossaryApi.findMatchingTerms(
       currentSegmentSource,
       currentProject.settings.glossary_ids
@@ -212,6 +218,7 @@ export const AutoComplete = memo(function AutoComplete({
       const latestFile = useProjectStore.getState().currentFile;
       if (
         requestedOwner && latestProject?.id === requestedOwner.projectId &&
+        requestRevision === glossaryRequestRevisionRef.current &&
         latestEditor.selectionGeneration === requestedOwner.selectionGeneration &&
         latestEditor.selectionToken === requestedOwner.selectionToken &&
         latestEditor.currentSegment?.project_id === requestedOwner.projectId &&
@@ -221,14 +228,16 @@ export const AutoComplete = memo(function AutoComplete({
       ) {
         setGlossaryTerms(terms);
         setGlossaryOwnerToken(requestedOwner.selectionToken ?? null);
+        setGlossaryOwnerRevision(requestRevision);
       }
     }).catch(() => {
       // A failed/stale glossary request must not clear suggestions for a newer
       // selection.
       const latestEditor = useEditorStore.getState();
-      if (requestedOwner && latestEditor.selectionToken === requestedOwner.selectionToken) {
+      if (requestedOwner && requestRevision === glossaryRequestRevisionRef.current && latestEditor.selectionToken === requestedOwner.selectionToken) {
         setGlossaryTerms([]);
         setGlossaryOwnerToken(null);
+        setGlossaryOwnerRevision(null);
       }
     });
   }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids, selectionOwnership]);
@@ -256,7 +265,7 @@ export const AutoComplete = memo(function AutoComplete({
     const lowerWord = currentWord.toLowerCase();
 
     // Add glossary suggestions (target terms that match the word being typed)
-    if (glossaryOwnerToken === (selectionOwnership?.selectionToken ?? null)) glossaryTerms.forEach(entry => {
+    if (glossaryOwnerRevision !== null && glossaryOwnerRevision === glossaryRequestRevisionRef.current && glossaryOwnerToken === (selectionOwnership?.selectionToken ?? null)) glossaryTerms.forEach(entry => {
       const target = entry.target_term.toLowerCase();
       if (lowerWord.length === 0 || target.startsWith(lowerWord) || entry.source_term.toLowerCase().includes(lowerWord)) {
         if (!selectionOwnership) return;
@@ -265,7 +274,7 @@ export const AutoComplete = memo(function AutoComplete({
           text: entry.target_term,
           source: entry.source_term,
           glossaryEntry: entry,
-          ownership: { ...selectionOwnership, requestToken: null, matchId: null },
+          ownership: { ...selectionOwnership, requestToken: null, matchId: null, glossaryRequestToken: glossaryOwnerRevision },
         });
       }
     });
@@ -304,7 +313,7 @@ export const AutoComplete = memo(function AutoComplete({
     });
 
     return results.slice(0, MAX_SUGGESTIONS);
-  }, [currentWord, glossaryTerms, glossaryOwnerToken, currentMatches, matchRequest, selectionOwnership, translationHistory]);
+  }, [currentWord, glossaryTerms, glossaryOwnerToken, glossaryOwnerRevision, currentMatches, matchRequest, selectionOwnership, translationHistory]);
 
   // Reset selection when suggestions change
   useEffect(() => {

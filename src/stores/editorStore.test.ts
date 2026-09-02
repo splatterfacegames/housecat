@@ -56,6 +56,44 @@ describe('editor store', () => {
     expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
   });
 
+  it('reconciles confirm status after the current segment is re-acquired', async () => {
+    const segment = { ...seg('s1', 'v1'), status: 'translated' as const };
+    const other = seg('s2', 'other');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment, other], filteredSegments: [segment, other], currentSegment: segment, editingTarget: 'v1', isDirty: false });
+    let resolveConfirm!: () => void;
+    vi.spyOn(segmentApi, 'confirm').mockImplementation(() => new Promise(resolve => { resolveConfirm = resolve; }));
+
+    const confirming = useEditorStore.getState().confirmSegment();
+    useEditorStore.setState({ currentSegment: other, editingTarget: 'other', isDirty: false, selectionOwnerToken: 'selection-b' });
+    useEditorStore.setState({ currentSegment: segment, currentSegmentIndex: 1, editingTarget: 'v1', isDirty: false, selectionOwnerToken: 'selection-a-again' });
+    resolveConfirm();
+    await confirming;
+
+    expect(useEditorStore.getState().segments[0]?.status).toBe('reviewed');
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's1', status: 'reviewed' });
+  });
+
+  it('reconciles lock state after the current segment is re-acquired', async () => {
+    const segment = seg('s1', 'v1');
+    const other = seg('s2', 'other');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment, other], filteredSegments: [segment, other], currentSegment: segment, editingTarget: 'new draft', isDirty: true });
+    let resolveLock!: () => void;
+    vi.spyOn(segmentApi, 'lock').mockImplementation(() => new Promise(resolve => { resolveLock = resolve; }));
+
+    const locking = useEditorStore.getState().lockSegment(true);
+    useEditorStore.setState({ currentSegment: other, editingTarget: 'other', isDirty: false, selectionOwnerToken: 'selection-b' });
+    useEditorStore.setState({ currentSegment: { ...segment, target: 'v1' }, editingTarget: 'new draft', isDirty: true, selectionOwnerToken: 'selection-a-again' });
+    resolveLock();
+    await locking;
+
+    expect(useEditorStore.getState().segments[0]?.locked).toBe(true);
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's1', locked: true, target: 'v1' });
+    expect(useEditorStore.getState().editingTarget).toBe('new draft');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
   it('updates target optimistically and inserts a match as dirty input', () => {
     useEditorStore.setState({ currentSegment: seg('s1'), editingTarget: '' });
     useEditorStore.getState().setEditingTarget('Draft');
@@ -466,6 +504,93 @@ describe('editor store', () => {
     expect(state.isDirty).toBe(false);
   });
 
+  it('propagates across files in project-wide scope using composite targets', async () => {
+    const source = { ...seg('s1', 'shared translation'), file_id: 'file-a', source: 'Shared' };
+    const target = { ...seg('s2'), file_id: 'file-b', source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    expect(useEditorStore.getState().getIdenticalSegments('s1', { projectId: 'p', fileId: 'file-a' })).toEqual([target]);
+    const result = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(result.targetSegmentIds).toEqual(['s2']);
+    expect(segmentApi.updateTarget).toHaveBeenCalledWith('s2', 'shared translation', 'draft', expect.anything());
+  });
+
+  it('keeps propagation file-scoped when a file is active', async () => {
+    const source = { ...seg('s1', 'shared translation'), file_id: 'file-a', source: 'Shared' };
+    const target = { ...seg('s2'), file_id: 'file-b', source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'file-a', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    expect(useEditorStore.getState().getIdenticalSegments('s1', { projectId: 'p', fileId: 'file-a' })).toEqual([]);
+    const result = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(result.targetSegmentIds).toEqual([]);
+    expect(segmentApi.updateTarget).not.toHaveBeenCalled();
+  });
+
+  it('batch propagates across files in project-wide scope', async () => {
+    const source = { ...seg('s1', 'shared translation'), file_id: 'file-a', source: 'Shared' };
+    const target = { ...seg('s2'), file_id: 'file-b', source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result.propagated).toBe(1);
+    expect(segmentApi.updateTarget).toHaveBeenCalledWith('s2', 'shared translation', 'draft', expect.anything());
+  });
+
+  it('reconciles confirm-all into a target selected mid-flight', async () => {
+    const first = { ...seg('s1', 'one'), status: 'translated' as const };
+    const second = { ...seg('s2', 'two'), status: 'translated' as const };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: first, editingTarget: 'one', isDirty: false });
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    vi.spyOn(segmentApi, 'confirm')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+
+    const confirming = useEditorStore.getState().confirmAllSegments();
+    await Promise.resolve();
+    resolveFirst();
+    await Promise.resolve();
+    useEditorStore.setState({ currentSegment: second, editingTarget: 'two', isDirty: false, selectionOwnerToken: 'selection-new' });
+    resolveSecond();
+    await confirming;
+
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's2', status: 'reviewed' });
+  });
+
+  it('reconciles clear-all into a target selected mid-flight', async () => {
+    const first = seg('s1', 'one');
+    const second = seg('s2', 'two');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: first, editingTarget: 'one', isDirty: false });
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+
+    const clearing = useEditorStore.getState().clearAllTargets();
+    await Promise.resolve();
+    resolveFirst();
+    await Promise.resolve();
+    useEditorStore.setState({ currentSegment: second, editingTarget: 'two', isDirty: false, selectionOwnerToken: 'selection-new' });
+    resolveSecond();
+    await clearing;
+
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's2', target: '' });
+    expect(useEditorStore.getState().editingTarget).toBe('');
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
   it('preserves a newer current draft while propagation advances its canonical baseline', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
     const target = { ...seg('s2'), source: 'Shared' };
@@ -727,6 +852,69 @@ describe('editor store', () => {
     expect(segmentApi.updateTarget).toHaveBeenCalledTimes(2);
     expect(segmentApi.updateTarget).not.toHaveBeenCalledWith('s3', 'aggregate-old', expect.anything(), expect.anything());
     expect(useEditorStore.getState().segments.find(s => s.id === 's3')?.target).toBe('newer-save');
+  });
+
+  it('publishes save and lock independently when save starts first', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    vi.spyOn(segmentApi, 'lock').mockResolvedValue();
+
+    const saving = useEditorStore.getState().saveSegment();
+    const locking = useEditorStore.getState().lockSegment(true);
+    await Promise.resolve();
+    resolveSave();
+    await Promise.all([saving, locking]);
+
+    expect(useEditorStore.getState().segments[0]).toMatchObject({ target: 'v1', locked: true });
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ target: 'v1', locked: true });
+  });
+
+  it('publishes lock and save independently when lock starts first', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    vi.spyOn(segmentApi, 'lock').mockResolvedValue();
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    const locking = useEditorStore.getState().lockSegment(true);
+    const saving = useEditorStore.getState().saveSegment();
+    await Promise.resolve();
+    await Promise.all([locking, saving]);
+
+    expect(useEditorStore.getState().segments[0]).toMatchObject({ target: 'v1', locked: true });
+  });
+
+  it('keeps a durable v1 baseline when a queued v2 save fails', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    let resolveV1!: () => void;
+    let rejectV2!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveV1 = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectV2 = reject; }));
+
+    const savingV1 = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setEditingTarget('v2');
+    const savingV2 = useEditorStore.getState().saveSegment();
+    await Promise.resolve();
+    resolveV1();
+    await Promise.resolve();
+    expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('v1');
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    rejectV2(new Error('v2 failed'));
+    await Promise.all([savingV1, savingV2]);
+
+    expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('v1');
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().isDirty).toBe(true);
   });
 
   it('serializes clear before a later save intent', async () => {

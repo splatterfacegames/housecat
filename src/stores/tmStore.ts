@@ -52,6 +52,9 @@ export function isTmMatchOwnedBy(
 }
 
 let nextMatchRequestToken = 0;
+let tmListRequestToken = 0;
+let concordanceRequestToken = 0;
+let tmManagementRequestToken = 0;
 
 interface TmState {
   // State
@@ -62,6 +65,8 @@ interface TmState {
   concordanceResults: TranslationUnit[];
   isLoading: boolean;
   isSearching: boolean;
+  isMatchSearching: boolean;
+  isConcordanceSearching: boolean;
   error: string | null;
 
   // Actions
@@ -133,15 +138,21 @@ export const useTmStore = create<TmState>()(
       concordanceResults: [],
       isLoading: false,
       isSearching: false,
+      isMatchSearching: false,
+      isConcordanceSearching: false,
       error: null,
 
       // Load all TMs
       loadTms: async () => {
+        const requestToken = ++tmListRequestToken;
+        const managementToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           const tms = await tmApi.list();
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken) return;
           set({ tms, isLoading: false });
         } catch (error) {
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to load TMs',
             isLoading: false,
@@ -151,15 +162,18 @@ export const useTmStore = create<TmState>()(
 
       // Create a new TM
       createTm: async (name, sourceLang, targetLang, tmType) => {
+        const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           const tm = await tmApi.create(name, sourceLang, targetLang, tmType);
+          if (requestToken !== tmManagementRequestToken) return tm;
           set((state) => ({
             tms: [...state.tms, tm],
             isLoading: false,
           }));
           return tm;
         } catch (error) {
+          if (requestToken !== tmManagementRequestToken) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to create TM',
             isLoading: false,
@@ -170,14 +184,17 @@ export const useTmStore = create<TmState>()(
 
       // Delete a TM
       deleteTm: async (id) => {
+        const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           await tmApi.delete(id);
+          if (requestToken !== tmManagementRequestToken) return;
           set((state) => ({
             tms: state.tms.filter((tm) => tm.id !== id),
             isLoading: false,
           }));
         } catch (error) {
+          if (requestToken !== tmManagementRequestToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to delete TM',
             isLoading: false,
@@ -203,14 +220,14 @@ export const useTmStore = create<TmState>()(
         // Invalidate the prior result before yielding to the API. This keeps
         // navigation/filter replacement from displaying an actionable A
         // result while B is still being searched.
-        set({ currentMatches: [], selectedMatchIndex: 0, matchRequest: request, isSearching: false, error: null });
+        set(state => ({ currentMatches: [], selectedMatchIndex: 0, matchRequest: request, isMatchSearching: false, isSearching: state.isConcordanceSearching, error: null }));
 
         if (!sourceText.trim()) {
-          set({ matchRequest: null });
+          set(state => ({ matchRequest: null, isMatchSearching: false, isSearching: state.isConcordanceSearching }));
           return;
         }
 
-        set({ isSearching: true, error: null });
+        set({ isMatchSearching: true, isSearching: true, error: null });
         try {
           const matches = await tmApi.findMatches(
             sourceText,
@@ -225,21 +242,22 @@ export const useTmStore = create<TmState>()(
           );
           const currentRequest = get().matchRequest;
           if (!currentRequest || currentRequest.token !== token) return;
-          set({ currentMatches: matches, matchRequest: { ...request, status: 'ready' }, isSearching: false });
+          set(state => ({ currentMatches: matches, matchRequest: { ...request, status: 'ready' }, isMatchSearching: false, isSearching: state.isConcordanceSearching }));
         } catch (error) {
           const currentRequest = get().matchRequest;
           if (!currentRequest || currentRequest.token !== token) return;
-          set({
+          set(state => ({
             error: error instanceof Error ? error.message : 'Failed to find matches',
             currentMatches: [],
-            isSearching: false,
-          });
+            isMatchSearching: false,
+            isSearching: state.isConcordanceSearching,
+          }));
         }
       },
 
       // Clear current matches
       clearMatches: () => {
-        set({ currentMatches: [], selectedMatchIndex: 0, matchRequest: null, isSearching: false });
+        set(state => ({ currentMatches: [], selectedMatchIndex: 0, matchRequest: null, isMatchSearching: false, isSearching: state.isConcordanceSearching }));
       },
 
       // Select a match by index
@@ -258,12 +276,13 @@ export const useTmStore = create<TmState>()(
 
       // Concordance search
       concordanceSearch: async (query, sourceLang, targetLang, tmIds) => {
+        const requestToken = ++concordanceRequestToken;
         if (!query.trim()) {
-          set({ concordanceResults: [] });
+          set(state => ({ concordanceResults: [], isConcordanceSearching: false, isSearching: state.isMatchSearching }));
           return;
         }
 
-        set({ isSearching: true, error: null });
+        set({ isConcordanceSearching: true, isSearching: true, error: null });
         try {
           const results = await tmApi.concordanceSearch(
             query,
@@ -272,30 +291,37 @@ export const useTmStore = create<TmState>()(
             tmIds,
             50
           );
-          set({ concordanceResults: results, isSearching: false });
+          if (requestToken !== concordanceRequestToken) return;
+          set(state => ({ concordanceResults: results, isConcordanceSearching: false, isSearching: state.isMatchSearching }));
         } catch (error) {
-          set({
+          if (requestToken !== concordanceRequestToken) return;
+          set(state => ({
             error: error instanceof Error ? error.message : 'Concordance search failed',
-            isSearching: false,
-          });
+            isConcordanceSearching: false,
+            isSearching: state.isMatchSearching,
+          }));
         }
       },
 
       // Clear concordance results
       clearConcordance: () => {
-        set({ concordanceResults: [] });
+        concordanceRequestToken += 1;
+        set(state => ({ concordanceResults: [], isConcordanceSearching: false, isSearching: state.isMatchSearching }));
       },
 
       // Import TMX file
       importTmx: async (tmId, filePath) => {
+        const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           const count = await fileApi.importTmx(tmId, filePath);
           // Refresh TM list to get updated entry count
           await get().loadTms();
+          if (requestToken !== tmManagementRequestToken) return count;
           set({ isLoading: false });
           return count;
         } catch (error) {
+          if (requestToken !== tmManagementRequestToken) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to import TMX',
             isLoading: false,
@@ -306,11 +332,14 @@ export const useTmStore = create<TmState>()(
 
       // Export TMX file
       exportTmx: async (tmId, outputPath) => {
+        const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           await fileApi.exportTmx(tmId, outputPath);
+          if (requestToken !== tmManagementRequestToken) return;
           set({ isLoading: false });
         } catch (error) {
+          if (requestToken !== tmManagementRequestToken) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to export TMX',
             isLoading: false,

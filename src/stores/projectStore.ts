@@ -17,6 +17,8 @@ import { useEditorStore } from './editorStore';
 export interface ProjectProgress { segment: number; word: number; }
 
 let projectOpenRequestToken = 0;
+let projectListRequestToken = 0;
+let projectFileRequestToken = 0;
 
 export const deriveProjectProgress = (stats: ProjectStats): ProjectProgress => ({
   segment: stats.total_segments === 0 ? 0 : stats.translated_segments / stats.total_segments * 100,
@@ -68,11 +70,14 @@ export const useProjectStore = create<ProjectState>()(
 
       // Load all projects
       loadProjects: async () => {
+        const requestToken = ++projectListRequestToken;
         set({ isLoading: true, error: null });
         try {
           const projects = await projectApi.list();
+          if (requestToken !== projectListRequestToken) return;
           set({ projects, isLoading: false });
         } catch (error) {
+          if (requestToken !== projectListRequestToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to load projects',
             isLoading: false,
@@ -83,6 +88,8 @@ export const useProjectStore = create<ProjectState>()(
       // Create a new project
       createProject: async (name, sourceLang, targetLang, path) => {
         const requestToken = ++projectOpenRequestToken;
+        projectListRequestToken += 1;
+        projectFileRequestToken += 1;
         // Invalidate the editor before the new project becomes visible. This
         // keeps a late segment/context completion from authorizing the old
         // project's rows during the transition.
@@ -113,6 +120,8 @@ export const useProjectStore = create<ProjectState>()(
       // Open an existing project
       openProject: async (id) => {
         const requestToken = ++projectOpenRequestToken;
+        projectListRequestToken += 1;
+        projectFileRequestToken += 1;
         // Opening a project is a synchronous ownership boundary even though
         // fetching the project/files is asynchronous.
         useEditorStore.getState().clearSelectionOwnership();
@@ -150,6 +159,8 @@ export const useProjectStore = create<ProjectState>()(
       // Close current project
       closeProject: () => {
         projectOpenRequestToken += 1;
+        projectListRequestToken += 1;
+        projectFileRequestToken += 1;
         // Teardown invalidates any pending TM result before the editor view is
         // unmounted; stale buttons/shortcuts must not remain actionable.
         useTmStore.getState().clearMatches();
@@ -231,14 +242,26 @@ export const useProjectStore = create<ProjectState>()(
           throw new Error('No project open');
         }
 
+        const projectId = currentProject.id;
+        const requestToken = ++projectFileRequestToken;
+        const ownsRequest = () =>
+          requestToken === projectFileRequestToken &&
+          get().currentProject?.id === projectId;
+
         set({ isLoading: true, error: null });
         try {
-          const result = await fileApi.import(currentProject.id, filePath);
+          const result = await fileApi.import(projectId, filePath);
           // Refresh files list
-          const files = await fileApi.list(currentProject.id);
+          const files = await fileApi.list(projectId);
+          if (!ownsRequest()) return result;
+          if (files.some(file => file.project_id !== projectId)) {
+            set({ files: [], isLoading: false, error: 'Loaded files belong to another project' });
+            return result;
+          }
           set({ files, isLoading: false });
           return result;
         } catch (error) {
+          if (!ownsRequest()) throw error;
           set({
             error: `${filePath.split(/[\\/]/).pop() || filePath}: ${errorMessage(error, 'Failed to import file')}`,
             isLoading: false,
@@ -254,11 +277,22 @@ export const useProjectStore = create<ProjectState>()(
           throw new Error('No project open');
         }
 
+        const projectId = currentProject.id;
+        const requestToken = ++projectFileRequestToken;
+        const ownsRequest = () =>
+          requestToken === projectFileRequestToken &&
+          get().currentProject?.id === projectId;
+
         set({ isLoading: true, error: null });
         try {
           const result = await fileApi.reimport(fileId);
           // Refresh files list
-          const files = await fileApi.list(currentProject.id);
+          const files = await fileApi.list(projectId);
+          if (!ownsRequest()) return result;
+          if (files.some(file => file.project_id !== projectId)) {
+            set({ files: [], isLoading: false, error: 'Loaded files belong to another project' });
+            return result;
+          }
           set({ files, isLoading: false });
 
           // If this is the currently selected file, we need to trigger a segment reload
@@ -273,6 +307,7 @@ export const useProjectStore = create<ProjectState>()(
 
           return result;
         } catch (error) {
+          if (!ownsRequest()) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to reimport file',
             isLoading: false,
@@ -283,6 +318,7 @@ export const useProjectStore = create<ProjectState>()(
 
       // Select a file
       selectFile: (file) => {
+        projectFileRequestToken += 1;
         const activeProject = get().currentProject;
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();

@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+const glossaryLookup = vi.hoisted(() => vi.fn());
 const state = vi.hoisted(() => ({
   editor: {
-    currentSegment: { id: 'segment-a', project_id: 'project-a', file_id: 'file-a' },
+    currentSegment: { id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'hello' },
     selectionGeneration: 1,
   },
   tm: {
@@ -26,15 +27,18 @@ vi.mock('../../stores/projectStore', () => ({
     getState: () => ({ currentProject: state.project }),
   }),
 }));
-vi.mock('../../lib/api', () => ({ glossaryApi: { findMatchingTerms: vi.fn().mockResolvedValue([]) } }));
+vi.mock('../../lib/api', () => ({ glossaryApi: { findMatchingTerms: glossaryLookup } }));
 
 import { AutoComplete } from './AutoComplete';
 
 beforeEach(() => {
-  state.editor.currentSegment = { id: 'segment-a', project_id: 'project-a', file_id: 'file-a' };
+  state.editor.currentSegment = { id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'hello' };
   state.editor.selectionGeneration = 1;
   state.tm.currentMatches = [{ tu: { id: 'tu-a', source: 'Hello', target: 'Bonjour' }, match_percentage: 100 }];
   state.tm.matchRequest = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1, token: 'request-a', status: 'ready' };
+  state.project.settings.glossary_ids = [];
+  glossaryLookup.mockReset();
+  glossaryLookup.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -43,7 +47,7 @@ it('does not select an autocomplete item after the segment request ownership cha
   const onSelect = vi.fn();
   render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
 
-  state.editor.currentSegment = { id: 'segment-b', project_id: 'project-a', file_id: 'file-b' };
+  state.editor.currentSegment = { id: 'segment-b', project_id: 'project-a', file_id: 'file-b', source: 'hello' };
   state.editor.selectionGeneration = 2;
   state.tm.currentMatches = [];
   state.tm.matchRequest = { projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b', selectionGeneration: 2, token: 'request-b', status: 'pending' };
@@ -70,4 +74,23 @@ it('rejects a stale translation-history item when the same segment starts a new 
   fireEvent.keyDown(window, { key: 'Enter' });
 
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('keeps only the newest glossary request actionable when settings change on one segment', async () => {
+  let resolveA!: (value: unknown[]) => void;
+  let resolveB!: (value: unknown[]) => void;
+  glossaryLookup
+    .mockReturnValueOnce(new Promise(resolve => { resolveA = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveB = resolve; }));
+  state.project.settings.glossary_ids = ['g1'];
+  const onSelect = vi.fn();
+  const view = render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
+  state.project.settings.glossary_ids = ['g2'];
+  view.rerender(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
+  resolveB([{ id: 'g2', source_term: 'hello', target_term: 'salut' }]);
+  await waitFor(() => expect(document.body.textContent).toContain('salut'));
+  resolveA([{ id: 'g1', source_term: 'hello', target_term: 'bonjour' }]);
+  await Promise.resolve();
+  expect(document.body.textContent).toContain('salut');
+  expect(document.body.textContent).not.toContain('bonjour');
 });

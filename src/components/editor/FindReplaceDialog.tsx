@@ -332,6 +332,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const [result, setResult] = useState<FindReplaceResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<number>(0);
+  const [resultRevision, setResultRevision] = useState(0);
   const requestRef = useRef(0);
 
   const ownerForSegment = useCallback((segmentId: string) => {
@@ -359,6 +360,11 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
     key: K,
     value: FindReplaceSettings[K]
   ) => {
+    requestRef.current += 1;
+    setResult(null);
+    setError(null);
+    setSelectedMatch(0);
+    setState('idle');
     setSettings(prev => ({ ...prev, [key]: value }));
   }, []);
 
@@ -366,6 +372,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
     if (!currentProject || !settings.find_text.trim()) return;
 
     const requestId = ++requestRef.current;
+    setResult(null);
     setState('searching');
     setError(null);
 
@@ -373,6 +380,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
       const result = await segmentApi.findInProject(currentProject.id, settings);
       if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setResult(result);
+      setResultRevision(requestId);
       setState('results');
       setSelectedMatch(0);
     } catch (err) {
@@ -386,6 +394,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
     if (!currentProject || !settings.find_text.trim()) return;
 
     const requestId = ++requestRef.current;
+    setResult(null);
     setState('replacing');
     setError(null);
 
@@ -393,6 +402,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
       const result = await segmentApi.replaceInProject(currentProject.id, settings);
       if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setResult(result);
+      setResultRevision(requestId);
       setState('done');
     } catch (err) {
       if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
@@ -402,12 +412,13 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   }, [currentProject, settings]);
 
   const goToMatch = useCallback((match: FindMatch) => {
+    if (resultRevision !== requestRef.current) return;
     const owner = ownerForSegment(match.segment_id);
     if (owner) void selectSegmentById(match.segment_id, owner);
-  }, [ownerForSegment, selectSegmentById]);
+  }, [ownerForSegment, selectSegmentById, resultRevision]);
 
   const nextMatch = useCallback(() => {
-    if (result && result.matches.length > 0) {
+    if (resultRevision === requestRef.current && result && result.matches.length > 0) {
       const next = (selectedMatch + 1) % result.matches.length;
       setSelectedMatch(next);
       const match = result.matches[next];
@@ -415,7 +426,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         goToMatch(match);
       }
     }
-  }, [result, selectedMatch, goToMatch]);
+  }, [result, resultRevision, selectedMatch, goToMatch]);
 
   const handleClose = useCallback(() => {
     requestRef.current += 1;
@@ -438,7 +449,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         {/* Mode Toggle */}
         <div style={modeToggleStyle}>
           <button
-            onClick={() => setMode('find')}
+            onClick={() => { requestRef.current += 1; setResult(null); setState('idle'); setMode('find'); }}
             style={mode === 'find' ? modeButtonActiveStyle : modeButtonInactiveStyle}
             onMouseEnter={(e) => {
               if (mode !== 'find') {
@@ -455,7 +466,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
             Find
           </button>
           <button
-            onClick={() => setMode('replace')}
+            onClick={() => { requestRef.current += 1; setResult(null); setState('idle'); setMode('replace'); }}
             style={mode === 'replace' ? modeButtonActiveStyle : modeButtonInactiveStyle}
             onMouseEnter={(e) => {
               if (mode !== 'replace') {

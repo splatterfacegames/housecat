@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileApi, projectApi } from '../lib/api';
 import { deriveProjectProgress, useProjectStore } from './projectStore';
+import type { ImportResult, ProjectFile } from '../types';
 
 const project = {
   id: 'p1', name: 'Demo', source_lang: 'en', target_lang: 'fr', path: '/demo',
@@ -63,5 +64,56 @@ describe('project store', () => {
     resolves.get('p1')!(project);
     await openingP;
     expect(useProjectStore.getState().currentProject?.id).toBe('p2');
+  });
+
+  it('keeps the newest project list when an older load completes later', async () => {
+    const resolves: Array<(value: typeof project[]) => void> = [];
+    vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolves.push(resolve); }));
+    const older = useProjectStore.getState().loadProjects();
+    const newer = useProjectStore.getState().loadProjects();
+    resolves[1]!([{ ...project, id: 'newer' }]);
+    await newer;
+    resolves[0]!([{ ...project, id: 'older' }]);
+    await older;
+    expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['newer']);
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('does not publish an import file list after the project is closed', async () => {
+    const current = { ...project, id: 'p1' };
+    const imported = { id: 'file-a', project_id: 'p1', name: 'a', path: '/a', source_lang: 'en', target_lang: 'fr' };
+    let resolveImport!: (value: ImportResult) => void;
+    let resolveList!: (value: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'import').mockImplementation(() => new Promise(resolve => { resolveImport = resolve; }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    useProjectStore.setState({ currentProject: current });
+    const importing = useProjectStore.getState().importFile('/a');
+    resolveImport(imported as unknown as ImportResult);
+    await Promise.resolve();
+    useProjectStore.getState().closeProject();
+    resolveList([imported] as unknown as ProjectFile[]);
+    await importing;
+    expect(useProjectStore.getState().currentProject).toBeNull();
+    expect(useProjectStore.getState().files).toEqual([]);
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('does not publish a reimport file list after switching projects', async () => {
+    const current = { ...project, id: 'p1' };
+    const imported = { id: 'file-a', project_id: 'p1', name: 'a', path: '/a', source_lang: 'en', target_lang: 'fr' };
+    let resolveReimport!: (value: ImportResult) => void;
+    let resolveList!: (value: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'reimport').mockImplementation(() => new Promise(resolve => { resolveReimport = resolve; }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    useProjectStore.setState({ currentProject: current });
+    const reimporting = useProjectStore.getState().reimportFile('file-a');
+    resolveReimport(imported as unknown as ImportResult);
+    await Promise.resolve();
+    useProjectStore.setState({ currentProject: { ...project, id: 'p2' }, currentFile: null, files: [] });
+    useProjectStore.getState().closeProject();
+    resolveList([imported] as unknown as ProjectFile[]);
+    await reimporting;
+    expect(useProjectStore.getState().files).toEqual([]);
+    expect(useProjectStore.getState().currentProject).toBeNull();
   });
 });
