@@ -255,6 +255,16 @@ impl BilingualParser for VttParser {
             let mut cues = Vec::new();
             let mut i = 0usize;
             while i < lines.len() {
+                let block = lines[i].content.trim();
+                if block.starts_with("NOTE") || block == "STYLE" || block == "REGION" {
+                    // NOTE/STYLE/REGION bodies are opaque, even if a NOTE
+                    // line happens to look exactly like a cue time range.
+                    i += 1;
+                    while i < lines.len() && !lines[i].content.trim().is_empty() {
+                        i += 1;
+                    }
+                    continue;
+                }
                 if timecode_re.is_match(lines[i].content.trim_end()) {
                     let text_start_line = i + 1;
                     let mut text_end_line = text_start_line;
@@ -568,5 +578,27 @@ Hello
         assert!(output.contains("NOTE preserve"));
         assert!(output.contains("align:center"));
         assert!(output.contains("Bonjour"));
+    }
+
+    #[test]
+    fn template_export_does_not_treat_timestamp_looking_note_body_as_cue() {
+        let parser = VttParser::new();
+        let input = "WEBVTT\n\nNOTE preserve\n00:00:09.000 --> 00:00:10.000\nnot a cue\n\n00:00:01.000 --> 00:00:02.000\nHello\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        parsed.segments[0].target = "Bonjour".into();
+        let path =
+            std::env::temp_dir().join(format!("housecat-vtt-note-{}.vtt", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(
+            output.contains("NOTE preserve\n00:00:09.000 --> 00:00:10.000\nnot a cue"),
+            "{output}"
+        );
+        assert!(
+            output.contains("00:00:01.000 --> 00:00:02.000\nBonjour"),
+            "{output}"
+        );
     }
 }

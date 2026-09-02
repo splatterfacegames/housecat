@@ -312,19 +312,27 @@ pub async fn export_file(
             .get_project(&file_info.project_id)
             .map_err(|e| e.to_string())?
             .ok_or("Project not found")?;
-        let source_path = PathBuf::from(&project.path).join(&file_info.relative_path);
-        let template = std::fs::read_to_string(&source_path)
-            .map_err(|_| "Structured export requires the imported source template")?;
         let key = if format == "lua" {
             crate::parser::lua_table::TEMPLATE_KEY
         } else {
             crate::parser::SOURCE_TEMPLATE_KEY
         };
+        let (template, recovered) = export_template_for_file(&file_info, &project.path, &format)?;
+        if let Some(recovered) = recovered {
+            project_repo
+                .update_file_metadata(&file_uuid, &recovered)
+                .map_err(|e| e.to_string())?;
+        }
         parsed
             .metadata
             .properties
             .insert(key.to_string(), template.clone());
-        if format != "lua" {
+        if format != "lua"
+            && !parsed
+                .metadata
+                .properties
+                .contains_key(crate::parser::SOURCE_NEWLINE_KEY)
+        {
             parsed.metadata.properties.insert(
                 crate::parser::SOURCE_NEWLINE_KEY.to_string(),
                 if template.contains("\r\n") {
@@ -338,6 +346,47 @@ pub async fn export_file(
     }
 
     write_parsed_file(&path, format.as_str(), &parsed)
+}
+
+/// Return the persisted import template. Legacy rows without one are
+/// recovered from the project copy and returned as metadata for persistence.
+fn export_template_for_file(
+    file_info: &ProjectFile,
+    project_path: &Path,
+    format: &str,
+) -> Result<(String, Option<std::collections::HashMap<String, String>>), String> {
+    let key = if format == "lua" {
+        crate::parser::lua_table::TEMPLATE_KEY
+    } else {
+        crate::parser::SOURCE_TEMPLATE_KEY
+    };
+    if let Some(template) = file_info
+        .metadata
+        .get(key)
+        .filter(|template| !template.is_empty())
+    {
+        return Ok((template.clone(), None));
+    }
+    let source_path = project_path.join(&file_info.relative_path);
+    let template = std::fs::read_to_string(&source_path)
+        .map_err(|_| "Structured export requires the imported source template".to_string())?;
+    if template.is_empty() {
+        return Err("Structured export source template is empty".to_string());
+    }
+    let mut recovered = std::collections::HashMap::new();
+    recovered.insert(key.to_string(), template.clone());
+    if format != "lua" {
+        recovered.insert(
+            crate::parser::SOURCE_NEWLINE_KEY.to_string(),
+            if template.contains("\r\n") {
+                "crlf"
+            } else {
+                "lf"
+            }
+            .to_string(),
+        );
+    }
+    Ok((template, Some(recovered)))
 }
 
 fn format_needs_source_template(format: &str) -> bool {
@@ -807,5 +856,31 @@ mod tests {
             std::fs::read_to_string(out).unwrap(),
             "007\r\n00:00:01,000 --> 00:00:02,000\r\nBonjour\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn export_template_prefers_persisted_database_template_after_source_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("captions.srt");
+        std::fs::write(&source_path, "mutated source\n").unwrap();
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert(
+            crate::parser::SOURCE_TEMPLATE_KEY.to_string(),
+            "persisted import\n".to_string(),
+        );
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            filename: "captions.srt".into(),
+            format: FileFormat::Srt,
+            relative_path: "captions.srt".into(),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata,
+        };
+        let (template, recovered) = export_template_for_file(&file, dir.path(), "srt").unwrap();
+        assert_eq!(template, "persisted import\n");
+        assert!(recovered.is_none());
     }
 }

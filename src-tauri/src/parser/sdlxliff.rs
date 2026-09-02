@@ -78,6 +78,7 @@ impl SdlXliffParser {
         let mut current_segment: Option<ParsedSegment> = None;
         let mut pending_segments: Vec<ParsedSegment> = Vec::new();
         let mut sdl_info = SdlSegmentInfo::default();
+        let mut sdl_info_by_mid: HashMap<String, SdlSegmentInfo> = HashMap::new();
 
         let mut in_source = false;
         let mut in_target = false;
@@ -120,6 +121,7 @@ impl SdlXliffParser {
                         b"trans-unit" => {
                             // Reset SDL info for new trans-unit
                             sdl_info = SdlSegmentInfo::default();
+                            sdl_info_by_mid.clear();
                             pending_segments.clear();
 
                             for attr in e.attributes().flatten() {
@@ -136,28 +138,37 @@ impl SdlXliffParser {
                         }
                         b"seg" => {
                             // SDL segment definition with confirmation and origin
+                            let mut info = SdlSegmentInfo::default();
+                            let mut id = None;
                             for attr in e.attributes().flatten() {
                                 let key = attr.key.local_name();
                                 match key.as_ref() {
+                                    b"id" => {
+                                        id = Some(String::from_utf8_lossy(&attr.value).to_string())
+                                    }
                                     b"conf" => {
-                                        sdl_info.confirmation =
+                                        info.confirmation =
                                             Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"origin" => {
-                                        sdl_info.origin =
+                                        info.origin =
                                             Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"percent" => {
-                                        sdl_info.match_percent =
+                                        info.match_percent =
                                             String::from_utf8_lossy(&attr.value).parse().ok();
                                     }
                                     b"origin-system" => {
-                                        sdl_info.origin_system =
+                                        info.origin_system =
                                             Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     _ => {}
                                 }
                             }
+                            if let Some(id) = id {
+                                sdl_info_by_mid.insert(id, info.clone());
+                            }
+                            sdl_info = info;
                         }
                         b"seg-source" => {
                             in_seg_source = true;
@@ -197,7 +208,7 @@ impl SdlXliffParser {
                                 }
 
                                 // Also check for seg marker in source
-                                if in_source && !in_mrk {
+                                if (in_source || in_seg_source) && !in_mrk {
                                     for attr in e.attributes().flatten() {
                                         let key = attr.key.local_name();
                                         if key.as_ref() == b"mtype" {
@@ -317,11 +328,15 @@ impl SdlXliffParser {
 
                                 if in_source || in_seg_source {
                                     // Create segment from source mrk
+                                    let marker_info = mrk_mid
+                                        .as_ref()
+                                        .and_then(|mid| sdl_info_by_mid.get(mid))
+                                        .unwrap_or(&sdl_info);
                                     let mut seg = ParsedSegment {
                                         id: mrk_mid.clone().or_else(|| current_tu_id.clone()),
                                         source: text,
                                         target: String::new(),
-                                        state: sdl_info.confirmation.clone(),
+                                        state: marker_info.confirmation.clone(),
                                         notes: Vec::new(),
                                         context: None,
                                         max_length: None,
@@ -329,11 +344,11 @@ impl SdlXliffParser {
                                     };
 
                                     // Add SDL metadata
-                                    if let Some(ref origin) = sdl_info.origin {
+                                    if let Some(ref origin) = marker_info.origin {
                                         seg.properties
                                             .insert("sdl:origin".to_string(), origin.clone());
                                     }
-                                    if let Some(pct) = sdl_info.match_percent {
+                                    if let Some(pct) = marker_info.match_percent {
                                         seg.properties
                                             .insert("sdl:percent".to_string(), pct.to_string());
                                     }
@@ -377,7 +392,7 @@ impl SdlXliffParser {
                     }
                 }
                 Ok(Event::Text(ref e)) => {
-                    if in_source || in_target || in_note {
+                    if in_source || in_target || in_seg_source || in_note {
                         let text = e.unescape().map_err(|error| {
                             ParserError::Xml(format!("SDLXLIFF text decode error: {}", error))
                         })?;
@@ -389,6 +404,8 @@ impl SdlXliffParser {
                     let local_name = e.local_name();
 
                     if local_name.as_ref() == b"seg" {
+                        let mut info = SdlSegmentInfo::default();
+                        let mut id = None;
                         for attr in e.attributes() {
                             let attr = attr.map_err(|error| {
                                 ParserError::Xml(format!("SDLXLIFF attribute error: {}", error))
@@ -404,19 +421,24 @@ impl SdlXliffParser {
                                 })?
                                 .into_owned();
                             match key.as_ref() {
-                                b"conf" => sdl_info.confirmation = Some(value),
-                                b"origin" => sdl_info.origin = Some(value),
+                                b"id" => id = Some(value),
+                                b"conf" => info.confirmation = Some(value),
+                                b"origin" => info.origin = Some(value),
                                 b"percent" => {
-                                    sdl_info.match_percent = Some(value.parse().map_err(|_| {
+                                    info.match_percent = Some(value.parse().map_err(|_| {
                                         ParserError::InvalidFormat(
                                             "Invalid SDLXLIFF match percentage".to_string(),
                                         )
                                     })?)
                                 }
-                                b"origin-system" => sdl_info.origin_system = Some(value),
+                                b"origin-system" => info.origin_system = Some(value),
                                 _ => {}
                             }
                         }
+                        if let Some(id) = id {
+                            sdl_info_by_mid.insert(id, info.clone());
+                        }
+                        sdl_info = info;
                         for segment in pending_segments
                             .iter_mut()
                             .chain(current_segment.iter_mut())
@@ -550,6 +572,7 @@ impl BilingualParser for SdlXliffParser {
             .unwrap();
             let source_re = regex::Regex::new(r#"(?s)<source\b[^>]*>(.*?)</source\s*>"#).unwrap();
             let target_re = regex::Regex::new(r#"(?s)<target\b[^>]*>(.*?)</target\s*>"#).unwrap();
+            let mid_re = regex::Regex::new(r#"\bmid\s*=\s*[\"']([^\"']+)[\"']"#).unwrap();
             let mut source_spans = Vec::new();
             let mut target_spans = Vec::new();
             for capture in mrk_re.captures_iter(template) {
@@ -557,32 +580,60 @@ impl BilingualParser for SdlXliffParser {
                 let inner = capture.get(1).unwrap();
                 let before = &template[..whole.start()];
                 let source_open = before.rfind("<source");
+                let seg_source_open = before.rfind("<seg-source");
                 let target_open = before.rfind("<target");
                 let source_close = before.rfind("</source");
                 let target_close = before.rfind("</target");
-                if source_open > source_close && source_open > target_open {
-                    source_spans.push((inner.start(), inner.end()));
+                let mid = mid_re
+                    .captures(whole.as_str())
+                    .and_then(|captures| captures.get(1).map(|value| value.as_str().to_string()));
+                let in_source = source_open
+                    .into_iter()
+                    .chain(seg_source_open)
+                    .max()
+                    .is_some_and(|open| {
+                        source_close.is_none_or(|close| open > close)
+                            && target_open.is_none_or(|target| open > target)
+                    });
+                if in_source {
+                    source_spans.push((mid, inner.start(), inner.end()));
                 } else if target_open > target_close {
-                    target_spans.push((inner.start(), inner.end()));
+                    target_spans.push((mid, inner.start(), inner.end()));
                 }
             }
             if source_spans.len() == file.segments.len()
                 && target_spans.len() == file.segments.len()
             {
-                for (segment, (source, target)) in file
-                    .segments
-                    .iter()
-                    .zip(source_spans.iter().zip(target_spans.iter()))
-                    .rev()
-                {
+                let mut replacements = Vec::new();
+                for (index, segment) in file.segments.iter().enumerate() {
+                    let source = source_spans
+                        .iter()
+                        .find(|(mid, _, _)| mid.as_deref() == segment.id.as_deref())
+                        .or_else(|| source_spans.get(index));
+                    let target = target_spans
+                        .iter()
+                        .find(|(mid, _, _)| mid.as_deref() == segment.id.as_deref())
+                        .or_else(|| target_spans.get(index));
+                    let (Some((_, source_start, source_end)), Some((_, target_start, target_end))) =
+                        (source, target)
+                    else {
+                        return Err(ParserError::InvalidFormat(
+                            "SDLXLIFF template segment structure does not match imported segments"
+                                .to_string(),
+                        ));
+                    };
                     let target_text = escape_xml_fragment(if segment.target.is_empty() {
                         &segment.source
                     } else {
                         &segment.target
                     });
-                    output.replace_range(target.0..target.1, &target_text);
+                    replacements.push((*target_start, *target_end, target_text));
                     let source_text = escape_xml_fragment(&segment.source);
-                    output.replace_range(source.0..source.1, &source_text);
+                    replacements.push((*source_start, *source_end, source_text));
+                }
+                replacements.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+                for (start, end, replacement) in replacements {
+                    output.replace_range(start..end, &replacement);
                 }
             } else {
                 let sources: Vec<_> = source_re
@@ -900,5 +951,50 @@ mod tests {
         let output = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert!(output.contains("origin=\"manual\""));
+    }
+
+    #[test]
+    fn parses_multiple_mrk_segments_with_distinct_status_and_matching_targets() {
+        let input = r#"<?xml version="1.0" encoding="utf-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0">
+ <file source-language="en" target-language="ja"><body><trans-unit id="tu1">
+  <sdl:seg-defs><sdl:seg id="1" conf="Translated"/><sdl:seg id="2" conf="Draft"/></sdl:seg-defs>
+  <seg-source><mrk mtype="seg" mid="1">First</mrk><mrk mtype="seg" mid="2">Second</mrk></seg-source>
+  <target><mrk mtype="seg" mid="2">二番</mrk><mrk mtype="seg" mid="1">一番</mrk></target>
+ </trans-unit></body></file></xliff>"#;
+        let parsed = SdlXliffParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.segments[0].source, "First");
+        assert_eq!(parsed.segments[0].target, "一番");
+        assert_eq!(parsed.segments[0].state.as_deref(), Some("Translated"));
+        assert_eq!(parsed.segments[1].source, "Second");
+        assert_eq!(parsed.segments[1].target, "二番");
+        assert_eq!(parsed.segments[1].state.as_deref(), Some("Draft"));
+    }
+
+    #[test]
+    fn exports_multiple_mrk_targets_by_mid_when_target_order_differs() {
+        let input = r#"<?xml version="1.0" encoding="utf-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0">
+ <file source-language="en" target-language="ja"><body><trans-unit id="tu1">
+  <sdl:seg-defs><sdl:seg id="1" conf="Translated"/><sdl:seg id="2" conf="Draft"/></sdl:seg-defs>
+  <seg-source><mrk mtype="seg" mid="1">First</mrk><mrk mtype="seg" mid="2">Second</mrk></seg-source>
+  <target><mrk mtype="seg" mid="2">二番</mrk><mrk mtype="seg" mid="1">一番</mrk></target>
+ </trans-unit></body></file></xliff>"#;
+        let parser = SdlXliffParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "FIRST EDIT".into();
+        parsed.segments[1].target = "SECOND EDIT".into();
+        let path = std::env::temp_dir().join(format!(
+            "housecat-sdl-mrk-{}.sdlxliff",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        let second = output.find("mid=\"2\"").unwrap();
+        let first = output.find("mid=\"1\"").unwrap();
+        assert!(output[second..].find("SECOND EDIT").is_some());
+        assert!(output[first..].find("FIRST EDIT").is_some());
     }
 }

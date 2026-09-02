@@ -242,13 +242,14 @@ impl BilingualParser for YamlParser {
                     .and_then(|v| v.parse().ok());
                 let (start, end, quote) = locate_yaml_scalar(&output, segment.properties.get("key"), index)
                     .ok_or_else(|| ParserError::InvalidFormat("YAML export could not locate the addressed source scalar in the imported template".to_string()))?;
-                let replacement = match quote {
+                let replacement = render_yaml_scalar(value, quote);
+                /*
                     Some('"') => {
                         format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))
                     }
                     Some('\'') => format!("'{}'", value.replace('\'', "''")),
                     _ => value.clone(),
-                };
+                */
                 output.replace_range(start..end, &replacement);
             }
             std::fs::write(path, output)?;
@@ -397,6 +398,9 @@ fn locate_yaml_scalar(
     ordinal: Option<usize>,
 ) -> Option<(usize, usize, Option<char>)> {
     let wanted = path?;
+    if let Some(found) = locate_yaml_structural(text, wanted, ordinal) {
+        return Some(found);
+    }
     let mut stack: Vec<(usize, String)> = Vec::new();
     let mut scalar_count = 0usize;
     let mut offset = 0usize;
@@ -458,6 +462,295 @@ fn locate_yaml_scalar(
         offset += raw.len();
     }
     None
+}
+
+/// Locate scalars in sequence and flow-container nodes while keeping the
+/// imported bytes intact. The ordinary block-map fallback above remains for
+/// legacy documents; this scanner handles the paths serde_yaml exposes.
+fn locate_yaml_structural(
+    text: &str,
+    wanted: &str,
+    ordinal: Option<usize>,
+) -> Option<(usize, usize, Option<char>)> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut sequence_indices: HashMap<String, usize> = HashMap::new();
+    let mut scalar_count = 0usize;
+    let mut offset = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start();
+        let leading = line.len() - trimmed.len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            offset += raw.len();
+            continue;
+        }
+        let indent = leading;
+        while stack.last().is_some_and(|(level, _)| *level >= indent) {
+            stack.pop();
+        }
+        let parent = stack
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if let Some(item) = trimmed.strip_prefix('-') {
+            let item = item.trim_start();
+            let index = sequence_indices.entry(parent.clone()).or_insert(0);
+            let current = format!("{}[{}]", parent, *index);
+            *index += 1;
+            if item.starts_with('{') {
+                let item_offset = offset + leading + trimmed.find(item).unwrap_or(0);
+                if let Some(found) = locate_flow_scalar_in(
+                    item,
+                    item_offset,
+                    &current,
+                    wanted,
+                    ordinal,
+                    &mut scalar_count,
+                ) {
+                    return Some(found);
+                }
+            } else if !item.is_empty() && !item.starts_with('|') && !item.starts_with('>') {
+                let item_offset = offset + leading + trimmed.find(item).unwrap_or(0);
+                let span = yaml_plain_span(item, item_offset)?;
+                scalar_count += 1;
+                if current == wanted || ordinal == Some(scalar_count) {
+                    return Some(span);
+                }
+            }
+            offset += raw.len();
+            continue;
+        }
+        let Some(colon) = find_yaml_colon(trimmed) else {
+            offset += raw.len();
+            continue;
+        };
+        let key = trimmed[..colon].trim().trim_matches(['"', '\'']);
+        if key.is_empty() {
+            offset += raw.len();
+            continue;
+        }
+        let current = if parent.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}.{}", parent, key)
+        };
+        let value = trimmed[colon + 1..].trim_start();
+        let value_offset = offset + leading + colon + 1 + trimmed[colon + 1..].len() - value.len();
+        if value.is_empty() || value.starts_with('|') || value.starts_with('>') {
+            stack.push((indent, current));
+        } else if value.starts_with('{') {
+            if let Some(found) = locate_flow_scalar_in(
+                value,
+                value_offset,
+                &current,
+                wanted,
+                ordinal,
+                &mut scalar_count,
+            ) {
+                return Some(found);
+            }
+        } else if value.starts_with('[') {
+            if let Some(found) = locate_flow_sequence_in(
+                value,
+                value_offset,
+                &current,
+                wanted,
+                ordinal,
+                &mut scalar_count,
+            ) {
+                return Some(found);
+            }
+        }
+        offset += raw.len();
+    }
+    None
+}
+
+fn find_yaml_colon(text: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices() {
+        match (quote, ch) {
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '{' | '[') => depth += 1,
+            (None, '}' | ']') => depth = depth.saturating_sub(1),
+            (None, ':') if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn yaml_plain_span(value: &str, offset: usize) -> Option<(usize, usize, Option<char>)> {
+    let value = value
+        .split_once(" #")
+        .map(|(v, _)| v.trim_end())
+        .unwrap_or(value);
+    if value.is_empty() {
+        return None;
+    }
+    let quote = value.chars().next().filter(|ch| *ch == '\'' || *ch == '"');
+    Some((offset, offset + value.len(), quote))
+}
+
+fn locate_flow_scalar_in(
+    value: &str,
+    offset: usize,
+    prefix: &str,
+    wanted: &str,
+    ordinal: Option<usize>,
+    scalar_count: &mut usize,
+) -> Option<(usize, usize, Option<char>)> {
+    let end = value.rfind('}')?;
+    let body = &value[1..end];
+    let mut cursor = 0usize;
+    while cursor < body.len() {
+        while cursor < body.len()
+            && (body.as_bytes()[cursor].is_ascii_whitespace() || body.as_bytes()[cursor] == b',')
+        {
+            cursor += 1;
+        }
+        if cursor >= body.len() {
+            break;
+        }
+        let colon = find_yaml_colon(&body[cursor..])? + cursor;
+        let key = body[cursor..colon].trim().trim_matches(['"', '\'']);
+        let value_start =
+            colon + 1 + body[colon + 1..].len() - body[colon + 1..].trim_start().len();
+        let rest = &body[value_start..];
+        let value_end = flow_value_end(rest);
+        let child = if prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}.{}", prefix, key)
+        };
+        let raw = &rest[..value_end];
+        let item = raw.trim();
+        let item_offset = offset + 1 + value_start + raw.len() - raw.trim_start().len();
+        if item.starts_with('{') {
+            if let Some(found) =
+                locate_flow_scalar_in(item, item_offset, &child, wanted, ordinal, scalar_count)
+            {
+                return Some(found);
+            }
+        } else if item.starts_with('[') {
+            if let Some(found) =
+                locate_flow_sequence_in(item, item_offset, &child, wanted, ordinal, scalar_count)
+            {
+                return Some(found);
+            }
+        } else if let Some(span) = yaml_plain_span(item, item_offset) {
+            *scalar_count += 1;
+            if child == wanted || ordinal == Some(*scalar_count) {
+                return Some(span);
+            }
+        }
+        cursor = value_start + value_end;
+        if body.as_bytes().get(cursor) == Some(&b',') {
+            cursor += 1;
+        }
+    }
+    None
+}
+
+fn locate_flow_sequence_in(
+    value: &str,
+    offset: usize,
+    prefix: &str,
+    wanted: &str,
+    ordinal: Option<usize>,
+    scalar_count: &mut usize,
+) -> Option<(usize, usize, Option<char>)> {
+    let end = value.rfind(']')?;
+    let body = &value[1..end];
+    let mut cursor = 0usize;
+    let mut index = 0usize;
+    while cursor < body.len() {
+        while cursor < body.len()
+            && (body.as_bytes()[cursor].is_ascii_whitespace() || body.as_bytes()[cursor] == b',')
+        {
+            cursor += 1;
+        }
+        if cursor >= body.len() {
+            break;
+        }
+        let end_value = flow_value_end(&body[cursor..]);
+        let raw = &body[cursor..cursor + end_value];
+        let item = raw.trim();
+        let item_offset = offset + 1 + cursor + raw.len() - raw.trim_start().len();
+        let child = format!("{}[{}]", prefix, index);
+        if let Some(span) = yaml_plain_span(item, item_offset) {
+            *scalar_count += 1;
+            if child == wanted || ordinal == Some(*scalar_count) {
+                return Some(span);
+            }
+        }
+        index += 1;
+        cursor += end_value;
+    }
+    None
+}
+
+fn flow_value_end(value: &str) -> usize {
+    let mut quote = None;
+    let mut depth = 0usize;
+    for (index, ch) in value.char_indices() {
+        match (quote, ch) {
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '{' | '[') => depth += 1,
+            (None, '}' | ']') if depth > 0 => depth -= 1,
+            (None, ',') if depth == 0 => return index,
+            _ => {}
+        }
+    }
+    value.len()
+}
+
+fn render_yaml_scalar(value: &str, quote: Option<char>) -> String {
+    match quote {
+        Some('"') => format!("\"{}\"", escape_yaml_double_quoted(value)),
+        Some('\'') => format!("'{}'", value.replace('\'', "''")),
+        _ if is_safe_yaml_plain(value) => value.to_string(),
+        _ => format!("\"{}\"", escape_yaml_double_quoted(value)),
+    }
+}
+
+fn escape_yaml_double_quoted(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+fn is_safe_yaml_plain(value: &str) -> bool {
+    if value.is_empty() || value.trim() != value || value.contains(['\n', '\r']) {
+        return false;
+    }
+    if value.starts_with([
+        '-', '?', ':', '{', '}', '[', ']', ',', '&', '*', '#', '!', '|', '>', '\'', '"', '%', '@',
+        '`',
+    ]) || value.contains(" #")
+    {
+        return false;
+    }
+    if value
+        .char_indices()
+        .any(|(i, c)| c == ':' && value[i + 1..].starts_with(char::is_whitespace))
+    {
+        return false;
+    }
+    !matches!(
+        serde_yaml::from_str::<Value>(value),
+        Ok(Value::Bool(_) | Value::Number(_) | Value::Null)
+    )
 }
 
 #[cfg(test)]
@@ -590,5 +883,56 @@ items:
         let _ = std::fs::remove_file(path);
         assert!(output.starts_with("# Hello\n"));
         assert!(output.contains("greeting: こんにちは"));
+    }
+
+    #[test]
+    fn template_export_updates_sequence_scalar_without_relocating_the_item() {
+        let input = "items:\n  - first\n  - second\nother: keep\n";
+        let parser = YamlParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let first = parsed
+            .segments
+            .iter_mut()
+            .find(|segment| segment.properties.get("key").map(String::as_str) == Some("items[0]"))
+            .unwrap();
+        first.target = "Hello: world".into();
+        let path = std::env::temp_dir().join(format!(
+            "housecat-yaml-sequence-{}.yaml",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+        assert_eq!(reparsed["items"][0].as_str(), Some("Hello: world"));
+        assert_eq!(reparsed["items"][1].as_str(), Some("second"));
+        assert_eq!(reparsed["other"].as_str(), Some("keep"));
+    }
+
+    #[test]
+    fn template_export_updates_flow_mapping_scalar_without_replacing_siblings() {
+        let input = "labels: { greeting: Hello, farewell: Goodbye }\nother: keep\n";
+        let parser = YamlParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let greeting = parsed
+            .segments
+            .iter_mut()
+            .find(|segment| {
+                segment.properties.get("key").map(String::as_str) == Some("labels.greeting")
+            })
+            .unwrap();
+        greeting.target = "Hello: world".into();
+        let path =
+            std::env::temp_dir().join(format!("housecat-yaml-flow-{}.yaml", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+        assert_eq!(
+            reparsed["labels"]["greeting"].as_str(),
+            Some("Hello: world")
+        );
+        assert_eq!(reparsed["labels"]["farewell"].as_str(), Some("Goodbye"));
+        assert_eq!(reparsed["other"].as_str(), Some("keep"));
     }
 }
