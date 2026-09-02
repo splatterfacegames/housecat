@@ -24,6 +24,17 @@ let nextSelectionOperationToken = 0;
 let nextMutationOperationToken = 0;
 let qaRequestToken = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
+const mutationVersions = new Map<string, number>();
+
+function reserveMutation(key: string): number {
+  const version = (mutationVersions.get(key) ?? 0) + 1;
+  mutationVersions.set(key, version);
+  return version;
+}
+
+function ownsMutation(key: string, version: number): boolean {
+  return mutationVersions.get(key) === version;
+}
 
 function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = mutationTails.get(key);
@@ -726,6 +737,7 @@ export const useEditorStore = create<EditorState>()(
         const savedSegment = currentSegment;
         const savedTarget = editingTarget;
         const savedOwnerToken = selectionOwnerToken;
+        const savedMutationVersion = reserveMutation(compositeKey(savedSegment));
 
         const runSave = async (): Promise<boolean> => {
           try {
@@ -742,14 +754,15 @@ export const useEditorStore = create<EditorState>()(
           // the new selection; the durable result remains successful.
           const latest = get();
           const latestSegment = latest.currentSegment;
+          const ownsVersion = ownsMutation(compositeKey(savedSegment), savedMutationVersion);
           // A filter/search replacement may advance generation while retaining
           // the exact editor segment. That segment still owns its persisted
           // baseline; only the live target decides whether dirty state clears.
           const ownsLineage = latest.selectionOwnerToken === savedOwnerToken;
           const ownsSelection = isActiveSegment(latestSegment) &&
             sameSegment(latestSegment, savedSegment) &&
-            ownsLineage;
-          const sameCurrent = isActiveSegment(latestSegment) && sameSegment(latestSegment, savedSegment);
+            ownsLineage && ownsVersion;
+          const sameCurrent = isActiveSegment(latestSegment) && sameSegment(latestSegment, savedSegment) && ownsVersion;
           const ownsEditor = ownsSelection && latest.editingTarget === savedTarget;
           // Always reconcile the durable response into canonical segment data,
           // even when navigation/filtering moved the editor elsewhere. The
@@ -757,12 +770,12 @@ export const useEditorStore = create<EditorState>()(
           // exact unchanged logical selection lineage above.
           set((state) => ({
             isDirty: sameCurrent ? (ownsEditor ? false : latest.editingTarget !== savedTarget) : state.isDirty,
-            segments: state.segments.map((s) =>
+            segments: ownsMutation(compositeKey(savedSegment), savedMutationVersion) ? state.segments.map((s) =>
               sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
+            ) : state.segments,
+            filteredSegments: ownsMutation(compositeKey(savedSegment), savedMutationVersion) ? state.filteredSegments.map((s) =>
               sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
-            ),
+            ) : state.filteredSegments,
             currentSegment: sameCurrent && state.currentSegment
               ? { ...state.currentSegment, target: savedTarget, status: newStatus }
               : state.currentSegment,
@@ -777,6 +790,7 @@ export const useEditorStore = create<EditorState>()(
             latestSegment?.id !== savedSegment.id ||
             latestSegment?.file_id !== savedSegment.file_id ||
             latestSegment?.project_id !== savedSegment.project_id ||
+            !ownsMutation(compositeKey(savedSegment), savedMutationVersion) ||
             latest.selectionOwnerToken !== savedOwnerToken ||
             latest.editingTarget !== savedTarget
           ) return false;
@@ -939,25 +953,27 @@ export const useEditorStore = create<EditorState>()(
         if (!activeProject || currentSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || currentSegment.file_id !== activeFile.id))) return;
         const ownedSegment = currentSegment;
         const lockSelectionToken = selectionRequestToken;
+        const lockMutationVersion = reserveMutation(compositeKey(ownedSegment));
 
         try {
           await enqueueMutation(compositeKey(ownedSegment), () => segmentApi.lock(ownedSegment.id, locked));
           const latest = get();
+          const ownsVersion = ownsMutation(compositeKey(ownedSegment), lockMutationVersion);
           const ownsCurrent = latest.selectionGeneration === selectionGeneration &&
             sameSegment(latest.currentSegment, ownedSegment);
           set((state) => ({
-            segments: state.segments.map((s) =>
+            segments: ownsVersion ? state.segments.map((s) =>
               sameSegment(s, ownedSegment) ? { ...s, locked } : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
+            ) : state.segments,
+            filteredSegments: ownsVersion ? state.filteredSegments.map((s) =>
               sameSegment(s, ownedSegment) ? { ...s, locked } : s
-            ),
-            currentSegment: ownsCurrent && state.currentSegment
+            ) : state.filteredSegments,
+            currentSegment: ownsVersion && ownsCurrent && state.currentSegment
               ? { ...state.currentSegment, locked }
               : state.currentSegment,
           }));
         } catch (error) {
-          if (lockSelectionToken !== selectionRequestToken || !sameSegment(get().currentSegment, ownedSegment)) return;
+          if (lockSelectionToken !== selectionRequestToken || !ownsMutation(compositeKey(ownedSegment), lockMutationVersion) || !sameSegment(get().currentSegment, ownedSegment)) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to lock segment',
           });
@@ -985,28 +1001,31 @@ export const useEditorStore = create<EditorState>()(
         const ownedSegment = currentSegment && sameSegment(currentSegment, segment) ? currentSegment : null;
         const statusTarget = ownedSegment ? get().editingTarget : segment.target;
         const statusOwnerToken = get().selectionOwnerToken;
+        const statusMutationVersion = reserveMutation(compositeKey(segment));
 
         try {
           await enqueueMutation(compositeKey(segment), () => {
             return segmentApi.updateTarget(segment.id, statusTarget, status);
           });
           const latest = get();
+          const ownsVersion = ownsMutation(compositeKey(segment), statusMutationVersion);
           const ownsCurrent = Boolean(ownedSegment) && sameSegment(latest.currentSegment, ownedSegment);
-          const ownsEditor = ownsCurrent && latest.editingTarget === statusTarget && latest.selectionOwnerToken === statusOwnerToken;
+          const ownsEditor = ownsVersion && ownsCurrent && latest.editingTarget === statusTarget && latest.selectionOwnerToken === statusOwnerToken;
           set((state) => ({
-            isDirty: ownsCurrent ? (ownsEditor ? false : latest.editingTarget !== statusTarget) : state.isDirty,
-            segments: state.segments.map((s) =>
+            isDirty: ownsVersion && ownsCurrent ? (ownsEditor ? false : latest.editingTarget !== statusTarget) : state.isDirty,
+            segments: ownsVersion ? state.segments.map((s) =>
               sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
+            ) : state.segments,
+            filteredSegments: ownsVersion ? state.filteredSegments.map((s) =>
               sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
-            ),
-            currentSegment: ownsCurrent && state.currentSegment
+            ) : state.filteredSegments,
+            currentSegment: ownsVersion && ownsCurrent && state.currentSegment
               ? { ...state.currentSegment, target: statusTarget, status }
               : state.currentSegment,
           }));
         } catch (error) {
           if (get().selectionOwnerToken !== statusOwnerToken ||
+            !ownsMutation(compositeKey(segment), statusMutationVersion) ||
             (ownedSegment && (!sameSegment(get().currentSegment, ownedSegment) || get().editingTarget !== statusTarget))) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to update segment status',
@@ -1173,9 +1192,6 @@ export const useEditorStore = create<EditorState>()(
         }
 
         const translatedText = sourceSegment.target;
-        const ownedCurrent = currentSegment;
-        const propagationEditingTarget = get().editingTarget;
-        const propagationWasDirty = get().isDirty;
         const propagationSelectionToken = selectionRequestToken;
         const propagationOwnerToken = get().selectionOwnerToken;
         const propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
@@ -1190,20 +1206,28 @@ export const useEditorStore = create<EditorState>()(
 
         // Update each target segment
         const errors: string[] = [];
+        const publisherErrors: string[] = [];
         const successfulTargetIds: string[] = [];
         const successfulTargetKeys = new Set<string>();
+        const targetMutationVersions = new Map<string, number>();
         for (const targetId of targetIds) {
+          const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id);
+          if (!target) continue;
+          const targetKey = compositeKey(target);
+          const targetVersion = reserveMutation(targetKey);
+          targetMutationVersions.set(targetKey, targetVersion);
           try {
-            await enqueueMutation(compositeKey(segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id)!), () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
+            await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
               notification: 'silent',
               operation: 'segment-propagation',
               context: { segmentId: targetId },
             }));
             successfulTargetIds.push(targetId);
-            const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id);
-            if (target) successfulTargetKeys.add(compositeKey(target));
+            if (ownsMutation(targetKey, targetVersion)) successfulTargetKeys.add(targetKey);
           } catch (err) {
-            errors.push(`Failed to propagate to segment ${targetId}: ${errorText(err)}`);
+            const message = `Failed to propagate to segment ${targetId}: ${errorText(err)}`;
+            errors.push(message);
+            if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
           }
         }
 
@@ -1211,17 +1235,20 @@ export const useEditorStore = create<EditorState>()(
           propagationOwnerToken === get().selectionOwnerToken &&
           useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
           (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === sourceSegment.project_id && useProjectStore.getState().currentFile?.id === sourceSegment.file_id));
-        if (errors.length > 0 && ownsPropagationPublisher) {
-          set({ error: errors.join('; ') });
+        if (publisherErrors.length > 0 && ownsPropagationPublisher) {
+          set({ error: publisherErrors.join('; ') });
         }
 
         // Update local state only for targets that were persisted successfully.
         const latest = get();
-        const ownsCurrent = latest.selectionOwnerToken === propagationOwnerToken &&
-          sameSegment(latest.currentSegment, ownedCurrent);
-        const ownsEditor = ownsCurrent && !propagationWasDirty && latest.editingTarget === propagationEditingTarget;
+        const currentTargetKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
+        const currentTargetVersion = currentTargetKey ? targetMutationVersions.get(currentTargetKey) : undefined;
+        const currentWasUpdated = Boolean(currentTargetKey && currentTargetVersion !== undefined &&
+          successfulTargetKeys.has(currentTargetKey) && ownsMutation(currentTargetKey, currentTargetVersion));
+        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         const updatedSegments = latest.segments.map(s => {
-          if (successfulTargetIds.includes(s.id) && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id) {
+          const key = compositeKey(s);
+          if (successfulTargetIds.includes(s.id) && targetMutationVersions.has(key) && ownsMutation(key, targetMutationVersions.get(key)!)) {
             return { ...s, target: translatedText, status: targetStatus };
           }
           return s;
@@ -1229,14 +1256,18 @@ export const useEditorStore = create<EditorState>()(
 
         const currentFilters = get();
         const filtered = applyFilters(updatedSegments, currentFilters.filterStatus, currentFilters.filterMatchType, currentFilters.filterQaIssues, currentFilters.segmentsWithQaIssues, currentFilters.searchQuery);
+        const ownedSuccessfulTargetIds = successfulTargetIds.filter(targetId => {
+          const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id);
+          return Boolean(target && targetMutationVersions.has(compositeKey(target)) && ownsMutation(compositeKey(target), targetMutationVersions.get(compositeKey(target))!));
+        });
         
         const result: PropagationResult = {
           projectId: sourceSegment.project_id,
           fileId: sourceSegment.file_id,
           sourceSegmentId: fromSegmentId,
-          targetSegmentIds: successfulTargetIds,
+          targetSegmentIds: ownedSuccessfulTargetIds,
           translatedText,
-          count: successfulTargetIds.length,
+          count: ownedSuccessfulTargetIds.length,
           failed: errors.length,
           operationToken: propagationOperationToken,
           selectionOwnerToken: propagationOwnerToken,
@@ -1248,15 +1279,13 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
           ...(stillOwnsOperation ? { lastPropagation: result } : {}),
           // Update current segment if it was one of the targets
-          isDirty: ownsEditor && ownsCurrent && latest.currentSegment && successfulTargetKeys.has(compositeKey(latest.currentSegment))
-            ? false
-            : ownsCurrent && latest.currentSegment && successfulTargetKeys.has(compositeKey(latest.currentSegment))
-              ? latest.editingTarget !== translatedText
-              : latest.isDirty,
-          editingTarget: ownsEditor && latest.currentSegment && successfulTargetKeys.has(compositeKey(latest.currentSegment))
+          isDirty: currentWasUpdated
+            ? (ownsEditor ? false : latest.editingTarget !== translatedText)
+            : latest.isDirty,
+          editingTarget: ownsEditor
             ? translatedText
             : latest.editingTarget,
-          currentSegment: ownsCurrent && latest.currentSegment && successfulTargetKeys.has(compositeKey(latest.currentSegment))
+          currentSegment: currentWasUpdated && latest.currentSegment
             ? { ...latest.currentSegment, target: translatedText, status: targetStatus }
             : latest.currentSegment,
         });
@@ -1266,7 +1295,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last propagation
       undoLastPropagation: async () => {
-        const { lastPropagation, currentSegment, editingTarget } = get();
+        const { lastPropagation } = get();
         
         if (!lastPropagation) {
           throw new Error('No propagation to undo');
@@ -1277,45 +1306,57 @@ export const useEditorStore = create<EditorState>()(
           activeProject?.id !== lastPropagation.projectId ||
           (activeFile && (activeFile.project_id !== lastPropagation.projectId || activeFile.id !== lastPropagation.fileId))
         ) return;
-        const undoOwnerToken = get().selectionOwnerToken;
-        const undoEditingTarget = editingTarget;
         const undoOperationToken = lastPropagation.operationToken;
 
         // Clear targets on propagated segments, retaining any target whose undo
         // failed so the local state does not diverge from the backend.
         const errors: string[] = [];
+        const publisherErrors: string[] = [];
         const successfulUndoIds: string[] = [];
         const successfulUndoKeys = new Set<string>();
+        const undoMutationVersions = new Map<string, number>();
         for (const targetId of lastPropagation.targetSegmentIds) {
+          const target = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
+          if (!target) continue;
+          const targetKey = compositeKey(target);
+          const targetVersion = reserveMutation(targetKey);
+          undoMutationVersions.set(targetKey, targetVersion);
           try {
-            const target = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
-            if (!target) continue;
-            await enqueueMutation(compositeKey(target), () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
+            await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',
               operation: 'segment-propagation-undo',
               context: { segmentId: targetId },
             }));
             successfulUndoIds.push(targetId);
             const targetAfter = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
-            if (targetAfter) successfulUndoKeys.add(compositeKey(targetAfter));
+            if (targetAfter && ownsMutation(targetKey, targetVersion)) successfulUndoKeys.add(compositeKey(targetAfter));
           } catch (err) {
-            errors.push(`Failed to undo propagation on segment ${targetId}: ${errorText(err)}`);
+            const message = `Failed to undo propagation on segment ${targetId}: ${errorText(err)}`;
+            errors.push(message);
+            if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
           }
         }
 
         const ownsUndoPublisher = useProjectStore.getState().currentProject?.id === lastPropagation.projectId &&
           (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === lastPropagation.projectId && useProjectStore.getState().currentFile?.id === lastPropagation.fileId)) &&
           ((!undoOperationToken && get().lastPropagation === lastPropagation) || get().lastPropagation?.operationToken === undoOperationToken);
-        if (errors.length > 0 && ownsUndoPublisher) {
-          set({ error: errors.join('; ') });
+        if (publisherErrors.length > 0 && ownsUndoPublisher) {
+          set({ error: publisherErrors.join('; ') });
         }
 
         // Update local state
         const latest = get();
-        const ownsCurrent = latest.selectionOwnerToken === undoOwnerToken && sameSegment(latest.currentSegment, currentSegment);
-        const ownsEditor = ownsCurrent && latest.editingTarget === undoEditingTarget;
+        const currentUndoKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
+        const currentUndoVersion = currentUndoKey ? undoMutationVersions.get(currentUndoKey) : undefined;
+        const currentWasUndone = Boolean(currentUndoKey && currentUndoVersion !== undefined &&
+          successfulUndoKeys.has(currentUndoKey) && ownsMutation(currentUndoKey, currentUndoVersion));
+        // A target selected while undo is pending still owns the durable result
+        // once its exact composite mutation completes. Only preserve a draft
+        // when the user changed it after that target became current.
+        const ownsEditor = currentWasUndone && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         const updatedSegments = latest.segments.map(s => {
-          if (successfulUndoIds.includes(s.id) && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId) {
+          const key = compositeKey(s);
+          if (successfulUndoIds.includes(s.id) && undoMutationVersions.has(key) && ownsMutation(key, undoMutationVersions.get(key)!) && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId) {
             return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
           return s;
@@ -1332,13 +1373,13 @@ export const useEditorStore = create<EditorState>()(
               ? null
               : { ...lastPropagation, targetSegmentIds: lastPropagation.targetSegmentIds.filter(id => !successfulUndoIds.includes(id)), count: lastPropagation.targetSegmentIds.length - successfulUndoIds.length },
           } : {}),
-          isDirty: ownsCurrent && latest.currentSegment && successfulUndoKeys.has(compositeKey(latest.currentSegment))
+          isDirty: currentWasUndone
             ? (ownsEditor ? false : latest.editingTarget !== '')
             : latest.isDirty,
-          editingTarget: ownsEditor && latest.currentSegment && successfulUndoKeys.has(compositeKey(latest.currentSegment))
+          editingTarget: ownsEditor
             ? ''
             : latest.editingTarget,
-          currentSegment: ownsCurrent && latest.currentSegment && successfulUndoKeys.has(compositeKey(latest.currentSegment))
+          currentSegment: currentWasUndone && latest.currentSegment
             ? { ...latest.currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : latest.currentSegment,
         });
@@ -1346,13 +1387,18 @@ export const useEditorStore = create<EditorState>()(
 
       // Batch propagate all identical segments in the project
       batchPropagate: async () => {
-        const { segments, currentSegment, editingTarget, isDirty, selectionOwnerToken } = get();
+        const { segments, selectionOwnerToken } = get();
         const batchSelectionToken = selectionRequestToken;
         const batchProjectId = useProjectStore.getState().currentProject?.id;
         const batchFile = useProjectStore.getState().currentFile;
         const batchFileId = batchFile?.id;
         const batchOwnerToken = selectionOwnerToken;
-        const activeSegments = segments.filter(isActiveSegment);
+        if (!batchProjectId || (batchFile && batchFile.project_id !== batchProjectId)) {
+          return { propagated: 0, skipped: 0, failed: 0 };
+        }
+        const activeSegments = segments.filter(segment => isActiveSegment(segment) &&
+          segment.project_id === batchProjectId &&
+          (!batchFileId || segment.file_id === batchFileId));
         
         // Find all segments that have translations
         // Group segments by normalized source text
@@ -1370,7 +1416,9 @@ export const useEditorStore = create<EditorState>()(
         let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
+        const publisherErrors: string[] = [];
         const updatedSegmentKeys = new Set<string>();
+        const batchMutationVersions = new Map<string, number>();
         
         // For each group with multiple segments
         for (const [, group] of sourceGroups) {
@@ -1395,19 +1443,22 @@ export const useEditorStore = create<EditorState>()(
               continue; // Already has translation
             }
             
+            const targetKey = compositeKey(targetSegment);
+            const targetVersion = reserveMutation(targetKey);
             try {
-              await enqueueMutation(compositeKey(targetSegment), () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
+              batchMutationVersions.set(targetKey, targetVersion);
+              await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
                 notification: 'silent',
                 operation: 'segment-batch-propagation',
                 context: { segmentId: targetSegment.id },
               }));
-              updatedSegmentKeys.add(compositeKey(targetSegment));
+              if (ownsMutation(targetKey, targetVersion)) updatedSegmentKeys.add(targetKey);
               propagated++;
             } catch (err) {
               failed++;
-              errors.push(
-                `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`
-              );
+              const message = `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`;
+              errors.push(message);
+              if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
             }
           }
         }
@@ -1417,8 +1468,8 @@ export const useEditorStore = create<EditorState>()(
           useProjectStore.getState().currentProject?.id === batchProjectId &&
           useProjectStore.getState().currentFile?.id === batchFileId &&
           useProjectStore.getState().currentFile?.project_id === (batchFile ? batchProjectId : undefined);
-        if (errors.length > 0 && ownsBatchPublisher) {
-          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+        if (publisherErrors.length > 0 && ownsBatchPublisher) {
+          set({ error: publisherErrors.slice(0, 5).join('; ') + (publisherErrors.length > 5 ? ` and ${publisherErrors.length - 5} more...` : '') });
         }
         
         // Update local state
@@ -1431,8 +1482,10 @@ export const useEditorStore = create<EditorState>()(
         
         const latest = get();
         const updatedSegments = latest.segments.map(s => {
-          if (updatedSegmentKeys.has(compositeKey(s))) {
-            const translation = translationMap.get(compositeKey(s));
+          const key = compositeKey(s);
+          const mutationVersion = batchMutationVersions.get(key);
+          if (updatedSegmentKeys.has(key) && mutationVersion !== undefined && ownsMutation(key, mutationVersion)) {
+            const translation = translationMap.get(key);
             if (translation) {
               return { ...s, target: translation, status: 'draft' as SegmentStatus };
             }
@@ -1441,9 +1494,11 @@ export const useEditorStore = create<EditorState>()(
         });
         
         const filtered = applyFilters(updatedSegments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
-        const ownsCurrent = latest.selectionOwnerToken === batchOwnerToken && sameSegment(latest.currentSegment, currentSegment);
-        const currentWasUpdated = ownsCurrent && latest.currentSegment && updatedSegmentKeys.has(compositeKey(latest.currentSegment));
-        const ownsEditor = currentWasUpdated && !isDirty && latest.editingTarget === editingTarget;
+        const currentBatchKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
+        const currentBatchVersion = currentBatchKey ? batchMutationVersions.get(currentBatchKey) : undefined;
+        const currentWasUpdated = Boolean(currentBatchKey && currentBatchVersion !== undefined &&
+          updatedSegmentKeys.has(currentBatchKey) && ownsMutation(currentBatchKey, currentBatchVersion));
+        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         
         set({
           segments: updatedSegments,
@@ -1460,10 +1515,20 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm all segments with translations
       confirmAllSegments: async () => {
-        const { segments, currentSegment, selectionGeneration } = get();
+        const { segments, currentSegment, selectionOwnerToken } = get();
+        const confirmAllSelectionToken = selectionRequestToken;
+        const activeProject = useProjectStore.getState().currentProject;
+        const activeFile = useProjectStore.getState().currentFile;
+        const confirmAllProjectId = activeProject?.id;
+        const confirmAllFileId = activeFile?.id;
+        if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) {
+          return { confirmed: 0, skipped: 0, failed: 0 };
+        }
         
         // Find all segments that have translations and are not already reviewed/approved
         const segmentsToConfirm = segments.filter(s => isActiveSegment(s) &&
+          s.project_id === confirmAllProjectId &&
+          (!confirmAllFileId || s.file_id === confirmAllFileId) &&
           s.target && 
           s.target.trim() !== '' &&
           !s.locked &&
@@ -1475,34 +1540,48 @@ export const useEditorStore = create<EditorState>()(
         let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
+        const publisherErrors: string[] = [];
         const confirmedKeys = new Set<string>();
+        const confirmMutationVersions = new Map<string, number>();
         
         for (const segment of segmentsToConfirm) {
+          const targetKey = compositeKey(segment);
+          const targetVersion = reserveMutation(targetKey);
+          confirmMutationVersions.set(targetKey, targetVersion);
           try {
-            await enqueueMutation(compositeKey(segment), () => segmentApi.confirm(segment.id, {
+            await enqueueMutation(targetKey, () => segmentApi.confirm(segment.id, {
               notification: 'silent',
               operation: 'segment-batch-confirm',
               context: { segmentId: segment.id },
             }));
-            confirmedKeys.add(compositeKey(segment));
+            if (ownsMutation(targetKey, targetVersion)) confirmedKeys.add(targetKey);
             confirmed++;
           } catch (err) {
             failed++;
-            errors.push(`Failed to confirm segment ${segment.segment_number + 1}: ${errorText(err)}`);
+            const message = `Failed to confirm segment ${segment.segment_number + 1}: ${errorText(err)}`;
+            errors.push(message);
+            if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
             skipped++;
           }
         }
         
-        if (errors.length > 0) {
-          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+        const ownsConfirmAllPublisher = confirmAllSelectionToken === selectionRequestToken &&
+          selectionOwnerToken === get().selectionOwnerToken &&
+          useProjectStore.getState().currentProject?.id === confirmAllProjectId &&
+          (!useProjectStore.getState().currentFile ||
+            (useProjectStore.getState().currentFile?.project_id === confirmAllProjectId &&
+              useProjectStore.getState().currentFile?.id === confirmAllFileId));
+        if (publisherErrors.length > 0 && ownsConfirmAllPublisher) {
+          set({ error: publisherErrors.slice(0, 5).join('; ') + (publisherErrors.length > 5 ? ` and ${publisherErrors.length - 5} more...` : '') });
         }
         
         // Update local state
         const latest = get();
-        const ownsCurrent = latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, currentSegment);
+        const ownsCurrent = latest.selectionOwnerToken === selectionOwnerToken && sameSegment(latest.currentSegment, currentSegment);
         const ownsEditor = ownsCurrent && latest.editingTarget === currentSegment?.target;
         const updatedSegments = latest.segments.map(s => {
-          if (confirmedKeys.has(compositeKey(s))) {
+          const key = compositeKey(s);
+          if (confirmedKeys.has(key) && confirmMutationVersions.has(key) && ownsMutation(key, confirmMutationVersions.get(key)!)) {
             return { ...s, status: 'reviewed' as SegmentStatus };
           }
           return s;
@@ -1525,16 +1604,21 @@ export const useEditorStore = create<EditorState>()(
       clearAllTargets: async () => {
         const { segments, currentSegment, editingTarget, isDirty } = get();
         const intendedTarget = currentSegment ? editingTarget : '';
-        const clearSelectionToken = selectionRequestToken;
         const clearOwnerToken = get().selectionOwnerToken;
-        const clearProjectId = useProjectStore.getState().currentProject?.id;
-        const clearFileId = useProjectStore.getState().currentFile?.id;
+        const clearActiveProject = useProjectStore.getState().currentProject;
+        const clearActiveFile = useProjectStore.getState().currentFile;
+        const clearProjectId = clearActiveProject?.id;
+        const clearFileId = clearActiveFile?.id;
+        if (!clearActiveProject || (clearActiveFile && clearActiveFile.project_id !== clearProjectId)) {
+          return { cleared: 0, skipped: 0, failed: 0 };
+        }
         
         // Find all segments that have translations and are not locked
         // Include a dirty current draft even when its canonical row still has
         // the previous persisted target: a save→clear sequence must clear the
         // value after the queued save completes.
         const segmentsToClear = segments
+          .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId))
           .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s)
           .filter(s => isActiveSegment(s) && s.target.trim() !== '' && !s.locked);
         
@@ -1542,36 +1626,43 @@ export const useEditorStore = create<EditorState>()(
         let failed = 0;
         let skipped = 0;
         const errors: string[] = [];
+        const publisherErrors: string[] = [];
         const clearedKeys = new Set<string>();
+        const clearMutationVersions = new Map<string, number>();
         
         for (const segment of segmentsToClear) {
+          const targetKey = compositeKey(segment);
+          const targetVersion = reserveMutation(targetKey);
+          clearMutationVersions.set(targetKey, targetVersion);
           try {
-            await enqueueMutation(compositeKey(segment), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
+            await enqueueMutation(targetKey, () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',
               operation: 'segment-batch-clear',
               context: { segmentId: segment.id },
             }));
-            clearedKeys.add(compositeKey(segment));
+            if (ownsMutation(targetKey, targetVersion)) clearedKeys.add(targetKey);
             cleared++;
           } catch (err) {
             failed++;
-            errors.push(`Failed to clear segment ${segment.segment_number + 1}: ${errorText(err)}`);
+            const message = `Failed to clear segment ${segment.segment_number + 1}: ${errorText(err)}`;
+            errors.push(message);
+            if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
             skipped++;
           }
         }
         
-        const ownsClearPublisher = clearSelectionToken === selectionRequestToken &&
-          clearOwnerToken === get().selectionOwnerToken &&
+        const ownsClearPublisher = clearOwnerToken === get().selectionOwnerToken &&
           useProjectStore.getState().currentProject?.id === clearProjectId &&
-          useProjectStore.getState().currentFile?.id === clearFileId;
-        if (errors.length > 0 && ownsClearPublisher) {
-          set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
+          (!useProjectStore.getState().currentFile ||
+            (useProjectStore.getState().currentFile?.project_id === clearProjectId &&
+              useProjectStore.getState().currentFile?.id === clearFileId));
+        if (publisherErrors.length > 0 && ownsClearPublisher) {
+          set({ error: publisherErrors.slice(0, 5).join('; ') + (publisherErrors.length > 5 ? ` and ${publisherErrors.length - 5} more...` : '') });
         }
         
         // Update local state
         const latest = get();
         const ownsCurrent = latest.selectionOwnerToken === clearOwnerToken &&
-          clearSelectionToken === selectionRequestToken &&
           sameSegment(latest.currentSegment, currentSegment);
         const ownsEditor = ownsCurrent && latest.editingTarget === intendedTarget;
         const currentWasCleared = Boolean(ownsCurrent && latest.currentSegment && clearedKeys.has(compositeKey(latest.currentSegment)));
