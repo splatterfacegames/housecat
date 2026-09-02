@@ -323,8 +323,8 @@ const disabledStyle: CSSProperties = {
 };
 
 export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
-  const { currentProject } = useProjectStore();
-  const { segments, selectSegmentById } = useEditorStore();
+  const { currentProject, getProjectSessionToken } = useProjectStore();
+  const { segments, selectSegmentById, reconcileProjectSegments } = useEditorStore();
 
   const [mode, setMode] = useState<DialogMode>('find');
   const [state, setState] = useState<DialogState>('idle');
@@ -394,22 +394,29 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
     if (!currentProject || !settings.find_text.trim()) return;
 
     const requestId = ++requestRef.current;
+    const ownerProjectId = currentProject.id;
+    const ownerSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
     setResult(null);
     setState('replacing');
     setError(null);
 
     try {
-      const result = await segmentApi.replaceInProject(currentProject.id, settings);
-      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+      const result = await segmentApi.replaceInProject(ownerProjectId, settings);
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== ownerProjectId || getProjectSessionToken() !== ownerSessionToken) return;
+      // Reconcile durable replacements into canonical editor rows while
+      // preserving a newer live draft on the selected row. This avoids a
+      // stale editor save reintroducing text that Replace All removed.
+      await reconcileProjectSegments(ownerProjectId);
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== ownerProjectId || getProjectSessionToken() !== ownerSessionToken) return;
       setResult(result);
       setResultRevision(requestId);
       setState('done');
     } catch (err) {
-      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== ownerProjectId || getProjectSessionToken() !== ownerSessionToken) return;
       setError(err instanceof Error ? err.message : 'Replace failed');
       setState('results');
     }
-  }, [currentProject, settings]);
+  }, [currentProject, settings, getProjectSessionToken, reconcileProjectSegments]);
 
   const goToMatch = useCallback((match: FindMatch) => {
     if (resultRevision !== requestRef.current) return;

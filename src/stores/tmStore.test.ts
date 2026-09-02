@@ -250,6 +250,21 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
   });
 
+  it('reconciles a durable TMX import after a later management request takes the UI token', async () => {
+    let resolveImport!: (count: number) => void;
+    vi.mocked(fileApi.importTmx).mockReturnValueOnce(new Promise(resolve => { resolveImport = resolve; }));
+    vi.mocked(tmApi.list).mockResolvedValue([]);
+    vi.mocked(tmApi.create).mockResolvedValue({ id: 'tm-2' } as never);
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 2 } as never] });
+
+    const importing = useTmStore.getState().importTmx('tm-1', '/memory/import.tmx');
+    await useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    resolveImport(4);
+    await importing;
+
+    expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
+  });
+
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(

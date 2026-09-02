@@ -25,6 +25,10 @@ let nextMutationOperationToken = 0;
 let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
+// Latest target value promised by a mutation already reserved/queued for a
+// row. Aggregate clears consult this eventual baseline instead of inferring
+// intent from the invocation snapshot or merely from tail presence.
+const queuedTargetBaselines = new Map<string, string>();
 const mutationVersions = new Map<string, number>();
 const completedMutationVersions = new Map<string, number>();
 
@@ -62,7 +66,10 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const next = previous ? previous.then(task, task) : task();
   mutationTails.set(key, next);
   const cleanup = () => {
-    if (mutationTails.get(key) === next) mutationTails.delete(key);
+    if (mutationTails.get(key) === next) {
+      mutationTails.delete(key);
+      queuedTargetBaselines.delete(key);
+    }
   };
   void next.then(cleanup, cleanup);
   return next;
@@ -191,6 +198,8 @@ interface EditorState {
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
   loadProjectSegments: (projectId: string) => Promise<void>;
+  /** Reconciles durable project-wide writes without replacing a live draft. */
+  reconcileProjectSegments: (projectId: string) => Promise<boolean>;
   /** Resolves with the exact selection owner token, or null when rejected. */
   selectSegment: (index: number) => Promise<string | null>;
   selectSegmentById: (id: string, owner?: Omit<SegmentIdentity, 'segmentId'>) => Promise<boolean>;
@@ -536,6 +545,33 @@ export const useEditorStore = create<EditorState>()(
         }
       },
 
+      reconcileProjectSegments: async (projectId) => {
+        if (useProjectStore.getState().currentProject?.id !== projectId) return false;
+        const before = get();
+        const currentIdentity = before.currentSegment ? compositeKey(before.currentSegment) : null;
+        const liveDraft = before.editingTarget;
+        const wasDirty = before.isDirty;
+        try {
+          const segments = await segmentApi.listByProject(projectId);
+          const latestProject = useProjectStore.getState().currentProject;
+          if (latestProject?.id !== projectId) return false;
+          const latest = get();
+          const filtered = applyFilters(segments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
+          const current = currentIdentity ? segments.find(segment => compositeKey(segment) === currentIdentity) ?? null : null;
+          const preserveDraft = Boolean(current && wasDirty && liveDraft !== current.target);
+          set({
+            segments,
+            filteredSegments: filtered,
+            currentSegment: current,
+            editingTarget: preserveDraft ? liveDraft : current?.target ?? '',
+            isDirty: preserveDraft,
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
       // Select segment by index
       selectSegment: async (index) => {
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
@@ -782,6 +818,7 @@ export const useEditorStore = create<EditorState>()(
         const savedOwnerToken = selectionOwnerToken;
         const savedMutationKey = mutationKey(savedSegment, 'target');
         const savedMutationVersion = reserveMutation(savedMutationKey);
+        queuedTargetBaselines.set(savedMutationKey, savedTarget);
 
         const runSave = async (): Promise<boolean> => {
           try {
@@ -876,6 +913,7 @@ export const useEditorStore = create<EditorState>()(
             get().editingTarget !== intendedTarget) return;
           const confirmedTarget = intendedTarget;
           confirmMutationVersion = reserveMutation(confirmMutationKey);
+          queuedTargetBaselines.set(confirmMutationKey, confirmedTarget);
           // Then confirm
           await enqueueMutation(confirmMutationKey, () => segmentApi.confirm(ownedSegment.id));
           const latest = get();
@@ -1289,7 +1327,9 @@ export const useEditorStore = create<EditorState>()(
         // while an earlier target is awaiting the backend.
         for (const target of propagationTargets) {
           const targetKey = compositeKey(target);
-          targetMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
+          const targetMutationKey = mutationKey(target, 'target');
+          targetMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
+          queuedTargetBaselines.set(targetMutationKey, translatedText);
         }
         for (const target of propagationTargets) {
           const targetId = target.id;
@@ -1440,7 +1480,9 @@ export const useEditorStore = create<EditorState>()(
         );
         for (const target of undoTargets) {
           const targetKey = compositeKey(target);
-          undoMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
+          const targetMutationKey = mutationKey(target, 'target');
+          undoMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
+          queuedTargetBaselines.set(targetMutationKey, '');
         }
         for (const target of undoTargets) {
           const targetId = target.id;
@@ -1595,9 +1637,11 @@ export const useEditorStore = create<EditorState>()(
             batchTargets.push({ target: targetSegment, source: sourceSegment });
           }
         }
-        for (const { target } of batchTargets) {
+        for (const { target, source } of batchTargets) {
           const targetKey = compositeKey(target);
-          batchMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
+          const targetMutationKey = mutationKey(target, 'target');
+          batchMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
+          queuedTargetBaselines.set(targetMutationKey, source.target);
         }
         // Execute the pre-authorized targets sequentially.
         for (const { target: targetSegment, source: sourceSegment } of batchTargets) {
@@ -1713,7 +1757,9 @@ export const useEditorStore = create<EditorState>()(
         const confirmMutationVersions = new Map<string, number>();
         for (const segment of segmentsToConfirm) {
           const targetKey = compositeKey(segment);
-          confirmMutationVersions.set(targetKey, reserveMutation(mutationKey(segment, 'target')));
+          const targetMutationKey = mutationKey(segment, 'target');
+          confirmMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
+          queuedTargetBaselines.set(targetMutationKey, segment.target);
         }
         for (const segment of segmentsToConfirm) {
           const targetKey = compositeKey(segment);
@@ -1814,7 +1860,8 @@ export const useEditorStore = create<EditorState>()(
         const clearTargetSnapshots = new Map(segmentsToClear.map(segment => [compositeKey(segment), segment.target]));
         for (const segment of segmentsToClear) {
           const targetKey = compositeKey(segment);
-          clearMutationVersions.set(targetKey, reserveMutation(mutationKey(segment, 'target')));
+          const targetMutationKey = mutationKey(segment, 'target');
+          clearMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
         }
         for (const segment of segmentsToClear) {
           const targetKey = compositeKey(segment);
@@ -1826,8 +1873,9 @@ export const useEditorStore = create<EditorState>()(
             // that case the canonical snapshot is still empty, but the clear
             // must enqueue a real empty write behind the save rather than a
             // no-op that leaves the just-persisted draft translated.
-            const clearAfterPendingSave = canonical?.target.trim() === '' &&
-              segment.target.trim() !== '' && mutationTails.has(mutationKey(segment, 'target'));
+            const eventualTarget = queuedTargetBaselines.get(mutationKey(segment, 'target')) ?? canonical?.target ?? segment.target;
+            const clearAfterPendingSave = canonical?.target.trim() === '' && eventualTarget.trim() !== '';
+            queuedTargetBaselines.set(mutationKey(segment, 'target'), '');
             if (canonical?.target.trim() !== '' || clearAfterPendingSave) {
               await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
                 notification: 'silent',

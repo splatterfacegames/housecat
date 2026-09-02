@@ -322,7 +322,7 @@ export const projectApi = {
 
   list: async (): Promise<Project[]> => {
     if (isTauri()) {
-      return invoke('list_projects', undefined, { notification: 'interactive' });
+      return invoke('list_projects', undefined, { notification: 'silent', operation: 'startup-project-list' });
     }
     await delay();
     return mockState.projects;
@@ -1571,7 +1571,7 @@ export const qaApi = {
 export const settingsApi = {
   get: async (): Promise<AppSettings> => {
     if (isTauri()) {
-      return invoke('get_settings', undefined, { notification: 'interactive' });
+      return invoke('get_settings', undefined, { notification: 'silent', operation: 'startup-settings-read' });
     }
     await delay();
     return mockSettings;

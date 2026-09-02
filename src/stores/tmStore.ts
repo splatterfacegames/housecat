@@ -363,14 +363,14 @@ export const useTmStore = create<TmState>()(
           tmDurableCompletionToken += 1;
           // Refresh TM list to get updated entry count
           await get().loadTms();
-          if (requestToken !== tmManagementRequestToken) { finish(); return count; }
-          // The import is durable even when the overlapping list read failed;
-          // do not leave that read's error visible as an import failure.
-          if (requestToken === tmManagementRequestToken) set(state => {
+          // The import is durable even when a later management request has
+          // taken the UI token. Reconcile the known row/count independently
+          // of that token; only the import invocation may clear its error.
+          set(state => {
             const importedCount = durableEntryCount + count;
             const found = state.tms.some(tm => tm.id === tmId);
             return {
-              error: null,
+              ...(requestToken === tmManagementRequestToken ? { error: null } : {}),
               // A successful list may be an older snapshot or omit the TM
               // entirely. Preserve the durable row/count instead of allowing
               // the refresh to erase the known import result.

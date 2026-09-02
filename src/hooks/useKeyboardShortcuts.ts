@@ -34,9 +34,7 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
@@ -93,8 +91,16 @@ export function useKeyboardShortcuts() {
     const isMod = e.ctrlKey || e.metaKey;
     
     // Ignore shortcuts when typing in input fields (except for specific ones)
-    const target = e.target as HTMLElement;
-    const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const target = e.target as HTMLElement | null;
+    const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+
+    // A rendered modal or completion popup owns its entire keyboard surface.
+    // Window listeners run after bubbling component handlers, so this guard
+    // prevents a modal action (for example Add Glossary Term) from also
+    // confirming the background segment or moving focus globally.
+    if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]') || document.querySelector('[data-autocomplete-open="true"]')) {
+      return;
+    }
 
     // Command palette: works everywhere, including while typing
     if (isMod && (e.key === 'k' || e.key === 'K')) {
@@ -423,15 +429,6 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Ctrl/Cmd + Shift + P: History back (previous visited segment)
-    if (isMod && e.shiftKey && e.key === 'P') {
-      e.preventDefault();
-      if (canHistoryBack()) {
-        historyBack();
-      }
-      return;
-    }
-
     // Ctrl/Cmd + Shift + N: History forward (next visited segment)
     if (isMod && e.shiftKey && e.key === 'N') {
       e.preventDefault();
@@ -625,9 +622,7 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
@@ -700,7 +695,6 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + I', action: 'Insert source at cursor' },
   { keys: 'Ctrl/Cmd + I', action: 'Insert TM match at cursor' },
   { keys: 'Ctrl/Cmd + Shift + A', action: 'Select source text' },
-  { keys: 'Ctrl/Cmd + Shift + P', action: 'History back (previous visited)' },
   { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
   { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
   { keys: 'Ctrl/Cmd + Shift + M', action: 'Go to source of selected TM match' },

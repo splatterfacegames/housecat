@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   updateEntry: vi.fn(),
   deleteEntry: vi.fn(),
   importEntries: vi.fn(),
+  list: vi.fn(),
+  listEntries: vi.fn(),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -49,6 +51,8 @@ beforeEach(() => {
   mocks.updateEntry.mockResolvedValue(undefined);
   mocks.deleteEntry.mockResolvedValue(undefined);
   mocks.importEntries.mockResolvedValue([entry]);
+  mocks.list.mockResolvedValue([]);
+  mocks.listEntries.mockResolvedValue([]);
 });
 
 describe('glossary content revision', () => {
@@ -99,5 +103,26 @@ describe('glossary content revision', () => {
 
     expect(useGlossaryStore.getState().entries).toEqual([committed]);
     expect(useGlossaryStore.getState().contentRevision).toBe(1);
+  });
+
+  it('does not let an older glossary list overwrite a newer list', async () => {
+    let resolveOld!: (value: unknown[]) => void;
+    mocks.list.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve; }));
+    mocks.list.mockResolvedValueOnce([{ id: 'glossary-2' }]);
+    const old = useGlossaryStore.getState().loadGlossaries();
+    const newer = useGlossaryStore.getState().loadGlossaries();
+    await newer;
+    resolveOld([{ id: 'stale' }]);
+    await old;
+    expect(useGlossaryStore.getState().glossaries).toEqual([{ id: 'glossary-2' }]);
+  });
+
+  it('does not append a completed add to a different selected glossary', async () => {
+    const second = { ...entry, id: 'entry-2', glossary_id: 'glossary-2' };
+    mocks.addEntry.mockResolvedValueOnce(second);
+    const add = useGlossaryStore.getState().addEntryToGlossary('glossary-2', 'x', 'y');
+    useGlossaryStore.setState({ selectedGlossaryId: 'glossary-1' });
+    await add;
+    expect(useGlossaryStore.getState().entries).toEqual([entry]);
   });
 });

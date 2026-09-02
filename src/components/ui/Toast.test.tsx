@@ -98,3 +98,23 @@ it('keeps toasts without a stable operation key distinct', async () => {
     expect(screen.getAllByRole('alert')).toHaveLength(2);
   });
 });
+
+it('returns the stable id and moves a replaced toast to the most recent position', async () => {
+  let firstId = '';
+  let replacementId = '';
+  function Trigger() {
+    const { addToast } = useToast();
+    useEffect(() => {
+      firstId = addToast('First', { duration: 0, dedupeKey: 'same' });
+      addToast('Other', { duration: 0, dedupeKey: 'other' });
+      replacementId = addToast('Replacement', { duration: 0, dedupeKey: 'same' });
+    }, [addToast]);
+    return null;
+  }
+
+  render(<ToastProvider><Trigger /></ToastProvider>);
+  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+  expect(replacementId).toBe(firstId);
+  const alerts = screen.getAllByRole('alert');
+  expect(alerts[1]?.textContent).toContain('Replacement');
+});

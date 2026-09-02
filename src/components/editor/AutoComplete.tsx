@@ -428,6 +428,7 @@ export const AutoComplete = memo(function AutoComplete({
   return (
     <div
       ref={containerRef}
+      data-autocomplete-open="true"
       style={{ ...containerStyle, top: position.top, left: position.left }}
     >
       {/* Header */}

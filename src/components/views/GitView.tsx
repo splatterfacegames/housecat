@@ -5,7 +5,7 @@
  * Includes Changes tab for uncommitted translation changes.
  */
 
-import { useEffect, useState, useRef, useMemo } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { gitApi } from '../../lib/api';
@@ -112,8 +112,17 @@ function GraphLines({ commits }: { commits: GraphNode[] }) {
 
 type ViewTab = 'changes' | 'history';
 
+function currentProjectOwnership(fallbackProject: { id: string } | null, fallbackSession: number) {
+  const store = useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null; getProjectSessionToken?: () => number } };
+  const snapshot = store.getState?.();
+  return {
+    projectId: snapshot?.currentProject?.id ?? fallbackProject?.id,
+    sessionToken: snapshot?.getProjectSessionToken?.() ?? fallbackSession,
+  };
+}
+
 export function GitView() {
-  const { currentProject } = useProjectStore();
+  const { currentProject, getProjectSessionToken } = useProjectStore();
   const checkpointRevision = useUIStore((s) => s.checkpointRevision);
   const [activeTab, setActiveTab] = useState<ViewTab>('changes');
   const [commitGraph, setCommitGraph] = useState<CommitGraph | null>(null);
@@ -127,22 +136,21 @@ export function GitView() {
   const [lfsAvailable, setLfsAvailable] = useState(false);
   const [processingExtension, setProcessingExtension] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const requestTokenRef = useRef(0);
+  const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
+  useEffect(() => () => { mountedRef.current = false; requestTokenRef.current += 1; }, []);
 
-  // Reloads on checkpointRevision as well, so a checkpoint created from the
-  // dialog shows up in History without a manual refresh.
-  useEffect(() => {
-    if (currentProject) {
-      checkAndLoadRepo();
-    }
-  }, [currentProject, checkpointRevision]);
-
-  const checkAndLoadRepo = async () => {
+  const checkAndLoadRepo = useCallback(async () => {
     if (!currentProject) return;
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
 
     setIsLoading(true);
     setError(null);
     try {
       const repoExists = await gitApi.isRepo(currentProject.path);
+      if (!owns()) return;
       setIsRepo(repoExists);
       if (repoExists) {
         const [graph, lfsCheck, extensions] = await Promise.all([
@@ -157,24 +165,34 @@ export function GitView() {
             context: { projectId: currentProject.id },
           }).catch(() => []),
         ]);
+        if (!owns()) return;
         setCommitGraph(graph);
         setLfsAvailable(lfsCheck);
         setUntrackedExtensions(extensions);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load history');
+      if (owns()) setError(err instanceof Error ? err.message : 'Failed to load history');
     } finally {
-      setIsLoading(false);
+      if (owns()) setIsLoading(false);
     }
-  };
+  }, [currentProject, projectSessionToken]);
+
+  // Reloads on checkpointRevision as well, so a checkpoint created from the
+  // dialog shows up in History without a manual refresh.
+  useEffect(() => {
+    if (currentProject) void checkAndLoadRepo();
+  }, [currentProject, checkpointRevision, checkAndLoadRepo]);
 
   const initializeRepo = async () => {
     if (!currentProject || isInitializing) return;
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
 
     setIsInitializing(true);
     setError(null);
     try {
       await gitApi.init(currentProject.path);
+      if (!owns()) return;
       setIsRepo(true);
       // Load the commit graph and check for extensions after initialization
       const [graph, lfsCheck, extensions] = await Promise.all([
@@ -189,28 +207,31 @@ export function GitView() {
           context: { projectId: currentProject.id },
         }).catch(() => []),
       ]);
+      if (!owns()) return;
       setCommitGraph(graph);
       setLfsAvailable(lfsCheck);
       setUntrackedExtensions(extensions);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to initialize repository');
+      if (owns()) setError(err instanceof Error ? err.message : 'Failed to initialize repository');
     } finally {
-      setIsInitializing(false);
+      if (owns()) setIsInitializing(false);
     }
   };
 
   const loadCommitGraph = async () => {
     if (!currentProject) return;
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
 
     setIsLoading(true);
     setError(null);
     try {
       const graph = await gitApi.getCommitGraph(currentProject.path, 100);
-      setCommitGraph(graph);
+      if (owns()) setCommitGraph(graph);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load history');
+      if (owns()) setError(err instanceof Error ? err.message : 'Failed to load history');
     } finally {
-      setIsLoading(false);
+      if (owns()) setIsLoading(false);
     }
   };
 
@@ -221,14 +242,17 @@ export function GitView() {
       return;
     }
 
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
     setIsRollingBack(true);
     try {
       await gitApi.rollbackTo(currentProject.path, commitId);
-      await loadCommitGraph();
+      if (owns()) await loadCommitGraph();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to rollback');
+      if (owns()) setError(err instanceof Error ? err.message : 'Failed to rollback');
     } finally {
-      setIsRollingBack(false);
+      const latest = currentProjectOwnership(currentProject, owner.sessionToken);
+      if (mountedRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) setIsRollingBack(false);
     }
   };
 
@@ -239,6 +263,8 @@ export function GitView() {
   const handleTrackExtension = async (extension: string, asLfs: boolean) => {
     if (!currentProject || processingExtension) return;
 
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
     setProcessingExtension(extension);
     try {
       if (asLfs) {
@@ -247,11 +273,11 @@ export function GitView() {
         await gitApi.trackExtensionText(currentProject.path, extension);
       }
       // Remove the processed extension from the list
-      setUntrackedExtensions((prev) => prev.filter((e) => e.extension !== extension));
+      if (owns()) setUntrackedExtensions((prev) => prev.filter((e) => e.extension !== extension));
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Failed to track extension: ${extension}`);
+      if (owns()) setError(err instanceof Error ? err.message : `Failed to track extension: ${extension}`);
     } finally {
-      setProcessingExtension(null);
+      if (owns()) setProcessingExtension(null);
     }
   };
 
