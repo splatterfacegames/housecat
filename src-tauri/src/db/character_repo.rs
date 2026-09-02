@@ -356,17 +356,36 @@ impl<'a> CharacterRepository<'a> {
         let conn = self.db.get()?;
         match card_id {
             Some(card_id) => {
-                if Self::card_for_project_on(&conn, project_id, card_id)?.is_none() {
+                // Keep the visibility check in the same write statement as
+                // the upsert.  An unlink transaction can therefore win the
+                // interleaving and make this a no-op, instead of a stale
+                // pre-check recreating a relation after unlink commits.
+                let changed = conn.execute(
+                    "INSERT INTO speaker_card_links (project_id, speaker, card_id)
+                     SELECT ?, ?, ?
+                     WHERE EXISTS (
+                         SELECT 1 FROM character_cards
+                         WHERE id = ? AND project_id = ?
+                     ) OR EXISTS (
+                         SELECT 1 FROM project_character_cards
+                         WHERE project_id = ? AND character_card_id = ?
+                     )
+                     ON CONFLICT(project_id, speaker) DO UPDATE SET card_id = excluded.card_id",
+                    params![
+                        project_id.to_string(),
+                        speaker,
+                        card_id.to_string(),
+                        card_id.to_string(),
+                        project_id.to_string(),
+                        project_id.to_string(),
+                        card_id.to_string(),
+                    ],
+                )?;
+                if changed == 0 {
                     return Err(super::DbError::Validation(
                         "That character card is not available in the active project".to_string(),
                     ));
                 }
-                conn.execute(
-                    "INSERT INTO speaker_card_links (project_id, speaker, card_id)
-                     VALUES (?, ?, ?)
-                     ON CONFLICT(project_id, speaker) DO UPDATE SET card_id = excluded.card_id",
-                    params![project_id.to_string(), speaker, card_id.to_string()],
-                )?;
             }
             None => {
                 conn.execute(
@@ -613,16 +632,47 @@ impl<'a> CharacterRepository<'a> {
         };
 
         for segment_id in segment_ids {
-            let segment_project: Option<String> = tx
+            let segment: Option<(Option<String>, String, String)> = tx
                 .query_row(
-                    "SELECT project_id FROM segments WHERE id = ?",
-                    [segment_id.to_string()],
+                    "SELECT metadata, target, modified_at FROM segments
+                     WHERE id = ? AND project_id = ?",
+                    params![segment_id.to_string(), project_id.to_string()],
+                    |row| Ok((row.get("metadata")?, row.get("target")?, row.get("modified_at")?)),
+                )
+                .optional()?;
+            let Some((metadata, target, modified_at)) = segment else {
+                return Err(super::DbError::Validation(
+                    "Every rework segment must belong to the active project".to_string(),
+                ));
+            };
+            if target.trim().is_empty()
+                || crate::db::parse_datetime(&modified_at) >= card.modified_at
+            {
+                return Err(super::DbError::Validation(
+                    "Every rework segment must be stale for the current character card".to_string(),
+                ));
+            }
+            let speaker = metadata
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<SegmentMetadata>(raw).ok())
+                .and_then(|metadata| metadata.resname)
+                .and_then(|resname| speaker_from_resname(&resname))
+                .ok_or_else(|| {
+                    super::DbError::Validation(
+                        "Every rework segment must have a speaker linked to this card".to_string(),
+                    )
+                })?;
+            let linked: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM speaker_card_links
+                     WHERE project_id = ? AND speaker = ? AND card_id = ?",
+                    params![project_id.to_string(), speaker, card_id.to_string()],
                     |row| row.get(0),
                 )
                 .optional()?;
-            if segment_project.as_deref() != Some(&project_id.to_string()) {
+            if linked.is_none() {
                 return Err(super::DbError::Validation(
-                    "Every rework segment must belong to the active project".to_string(),
+                    "Every rework segment must have a speaker linked to this card".to_string(),
                 ));
             }
         }
@@ -1209,6 +1259,7 @@ mod tests {
 
         repo.unlink_card_from_project(&shared_project, &card.id)
             .unwrap();
+        assert!(repo.set_speaker_link(&shared_project, "INES", Some(&card.id)).is_err());
         assert!(repo.get_card(&card.id).unwrap().is_some());
         assert_eq!(repo.list_cards(&shared_project).unwrap().len(), 0);
         assert_eq!(repo.list_cards(&owner_project).unwrap().len(), 1);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { useCharacterStore } from './characterStore';
+import { resetCharacterStoreConcurrencyState, useCharacterStore } from './characterStore';
 import { characterApi } from '../lib/api';
 import {
   emptyCardData,
@@ -27,6 +27,7 @@ const card = (id: string): CharacterCard => ({
 
 describe('characterStore import safety', () => {
   beforeEach(() => {
+    resetCharacterStoreConcurrencyState();
     vi.restoreAllMocks();
     useCharacterStore.setState({
       cards: [],
@@ -45,7 +46,9 @@ describe('characterStore import safety', () => {
       staleLoadGeneration: 0,
       reworkLoadGeneration: 0,
       deletionGeneration: 0,
+      projectDeletionGenerations: {},
       cardMutationGenerations: {},
+      speakerCardMutationGenerations: {},
       pendingStaleCount: null,
       queuedReworkCount: null,
       isLoading: false,
@@ -1677,6 +1680,56 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().staleSegments).toEqual([]);
   });
 
+  it('does not cancel a stale load when an unrelated card is deleted', async () => {
+    const projectId = 'project-stale-unrelated-delete';
+    const cardId = 'stale-card-a';
+    const otherCardId = 'stale-card-b';
+    const staleResponse = deferred<StaleSegment[]>();
+    const stale: StaleSegment = {
+      segment_id: 'still-valid-stale-segment', index: 0, source: 'source', target: 'target',
+      speaker: 'INES', modified_at: '2026-01-01T00:00:00Z',
+    };
+    vi.spyOn(characterApi, 'listStaleSegments').mockReturnValue(staleResponse.promise);
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+    useCharacterStore.setState({
+      cards: [
+        { ...card(cardId), project_id: projectId },
+        { ...card(otherCardId), project_id: projectId },
+      ],
+      selectedCardId: cardId,
+      activeProjectId: projectId,
+      projectGeneration: 1,
+    });
+
+    const loading = useCharacterStore.getState().loadStaleSegments(cardId, projectId);
+    await useCharacterStore.getState().deleteCard(otherCardId, projectId, 'global');
+    staleResponse.resolve([stale]);
+    await loading;
+
+    expect(useCharacterStore.getState().staleSegments).toEqual([stale]);
+  });
+
+  it('invalidates stale lines when their speaker remaps', async () => {
+    const projectId = 'project-stale-speaker-remap';
+    const cardId = 'stale-speaker-card';
+    const response = deferred<StaleSegment[]>();
+    vi.spyOn(characterApi, 'listStaleSegments').mockReturnValue(response.promise);
+    vi.spyOn(characterApi, 'setSpeakerCard').mockResolvedValue(undefined);
+    useCharacterStore.setState({
+      activeProjectId: projectId,
+      projectGeneration: 1,
+      selectedCardId: cardId,
+      speakers: [{ project_id: projectId, speaker: 'INES', card_id: cardId, segment_count: 1 }],
+    });
+
+    const loading = useCharacterStore.getState().loadStaleSegments(cardId, projectId);
+    await useCharacterStore.getState().setSpeakerCard(projectId, 'INES', null);
+    response.resolve([]);
+    await loading;
+
+    expect(useCharacterStore.getState().staleSegments).toEqual([]);
+  });
+
   it('publishes only the latest rework filter request', async () => {
     const projectId = 'project-rework-filter-order';
     const pending = deferred<ReworkRequest[]>();
@@ -1810,6 +1863,67 @@ describe('characterStore import safety', () => {
 
     expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('second-card');
     expect(useCharacterStore.getState().error).toBeNull();
+  });
+
+  it('restores the latest durable success when a superseding remap fails', async () => {
+    const projectId = 'project-speaker-success-failure-fallback';
+    const first = deferred<void>();
+    const second = deferred<void>();
+    let calls = 0;
+    let durableCard: string | null = null;
+    vi.spyOn(characterApi, 'setSpeakerCard').mockImplementation((_project, _speaker, cardId) => {
+      calls += 1;
+      const response = calls === 1 ? first.promise : second.promise;
+      return response.then(() => { durableCard = cardId; });
+    });
+    useCharacterStore.setState({
+      activeProjectId: projectId,
+      projectGeneration: 1,
+      speakers: [{ project_id: projectId, speaker: 'INES', card_id: null, segment_count: 1 }],
+    });
+
+    const firstMapping = useCharacterStore.getState().setSpeakerCard(projectId, 'INES', 'card-a');
+    const secondMapping = useCharacterStore.getState().setSpeakerCard(projectId, 'INES', 'card-b');
+    first.resolve();
+    await firstMapping;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(2);
+    second.reject(new Error('newer write failed'));
+    await secondMapping;
+
+    expect(durableCard).toBe('card-a');
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('card-a');
+  });
+
+  it('keeps a mid-tail card load on the durable remap fallback', async () => {
+    const projectId = 'project-speaker-mid-tail-load';
+    const first = deferred<void>();
+    const second = deferred<void>();
+    let calls = 0;
+    vi.spyOn(characterApi, 'setSpeakerCard').mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    vi.spyOn(characterApi, 'list').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([{
+      project_id: projectId, speaker: 'INES', card_id: null, segment_count: 1,
+    }]);
+    useCharacterStore.setState({
+      activeProjectId: projectId,
+      projectGeneration: 1,
+      speakers: [{ project_id: projectId, speaker: 'INES', card_id: null, segment_count: 1 }],
+    });
+
+    const firstMapping = useCharacterStore.getState().setSpeakerCard(projectId, 'INES', 'card-a');
+    const secondMapping = useCharacterStore.getState().setSpeakerCard(projectId, 'INES', 'card-b');
+    first.resolve();
+    await firstMapping;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await useCharacterStore.getState().loadCards(projectId);
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('card-a');
+    second.resolve();
+    await secondMapping;
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('card-b');
   });
 
   it.each([

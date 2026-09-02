@@ -178,6 +178,7 @@ const DIAGNOSTIC_OPERATION_CODES = new Set([
   'auto-import-checkpoint', 'auto-import-scan', 'file-export', 'open-logs-directory',
   'segment-batch-clear', 'segment-batch-confirm', 'segment-batch-propagation',
   'segment-propagation', 'segment-propagation-undo',
+  'character-stale-refresh', 'character-rework-refresh',
 ]);
 
 function diagnosticCode(value: string, allowlist: Set<string>): string {
@@ -1835,10 +1836,14 @@ export const characterApi = {
     };
   },
 
-  listStaleSegments: async (cardId: string, projectId?: string): Promise<StaleSegment[]> => {
+  listStaleSegments: async (
+    cardId: string,
+    projectId?: string,
+    options: ApiInvokeOptions = { notification: 'interactive' }
+  ): Promise<StaleSegment[]> => {
     if (isTauri()) {
       if (!projectId) throw new Error('An active project is required to list stale segments');
-      return invoke('list_stale_character_segments', { projectId, cardId }, { notification: 'interactive' });
+      return invoke('list_stale_character_segments', { projectId, cardId }, options);
     }
     await delay();
     return mockSegments.slice(0, 3).map((segment, idx) => ({
@@ -1872,10 +1877,11 @@ export const characterApi = {
 
   listReworkRequests: async (
     projectId: string,
-    status?: ReworkStatus
+    status?: ReworkStatus,
+    options: ApiInvokeOptions = { notification: 'interactive' }
   ): Promise<ReworkRequest[]> => {
     if (isTauri()) {
-      return invoke('list_rework_requests', { projectId, status: status ?? null }, { notification: 'interactive' });
+      return invoke('list_rework_requests', { projectId, status: status ?? null }, options);
     }
     await delay();
     return [];

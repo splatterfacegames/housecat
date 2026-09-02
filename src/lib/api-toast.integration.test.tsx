@@ -43,6 +43,30 @@ it('does not toast a silent context refresh while still recording its backend fa
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('supports diagnostic intent for character derived refreshes at the invoke boundary', async () => {
+  render(<ToastProvider><div /></ToastProvider>);
+
+  await expect(characterApi.listStaleSegments('card-id', 'project-id', {
+    notification: 'silent', operation: 'character-stale-refresh',
+    context: { cardId: 'card-id', projectId: 'project-id' },
+  })).rejects.toThrow('Database is locked');
+  await expect(characterApi.listReworkRequests('project-id', 'pending', {
+    notification: 'silent', operation: 'character-rework-refresh',
+    context: { projectId: 'project-id' },
+  })).rejects.toThrow('Database is locked');
+
+  await waitFor(() => {
+    const diagnostics = invoke.mock.calls
+      .filter(([command]) => command === 'record_backend_failure')
+      .map(([, args]) => args.diagnostic);
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics.map((diagnostic: { operation: string }) => diagnostic.operation)).toEqual([
+      'character-stale-refresh', 'character-rework-refresh',
+    ]);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('keeps distinct interactive failures visible even when they use the same command', async () => {
   render(<ToastProvider><div /></ToastProvider>);
 

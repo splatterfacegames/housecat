@@ -49,6 +49,13 @@ interface CommittedSpeakerMutation {
   generation: number;
 }
 
+interface PendingSpeakerMutation {
+  projectId: string;
+  cardId: string | null;
+  intentKey: string;
+  intentGeneration: number;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -85,6 +92,10 @@ const hasPendingSpeaker = (barrier: unknown, token: string) =>
 const relationBarrierKey = (projectId: string, cardId: string) =>
   `${projectId}\u0000${cardId}`;
 
+let resetCharacterConcurrencyState = () => undefined;
+
+export const resetCharacterStoreConcurrencyState = () => resetCharacterConcurrencyState();
+
 interface CharacterState {
   cards: CharacterCard[];
   speakers: SpeakerMapping[];
@@ -110,7 +121,9 @@ interface CharacterState {
   staleLoadGeneration: number;
   reworkLoadGeneration: number;
   deletionGeneration: number;
+  projectDeletionGenerations: Record<string, number>;
   cardMutationGenerations: Record<string, number>;
+  speakerCardMutationGenerations: Record<string, number>;
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
   queuedReworkCount: number | null;
@@ -167,13 +180,28 @@ export const useCharacterStore = create<CharacterState>()(
       const committedSpeakerMutations = new Map<string, CommittedSpeakerMutation>();
       const pendingSaveProjects = new Map<number, string | undefined>();
       const pendingSaveCards = new Map<number, string>();
-      const pendingSpeakerMutations = new Map<number, { projectId: string; cardId: string | null }>();
+      const pendingSpeakerMutations = new Map<number, PendingSpeakerMutation>();
       const speakerMutationTails = new Map<string, Promise<void>>();
       let speakerMutationGeneration = 0;
-      const activeCardLoads = new Set<CharacterCardLoadToken>();
+      const activeCardLoads = new Map<CharacterCardLoadToken, string>();
       // This identity is deliberately never reset with Zustand state. BigInt
       // keeps the string token collision-safe beyond Number.MAX_SAFE_INTEGER.
       let nextCardLoadIdentity = 0n;
+
+      resetCharacterConcurrencyState = () => {
+        saveGeneration = 0;
+        cardMutationGeneration = 0;
+        speakerMutationGeneration = 0;
+        committedCardRevisions.clear();
+        committedCardMutations.clear();
+        committedSpeakerMutations.clear();
+        pendingSaveProjects.clear();
+        pendingSaveCards.clear();
+        pendingSpeakerMutations.clear();
+        speakerMutationTails.clear();
+        activeCardLoads.clear();
+        nextCardLoadIdentity = 0n;
+      };
 
       const mutationGenerationFor = () => cardMutationGeneration;
 
@@ -210,6 +238,20 @@ export const useCharacterStore = create<CharacterState>()(
           generation: cardMutationGeneration,
         });
         return cardMutationGeneration;
+      };
+
+      const bumpSpeakerCardMutationGenerations = (
+        projectId: string,
+        cardIds: Array<string | null>
+      ) => {
+        const keys = [...new Set(cardIds.filter((id): id is string => id !== null))]
+          .map((cardId) => relationBarrierKey(projectId, cardId));
+        if (keys.length === 0) return;
+        set((state) => {
+          const next = { ...(state.speakerCardMutationGenerations ?? {}) };
+          for (const key of keys) next[key] = (next[key] ?? 0) + 1;
+          return { speakerCardMutationGenerations: next };
+        });
       };
 
       const hasStaleCommittedCard = (cards: CharacterCard[]) =>
@@ -356,10 +398,10 @@ export const useCharacterStore = create<CharacterState>()(
         )
       );
 
-      const beginCardLoad = () => {
+      const beginCardLoad = (projectId: string) => {
         const token = `character-card-load-${nextCardLoadIdentity.toString(36)}`;
         nextCardLoadIdentity += 1n;
-        activeCardLoads.add(token);
+        activeCardLoads.set(token, projectId);
         return token;
       };
 
@@ -397,7 +439,9 @@ export const useCharacterStore = create<CharacterState>()(
         staleLoadGeneration: 0,
         reworkLoadGeneration: 0,
         deletionGeneration: 0,
+        projectDeletionGenerations: {},
         cardMutationGenerations: {},
+        speakerCardMutationGenerations: {},
         pendingStaleCount: null,
         queuedReworkCount: null,
         isLoading: false,
@@ -405,7 +449,7 @@ export const useCharacterStore = create<CharacterState>()(
         error: null,
 
         loadCards: async (projectId) => {
-          const cardLoad = beginCardLoad();
+          const cardLoad = beginCardLoad(projectId);
           const projectGeneration = get().projectGeneration + 1;
           const loadMutationGeneration = mutationGenerationFor();
           const projectChanged = get().activeProjectId !== projectId;
@@ -469,9 +513,14 @@ export const useCharacterStore = create<CharacterState>()(
             const reconciledSpeakers = new Map(
               speakers.map((speaker) => [`${speaker.project_id}\u0000${speaker.speaker}`, speaker])
             );
+            const pendingSpeakerKeys = new Set(
+              [...pendingSpeakerMutations.values()]
+                .filter((pending) => pending.projectId === projectId)
+                .map((pending) => pending.intentKey)
+            );
             for (const [key, mutation] of committedSpeakerMutations) {
               if (
-                mutation.generation > loadMutationGeneration &&
+                (mutation.generation > loadMutationGeneration || pendingSpeakerKeys.has(key)) &&
                 mutation.mapping.project_id === projectId
               ) {
                 const snapshotSpeaker = reconciledSpeakers.get(key);
@@ -683,9 +732,13 @@ export const useCharacterStore = create<CharacterState>()(
           } else {
             await characterApi.deleteGlobally(projectId, cardId);
           }
-          if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
+          const publishToVisibleState = scope === 'global' || get().activeProjectId === projectId;
           cardMutationGeneration += 1;
-          const deletionGeneration = get().deletionGeneration + 1;
+          const deletionGeneration = scope === 'global'
+            ? get().deletionGeneration + 1
+            : get().deletionGeneration;
+          const projectDeletionGeneration =
+            (get().projectDeletionGenerations?.[projectId] ?? 0) + 1;
           set((state) => {
             if (scope === 'global') {
               // A restored card may legitimately reuse the ID at a lower
@@ -734,7 +787,11 @@ export const useCharacterStore = create<CharacterState>()(
               ) pendingSpeakers[String(generation)] = true;
             }
             const pendingLoads: Record<CharacterCardLoadToken, true> = {};
-            for (const token of activeCardLoads) pendingLoads[token] = true;
+            for (const [token, activeLoadProjectId] of activeCardLoads) {
+              if (scope === 'global' || activeLoadProjectId === projectId) {
+                pendingLoads[token] = true;
+              }
+            }
             const barrier = {
               pendingLoads,
               ...(Object.keys(pendingSaves).length > 0 ? { pendingSaves } : {}),
@@ -760,33 +817,41 @@ export const useCharacterStore = create<CharacterState>()(
               delete unlinkBarriers[relationBarrierKey(projectId, cardId)];
             }
             return {
-              cards,
+              cards: publishToVisibleState ? cards : state.cards,
               deletionGeneration,
+              projectDeletionGenerations: {
+                ...(state.projectDeletionGenerations ?? {}),
+                [projectId]: projectDeletionGeneration,
+              },
               cardMutationGenerations: {
                 ...(state.cardMutationGenerations ?? {}),
                 [cardId]: (state.cardMutationGenerations?.[cardId] ?? 0) + 1,
               },
               deletionBarriers,
               unlinkBarriers,
-              speakers: state.speakers.map((s) =>
-                (scope === 'global' && s.card_id === cardId) ||
-                (scope === 'unlink' && s.project_id === projectId && s.card_id === cardId)
-                  ? { ...s, card_id: null }
-                  : s
-              ),
+              speakers: publishToVisibleState
+                ? state.speakers.map((s) =>
+                    (scope === 'global' && s.card_id === cardId) ||
+                    (scope === 'unlink' && s.project_id === projectId && s.card_id === cardId)
+                      ? { ...s, card_id: null }
+                      : s
+                  )
+                : state.speakers,
               selectedCardId:
-                state.selectedCardId === cardId
+                publishToVisibleState && state.selectedCardId === cardId
                   ? (cards[0]?.id ?? null)
                   : state.selectedCardId,
-              revisions: state.selectedCardId === cardId ? [] : state.revisions,
-              staleSegments: state.selectedCardId === cardId ? [] : state.staleSegments,
-              reworkRequests: state.reworkRequests.filter((request) =>
-                scope === 'unlink'
-                  ? request.project_id !== projectId || request.card_id !== cardId
-                  : request.card_id !== cardId
-              ),
-              pendingStaleCount: state.selectedCardId === cardId ? null : state.pendingStaleCount,
-              queuedReworkCount: state.selectedCardId === cardId ? null : state.queuedReworkCount,
+              revisions: publishToVisibleState && state.selectedCardId === cardId ? [] : state.revisions,
+              staleSegments: publishToVisibleState && state.selectedCardId === cardId ? [] : state.staleSegments,
+              reworkRequests: publishToVisibleState
+                ? state.reworkRequests.filter((request) =>
+                    scope === 'unlink'
+                      ? request.project_id !== projectId || request.card_id !== cardId
+                      : request.card_id !== cardId
+                  )
+                : state.reworkRequests,
+              pendingStaleCount: publishToVisibleState && state.selectedCardId === cardId ? null : state.pendingStaleCount,
+              queuedReworkCount: publishToVisibleState && state.selectedCardId === cardId ? null : state.queuedReworkCount,
             };
           });
         } catch (error) {
@@ -878,6 +943,9 @@ export const useCharacterStore = create<CharacterState>()(
       setSpeakerCard: async (projectId, speaker, cardId) => {
         const projectGeneration = get().projectGeneration;
         const intentKey = `${projectId}\u0000${speaker}`;
+        const previousCardId = get().speakers.find(
+          (mapping) => mapping.project_id === projectId && mapping.speaker === speaker
+        )?.card_id ?? null;
         const intentGeneration = get().speakerIntentGeneration + 1;
         set((state) => ({
           speakerIntentGeneration: intentGeneration,
@@ -886,17 +954,27 @@ export const useCharacterStore = create<CharacterState>()(
             [intentKey]: intentGeneration,
           },
         }));
+        bumpSpeakerCardMutationGenerations(projectId, [previousCardId, cardId]);
         const operationGeneration = ++speakerMutationGeneration;
-        pendingSpeakerMutations.set(operationGeneration, { projectId, cardId });
+        pendingSpeakerMutations.set(operationGeneration, {
+          projectId,
+          cardId,
+          intentKey,
+          intentGeneration,
+        });
         const previous = speakerMutationTails.get(intentKey) ?? Promise.resolve();
         const operation = previous.catch(() => undefined).then(async () => {
           try {
             await characterApi.setSpeakerCard(projectId, speaker, cardId);
             const stateAtCommit = get();
-            if (stateAtCommit.speakerIntentOwners?.[intentKey] !== intentGeneration) return;
             if (speakerMutationIsBlocked(stateAtCommit, projectId, cardId, operationGeneration)) return;
+            // Keep every durable success as the canonical fallback, even when
+            // a newer intent owns the visible mapping.
             nextSpeakerMutationGeneration(projectId, speaker, cardId);
-            if (!isActiveProject(projectId)) return;
+            if (
+              stateAtCommit.speakerIntentOwners?.[intentKey] !== intentGeneration ||
+              !isActiveProject(projectId)
+            ) return;
             set((state) => ({
               speakers: state.speakers.some(
                 (s) => s.project_id === projectId && s.speaker === speaker
@@ -917,7 +995,23 @@ export const useCharacterStore = create<CharacterState>()(
               get().speakerIntentOwners?.[intentKey] === intentGeneration &&
               !speakerMutationIsBlocked(get(), projectId, cardId, operationGeneration)
             ) {
-              set({ error: String(error) });
+              const fallback = committedSpeakerMutations.get(intentKey)?.mapping;
+              set((state) => ({
+                ...(fallback && isActiveProject(projectId)
+                  ? {
+                      speakers: state.speakers.some(
+                        (mapping) => mapping.project_id === projectId && mapping.speaker === speaker
+                      )
+                        ? state.speakers.map((mapping) =>
+                            mapping.project_id === projectId && mapping.speaker === speaker
+                              ? { ...mapping, card_id: fallback.card_id ?? null }
+                              : mapping
+                          )
+                        : [...state.speakers, { ...fallback, card_id: fallback.card_id ?? null }],
+                    }
+                  : {}),
+                error: String(error),
+              }));
             }
           } finally {
             settleSpeakerMutation(operationGeneration);
@@ -934,16 +1028,23 @@ export const useCharacterStore = create<CharacterState>()(
       loadStaleSegments: async (cardId, projectId) => {
         const projectGeneration = get().projectGeneration;
         const staleLoadGeneration = get().staleLoadGeneration + 1;
-        const deletionGeneration = get().deletionGeneration;
         const cardMutationGeneration = get().cardMutationGenerations?.[cardId] ?? 0;
+        const derivedProjectId = projectId ?? get().activeProjectId ?? '';
+        const speakerCardMutationGeneration =
+          get().speakerCardMutationGenerations?.[relationBarrierKey(derivedProjectId, cardId)] ?? 0;
         set({ staleLoadGeneration });
         try {
-          const staleSegments = await characterApi.listStaleSegments(cardId, projectId);
+          const staleSegments = await characterApi.listStaleSegments(cardId, projectId, {
+            notification: 'silent',
+            operation: 'character-stale-refresh',
+            context: { projectId, cardId },
+          });
           if (
             !isCurrentProject(projectId, projectGeneration) ||
             get().staleLoadGeneration !== staleLoadGeneration ||
-            get().deletionGeneration !== deletionGeneration ||
             (get().cardMutationGenerations?.[cardId] ?? 0) !== cardMutationGeneration ||
+            (get().speakerCardMutationGenerations?.[relationBarrierKey(derivedProjectId, cardId)] ?? 0) !==
+              speakerCardMutationGeneration ||
             get().selectedCardId !== cardId
           ) return null;
           set({ staleSegments });
@@ -952,8 +1053,9 @@ export const useCharacterStore = create<CharacterState>()(
           if (
             !isCurrentProject(projectId, projectGeneration) ||
             get().staleLoadGeneration !== staleLoadGeneration ||
-            get().deletionGeneration !== deletionGeneration ||
             (get().cardMutationGenerations?.[cardId] ?? 0) !== cardMutationGeneration ||
+            (get().speakerCardMutationGenerations?.[relationBarrierKey(derivedProjectId, cardId)] ?? 0) !==
+              speakerCardMutationGeneration ||
             get().selectedCardId !== cardId
           ) return null;
           set({ error: String(error), staleSegments: [] });
@@ -965,6 +1067,7 @@ export const useCharacterStore = create<CharacterState>()(
         if (segmentIds.length === 0) return 0;
         const projectGeneration = get().projectGeneration;
         const requestGeneration = nextRequestGeneration();
+        set((state) => ({ reworkLoadGeneration: state.reworkLoadGeneration + 1 }));
         try {
           const queued = await characterApi.requestRework(cardId, segmentIds, note, projectId);
           if (!isCurrentRequest(projectId, projectGeneration, requestGeneration)) return null;
@@ -981,13 +1084,19 @@ export const useCharacterStore = create<CharacterState>()(
         const projectGeneration = get().projectGeneration;
         const reworkLoadGeneration = get().reworkLoadGeneration + 1;
         const deletionGeneration = get().deletionGeneration;
+        const projectDeletionGeneration = get().projectDeletionGenerations?.[projectId] ?? 0;
         set({ reworkLoadGeneration });
         try {
-          const reworkRequests = await characterApi.listReworkRequests(projectId, status);
+          const reworkRequests = await characterApi.listReworkRequests(projectId, status, {
+            notification: 'silent',
+            operation: 'character-rework-refresh',
+            context: { projectId },
+          });
           if (
             !isCurrentProject(projectId, projectGeneration) ||
             get().reworkLoadGeneration !== reworkLoadGeneration ||
             get().deletionGeneration !== deletionGeneration
+            || (get().projectDeletionGenerations?.[projectId] ?? 0) !== projectDeletionGeneration
           ) return;
           set({ reworkRequests });
         } catch (error) {
@@ -995,6 +1104,7 @@ export const useCharacterStore = create<CharacterState>()(
             !isCurrentProject(projectId, projectGeneration) ||
             get().reworkLoadGeneration !== reworkLoadGeneration ||
             get().deletionGeneration !== deletionGeneration
+            || (get().projectDeletionGenerations?.[projectId] ?? 0) !== projectDeletionGeneration
           ) return;
           set({ error: String(error) });
         }
@@ -1002,6 +1112,7 @@ export const useCharacterStore = create<CharacterState>()(
 
       updateReworkRequest: async (requestId, status, assignee = 'unassigned') => {
         const projectGeneration = get().projectGeneration;
+        set((state) => ({ reworkLoadGeneration: state.reworkLoadGeneration + 1 }));
         try {
           await characterApi.updateReworkRequest(requestId, status, assignee);
           if (!isCurrentProject(undefined, projectGeneration)) return;
