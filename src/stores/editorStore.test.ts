@@ -945,6 +945,51 @@ describe('editor store', () => {
     expect(useEditorStore.getState().isDirty).toBe(true);
   });
 
+  it('preserves an undo baseline when a newer queued save fails', async () => {
+    const segment = seg('s1', 'v1');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: false,
+      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 'source', targetSegmentIds: ['s1'], targetIdentities: [{ projectId: 'p', fileId: 'f', segmentId: 's1' }], translatedText: 'v1', count: 1 } });
+    let resolveUndo!: () => void;
+    let rejectSave!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveUndo = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    const undo = useEditorStore.getState().undoLastPropagation();
+    useEditorStore.getState().setEditingTarget('v2');
+    const save = useEditorStore.getState().saveSegment();
+    resolveUndo();
+    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    rejectSave(new Error('new save failed'));
+    await Promise.all([undo, save]);
+    expect(useEditorStore.getState().segments[0]?.target).toBe('');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('');
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
+  it('preserves reviewed baseline when a newer queued draft save fails', async () => {
+    const segment = seg('s1', 'v1');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: false });
+    let resolveConfirm!: () => void;
+    let rejectSave!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'confirm').mockImplementation(() => new Promise(resolve => { resolveConfirm = resolve; }));
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectSave = reject; }));
+    const confirming = useEditorStore.getState().confirmSegment();
+    useEditorStore.getState().setEditingTarget('v2');
+    const saving = useEditorStore.getState().saveSegment();
+    resolveConfirm();
+    await Promise.resolve();
+    rejectSave(new Error('new save failed'));
+    await Promise.all([confirming, saving]);
+    expect(useEditorStore.getState().segments[0]?.status).toBe('reviewed');
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ target: 'v1', status: 'reviewed' });
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
   it('serializes clear before a later save intent', async () => {
     const segment = seg('s1', 'v0');
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });

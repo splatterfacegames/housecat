@@ -858,6 +858,9 @@ export const useEditorStore = create<EditorState>()(
           
           // Update local state
           set((state) => ({
+            isDirty: publishesVersion && ownsCurrent
+              ? (ownsEditor ? false : latest.editingTarget !== confirmedTarget)
+              : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
               sameSegment(s, ownedSegment)
                 ? { ...s, status: 'reviewed' as SegmentStatus }
@@ -868,7 +871,7 @@ export const useEditorStore = create<EditorState>()(
                 ? { ...s, status: 'reviewed' as SegmentStatus }
                 : s
             ) : state.filteredSegments,
-            currentSegment: ownsEditor && state.currentSegment
+            currentSegment: publishesVersion && ownsCurrent && state.currentSegment
               ? { ...state.currentSegment, target: confirmedTarget, status: 'reviewed' as SegmentStatus }
               : state.currentSegment,
           }));

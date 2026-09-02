@@ -323,10 +323,10 @@ export const useProjectStore = create<ProjectState>()(
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();
         if (!file || !activeProject || file.project_id !== activeProject.id) {
-          set({ currentFile: null });
+          set({ currentFile: null, isLoading: false });
           return;
         }
-        set({ currentFile: file });
+        set({ currentFile: file, isLoading: false });
       },
 
       // Clear error
