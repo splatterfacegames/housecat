@@ -95,22 +95,25 @@ export function NewFilesNotification() {
     if (importingRef.current.has(file.path)) return;
 
     importingRef.current.add(file.path);
+    const projectId = currentProject?.id;
 
     try {
       console.log('[AutoImport] Importing:', file.filename);
       await importFile(file.path);
+      if (useProjectStore.getState().currentProject?.id !== projectId) return;
       showToast(file.filename, true);
 
       // Track this file for batched commit
       importedFilesRef.current.push(file.filename);
       scheduleCommit();
     } catch (error) {
+      if (useProjectStore.getState().currentProject?.id !== projectId) return;
       console.error('[AutoImport] Failed to import:', file.filename, error);
       showToast(file.filename, false, error instanceof Error ? error.message : 'Import failed');
     } finally {
       importingRef.current.delete(file.path);
     }
-  }, [importFile, showToast, scheduleCommit]);
+  }, [currentProject?.id, importFile, showToast, scheduleCommit]);
 
   // Check for untracked files and auto-import them
   const checkAndImport = useCallback(async () => {

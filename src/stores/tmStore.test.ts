@@ -101,6 +101,21 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
   });
 
+  it('does not let a list started during create erase its later durable result', async () => {
+    let resolveCreate!: (value: TranslationMemory) => void;
+    let resolveList!: (value: TranslationMemory[]) => void;
+    vi.mocked(tmApi.create).mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    vi.mocked(tmApi.list).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+    const creating = useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    const loading = useTmStore.getState().loadTms();
+    resolveCreate({ id: 'tm-new' } as never);
+    await creating;
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
+    resolveList([]);
+    await loading;
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
+  });
+
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(

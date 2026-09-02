@@ -55,6 +55,10 @@ let nextMatchRequestToken = 0;
 let tmListRequestToken = 0;
 let concordanceRequestToken = 0;
 let tmManagementRequestToken = 0;
+// Successful durable mutations advance this separately from request freshness.
+// A list begun during a pending mutation must not publish its older snapshot
+// after that mutation has already reconciled the canonical list.
+let tmDurableCompletionToken = 0;
 
 interface TmState {
   // State
@@ -149,13 +153,14 @@ export const useTmStore = create<TmState>()(
       loadTms: async () => {
         const requestToken = ++tmListRequestToken;
         const managementToken = tmManagementRequestToken;
+        const durableCompletionToken = tmDurableCompletionToken;
         set({ isLoading: true, error: null });
         try {
           const tms = await tmApi.list();
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken) return;
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) return;
           set({ tms, isLoading: false });
         } catch (error) {
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken) return;
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to load TMs',
             isLoading: false,
@@ -170,6 +175,7 @@ export const useTmStore = create<TmState>()(
         try {
           const tm = await tmApi.create(name, sourceLang, targetLang, tmType);
           if (requestToken !== tmManagementRequestToken) return tm;
+          tmDurableCompletionToken += 1;
           set((state) => ({
             tms: [...state.tms, tm],
             isLoading: false,
@@ -192,6 +198,7 @@ export const useTmStore = create<TmState>()(
         try {
           await tmApi.delete(id);
           if (requestToken !== tmManagementRequestToken) return;
+          tmDurableCompletionToken += 1;
           set((state) => ({
             tms: state.tms.filter((tm) => tm.id !== id),
             isLoading: false,
@@ -319,6 +326,7 @@ export const useTmStore = create<TmState>()(
         set({ isLoading: true, error: null });
         try {
           const count = await fileApi.importTmx(tmId, filePath);
+          tmDurableCompletionToken += 1;
           // Refresh TM list to get updated entry count
           await get().loadTms();
           if (requestToken !== tmManagementRequestToken) return count;
@@ -374,6 +382,7 @@ export const useTmStore = create<TmState>()(
             contextNext,
             sourceFile
           );
+          tmDurableCompletionToken += 1;
           // Update TM entry count
           set((state) => ({
             tms: state.tms.map((tm) =>

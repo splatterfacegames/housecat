@@ -91,6 +91,21 @@ describe('project store', () => {
     expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created']);
   });
 
+  it('does not let a list started during create erase its later durable result', async () => {
+    let resolveCreate!: (value: typeof project) => void;
+    let resolveList!: (value: typeof project[]) => void;
+    const created = { ...project, id: 'created' };
+    vi.spyOn(projectApi, 'create').mockImplementation(() => new Promise(resolve => { resolveCreate = resolve; }));
+    vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    const creating = useProjectStore.getState().createProject('Created', 'en', 'fr', '/created');
+    const loading = useProjectStore.getState().loadProjects();
+    resolveCreate(created);
+    await creating;
+    resolveList([]);
+    await loading;
+    expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created']);
+  });
+
   it('does not let an older project list revive a durably deleted project', async () => {
     let resolveList!: (value: typeof project[]) => void;
     vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
@@ -101,6 +116,47 @@ describe('project store', () => {
     resolveList([project]);
     await loading;
     expect(useProjectStore.getState().projects).toEqual([]);
+  });
+
+  it('keeps a late update success out of the newer project loader while reconciling its list row', async () => {
+    const updated = { ...project, name: 'Updated' };
+    const projectB = { ...project, id: 'p2' };
+    let resolveUpdate!: () => void;
+    let resolveOpen!: (value: typeof project) => void;
+    vi.spyOn(projectApi, 'update').mockImplementation(() => new Promise(resolve => { resolveUpdate = resolve; }));
+    vi.spyOn(projectApi, 'get').mockImplementation(() => new Promise(resolve => { resolveOpen = resolve; }));
+    vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    useProjectStore.setState({ projects: [project], currentProject: project });
+
+    const updating = useProjectStore.getState().updateProject(updated);
+    const opening = useProjectStore.getState().openProject('p2');
+    resolveUpdate();
+    await updating;
+    expect(useProjectStore.getState().projects[0]?.name).toBe('Updated');
+    expect(useProjectStore.getState().isLoading).toBe(true);
+    resolveOpen(projectB);
+    await opening;
+    expect(useProjectStore.getState().currentProject?.id).toBe('p2');
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('suppresses a late delete failure while a newer project is opening', async () => {
+    let rejectDelete!: (error: Error) => void;
+    let resolveOpen!: (value: typeof project) => void;
+    vi.spyOn(projectApi, 'delete').mockImplementation(() => new Promise((_resolve, reject) => { rejectDelete = reject; }));
+    vi.spyOn(projectApi, 'get').mockImplementation(() => new Promise(resolve => { resolveOpen = resolve; }));
+    vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    useProjectStore.setState({ projects: [project], currentProject: project });
+
+    const deleting = useProjectStore.getState().deleteProject(project.id);
+    const opening = useProjectStore.getState().openProject('p2');
+    rejectDelete(new Error('late delete failure'));
+    await deleting;
+    expect(useProjectStore.getState().error).toBeNull();
+    expect(useProjectStore.getState().isLoading).toBe(true);
+    resolveOpen({ ...project, id: 'p2' });
+    await opening;
+    expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
   it('does not publish an import file list after the project is closed', async () => {
@@ -139,5 +195,85 @@ describe('project store', () => {
     await reimporting;
     expect(useProjectStore.getState().files).toEqual([]);
     expect(useProjectStore.getState().currentProject).toBeNull();
+  });
+
+  it('reconciles both overlapping imports when A finishes before B', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'a', name: 'a' } as unknown as ProjectFile;
+    const fileB = { id: 'file-b', project_id: 'p1', filename: 'b', name: 'b' } as unknown as ProjectFile;
+    const resolveImports = new Map<string, (value: ImportResult) => void>();
+    const resolveLists: Array<(value: ProjectFile[]) => void> = [];
+    vi.spyOn(fileApi, 'import').mockImplementation((_projectId: string, path: string) => new Promise(resolve => { resolveImports.set(path, resolve); }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveLists.push(resolve); }));
+    useProjectStore.setState({ currentProject: current });
+
+    const importingA = useProjectStore.getState().importFile('/a');
+    resolveImports.get('/a')!(fileA as never);
+    await Promise.resolve();
+    const importingB = useProjectStore.getState().importFile('/b');
+    resolveImports.get('/b')!(fileB as never);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[0]!([fileA]);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[1]!([fileA, fileB]);
+    await Promise.all([importingA, importingB]);
+
+    expect(useProjectStore.getState().files.map(file => file.id)).toEqual(['file-a', 'file-b']);
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('reconciles the later durable import after B finishes before A', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'a', name: 'a' } as unknown as ProjectFile;
+    const fileB = { id: 'file-b', project_id: 'p1', filename: 'b', name: 'b' } as unknown as ProjectFile;
+    const resolveImports = new Map<string, (value: ImportResult) => void>();
+    const resolveLists: Array<(value: ProjectFile[]) => void> = [];
+    vi.spyOn(fileApi, 'import').mockImplementation((_projectId: string, path: string) => new Promise(resolve => { resolveImports.set(path, resolve); }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveLists.push(resolve); }));
+    useProjectStore.setState({ currentProject: current });
+
+    const importingA = useProjectStore.getState().importFile('/a');
+    const importingB = useProjectStore.getState().importFile('/b');
+    resolveImports.get('/b')!(fileB as never);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[0]!([fileB]);
+    resolveImports.get('/a')!(fileA as never);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[1]!([fileA, fileB]);
+    await Promise.all([importingA, importingB]);
+
+    expect(useProjectStore.getState().files.map(file => file.id)).toEqual(['file-a', 'file-b']);
+  });
+
+  it('serializes reimport and import refreshes without losing either durable file', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'a', name: 'a' } as unknown as ProjectFile;
+    const fileB = { id: 'file-b', project_id: 'p1', filename: 'b', name: 'b' } as unknown as ProjectFile;
+    let resolveReimportCall!: (value: ImportResult) => void;
+    let resolveImportCall!: (value: ImportResult) => void;
+    const resolveLists: Array<(value: ProjectFile[]) => void> = [];
+    vi.spyOn(fileApi, 'reimport').mockImplementation(() => new Promise(resolve => { resolveReimportCall = resolve; }));
+    vi.spyOn(fileApi, 'import').mockImplementation(() => new Promise(resolve => { resolveImportCall = resolve; }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveLists.push(resolve); }));
+    useProjectStore.setState({ currentProject: current, currentFile: fileA, files: [fileA] });
+
+    const reimporting = useProjectStore.getState().reimportFile('file-a');
+    resolveReimportCall(fileA as never);
+    await Promise.resolve();
+    const importing = useProjectStore.getState().importFile('/b');
+    resolveImportCall(fileB as never);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[0]!([fileA]);
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveLists[1]!([fileA, fileB]);
+    await Promise.all([reimporting, importing]);
+
+    expect(useProjectStore.getState().files.map(file => file.id)).toEqual(['file-a', 'file-b']);
   });
 });
