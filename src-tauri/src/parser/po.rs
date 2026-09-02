@@ -72,11 +72,11 @@ impl PoParser {
 
         // If short enough, single line
         if !escaped.contains("\\n") && escaped.len() < 70 {
-            return format!("{} \"{}\"\n", prefix, escaped);
+            return format!("{prefix} \"{escaped}\"\n");
         }
 
         // Split into multiple lines
-        let mut result = format!("{} \"\"\n", prefix);
+        let mut result = format!("{prefix} \"\"\n");
 
         for (i, part) in escaped.split("\\n").enumerate() {
             if i > 0 || !part.is_empty() {
@@ -85,7 +85,7 @@ impl PoParser {
                 } else {
                     ""
                 };
-                result.push_str(&format!("\"{}{}\"\n", part, suffix));
+                result.push_str(&format!("\"{part}{suffix}\"\n"));
             }
         }
 
@@ -157,7 +157,7 @@ impl BilingualParser for PoParser {
 
             if !msgstr_plural.is_empty() {
                 for (i, pl) in msgstr_plural.iter().enumerate() {
-                    properties.insert(format!("msgstr_{}", i), pl.clone());
+                    properties.insert(format!("msgstr_{i}"), pl.clone());
                 }
             }
 
@@ -305,7 +305,7 @@ impl BilingualParser for PoParser {
                                 current_msgstr_plural.push(String::new());
                             }
 
-                            if let Some(quoted) = extract_quoted(line, &format!("msgstr[{}] ", idx))
+                            if let Some(quoted) = extract_quoted(line, &format!("msgstr[{idx}] "))
                             {
                                 current_msgstr_plural[idx] = Self::unescape(&quoted);
                             }
@@ -425,7 +425,7 @@ impl BilingualParser for PoParser {
                 }
                 blocks.push(block.to_string());
             }
-            let mut output = blocks.join(&format!("{}{}", newline, newline));
+            let mut output = blocks.join(&format!("{newline}{newline}"));
             if had_terminal_newline && !output.ends_with(newline) {
                 output.push_str(newline);
             }
@@ -458,7 +458,7 @@ impl BilingualParser for PoParser {
             writeln!(output, "\"Content-Type: text/plain; charset=UTF-8\\n\"")?;
             writeln!(output, "\"Content-Transfer-Encoding: 8bit\\n\"")?;
             if let Some(ref lang) = file.target_lang {
-                writeln!(output, "\"Language: {}\\n\"", lang)?;
+                writeln!(output, "\"Language: {lang}\\n\"")?;
             }
             writeln!(output)?;
         }
@@ -471,17 +471,17 @@ impl BilingualParser for PoParser {
 
             // Write comments
             for note in &segment.notes {
-                writeln!(output, "#. {}", note)?;
+                writeln!(output, "#. {note}")?;
             }
 
             // Write references
             if let Some(refs) = segment.properties.get("references") {
-                writeln!(output, "#: {}", refs)?;
+                writeln!(output, "#: {refs}")?;
             }
 
             // Write flags
             if let Some(flags) = segment.properties.get("flags") {
-                writeln!(output, "#, {}", flags)?;
+                writeln!(output, "#, {flags}")?;
             } else if segment.state.as_deref() == Some("needs-translation") {
                 writeln!(output, "#, fuzzy")?;
             }
@@ -507,12 +507,12 @@ impl BilingualParser for PoParser {
             if segment.properties.contains_key("msgid_plural") {
                 // Plural forms
                 for i in 0..10 {
-                    let key = format!("msgstr_{}", i);
+                    let key = format!("msgstr_{i}");
                     if let Some(val) = segment.properties.get(&key) {
                         write!(
                             output,
                             "{}",
-                            Self::format_multiline(&format!("msgstr[{}]", i), val)
+                            Self::format_multiline(&format!("msgstr[{i}]"), val)
                         )?;
                     } else if i == 0 {
                         // At least msgstr[0] is required
@@ -549,20 +549,20 @@ fn replace_msgstr(block: &str, segment: &ParsedSegment) -> String {
     let plural = segment.properties.contains_key("msgid_plural");
     for index in 0.. {
         let prefix = if plural {
-            format!("msgstr[{}]", index)
+            format!("msgstr[{index}]")
         } else {
             "msgstr".to_string()
         };
         let Some(pos) = lines
             .iter()
-            .position(|line| line.starts_with(&format!("{} ", prefix)))
+            .position(|line| line.starts_with(&format!("{prefix} ")))
         else {
             break;
         };
         let value = if plural {
             segment
                 .properties
-                .get(&format!("msgstr_{}", index))
+                .get(&format!("msgstr_{index}"))
                 .cloned()
                 .unwrap_or_else(|| segment.target.clone())
         } else {

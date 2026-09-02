@@ -211,7 +211,7 @@ pub async fn complete(
     };
 
     let response = client
-        .post(format!("{}/api/generate", endpoint))
+        .post(format!("{endpoint}/api/generate"))
         .json(&body)
         .send()
         .await
@@ -289,7 +289,7 @@ pub async fn detect_ollama() -> OllamaDetectionResult {
 
 async fn try_detect_at_endpoint(client: &Client, endpoint: &str) -> Option<OllamaDetectionResult> {
     // Try /api/tags to get models list
-    let tags_url = format!("{}/api/tags", endpoint);
+    let tags_url = format!("{endpoint}/api/tags");
 
     let response = client.get(&tags_url).send().await.ok()?;
 
@@ -311,7 +311,7 @@ async fn try_detect_at_endpoint(client: &Client, endpoint: &str) -> Option<Ollam
 }
 
 async fn get_ollama_version(client: &Client, endpoint: &str) -> Option<String> {
-    let url = format!("{}/api/version", endpoint);
+    let url = format!("{endpoint}/api/version");
     let response = client.get(&url).send().await.ok()?;
 
     if response.status().is_success() {
@@ -333,7 +333,7 @@ pub async fn list_ollama_models(endpoint: &str) -> MtResult<Vec<OllamaModel>> {
         .build()
         .map_err(MtError::Network)?;
 
-    let url = format!("{}/api/tags", endpoint);
+    let url = format!("{endpoint}/api/tags");
     let response = client.get(&url).send().await?;
 
     if !response.status().is_success() {

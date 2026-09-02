@@ -40,13 +40,13 @@ pub async fn create_project(
     // Create project directory if it doesn't exist
     if !project_path.exists() {
         std::fs::create_dir_all(&project_path)
-            .map_err(|e| format!("Failed to create project directory: {}", e))?;
+            .map_err(|e| format!("Failed to create project directory: {e}"))?;
     }
 
     // Initialize git repository if not already a repo
     if !GitRepo::is_repo(&project_path) {
         GitRepo::init(&project_path)
-            .map_err(|e| format!("Failed to initialize git repository: {}", e))?;
+            .map_err(|e| format!("Failed to initialize git repository: {e}"))?;
     }
 
     let project = Project::new(name, source, target, project_path);

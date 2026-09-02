@@ -42,7 +42,7 @@ impl SrtParser {
         let seconds = (ms % 60000) / 1000;
         let millis = ms % 1000;
 
-        format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+        format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
     }
 }
 

@@ -859,7 +859,7 @@ mod tests {
             Uuid::parse_str(&file_id).unwrap(),
             *project_id,
             index,
-            format!("line {}", index),
+            format!("line {index}"),
         );
         segment.target = target.to_string();
         segment.status = SegmentStatus::Translated;

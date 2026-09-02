@@ -192,10 +192,9 @@ impl<'a> TmRepository<'a> {
         let sql = format!(
             r#"
             SELECT * FROM translation_units 
-            WHERE tm_id IN ({}) AND source_hash = ? AND source_lang = ? AND target_lang = ?
+            WHERE tm_id IN ({placeholders}) AND source_hash = ? AND source_lang = ? AND target_lang = ?
             ORDER BY usage_count DESC, modified_at DESC
-            "#,
-            placeholders
+            "#
         );
 
         let mut stmt = conn.prepare(&sql)?;
@@ -235,11 +234,10 @@ impl<'a> TmRepository<'a> {
         let sql = format!(
             r#"
             SELECT * FROM translation_units 
-            WHERE tm_id IN ({}) AND source_hash = ? AND context_prev_hash = ? 
+            WHERE tm_id IN ({placeholders}) AND source_hash = ? AND context_prev_hash = ?
                   AND source_lang = ? AND target_lang = ?
             ORDER BY usage_count DESC, modified_at DESC
-            "#,
-            placeholders
+            "#
         );
 
         let mut stmt = conn.prepare(&sql)?;
@@ -283,12 +281,11 @@ impl<'a> TmRepository<'a> {
             r#"
             SELECT tu.* FROM translation_units tu
             JOIN tu_fts ON tu.rowid = tu_fts.rowid
-            WHERE tu.tm_id IN ({}) AND tu.source_lang = ? AND tu.target_lang = ?
+            WHERE tu.tm_id IN ({placeholders}) AND tu.source_lang = ? AND tu.target_lang = ?
                   AND tu_fts MATCH ?
             ORDER BY rank
             LIMIT ?
-            "#,
-            placeholders
+            "#
         );
 
         let mut stmt = conn.prepare(&sql)?;
@@ -329,11 +326,10 @@ impl<'a> TmRepository<'a> {
         let sql = format!(
             r#"
             SELECT * FROM translation_units 
-            WHERE tm_id IN ({}) AND source_lang = ? AND target_lang = ?
+            WHERE tm_id IN ({placeholders}) AND source_lang = ? AND target_lang = ?
             ORDER BY id
             LIMIT ? OFFSET ?
-            "#,
-            placeholders
+            "#
         );
 
         let mut stmt = conn.prepare(&sql)?;

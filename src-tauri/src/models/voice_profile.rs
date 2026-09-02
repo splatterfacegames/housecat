@@ -69,7 +69,7 @@ impl VoiceProfile {
         prompt.push_str(&format!("Voice Profile: {}\n\n", self.name));
         
         if let Some(ref desc) = self.description {
-            prompt.push_str(&format!("Description: {}\n\n", desc));
+            prompt.push_str(&format!("Description: {desc}\n\n"));
         }
         
         if !self.tone_keywords.is_empty() {
@@ -79,11 +79,11 @@ impl VoiceProfile {
         prompt.push_str(&format!("Formality: {}/5\n", self.formality));
         
         if let Some(ref audience) = self.audience {
-            prompt.push_str(&format!("Target Audience: {}\n", audience));
+            prompt.push_str(&format!("Target Audience: {audience}\n"));
         }
         
         if let Some(ref guidelines) = self.style_guidelines {
-            prompt.push_str(&format!("\nStyle Guidelines:\n{}\n", guidelines));
+            prompt.push_str(&format!("\nStyle Guidelines:\n{guidelines}\n"));
         }
         
         if let Some(person) = &self.grammatical_person {
@@ -117,7 +117,7 @@ impl VoiceProfile {
                     i + 1, example.source, example.target
                 ));
                 if let Some(ref note) = example.note {
-                    prompt.push_str(&format!("   Note: {}\n", note));
+                    prompt.push_str(&format!("   Note: {note}\n"));
                 }
             }
         }

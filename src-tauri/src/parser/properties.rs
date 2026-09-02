@@ -285,7 +285,7 @@ impl BilingualParser for PropertiesParser {
         for segment in &file.segments {
             // Write comments
             for note in &segment.notes {
-                writeln!(writer, "# {}", note)?;
+                writeln!(writer, "# {note}")?;
             }
             
             let key = segment.id.as_ref()
@@ -303,7 +303,7 @@ impl BilingualParser for PropertiesParser {
             let encoded_key = Self::encode_key(key);
             let encoded_value = Self::encode_value(value, true); // Escape non-ASCII as \uXXXX
             
-            writeln!(writer, "{}={}", encoded_key, encoded_value)?;
+            writeln!(writer, "{encoded_key}={encoded_value}")?;
         }
 
         Ok(())

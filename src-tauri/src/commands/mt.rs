@@ -254,7 +254,7 @@ Generate only the commit message, nothing else:"#,
     });
 
     let response = client
-        .post(format!("{}/api/generate", endpoint))
+        .post(format!("{endpoint}/api/generate"))
         .json(&body)
         .send()
         .await

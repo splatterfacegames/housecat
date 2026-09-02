@@ -63,7 +63,7 @@ impl VttParser {
         let seconds = (ms % 60000) / 1000;
         let millis = ms % 1000;
 
-        format!("{:02}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis)
+        format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
     }
 }
 
@@ -359,7 +359,7 @@ impl BilingualParser for VttParser {
 
         // Write language if available
         if let Some(ref lang) = file.target_lang.as_ref().or(file.source_lang.as_ref()) {
-            writeln!(output, "Language: {}", lang)?;
+            writeln!(output, "Language: {lang}")?;
         }
 
         writeln!(output)?; // Blank line after header
@@ -368,7 +368,7 @@ impl BilingualParser for VttParser {
             // Write cue identifier if present and not just a number
             if let Some(ref id) = segment.id {
                 if id.parse::<u32>().is_err() {
-                    writeln!(output, "{}", id)?;
+                    writeln!(output, "{id}")?;
                 }
             }
 
@@ -397,10 +397,10 @@ impl BilingualParser for VttParser {
             let settings = segment
                 .properties
                 .get("cue_settings")
-                .map(|s| format!(" {}", s))
+                .map(|s| format!(" {s}"))
                 .unwrap_or_default();
 
-            writeln!(output, "{} --> {}{}", start, end, settings)?;
+            writeln!(output, "{start} --> {end}{settings}")?;
 
             // Write text (target if available, otherwise source)
             let text = if segment.target.is_empty() {
@@ -409,7 +409,7 @@ impl BilingualParser for VttParser {
                 &segment.target
             };
 
-            writeln!(output, "{}", text)?;
+            writeln!(output, "{text}")?;
             writeln!(output)?; // Blank line between cues
         }
 

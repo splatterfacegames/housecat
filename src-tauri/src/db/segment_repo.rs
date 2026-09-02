@@ -368,8 +368,7 @@ impl<'a> SegmentRepository<'a> {
         let conn = self.db.get()?;
         let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "UPDATE segments SET staged = 1 WHERE id IN ({})",
-            placeholders
+            "UPDATE segments SET staged = 1 WHERE id IN ({placeholders})"
         );
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
@@ -388,8 +387,7 @@ impl<'a> SegmentRepository<'a> {
         let conn = self.db.get()?;
         let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "UPDATE segments SET staged = 0 WHERE id IN ({})",
-            placeholders
+            "UPDATE segments SET staged = 0 WHERE id IN ({placeholders})"
         );
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();

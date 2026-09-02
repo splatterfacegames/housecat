@@ -27,7 +27,7 @@ pub struct BackendFailureDiagnostic {
 pub async fn record_backend_failure(diagnostic: BackendFailureDiagnostic) -> Result<(), String> {
     let encoded = serde_json::to_string(&redact_backend_failure(diagnostic))
         .map_err(|error| error.to_string())?;
-    log::error!(target: "housecat::diagnostic", "backend_failure {}", encoded);
+    log::error!(target: "housecat::diagnostic", "backend_failure {encoded}");
     Ok(())
 }
 

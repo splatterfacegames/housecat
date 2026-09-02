@@ -153,7 +153,7 @@ impl BilingualParser for MarkdownParser {
                 if !text.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
-                    properties.insert("type".to_string(), format!("h{}", level));
+                    properties.insert("type".to_string(), format!("h{level}"));
                     properties.insert("original_line".to_string(), (i + 1).to_string());
 
                     segments.push(ParsedSegment {
@@ -162,7 +162,7 @@ impl BilingualParser for MarkdownParser {
                         target: String::new(),
                         state: None,
                         notes: Vec::new(),
-                        context: Some(format!("Heading {}", level)),
+                        context: Some(format!("Heading {level}")),
                         max_length: None,
                         properties,
                     });
@@ -389,7 +389,7 @@ impl BilingualParser for MarkdownParser {
                 } else {
                     &seg.target
                 };
-                writeln!(output, "{}", text)?;
+                writeln!(output, "{text}")?;
                 writeln!(output, "---")?;
                 writeln!(output)?;
             }
@@ -406,12 +406,12 @@ impl BilingualParser for MarkdownParser {
 
             match seg_type {
                 Some("frontmatter") => continue, // Already handled
-                Some("h1") => writeln!(output, "# {}\n", text)?,
-                Some("h2") => writeln!(output, "## {}\n", text)?,
-                Some("h3") => writeln!(output, "### {}\n", text)?,
-                Some("h4") => writeln!(output, "#### {}\n", text)?,
-                Some("h5") => writeln!(output, "##### {}\n", text)?,
-                Some("h6") => writeln!(output, "###### {}\n", text)?,
+                Some("h1") => writeln!(output, "# {text}\n")?,
+                Some("h2") => writeln!(output, "## {text}\n")?,
+                Some("h3") => writeln!(output, "### {text}\n")?,
+                Some("h4") => writeln!(output, "#### {text}\n")?,
+                Some("h5") => writeln!(output, "##### {text}\n")?,
+                Some("h6") => writeln!(output, "###### {text}\n")?,
                 Some("list-item") => {
                     let indent = seg
                         .properties
@@ -423,11 +423,11 @@ impl BilingualParser for MarkdownParser {
                         .get("marker")
                         .map(|s| s.as_str())
                         .unwrap_or("-");
-                    writeln!(output, "{}{} {}", indent, marker, text)?;
+                    writeln!(output, "{indent}{marker} {text}")?;
                 }
                 Some("blockquote") => {
                     for line in text.lines() {
-                        writeln!(output, "> {}", line)?;
+                        writeln!(output, "> {line}")?;
                     }
                     writeln!(output)?;
                 }
@@ -437,20 +437,20 @@ impl BilingualParser for MarkdownParser {
                         .get("language")
                         .map(|s| s.as_str())
                         .unwrap_or("");
-                    writeln!(output, "```{}", lang)?;
-                    writeln!(output, "{}", text)?;
+                    writeln!(output, "```{lang}")?;
+                    writeln!(output, "{text}")?;
                     writeln!(output, "```\n")?;
                 }
                 Some("table-cell") => {
                     // Table cells are tricky - would need to reconstruct the whole table
                     // For now, just output as-is
-                    write!(output, "| {} ", text)?;
+                    write!(output, "| {text} ")?;
                 }
                 Some("paragraph") => {
-                    writeln!(output, "{}\n", text)?;
+                    writeln!(output, "{text}\n")?;
                 }
                 _ => {
-                    writeln!(output, "{}\n", text)?;
+                    writeln!(output, "{text}\n")?;
                 }
             }
         }

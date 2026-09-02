@@ -501,7 +501,7 @@ fn export_segments_to_file(
 
     // Read current file
     let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read file: {}", e))?;
+        .map_err(|e| format!("Failed to read file: {e}"))?;
 
     // Build a map of segment updates by original_id
     let mut updates: HashMap<String, &str> = HashMap::new();
@@ -523,7 +523,7 @@ fn export_segments_to_file(
 
     // Write back
     std::fs::write(path, updated_content)
-        .map_err(|e| format!("Failed to write file: {}", e))?;
+        .map_err(|e| format!("Failed to write file: {e}"))?;
 
     Ok(())
 }
@@ -663,7 +663,7 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
                     .map_err(|e| e.to_string())?;
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("XML error: {:?}", e)),
+            Err(e) => return Err(format!("XML error: {e:?}")),
         }
         buf.clear();
     }

@@ -28,7 +28,7 @@ impl GitRepo {
             ));
         }
 
-        let refname = format!("refs/heads/{}", name);
+        let refname = format!("refs/heads/{name}");
         let obj = self.repo.revparse_single(&refname)?;
         self.repo.checkout_tree(&obj, None)?;
         self.repo.set_head(&refname)?;
@@ -100,7 +100,7 @@ impl GitRepo {
         let head = self.repo.head()?.peel_to_commit()?;
         let merge_commit = self.repo.find_commit(annotated_commit.id())?;
         
-        let message = format!("Merge branch '{}'", branch_name);
+        let message = format!("Merge branch '{branch_name}'");
         self.repo.commit(
             Some("HEAD"),
             &sig,

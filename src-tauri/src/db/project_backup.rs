@@ -421,9 +421,9 @@ pub fn backup_project(
                     }
                 }
                 let member = if prefix == "files" {
-                    format!("assets/files/{}", restored_path)
+                    format!("assets/files/{restored_path}")
                 } else {
-                    format!("assets/{}", restored_path)
+                    format!("assets/{restored_path}")
                 };
                 assets.push((
                     source,
@@ -790,8 +790,7 @@ pub fn restore_project_to(
     for name in zip.file_names() {
         if !member_names.insert(name.to_string()) {
             return Err(ProjectBackupError::Invalid(format!(
-                "archive contains duplicate member: {}",
-                name
+                "archive contains duplicate member: {name}"
             )));
         }
     }
@@ -881,7 +880,7 @@ pub fn restore_project_to(
     let mut decoded = Vec::new();
     let mut remaining_rows = MAX_TOTAL_TABLE_ROWS;
     for (name, _) in TABLES {
-        let member = format!("{}.json", name);
+        let member = format!("{name}.json");
         let table = read_zip_table_limited(
             &mut zip,
             &member,
@@ -1003,7 +1002,7 @@ pub fn restore_project_to(
         let publish_path = destination
             .parent()
             .ok_or_else(|| std::io::Error::other("destination has no parent"))?
-            .join(format!(".housecat-restore-publish-{}", restore_id));
+            .join(format!(".housecat-restore-publish-{restore_id}"));
         let mut guard = RestoreCleanup {
             temp: Some(temp.clone()),
             destination: None,
@@ -1020,7 +1019,7 @@ pub fn restore_project_to(
         // Reserve the marker pathname now, but publish its contents only after
         // the SQL journal transaction is durable. This prevents a concurrent
         // startup recovery pass from deleting active pre-journal staging.
-        let marker = root.join(format!("{}.json", restore_id));
+        let marker = root.join(format!("{restore_id}.json"));
         guard.marker = Some(marker);
         guard.owner_token = Some(token.clone());
         // Acquire the destination reservation before inserting the journal so
@@ -1068,7 +1067,7 @@ pub fn restore_project_to(
         for row in &table.rows {
             let Some(key) = archive_row_key(name, row)? else {
                 if checks_ids {
-                    return Err(ProjectBackupError::Invalid(format!("{} row is missing id", name)));
+                    return Err(ProjectBackupError::Invalid(format!("{name} row is missing id")));
                 }
                 continue;
             };
@@ -1076,13 +1075,13 @@ pub fn restore_project_to(
                 if is_reconcilable_table(name) {
                     if !existing {
                         return Err(ProjectBackupError::Invalid(format!(
-                            "conflicting shared resource in {} for {}", name, key
+                            "conflicting shared resource in {name} for {key}"
                         )));
                     }
                     reconciled.insert((name.clone(), key));
                 } else {
                     return Err(ProjectBackupError::Invalid(format!(
-                        "collision in {} for {}", name, key
+                        "collision in {name} for {key}"
                     )));
                 }
             }
@@ -1100,8 +1099,7 @@ pub fn restore_project_to(
             if let Some(existing) = existing_row_matches(&tx, name, row, &key)? {
                 if !is_reconcilable_table(name) || !existing {
                     return Err(ProjectBackupError::Invalid(format!(
-                        "conflicting resource in {} for {}",
-                        name, key
+                        "conflicting resource in {name} for {key}"
                     )));
                 }
                 reconciled.insert((name.clone(), key));
@@ -1172,12 +1170,11 @@ pub fn restore_project_to(
                 .any(|column| !allowed_columns.iter().any(|allowed| allowed == column))
             {
                 return Err(ProjectBackupError::Invalid(format!(
-                    "unsupported column in {}",
-                    name
+                    "unsupported column in {name}"
                 )));
             }
             let placeholders = (1..=columns.len())
-                .map(|i| format!("?{}", i))
+                .map(|i| format!("?{i}"))
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
@@ -1195,8 +1192,7 @@ pub fn restore_project_to(
                 .map(|c| {
                     row.get(*c).ok_or_else(|| {
                         ProjectBackupError::Invalid(format!(
-                            "missing value for column {} in {}",
-                            c, name
+                            "missing value for column {c} in {name}"
                         ))
                     })
                     .and_then(json_to_sql)
@@ -2536,7 +2532,7 @@ fn reservation_path(
     if restore_id.is_empty() || restore_id.contains(['/', '\\']) {
         return Err(ProjectBackupError::Invalid("unsafe restore id".into()));
     }
-    Ok(root.join(format!("{}.reservation", restore_id)))
+    Ok(root.join(format!("{restore_id}.reservation")))
 }
 
 fn remove_owned_reservation(path: &Path, token: &str) {
@@ -2656,8 +2652,8 @@ fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResu
     let parent_identity = parent.to_string_lossy();
     #[cfg(any(windows, target_os = "macos"))]
     let parent_identity = parent_identity.to_lowercase();
-    let key = blake3::hash(format!("{}\\{}", parent_identity, name).as_bytes()).to_hex();
-    Ok(root.join(format!("{}.destination-lock", key)))
+    let key = blake3::hash(format!("{parent_identity}\\{name}").as_bytes()).to_hex();
+    Ok(root.join(format!("{key}.destination-lock")))
 }
 
 pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
@@ -2691,7 +2687,7 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
             log::warn!("ignoring restore journal with unsafe id");
             continue;
         }
-        let marker = parent.join(format!("{}.json", restore_id));
+        let marker = parent.join(format!("{restore_id}.json"));
         if !marker.exists() {
             let pending = serde_json::to_vec(&PendingRestore {
                 restore_id: restore_id.clone(),
@@ -2736,7 +2732,7 @@ fn validate_archive_ownership(
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, t)| &t.rows)
-            .ok_or_else(|| ProjectBackupError::Invalid(format!("missing table {}", name)))
+            .ok_or_else(|| ProjectBackupError::Invalid(format!("missing table {name}")))
     };
     let projects = table("projects")?;
     if projects.len() != 1 || projects[0].get("id").and_then(|v| v.as_str()) != Some(&id) {
@@ -2789,8 +2785,7 @@ fn validate_archive_ownership(
         for row in table(name)? {
             if row.get("project_id").and_then(|v| v.as_str()) != Some(&id) {
                 return Err(ProjectBackupError::Invalid(format!(
-                    "{} row outside project",
-                    name
+                    "{name} row outside project"
                 )));
             }
         }
@@ -3321,7 +3316,7 @@ fn dump_rows(
     predicate: &str,
     id: &str,
 ) -> ProjectBackupResult<Vec<BTreeMap<String, serde_json::Value>>> {
-    let mut stmt = conn.prepare(&format!("SELECT * FROM {} WHERE {}", table, predicate))?;
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table} WHERE {predicate}"))?;
     let columns = stmt
         .column_names()
         .iter()
@@ -3338,8 +3333,7 @@ fn dump_rows(
     for row in mapped {
         if rows.len() >= MAX_TABLE_ROWS {
             return Err(ProjectBackupError::Invalid(format!(
-                "table {} exceeds the row limit",
-                table
+                "table {table} exceeds the row limit"
             )));
         }
         rows.push(row?);
@@ -3726,8 +3720,7 @@ fn check_zip_entry_limits(
 ) -> ProjectBackupResult<()> {
     if declared_size > max_size {
         return Err(ProjectBackupError::Invalid(format!(
-            "archive entry {} exceeds the size limit",
-            name
+            "archive entry {name} exceeds the size limit"
         )));
     }
     if declared_size > 0
@@ -3736,8 +3729,7 @@ fn check_zip_entry_limits(
                 > compressed_size.saturating_mul(MAX_COMPRESSION_RATIO))
     {
         return Err(ProjectBackupError::Invalid(format!(
-            "archive entry {} has an unsafe compression ratio",
-            name
+            "archive entry {name} has an unsafe compression ratio"
         )));
     }
     Ok(())
@@ -3879,7 +3871,7 @@ fn read_zip_entry_limited(
         ));
     }
     let capacity = usize::try_from(declared_size)
-        .map_err(|_| ProjectBackupError::Invalid(format!("archive entry {} is too large", name)))?;
+        .map_err(|_| ProjectBackupError::Invalid(format!("archive entry {name} is too large")))?;
     let mut bytes = Vec::with_capacity(capacity);
     let mut buffer = [0u8; 64 * 1024];
     let mut actual_size = 0u64;
@@ -3893,16 +3885,14 @@ fn read_zip_entry_limited(
             .ok_or_else(|| ProjectBackupError::Invalid("expanded size overflow".into()))?;
         if actual_size > max_size || actual_size > declared_size {
             return Err(ProjectBackupError::Invalid(format!(
-                "archive entry {} exceeds its declared size",
-                name
+                "archive entry {name} exceeds its declared size"
             )));
         }
         bytes.extend_from_slice(&buffer[..read]);
     }
     if actual_size != declared_size {
         return Err(ProjectBackupError::Invalid(format!(
-            "archive entry {} has an invalid declared size",
-            name
+            "archive entry {name} has an invalid declared size"
         )));
     }
     *expanded_total = expanded_total
@@ -4218,7 +4208,7 @@ mod tests {
         let mut crafted = Vec::new();
         let mut crafted_zip = ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
         for (name, _) in TABLES {
-            let mut entry = crafted_zip.by_name(&format!("{}.json", name)).unwrap();
+            let mut entry = crafted_zip.by_name(&format!("{name}.json")).unwrap();
             let mut bytes = String::new();
             entry.read_to_string(&mut bytes).unwrap();
             crafted.push(((*name).to_string(), serde_json::from_str::<ArchiveTable>(&bytes).unwrap()));
