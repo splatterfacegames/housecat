@@ -38,7 +38,7 @@ describe('characterStore import safety', () => {
       activeProjectId: null,
       projectGeneration: 0,
       requestGeneration: 0,
-      deletedCardIds: [],
+      deletionBarriers: {},
       pendingStaleCount: null,
       queuedReworkCount: null,
       isLoading: false,
@@ -869,5 +869,177 @@ describe('characterStore import safety', () => {
       { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
     ]);
     expect(state.selectedCardId).toBe(unrelated.id);
+  });
+
+  it('accepts same-ID backend truth from a fresh load after global deletion', async () => {
+    const projectId = 'project-a';
+    const shared = { ...card('restored-card'), project_id: projectId };
+    const restored = {
+      ...shared,
+      revision: 2,
+      data: { ...shared.data, description: 'restored backend card' },
+    };
+    const unrelated = { ...card('unrelated-restored-card'), project_id: projectId };
+    const deletedRequest: ReworkRequest = {
+      id: 'deleted-restored-request',
+      project_id: projectId,
+      segment_id: 'deleted-segment',
+      card_id: shared.id,
+      card_revision: 1,
+      status: 'pending',
+      assignee: 'unassigned',
+      note: null,
+      created_at: '2026-01-01T00:00:00Z',
+      resolved_at: null,
+    };
+    const retainedRequest: ReworkRequest = {
+      ...deletedRequest,
+      id: 'retained-restored-request',
+      segment_id: 'retained-segment',
+      card_id: unrelated.id,
+    };
+    let listCall = 0;
+    let speakerCall = 0;
+    vi.spyOn(characterApi, 'list').mockImplementation(async () => {
+      listCall += 1;
+      return listCall === 1 ? [shared, unrelated] : [restored, unrelated];
+    });
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation(async () => {
+      speakerCall += 1;
+      return [
+        { project_id: projectId, speaker: 'INES', card_id: listCall === 1 ? shared.id : restored.id, segment_count: 1 },
+        { project_id: projectId, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+      ];
+    });
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(projectId);
+    useCharacterStore.setState({
+      reworkRequests: [deletedRequest, retainedRequest],
+      pendingStaleCount: 4,
+      queuedReworkCount: 2,
+    });
+
+    await useCharacterStore.getState().deleteCard(shared.id, projectId, 'global');
+
+    expect(useCharacterStore.getState().cards).toEqual([unrelated]);
+    expect(useCharacterStore.getState().selectedCardId).toBe(unrelated.id);
+    expect(useCharacterStore.getState().reworkRequests).toEqual([retainedRequest]);
+
+    await useCharacterStore.getState().loadCards(projectId);
+
+    const state = useCharacterStore.getState();
+    expect(state.cards).toEqual([restored, unrelated]);
+    expect(state.speakers).toEqual([
+      { project_id: projectId, speaker: 'INES', card_id: restored.id, segment_count: 1 },
+      { project_id: projectId, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    expect(state.selectedCardId).toBe(unrelated.id);
+    expect(state.reworkRequests).toEqual([retainedRequest]);
+    expect(state.pendingStaleCount).toBeNull();
+    expect(state.queuedReworkCount).toBeNull();
+    expect(state.deletionBarriers).toEqual({});
+    expect(speakerCall).toBe(2);
+  });
+
+  it('preserves restored cards across an A-to-B-to-A load sequence while an older load settles', async () => {
+    const projectA = 'project-a';
+    const projectB = 'project-b';
+    const shared = { ...card('aba-restored-card'), project_id: projectA };
+    const restored = {
+      ...shared,
+      revision: 2,
+      data: { ...shared.data, description: 'restored ABA card' },
+    };
+    const unrelatedA = { ...card('aba-unrelated-a'), project_id: projectA };
+    const unrelatedB = { ...card('aba-unrelated-b'), project_id: projectB };
+    const delayedCards = deferred<CharacterCard[]>();
+    const delayedSpeakers = deferred<SpeakerMapping[]>();
+    let aListCall = 0;
+    let bListCall = 0;
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) => {
+      if (projectId === projectA) {
+        aListCall += 1;
+        return Promise.resolve(aListCall === 1 ? [shared, unrelatedA] : [restored, unrelatedA]);
+      }
+      bListCall += 1;
+      return bListCall === 1
+        ? delayedCards.promise
+        : Promise.resolve([restored, unrelatedB]);
+    });
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation((projectId) => {
+      if (projectId === projectA) {
+        return Promise.resolve([
+          { project_id: projectA, speaker: 'INES', card_id: restored.id, segment_count: 1 },
+          { project_id: projectA, speaker: 'MARA', card_id: unrelatedA.id, segment_count: 1 },
+        ]);
+      }
+      return bListCall === 1
+        ? delayedSpeakers.promise
+        : Promise.resolve([
+            { project_id: projectB, speaker: 'INES', card_id: restored.id, segment_count: 1 },
+            { project_id: projectB, speaker: 'SORA', card_id: unrelatedB.id, segment_count: 1 },
+          ]);
+    });
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(projectA);
+    const delayedLoad = useCharacterStore.getState().loadCards(projectB);
+    await Promise.resolve();
+
+    await useCharacterStore.getState().deleteCard(shared.id, projectA, 'global');
+    await useCharacterStore.getState().loadCards(projectB);
+    await useCharacterStore.getState().loadCards(projectA);
+
+    delayedCards.resolve([shared, unrelatedB]);
+    delayedSpeakers.resolve([
+      { project_id: projectB, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+      { project_id: projectB, speaker: 'SORA', card_id: unrelatedB.id, segment_count: 1 },
+    ]);
+    await delayedLoad;
+
+    const state = useCharacterStore.getState();
+    expect(state.activeProjectId).toBe(projectA);
+    expect(state.cards).toEqual([restored, unrelatedA]);
+    expect(state.speakers).toEqual([
+      { project_id: projectA, speaker: 'INES', card_id: restored.id, segment_count: 1 },
+      { project_id: projectA, speaker: 'MARA', card_id: unrelatedA.id, segment_count: 1 },
+    ]);
+    expect(state.deletionBarriers).toEqual({});
+  });
+
+  it('allows a restored same-ID card through each global deletion cycle', async () => {
+    const projectId = 'project-cycles';
+    const original = { ...card('cycle-card'), project_id: projectId };
+    const restoredOnce = {
+      ...original,
+      revision: 2,
+      data: { ...original.data, description: 'restored once' },
+    };
+    const restoredTwice = {
+      ...original,
+      revision: 3,
+      data: { ...original.data, description: 'restored twice' },
+    };
+    let listCall = 0;
+    vi.spyOn(characterApi, 'list').mockImplementation(async () => {
+      listCall += 1;
+      return listCall === 1 ? [original] : listCall === 2 ? [restoredOnce] : [restoredTwice];
+    });
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([
+      { project_id: projectId, speaker: 'INES', card_id: original.id, segment_count: 1 },
+    ]);
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(projectId);
+    await useCharacterStore.getState().deleteCard(original.id, projectId, 'global');
+    await useCharacterStore.getState().loadCards(projectId);
+    expect(useCharacterStore.getState().cards).toEqual([restoredOnce]);
+
+    await useCharacterStore.getState().deleteCard(original.id, projectId, 'global');
+    await useCharacterStore.getState().loadCards(projectId);
+
+    expect(useCharacterStore.getState().cards).toEqual([restoredTwice]);
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe(original.id);
   });
 });

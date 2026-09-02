@@ -52,7 +52,7 @@ describe('CharacterCardEditor save lifecycle', () => {
       activeProjectId: 'project',
       projectGeneration: 1,
       requestGeneration: 0,
-      deletedCardIds: [],
+      deletionBarriers: {},
       pendingStaleCount: null,
       queuedReworkCount: null,
       isLoading: false,
