@@ -61,3 +61,13 @@ it('uses the current authorized target when the same TM unit is refreshed', () =
 
   expect(onSelect).toHaveBeenCalledWith('Bonjour refreshed', expect.objectContaining({ matchId: 'tu-a' }));
 });
+
+it('rejects a stale translation-history item when the same segment starts a new TM request', () => {
+  const onSelect = vi.fn();
+  render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
+  state.tm.matchRequest = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1, token: 'request-b', status: 'ready' };
+
+  fireEvent.keyDown(window, { key: 'Enter' });
+
+  expect(onSelect).not.toHaveBeenCalled();
+});

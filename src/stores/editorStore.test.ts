@@ -17,6 +17,7 @@ const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_i
 describe('editor store', () => {
   beforeEach(() => {
     useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, navigationHistory: [], navigationHistoryIndex: -1 });
+    useProjectStore.setState({ currentProject: null, currentFile: null, files: [] });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
     invoke.mockReset();
@@ -114,6 +115,7 @@ describe('editor store', () => {
 
   it('rejects a late context response from the previously selected segment', async () => {
     const segments = [seg('s1'), seg('s2')];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never });
     useEditorStore.setState({
       segments,
       filteredSegments: segments,
@@ -140,6 +142,7 @@ describe('editor store', () => {
 
   it('does not restore a saved segment after a production filter replacement moves to B', async () => {
     const segments = [seg('s1', 'A'), seg('s2', 'B')];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f' } as never });
     useEditorStore.setState({
       segments,
       filteredSegments: segments,
@@ -187,7 +190,7 @@ describe('editor store', () => {
       navigationHistoryIndex: -1,
       segmentContext: { current: segments[1]! },
     });
-    useProjectStore.setState({ currentProject: { id: 'p' } as never });
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f' } as never });
     const getContext = vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[0]! });
 
     await useEditorStore.getState().historyBack();
@@ -233,7 +236,7 @@ describe('editor store', () => {
 
   it('settles a failed context request and leaves TM lookup eligible with null context', async () => {
     const segment = seg('s1');
-    useProjectStore.setState({ currentProject: { id: 'p' } as never });
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f' } as never });
     useEditorStore.setState({ currentSegment: segment, selectionGeneration: 4 });
     vi.spyOn(segmentApi, 'getWithContext').mockRejectedValue(new Error('context unavailable'));
 
@@ -241,5 +244,78 @@ describe('editor store', () => {
 
     expect(useEditorStore.getState().segmentContext).toBeNull();
     expect(useEditorStore.getState().segmentContextRequest?.status).toBe('failed');
+  });
+
+  it('rejects a direct file load without the matching active project and file', async () => {
+    const list = vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([seg('late')]);
+    useEditorStore.setState({ currentSegment: seg('old'), editingTarget: 'old draft', isDirty: true });
+
+    await useEditorStore.getState().loadSegments('file-a');
+
+    expect(list).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().currentSegment).toBeNull();
+    expect(useEditorStore.getState().editingTarget).toBe('');
+  });
+
+  it('rejects a late file-A load after the active file changes to B', async () => {
+    const project = { id: 'p' } as never;
+    useProjectStore.setState({ currentProject: project, currentFile: { id: 'file-a' } as never });
+    let resolveList!: (value: Segment[]) => void;
+    vi.spyOn(segmentApi, 'listByFile').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+
+    const loading = useEditorStore.getState().loadSegments('file-a');
+    useProjectStore.setState({ currentFile: { id: 'file-b' } as never });
+    resolveList([{ ...seg('s-a'), file_id: 'file-a' }]);
+    await loading;
+
+    expect(useEditorStore.getState().currentSegment).toBeNull();
+    expect(useEditorStore.getState().segments).toEqual([]);
+  });
+
+  it('reconciles a durable save into canonical segments after leaving the selection', async () => {
+    const segments = [seg('s1', 'saved A'), seg('s2', 'saved B')];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f' } as never });
+    useEditorStore.setState({ segments, filteredSegments: segments, currentSegment: segments[0]!, editingTarget: 'saved A draft', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setSearchQuery('Source s2');
+    resolveSave();
+    await saving;
+
+    const afterSave = useEditorStore.getState();
+    expect(afterSave.currentSegment?.id).toBe('s2');
+    expect(afterSave.isDirty).toBe(false);
+    expect(afterSave.segments.find(s => s.id === 's1')?.target).toBe('saved A draft');
+    useEditorStore.getState().setSearchQuery('Source s1');
+    expect(useEditorStore.getState().editingTarget).toBe('saved A draft');
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
+  it('cannot undo propagation owned by another project', async () => {
+    const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+    useEditorStore.setState({
+      lastPropagation: { projectId: 'project-p', fileId: 'file-p', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'P', count: 1 },
+      currentSegment: { ...seg('s1'), project_id: 'project-q', file_id: 'file-q' },
+    });
+    useProjectStore.setState({ currentProject: { id: 'project-q' } as never });
+
+    await useEditorStore.getState().undoLastPropagation();
+
+    expect(update).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().lastPropagation?.projectId).toBe('project-p');
+  });
+
+  it('does not apply history from the same segment id in another file', () => {
+    const first = { ...seg('same'), file_id: 'file-a' };
+    const second = { ...seg('same'), file_id: 'file-b', target: 'B' };
+    useEditorStore.setState({ currentSegment: first, editingTarget: 'A', undoStack: [], redoStack: [] });
+    useEditorStore.getState().pushHistory('A', 'A draft');
+    useEditorStore.setState({ currentSegment: second, editingTarget: 'B' });
+
+    useEditorStore.getState().undo();
+
+    expect(useEditorStore.getState().editingTarget).toBe('B');
   });
 });

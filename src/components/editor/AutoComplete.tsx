@@ -153,13 +153,14 @@ export const AutoComplete = memo(function AutoComplete({
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
-  const [translationHistory, setTranslationHistory] = useState<string[]>([]);
+  const [translationHistory, setTranslationHistory] = useState<Array<{ text: string; ownership: SuggestionOwnership }>>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const selectSuggestion = useCallback((suggestion: Suggestion) => {
     const latestEditor = useEditorStore.getState();
     const latestProject = useProjectStore.getState().currentProject;
     const latestSegment = latestEditor.currentSegment;
+    const activeFile = useProjectStore.getState().currentFile;
     const ownership = suggestion.ownership;
     if (
       !latestProject ||
@@ -168,6 +169,7 @@ export const AutoComplete = memo(function AutoComplete({
       latestSegment.project_id !== ownership.projectId ||
       latestSegment.file_id !== ownership.fileId ||
       latestSegment.id !== ownership.segmentId ||
+      (activeFile && activeFile.id !== latestSegment.file_id) ||
       latestEditor.selectionGeneration !== ownership.selectionGeneration
     ) return;
     let selectedText = suggestion.text;
@@ -203,12 +205,19 @@ export const AutoComplete = memo(function AutoComplete({
   // Build translation history from TM
   useEffect(() => {
     // Use recent targets from TM matches as history
+    if (!selectionOwnership || !matchRequest || matchRequest.status !== 'ready') {
+      setTranslationHistory([]);
+      return;
+    }
     const history = currentMatches
       .filter(m => m.tu.target)
-      .map(m => m.tu.target)
+      .map(m => ({
+        text: m.tu.target,
+        ownership: { ...selectionOwnership, requestToken: matchRequest.token, matchId: m.tu.id },
+      }))
       .slice(0, 5);
     setTranslationHistory(history);
-  }, [currentMatches]);
+  }, [currentMatches, matchRequest, selectionOwnership]);
 
   // Build suggestions list
   const suggestions = useMemo(() => {
@@ -251,14 +260,13 @@ export const AutoComplete = memo(function AutoComplete({
     });
 
     // Add history suggestions
-    translationHistory.forEach(text => {
-      if (!results.some(r => r.text === text)) {
-        if (lowerWord.length === 0 || text.toLowerCase().includes(lowerWord)) {
-        if (!selectionOwnership) return;
+    translationHistory.forEach(history => {
+      if (!results.some(r => r.text === history.text)) {
+        if (lowerWord.length === 0 || history.text.toLowerCase().includes(lowerWord)) {
         results.push({
           type: 'history',
-          text,
-          ownership: { ...selectionOwnership, requestToken: null, matchId: null },
+          text: history.text,
+          ownership: history.ownership,
           });
         }
       }

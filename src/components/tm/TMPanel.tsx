@@ -39,7 +39,8 @@ export function TMPanel() {
     const latestTm = useTmStore.getState();
     const segment = latestEditor.currentSegment;
     const activeProject = useProjectStore.getState().currentProject;
-    if (!segment || !activeProject || activeProject.id !== segment.project_id || !isTmMatchOwnedBy(latestTm.matchRequest, {
+    const activeFile = useProjectStore.getState().currentFile;
+    if (!segment || !activeProject || activeProject.id !== segment.project_id || (activeFile && activeFile.id !== segment.file_id) || !isTmMatchOwnedBy(latestTm.matchRequest, {
       projectId: segment.project_id,
       fileId: segment.file_id,
       segmentId: segment.id,
