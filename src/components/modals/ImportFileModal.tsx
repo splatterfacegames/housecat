@@ -162,13 +162,12 @@ export function ImportFileModal() {
       const imported = useProjectStore
         .getState()
         .files.find((f) => f.id === result.file_id && f.project_id === projectId);
-      if (imported) {
-        selectFile(imported);
-        await loadSegments(imported.id);
-      }
-      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
+      if (!imported) return;
+      selectFile(imported);
+      await loadSegments(imported.id);
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId, imported.id)) return;
       await refreshStats();
-      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId, imported.id)) return;
       addNotification({
         type: 'success',
         title: 'File imported successfully',

@@ -19,12 +19,14 @@ export type ImportOperationResult = ImportResult & {
   owned: boolean;
   operationToken: string;
 };
+export type ImportRequestOwner = { projectId: string; sessionToken: number };
 
 export interface ProjectProgress { segment: number; word: number; }
 
 let projectOpenRequestToken = 0;
 let projectListRequestToken = 0;
 let projectFileRequestToken = 0;
+let projectFileOperationsPending = 0;
 const fileRefreshTails = new Map<string, Promise<ProjectFile[]>>();
 const fileDurableCompletionVersions = new Map<string, number>();
 // List reads must not roll back a successful durable project mutation that
@@ -86,9 +88,10 @@ interface ProjectState {
   deleteProject: (id: string) => Promise<void>;
   
   // File actions
-  importFile: (filePath: string) => Promise<ImportOperationResult>;
+  importFile: (filePath: string, owner?: ImportRequestOwner) => Promise<ImportOperationResult>;
   reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportOperationResult>;
-  isImportOperationOwned: (operationToken: string, projectId: string) => boolean;
+  isImportOperationOwned: (operationToken: string, projectId: string, fileId?: string) => boolean;
+  getProjectSessionToken: () => number;
   selectFile: (file: ProjectFile | null) => void;
   
   // Utility
@@ -298,20 +301,29 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       // Import a file into current project
-      importFile: async (filePath) => {
+      importFile: async (filePath, owner) => {
         const { currentProject } = get();
-        if (!currentProject) {
-          throw new Error('No project open');
+        if (!currentProject) throw new Error('No project open');
+        if (owner && (owner.projectId !== currentProject.id || owner.sessionToken !== projectOpenRequestToken)) {
+          return { file_id: '', filename: filePath.split(/[\\/]/).pop() || filePath, segment_count: 0, owned: false, operationToken: `${owner.sessionToken}:stale` };
         }
 
         const projectId = currentProject.id;
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
         const operationToken = `${projectOwnerToken}:${requestToken}`;
+        projectFileOperationsPending += 1;
+        let settled = false;
         const ownsRequest = () =>
           requestToken === projectFileRequestToken &&
           projectOpenRequestToken === projectOwnerToken &&
           get().currentProject?.id === projectId;
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          projectFileOperationsPending = Math.max(0, projectFileOperationsPending - 1);
+          if (projectFileOperationsPending === 0 && ownsRequest()) set({ isLoading: false });
+        };
 
         set({ isLoading: true, error: null });
         try {
@@ -321,11 +333,13 @@ export const useProjectStore = create<ProjectState>()(
           // Every durable success gets a serialized authoritative refresh. A
           // newer UI request may own loading, but must not suppress this
           // project's canonical file-list reconciliation.
-          await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
-          if (ownsRequest()) set({ isLoading: false });
-          return { ...result, owned: ownsRequest(), operationToken };
+          const files = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
+          const owned = ownsRequest() && files.some(file => file.id === result.file_id && file.project_id === projectId);
+          settle();
+          return { ...result, owned, operationToken };
         } catch (error) {
           if (!ownsRequest()) {
+            settle();
             return {
               file_id: '',
               filename: filePath.split(/[\\/]/).pop() || filePath,
@@ -336,8 +350,8 @@ export const useProjectStore = create<ProjectState>()(
           }
           set({
             error: `${filePath.split(/[\\/]/).pop() || filePath}: ${errorMessage(error, 'Failed to import file')}`,
-            isLoading: false,
           });
+          settle();
           throw error;
         }
       },
@@ -357,10 +371,18 @@ export const useProjectStore = create<ProjectState>()(
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
         const operationToken = `${projectOwnerToken}:${requestToken}`;
+        projectFileOperationsPending += 1;
+        let settled = false;
         const ownsRequest = () =>
           requestToken === projectFileRequestToken &&
           projectOpenRequestToken === projectOwnerToken &&
           get().currentProject?.id === projectId;
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          projectFileOperationsPending = Math.max(0, projectFileOperationsPending - 1);
+          if (projectFileOperationsPending === 0 && ownsRequest()) set({ isLoading: false });
+        };
 
         set({ isLoading: true, error: null });
         try {
@@ -368,7 +390,7 @@ export const useProjectStore = create<ProjectState>()(
           const completionVersion = (fileDurableCompletionVersions.get(projectId) ?? 0) + 1;
           fileDurableCompletionVersions.set(projectId, completionVersion);
           const files = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
-          if (ownsRequest()) set({ isLoading: false });
+          settle();
 
           // If this is the currently selected file, we need to trigger a segment reload
           // This is done by the editorStore listening to file changes
@@ -383,6 +405,7 @@ export const useProjectStore = create<ProjectState>()(
           return { ...result, owned: ownsRequest(), operationToken };
         } catch (error) {
           if (!ownsRequest()) {
+            settle();
             return {
               file_id: fileId,
               filename: fileId,
@@ -393,8 +416,8 @@ export const useProjectStore = create<ProjectState>()(
           }
           set({
             error: error instanceof Error ? error.message : 'Failed to reimport file',
-            isLoading: false,
           });
+          settle();
           throw error;
         }
       },
@@ -407,19 +430,29 @@ export const useProjectStore = create<ProjectState>()(
         useTmStore.getState().clearMatches();
         useTmStore.getState().clearConcordance();
         if (!file || !activeProject || file.project_id !== activeProject.id) {
-          set({ currentFile: null, isLoading: false });
+          set({ currentFile: null, isLoading: projectFileOperationsPending === 0 });
           return;
         }
-        set({ currentFile: file, isLoading: false });
+        set({ currentFile: file, isLoading: projectFileOperationsPending === 0 });
       },
 
-      isImportOperationOwned: (operationToken, projectId) => {
+      isImportOperationOwned: (operationToken, projectId, fileId) => {
         const [ownerToken, requestToken] = operationToken.split(':').map(Number);
-        return Number.isFinite(ownerToken) && Number.isFinite(requestToken) &&
+        const ownsProjectSession = Number.isFinite(ownerToken) &&
           ownerToken === projectOpenRequestToken &&
-          requestToken === projectFileRequestToken &&
           get().currentProject?.id === projectId;
+        if (!ownsProjectSession) return false;
+        // A successful import intentionally selects its returned file. That
+        // selection increments the file-request token, so after selection the
+        // stable project session plus exact current file is the ownership
+        // proof; before selection require the original request token.
+        const selectedFile = get().currentFile;
+        return fileId
+          ? selectedFile?.id === fileId && selectedFile.project_id === projectId
+          : Number.isFinite(requestToken) && requestToken === projectFileRequestToken;
       },
+
+      getProjectSessionToken: () => projectOpenRequestToken,
 
       // Clear error
       clearError: () => {

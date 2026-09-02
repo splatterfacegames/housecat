@@ -1322,6 +1322,21 @@ describe('editor store', () => {
     expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
+  it('resets a nonempty draft even when its canonical target is already empty', async () => {
+    const segment = seg('s1');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'draft only', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    const result = await useEditorStore.getState().clearAllTargets();
+
+    expect(result.cleared).toBe(1);
+    expect(segmentApi.updateTarget).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ target: '', status: 'draft' });
+    expect(useEditorStore.getState().editingTarget).toBe('');
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
   it('does not mark a newer draft reviewed after confirm completes', async () => {
     const segment = seg('s1', 'v0');
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });

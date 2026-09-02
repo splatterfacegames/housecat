@@ -1759,7 +1759,8 @@ export const useEditorStore = create<EditorState>()(
           // Candidate selection is based on the persisted canonical target.
           // A live empty draft must not hide a row that still needs clearing.
           .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId) &&
-            isActiveSegment(segment) && segment.target.trim() !== '' && !segment.locked)
+            isActiveSegment(segment) && !segment.locked &&
+            (segment.target.trim() !== '' || (sameSegment(segment, currentSegment) && isDirty && intendedTarget.trim() !== '')))
           .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s);
         
         let cleared = 0;
@@ -1769,6 +1770,7 @@ export const useEditorStore = create<EditorState>()(
         const publisherErrors: string[] = [];
         const clearedKeys = new Set<string>();
         const clearMutationVersions = new Map<string, number>();
+        const clearTargetSnapshots = new Map(segmentsToClear.map(segment => [compositeKey(segment), segment.target]));
         for (const segment of segmentsToClear) {
           const targetKey = compositeKey(segment);
           clearMutationVersions.set(targetKey, reserveMutation(mutationKey(segment, 'target')));
@@ -1778,11 +1780,18 @@ export const useEditorStore = create<EditorState>()(
           const targetVersion = clearMutationVersions.get(targetKey)!;
           if (!ownsMutation(mutationKey(segment, 'target'), targetVersion)) continue;
           try {
-            await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
-              notification: 'silent',
-              operation: 'segment-batch-clear',
-              context: { segmentId: segment.id },
-            }));
+            const canonical = segments.find(candidate => sameSegment(candidate, segment));
+            if (canonical?.target.trim() !== '') {
+              await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
+                notification: 'silent',
+                operation: 'segment-batch-clear',
+                context: { segmentId: segment.id },
+              }));
+            } else {
+              // The backend is already empty; serialize the local reset through
+              // the same mutation tail so a concurrently queued save wins.
+              await enqueueMutation(mutationKey(segment, 'target'), () => Promise.resolve());
+            }
             if (publishMutation(mutationKey(segment, 'target'), targetVersion)) clearedKeys.add(targetKey);
             cleared++;
           } catch (err) {
@@ -1808,7 +1817,13 @@ export const useEditorStore = create<EditorState>()(
         const currentClearKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
         const currentClearVersion = currentClearKey ? clearMutationVersions.get(currentClearKey) : undefined;
         const currentWasCleared = Boolean(currentClearKey && currentClearVersion !== undefined && clearedKeys.has(currentClearKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentClearVersion));
-        const ownsEditor = currentWasCleared && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
+        // Compare against the draft captured when clear was invoked. The
+        // current row's canonical target is intentionally changed to empty by
+        // this operation, so comparing with it would mistake the original
+        // draft for a newer edit and leave the editor dirty.
+        const currentClearOriginalTarget = currentClearKey ? clearTargetSnapshots.get(currentClearKey) : undefined;
+        const ownsEditor = currentWasCleared && latest.currentSegment && latest.editingTarget ===
+          (currentClearKey === (currentSegment ? compositeKey(currentSegment) : null) ? intendedTarget : currentClearOriginalTarget);
         const updatedSegments = latest.segments.map(s => {
           const key = compositeKey(s);
           const targetVersion = clearMutationVersions.get(key);

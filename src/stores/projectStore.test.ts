@@ -217,6 +217,43 @@ describe('project store', () => {
     expect(useProjectStore.getState().files).toEqual([]);
   });
 
+  it('keeps an owned import continuation valid through its exact file selection', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'same.po' } as unknown as ProjectFile;
+    const fileB = { id: 'file-b', project_id: 'p1', filename: 'other.po' } as unknown as ProjectFile;
+    vi.spyOn(fileApi, 'import').mockResolvedValue({ file_id: 'file-a', filename: 'same.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list').mockResolvedValue([fileA, fileB]);
+    useProjectStore.setState({ currentProject: current });
+
+    const result = await useProjectStore.getState().importFile('/same.po');
+    expect(result.owned).toBe(true);
+    expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1')).toBe(true);
+    useProjectStore.getState().selectFile(fileA);
+    expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1', 'file-a')).toBe(true);
+    useProjectStore.getState().selectFile(fileB);
+    expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1', 'file-a')).toBe(false);
+  });
+
+  it('does not report an owned import until its authoritative file refresh contains the result', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileB = { id: 'file-b', project_id: 'p1', filename: 'b.po' } as unknown as ProjectFile;
+    let resolveList!: (files: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'import').mockResolvedValue({ file_id: 'file-b', filename: 'b.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    useProjectStore.setState({ currentProject: current });
+
+    const importing = useProjectStore.getState().importFile('/b.po');
+    await Promise.resolve();
+    let settled = false;
+    void importing.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    resolveList([fileB]);
+    const result = await importing;
+    expect(result.owned).toBe(true);
+    expect(useProjectStore.getState().files).toEqual([fileB]);
+  });
+
   it('does not publish a reimport file list after switching projects', async () => {
     const current = { ...project, id: 'p1' };
     const imported = { id: 'file-a', project_id: 'p1', name: 'a', path: '/a', source_lang: 'en', target_lang: 'fr' };
