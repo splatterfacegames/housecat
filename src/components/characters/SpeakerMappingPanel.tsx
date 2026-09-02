@@ -33,6 +33,7 @@ export function SpeakerMappingPanel({ projectId }: Props) {
     const card = await createCard(projectId, speaker);
     if (!card) return;
     await setSpeakerCard(projectId, speaker, card.id);
+    if (useCharacterStore.getState().activeProjectId !== projectId) return;
     await loadCards(projectId);
   };
 
