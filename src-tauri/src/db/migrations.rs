@@ -1,6 +1,6 @@
 //! Database migrations
 
-use rusqlite::Connection;
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -42,6 +42,66 @@ pub fn get_version(conn: &Connection) -> MigrationResult<i32> {
 /// Run all pending migrations
 pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
     migrate_transaction(conn)
+}
+
+const ORPHAN_CHARACTER_PROJECT_ID: &str = "00000000-0000-0000-0000-000000000001";
+
+fn ensure_orphan_project(conn: &Connection) -> MigrationResult<()> {
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT name, settings FROM projects WHERE id=?1",
+            [ORPHAN_CHARACTER_PROJECT_ID],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((name, settings)) = existing {
+        if name != "Recovered character cards (unassigned)"
+            || settings != r#"{"housecat_orphan":true}"#
+        {
+            return Err(MigrationError::MigrationFailed(
+                3,
+                "reserved orphan character-card project id is already in use".into(),
+            ));
+        }
+        return Ok(());
+    }
+    let mut stmt = conn.prepare("PRAGMA table_info(\"projects\")")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut values = Vec::with_capacity(columns.len());
+    for column in &columns {
+        values.push(match column.as_str() {
+            "id" => SqlValue::Text(ORPHAN_CHARACTER_PROJECT_ID.into()),
+            "name" => SqlValue::Text("Recovered character cards (unassigned)".into()),
+            "source_lang" | "target_lang" => SqlValue::Text("und".into()),
+            "created_at" | "modified_at" => SqlValue::Text("1970-01-01T00:00:00Z".into()),
+            "path" => SqlValue::Text(String::new()),
+            "settings" => SqlValue::Text(r#"{"housecat_orphan":true}"#.into()),
+            "stats" => SqlValue::Text("{}".into()),
+            "client_id" => SqlValue::Null,
+            _ => {
+                return Err(MigrationError::MigrationFailed(
+                    3,
+                    format!("unsupported projects column: {column}"),
+                ))
+            }
+        });
+    }
+    let quoted = columns
+        .iter()
+        .map(|column| quote_identifier(column))
+        .collect::<MigrationResult<Vec<_>>>()?
+        .join(",");
+    let placeholders = (1..=columns.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    conn.execute(
+        &format!("INSERT INTO projects ({quoted}) VALUES ({placeholders})"),
+        params_from_iter(values),
+    )?;
+    Ok(())
 }
 
 /// Migrate a file-backed database, creating a durable copy before changing it.
@@ -189,6 +249,20 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
     let has_updated = column_exists(&tx, "character_cards", "updated_at")?;
     let has_modified = column_exists(&tx, "character_cards", "modified_at")?;
     let has_data = column_exists(&tx, "character_cards", "data")?;
+    let has_unassigned_cards: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM character_cards c
+            WHERE NOT EXISTS (
+                SELECT 1 FROM project_character_cards pcc
+                WHERE pcc.character_card_id = c.id
+            )
+        )",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_unassigned_cards {
+        ensure_orphan_project(&tx)?;
+    }
     let data_expr = if has_data && has_voice_profile {
         "json_set(c.data, '$.voice_profile', c.voice_profile)".to_string()
     } else if has_data {
@@ -209,7 +283,11 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         "ALTER TABLE project_character_cards RENAME TO project_character_cards_legacy;",
     )?;
     tx.execute_batch(CHARACTER_CARD_TABLES)?;
-    let project_expr = "(SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)";
+    let project_expr = if has_unassigned_cards {
+        "COALESCE((SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1), '00000000-0000-0000-0000-000000000001')"
+    } else {
+        "(SELECT pcc.project_id FROM project_character_cards_legacy pcc WHERE pcc.character_card_id = c.id ORDER BY pcc.project_id LIMIT 1)"
+    };
     let created_expr = if has_created {
         "c.created_at"
     } else {
@@ -237,7 +315,11 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
         FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
     );
     INSERT INTO project_character_cards (project_id, character_card_id)
-      SELECT project_id, character_card_id FROM project_character_cards_legacy;",
+      SELECT project_id, character_card_id FROM project_character_cards_legacy;
+    INSERT OR IGNORE INTO project_character_cards (project_id, character_card_id)
+      SELECT '00000000-0000-0000-0000-000000000001', c.id
+      FROM character_cards c
+      WHERE c.project_id = '00000000-0000-0000-0000-000000000001';",
     )?;
     if plan.version >= 4 {
         normalize_schema_version(&tx)?;
@@ -2473,6 +2555,7 @@ mod tests {
             INSERT INTO projects VALUES ('p','Project','en','ja','2020','2020','/tmp/p','{}','{}',NULL);
             CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
             INSERT INTO character_cards VALUES ('c','Hero','calm','2020','2021');
+            INSERT INTO character_cards VALUES ('orphan','Unassigned','unknown','2020','2021');
             CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id,character_card_id), FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
             INSERT INTO project_character_cards VALUES ('p','c');").unwrap();
         drop(raw);
@@ -2523,6 +2606,22 @@ mod tests {
             check
                 .query_row("SELECT COUNT(*) FROM project_character_cards", [], |r| r
                     .get::<_, i32>(0))
+                .unwrap(),
+            2
+        );
+        let orphan_owner: String = check
+            .query_row(
+                "SELECT project_id FROM character_cards WHERE id='orphan'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!orphan_owner.is_empty());
+        assert_eq!(
+            check
+                .query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [&orphan_owner], |r| {
+                    r.get::<_, i32>(0)
+                })
                 .unwrap(),
             1
         );

@@ -117,6 +117,7 @@ struct RestoreCleanup {
     temp: Option<PathBuf>,
     destination: Option<PathBuf>,
     marker: Option<PathBuf>,
+    marker_lock: Option<File>,
     committed: bool,
     owner_token: Option<String>,
     reservation: Option<PathBuf>,
@@ -163,6 +164,7 @@ impl Drop for TempFileGuard {
 
 impl Drop for RestoreCleanup {
     fn drop(&mut self) {
+        self.marker_lock.take();
         if let Some(lock) = self.reservation_handle.take() {
             lock.release();
         }
@@ -918,8 +920,46 @@ pub fn restore_project_to(
             .unwrap_or_else(|| Path::new("."))
             .join(".housecat-restores");
         std::fs::create_dir_all(&root)?;
+        let publish_path = destination
+            .parent()
+            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
+            .join(format!(".housecat-restore-publish-{}", restore_id));
+        let marker = root.join(format!("{}.json", restore_id));
+        // Publish the authenticated marker before creating staging or taking
+        // locks.  Startup recovery can now distinguish an active pre-journal
+        // restore from abandoned work if the process dies during extraction.
+        let pending = PendingRestore {
+            restore_id: restore_id.to_string(),
+            token: token.clone(),
+            destination: Some(destination.to_string_lossy().to_string()),
+            publish_path: Some(publish_path.to_string_lossy().to_string()),
+        };
+        let mut guard = RestoreCleanup {
+            temp: None,
+            destination: None,
+            marker: Some(marker.clone()),
+            marker_lock: None,
+            committed: false,
+            owner_token: Some(token.clone()),
+            reservation: None,
+            destination_lock: None,
+            reservation_handle: None,
+            destination_lock_handle: None,
+            restore_id: Some(restore_id.to_string()),
+            publish_path: Some(publish_path.clone()),
+        };
+        let mut marker_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)?;
+        serde_json::to_writer(&mut marker_file, &pending)?;
+        marker_file.lock_exclusive()?;
+        marker_file.sync_all()?;
+        guard.marker_lock = Some(marker_file);
+        sync_parent(&marker)?;
         let temp = root.join(restore_id.to_string());
         std::fs::create_dir(&temp)?;
+        guard.temp = Some(temp.clone());
         let owner_path = temp.join(".housecat-restore-owner");
         let mut owner_file = std::fs::OpenOptions::new()
             .write(true)
@@ -997,32 +1037,8 @@ pub fn restore_project_to(
             Ok(())
         })();
         if let Err(error) = result {
-            let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
-        let publish_path = destination
-            .parent()
-            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
-            .join(format!(".housecat-restore-publish-{}", restore_id));
-        let mut guard = RestoreCleanup {
-            temp: Some(temp.clone()),
-            destination: None,
-            marker: None,
-            committed: false,
-            owner_token: None,
-            reservation: None,
-            destination_lock: None,
-            reservation_handle: None,
-            destination_lock_handle: None,
-            restore_id: Some(restore_id.to_string()),
-            publish_path: Some(publish_path.clone()),
-        };
-        // Reserve the marker pathname now, but publish its contents only after
-        // the SQL journal transaction is durable. This prevents a concurrent
-        // startup recovery pass from deleting active pre-journal staging.
-        let marker = root.join(format!("{}.json", restore_id));
-        guard.marker = Some(marker);
-        guard.owner_token = Some(token.clone());
         // Acquire the destination reservation before inserting the journal so
         // every failure is covered by RestoreCleanup and cannot leave stale
         // recovery state behind.
@@ -1040,6 +1056,7 @@ pub fn restore_project_to(
             temp: None,
             destination: None,
             marker: None,
+            marker_lock: None,
             committed: false,
             owner_token: None,
             reservation: None,
@@ -1065,7 +1082,14 @@ pub fn restore_project_to(
                 | "character_cards"
                 | "clients"
         );
+        let required_columns = table_columns(read_conn, name)?;
         for row in &table.rows {
+            if required_columns.iter().any(|column| !row.contains_key(column)) {
+                return Err(ProjectBackupError::Invalid(format!(
+                    "{} row is missing required columns",
+                    name
+                )));
+            }
             let Some(key) = archive_row_key(name, row)? else {
                 if checks_ids {
                     return Err(ProjectBackupError::Invalid(format!("{} row is missing id", name)));
@@ -1238,28 +1262,6 @@ pub fn restore_project_to(
         return Err(ProjectBackupError::Database(error));
     }
     cleanup.committed = true;
-    if let (Some(marker), Some(id), Some(token), Some(destination), Some(publish_path)) = (
-        cleanup.marker.as_ref(),
-        cleanup.restore_id.as_deref(),
-        cleanup.owner_token.as_deref(),
-        portable_path,
-        cleanup.publish_path.as_ref(),
-    ) {
-        let pending = PendingRestore {
-            restore_id: id.to_owned(),
-            token: token.to_owned(),
-            destination: Some(destination.to_string_lossy().to_string()),
-            publish_path: Some(publish_path.to_string_lossy().to_string()),
-        };
-        let mut marker_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(marker)?;
-        serde_json::to_writer(&mut marker_file, &pending)?;
-        marker_file.sync_all()?;
-        drop(marker_file);
-        sync_parent(marker)?;
-    }
     let restore_id = cleanup
         .restore_id
         .clone();
@@ -1381,6 +1383,16 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
         journal
     else {
+        // The marker itself is the admission lock until the SQL journal is
+        // durable. A concurrent recovery pass must not mistake the tiny
+        // pre-journal window for abandoned work.
+        let marker_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(marker)?;
+        if marker_file.try_lock_exclusive().is_err() {
+            return Ok(());
+        }
         // A marker can briefly precede its journal during restore admission.
         // If either authenticated reservation still contains an owner (or is
         // actively locked), another restore owns the staging and this recovery
@@ -1397,6 +1409,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         if active || root.join(&pending.restore_id).exists() {
             return Ok(());
         }
+        let _ = marker_file.unlock();
         let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
         // A crash can leave the marker before the journal insert.  Only remove
         // a reservation when its contents prove it belongs to this marker.
@@ -1914,6 +1927,40 @@ fn augment_tables_from_project_settings(
     if let Some(object) = settings.as_object_mut() {
         object.insert("tm_ids".into(), serde_json::json!(retained_tm_ids));
     }
+    let selected_tms: HashSet<_> = settings
+        .get("tm_ids")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str())
+        .collect();
+    if let Some(table) = tables
+        .iter_mut()
+        .find(|table| table.name == "translation_memories")
+    {
+        table.rows.retain(|row| {
+            row.get("id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_tms.contains(id))
+        });
+    }
+    if let Some(table) = tables
+        .iter_mut()
+        .find(|table| table.name == "translation_units")
+    {
+        table.rows.retain(|row| {
+            row.get("tm_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_tms.contains(id))
+        });
+    }
+    if let Some(table) = tables.iter_mut().find(|table| table.name == "project_tm_links") {
+        table.rows.retain(|row| {
+            row.get("tm_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_tms.contains(id))
+        });
+    }
 
     let configured_glossary_ids = settings
         .get("glossary_ids")
@@ -1942,13 +1989,47 @@ fn augment_tables_from_project_settings(
     if let Some(object) = settings.as_object_mut() {
         object.insert("glossary_ids".into(), serde_json::json!(retained_glossary_ids));
     }
+    let selected_glossaries: HashSet<_> = settings
+        .get("glossary_ids")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str())
+        .collect();
+    if let Some(table) = tables.iter_mut().find(|table| table.name == "glossaries") {
+        table.rows.retain(|row| {
+            row.get("id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_glossaries.contains(id))
+        });
+    }
+    if let Some(table) = tables
+        .iter_mut()
+        .find(|table| table.name == "glossary_entries")
+    {
+        table.rows.retain(|row| {
+            row.get("glossary_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_glossaries.contains(id))
+        });
+    }
+    if let Some(table) = tables
+        .iter_mut()
+        .find(|table| table.name == "project_glossary_links")
+    {
+        table.rows.retain(|row| {
+            row.get("glossary_id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| selected_glossaries.contains(id))
+        });
+    }
     tables[project_table_index].rows[project_row_index]
         .insert("settings".into(), settings.to_string().into());
 
     // Clients are reachable through settings-selected resources even when the
     // legacy link tables are absent.
     let mut client_ids = HashSet::new();
-    if let Some(client_id) = project_client_id {
+    if let Some(client_id) = project_client_id.as_ref() {
         client_ids.insert(client_id.to_owned());
     }
     for table_name in ["translation_memories", "glossaries"] {
@@ -1959,6 +2040,13 @@ fn augment_tables_from_project_settings(
                 }
             }
         }
+    }
+    if let Some(table) = tables.iter_mut().find(|table| table.name == "clients") {
+        table.rows.retain(|row| {
+            row.get("id")
+                .and_then(|value| value.as_str())
+                .is_some_and(|id| client_ids.contains(id))
+        });
     }
     for client_id in client_ids {
         if let Some(client) = dump_rows(conn, "clients", "id = ?1", &client_id)?.first().cloned() {
@@ -3128,6 +3216,15 @@ fn existing_row_matches(
         )
     };
     let columns = table_columns(conn, table)?;
+    // Every archived row must carry the complete table payload.  An archive
+    // that supplies only an id is not an authenticated representation of a
+    // shared resource and must not be allowed to adopt an existing row.
+    if columns.iter().any(|column| !row.contains_key(column)) {
+        return Err(ProjectBackupError::Invalid(format!(
+            "{} row is missing required columns",
+            table
+        )));
+    }
     let sql = format!(
         "SELECT {} FROM {} WHERE {}",
         columns.iter().map(|c| quote_identifier(c)).collect::<Result<Vec<_>, _>>()?.join(","),
@@ -3275,6 +3372,15 @@ fn row_has_external_reference(
 ) -> ProjectBackupResult<bool> {
     let key = row.get("id").and_then(|value| value.as_str()).unwrap_or_default();
     let exists = match table {
+        "projects" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_files WHERE project_id=?1)
+             OR EXISTS(SELECT 1 FROM segments WHERE project_id=?1)
+             OR EXISTS(SELECT 1 FROM character_cards WHERE project_id=?1)
+             OR EXISTS(SELECT 1 FROM speaker_card_links WHERE project_id=?1)
+             OR EXISTS(SELECT 1 FROM rework_requests WHERE project_id=?1)",
+            [project_id],
+            |r| r.get(0),
+        )?,
         "translation_memories" => conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM project_tm_links WHERE tm_id=?1 AND project_id<>?2)",
             params![key, project_id],
@@ -3977,8 +4083,8 @@ mod tests {
         let project_tm = Uuid::new_v4();
         let conn = db.get().unwrap();
         conn.execute(
-            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,'{}')",
-            params![project.to_string(), root.to_string_lossy().to_string()],
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,?3)",
+            params![project.to_string(), root.to_string_lossy().to_string(), serde_json::json!({"tm_ids":[project_tm.to_string(),master.to_string()]}).to_string()],
         )
         .unwrap();
         conn.execute(
@@ -4049,6 +4155,10 @@ mod tests {
             params![shared_tm.to_string(), master_tm.to_string()],
         ).unwrap();
         conn.execute(
+            "INSERT INTO project_tm_links(project_id,tm_id) VALUES (?1,?2), (?1,?3)",
+            params![project.to_string(), shared_tm.to_string(), master_tm.to_string()],
+        ).unwrap();
+        conn.execute(
             "INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja','shared','共有','shared',1)",
             params![unit.to_string(), shared_tm.to_string()],
         ).unwrap();
@@ -4066,6 +4176,7 @@ mod tests {
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_memories WHERE id=?1", [shared_tm.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_memories WHERE id=?1", [master_tm.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_units WHERE id=?1", [unit.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_tm_links WHERE tm_id=?1", [master_tm.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]
@@ -4131,7 +4242,7 @@ mod tests {
         conn.execute("INSERT INTO glossaries(id,name,source_lang,target_lang,client_id) VALUES (?1,'Shared glossary','en','ja',?2)", params![glossary.to_string(), client.to_string()]).unwrap();
         conn.execute("INSERT INTO glossary_entries(id,glossary_id,source_term,target_term) VALUES (?1,?2,'hello','こんにちは')", params![entry.to_string(), glossary.to_string()]).unwrap();
         conn.execute("INSERT INTO project_glossary_links(project_id,glossary_id) VALUES (?1,?2)", params![project.to_string(), glossary.to_string()]).unwrap();
-        conn.execute("INSERT INTO character_cards(id,project_id,name,data) VALUES (?1,?2,'Shared card','{}')", params![card.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO character_cards(id,project_id,name,data,created_at,modified_at) VALUES (?1,?2,'Shared card','{}','2024-01-01T00:00:00Z','2024-01-01T00:00:00Z')", params![card.to_string(), project.to_string()]).unwrap();
         conn.execute("INSERT INTO project_character_cards(project_id,character_card_id) VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
         drop(conn);
         let archive = dir.path().join("shared.housecat");
@@ -4158,7 +4269,7 @@ mod tests {
         conn.execute("INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja','hello','こんにちは','hello',1)", params![tu.to_string(), tm.to_string()]).unwrap();
         conn.execute("INSERT INTO glossaries(id,name,source_lang,target_lang,client_id) VALUES (?1,'Shared glossary','en','ja',?2)", params![glossary.to_string(), client.to_string()]).unwrap();
         conn.execute("INSERT INTO glossary_entries(id,glossary_id,source_term,target_term) VALUES (?1,?2,'hello','こんにちは')", params![entry.to_string(), glossary.to_string()]).unwrap();
-        conn.execute("INSERT INTO character_cards(id,project_id,name,data) VALUES (?1,?2,'Shared card','{}')", params![card.to_string(), owner.to_string()]).unwrap();
+        conn.execute("INSERT INTO character_cards(id,project_id,name,data,created_at,modified_at) VALUES (?1,?2,'Shared card','{}','2024-01-01T00:00:00Z','2024-01-01T00:00:00Z')", params![card.to_string(), owner.to_string()]).unwrap();
         drop(conn);
         restore_project(&target, &archive).unwrap();
         let conn = target.get().unwrap();
@@ -4250,7 +4361,23 @@ mod tests {
         let id = Uuid::new_v4();
         let db = Database::new(dir.path().join("db.sqlite")).unwrap();
         db.get().unwrap().execute("INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')", [id.to_string()]).unwrap();
-        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES ('r','t',?1,?2,?3)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![("projects",id.to_string())]).unwrap()]).unwrap();
+        let project_row = dump_rows(&db.get().unwrap(), "projects", "id = ?1", &id.to_string())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        db.get().unwrap().execute("INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids) VALUES ('r','t',?1,?2,?3)", params![id.to_string(), destination.to_string_lossy().to_string(), serde_json::to_string(&vec![JournalRow { table: "projects".into(), key: id.to_string(), row: Some(project_row) }]).unwrap()]).unwrap();
+        // A second connection represents user work arriving after the restore
+        // rows became visible. Recovery must preserve it rather than deleting
+        // the project and cascading through the new card.
+        let concurrent = rusqlite::Connection::open(db.path()).unwrap();
+        concurrent.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        concurrent
+            .execute(
+                "INSERT INTO character_cards(id,project_id,name,data) VALUES ('user-card',?1,'User work','{}')",
+                [id.to_string()],
+            )
+            .unwrap();
         std::fs::write(
             &marker,
             serde_json::to_vec(&PendingRestore {
@@ -4265,13 +4392,22 @@ mod tests {
         recover_pending_restore(&db, &marker).unwrap();
         assert!(!destination.exists());
         assert!(!marker.exists());
-        assert!(!db
+        assert!(db
             .get()
             .unwrap()
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
                 [id.to_string()],
                 |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        assert!(db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM character_cards WHERE id='user-card')",
+                [],
+                |r| r.get::<_, bool>(0),
             )
             .unwrap());
     }
@@ -5512,6 +5648,25 @@ mod tests {
         std::fs::write(&destination, b"competitor").unwrap();
         assert!(guard.cleanup().is_err());
         assert_eq!(std::fs::read(destination).unwrap(), b"competitor");
+    }
+
+    #[test]
+    fn existing_shared_resource_requires_complete_archive_payload() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO translation_memories (id,name,tm_type,source_lang,target_lang) VALUES (?1,'Shared','project','en','ja')",
+            [&id],
+        )
+        .unwrap();
+        let mut row = BTreeMap::new();
+        row.insert("id".into(), id.clone().into());
+        let result = existing_row_matches(&conn, "translation_memories", &row, &id);
+        assert!(matches!(
+            result,
+            Err(ProjectBackupError::Invalid(message)) if message.contains("required columns")
+        ));
     }
 
     fn literal_archive_table(name: &str) -> ArchiveTable {

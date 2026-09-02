@@ -7,7 +7,23 @@
 import { useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
-import { openDialog, saveDialog } from '../../lib/tauri';
+import { openDialog, pathExists, saveDialog } from '../../lib/tauri';
+
+/** Derive a safe child directory name from an archive filename. */
+export function restoreChildName(archive: string): string {
+  const leaf = archive.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'restored-project';
+  const withoutExtension = leaf.replace(/\.housecat$/i, '');
+  const safe = withoutExtension
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/[. ]+$/g, '')
+    .trim();
+  return `${safe || 'restored-project'}-restored`;
+}
+
+function childPath(parent: string, child: string): string {
+  const separator = parent.includes('\\') ? '\\' : '/';
+  return `${parent.replace(/[\\/]+$/, '')}${separator}${child}`;
+}
 
 export function ProjectSettingsView() {
   const { currentProject, updateProject, backupProject, restoreProject } = useProjectStore();
@@ -88,6 +104,8 @@ export function ProjectSettingsView() {
 
   const handleRestore = async () => {
     if (archiveBusyRef.current) return;
+    const ownerProjectId = currentProject?.id;
+    if (!ownerProjectId) return;
     const generation = ++archiveGeneration.current;
     archiveBusyRef.current = true;
     setArchiveBusy(true);
@@ -97,9 +115,28 @@ export function ProjectSettingsView() {
         title: 'Restore HouseCat project backup',
         filters: [{ name: 'HouseCat backup', extensions: ['housecat'] }],
       });
-      if (generation !== archiveGeneration.current || typeof archive !== 'string') return;
-      const destination = await openDialog({ directory: true, title: 'Choose restored project folder' });
-      if (generation !== archiveGeneration.current || typeof destination !== 'string') return;
+      if (
+        generation !== archiveGeneration.current ||
+        typeof archive !== 'string' ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
+      const parent = await openDialog({ directory: true, title: 'Choose a parent folder for the restored project' });
+      if (
+        generation !== archiveGeneration.current ||
+        typeof parent !== 'string' ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
+      const baseName = restoreChildName(archive);
+      let destination = childPath(parent, baseName);
+      let suffix = 2;
+      while (await pathExists(destination)) {
+        if (suffix > 1000) throw new Error('Could not find an unused restore destination');
+        destination = childPath(parent, `${baseName}-${suffix++}`);
+      }
+      if (
+        generation !== archiveGeneration.current ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
       await restoreProject(archive, destination);
     } finally {
       archiveBusyRef.current = false;
