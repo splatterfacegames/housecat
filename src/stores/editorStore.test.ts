@@ -59,6 +59,31 @@ describe('editor store', () => {
     expect(useEditorStore.getState().filteredSegments.map(s => s.id)).toEqual(['s1']);
   });
 
+  it('does not apply a stale select index when an aggregate replaces the list without a generation change', async () => {
+    const first = seg('s1', 'one');
+    const requested = seg('s2', 'two');
+    const replacement = seg('s3', 'three');
+    useEditorStore.setState({
+      segments: [first, requested, replacement], filteredSegments: [first, requested, replacement],
+      currentSegment: first, currentSegmentIndex: 0, editingTarget: 'edited', isDirty: true,
+    });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: first });
+
+    const selecting = useEditorStore.getState().selectSegment(1);
+    await Promise.resolve();
+    // An aggregate publisher may replace rows without changing the filter
+    // generation. The requested composite is now absent and index 1 is C.
+    useEditorStore.setState({
+      filteredSegments: [first, replacement],
+    });
+    resolveSave();
+    await selecting;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+  });
+
   it('does not navigate history to a row removed while the draft save waits', async () => {
     const first = seg('s1', 'one');
     const second = seg('s2', 'two');

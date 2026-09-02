@@ -535,7 +535,6 @@ export const useEditorStore = create<EditorState>()(
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
         const selectionOwnerBeforeSave = get().selectionOwnerToken;
         const editingTargetBeforeSave = get().editingTarget;
-        const filteredGenerationBeforeSave = get().selectionGeneration;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) return null;
@@ -553,9 +552,11 @@ export const useEditorStore = create<EditorState>()(
         // pending. Re-resolve the requested composite row rather than applying
         // its stale numeric index to a new list.
         const latestSelection = get();
-        const resolvedIndex = latestSelection.selectionGeneration === filteredGenerationBeforeSave
-          ? index
-          : latestSelection.filteredSegments.findIndex(candidate => sameSegment(candidate, segment));
+        // Always re-resolve by composite identity after the await. Aggregate
+        // publishers can replace the visible list without advancing its
+        // generation, so the original numeric index may now identify a
+        // different row (or the requested row may no longer be visible).
+        const resolvedIndex = latestSelection.filteredSegments.findIndex(candidate => sameSegment(candidate, segment));
         if (resolvedIndex < 0 || resolvedIndex >= latestSelection.filteredSegments.length) return null;
         const resolvedSegment = latestSelection.filteredSegments[resolvedIndex];
         if (!resolvedSegment) return null;
@@ -1934,7 +1935,6 @@ export const useEditorStore = create<EditorState>()(
       // Navigate back in history
       historyBack: async () => {
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
-        const filteredGenerationBeforeSave = get().selectionGeneration;
         
         if (navigationHistory.length === 0) return;
         
@@ -1961,12 +1961,10 @@ export const useEditorStore = create<EditorState>()(
           if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
         }
         const latestNavigation = get();
-        if (latestNavigation.selectionGeneration !== filteredGenerationBeforeSave) {
-          targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
-          if (targetSegmentIndex === -1) return;
-          segment = latestNavigation.filteredSegments[targetSegmentIndex];
-          if (!segment) return;
-        }
+        targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
+        if (targetSegmentIndex === -1) return;
+        segment = latestNavigation.filteredSegments[targetSegmentIndex];
+        if (!segment) return;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
         set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
@@ -2013,7 +2011,6 @@ export const useEditorStore = create<EditorState>()(
       // Navigate forward in history
       historyForward: async () => {
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
-        const filteredGenerationBeforeSave = get().selectionGeneration;
         
         if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {
           return; // Already at the latest
@@ -2035,12 +2032,10 @@ export const useEditorStore = create<EditorState>()(
           if (!saved || !sameSegment(get().currentSegment, savedFromSegment) || get().selectionOwnerToken !== savedFromOwnerToken || get().editingTarget !== savedFromTarget) return;
         }
         const latestNavigation = get();
-        if (latestNavigation.selectionGeneration !== filteredGenerationBeforeSave) {
-          targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
-          if (targetSegmentIndex === -1) return;
-          segment = latestNavigation.filteredSegments[targetSegmentIndex];
-          if (!segment) return;
-        }
+        targetSegmentIndex = resolveHistoryIndex(navigationHistory[newIdx], latestNavigation.filteredSegments);
+        if (targetSegmentIndex === -1) return;
+        segment = latestNavigation.filteredSegments[targetSegmentIndex];
+        if (!segment) return;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
         set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
