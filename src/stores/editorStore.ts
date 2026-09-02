@@ -1210,12 +1210,21 @@ export const useEditorStore = create<EditorState>()(
         const successfulTargetIds: string[] = [];
         const successfulTargetKeys = new Set<string>();
         const targetMutationVersions = new Map<string, number>();
-        for (const targetId of targetIds) {
-          const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id);
-          if (!target) continue;
+        const propagationTargets = Array.from(targetIds)
+          .map(targetId => segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id))
+          .filter((target): target is Segment => Boolean(target));
+        // Reserve every intended target synchronously. Later targets must not
+        // become writable by this aggregate after a newer user mutation wins
+        // while an earlier target is awaiting the backend.
+        for (const target of propagationTargets) {
           const targetKey = compositeKey(target);
-          const targetVersion = reserveMutation(targetKey);
-          targetMutationVersions.set(targetKey, targetVersion);
+          targetMutationVersions.set(targetKey, reserveMutation(targetKey));
+        }
+        for (const target of propagationTargets) {
+          const targetId = target.id;
+          const targetKey = compositeKey(target);
+          const targetVersion = targetMutationVersions.get(targetKey)!;
+          if (!ownsMutation(targetKey, targetVersion)) continue;
           try {
             await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
               notification: 'silent',
@@ -1315,12 +1324,18 @@ export const useEditorStore = create<EditorState>()(
         const successfulUndoIds: string[] = [];
         const successfulUndoKeys = new Set<string>();
         const undoMutationVersions = new Map<string, number>();
-        for (const targetId of lastPropagation.targetSegmentIds) {
-          const target = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
-          if (!target) continue;
+        const undoTargets = lastPropagation.targetSegmentIds
+          .map(targetId => get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId))
+          .filter((target): target is Segment => Boolean(target));
+        for (const target of undoTargets) {
           const targetKey = compositeKey(target);
-          const targetVersion = reserveMutation(targetKey);
-          undoMutationVersions.set(targetKey, targetVersion);
+          undoMutationVersions.set(targetKey, reserveMutation(targetKey));
+        }
+        for (const target of undoTargets) {
+          const targetId = target.id;
+          const targetKey = compositeKey(target);
+          const targetVersion = undoMutationVersions.get(targetKey)!;
+          if (!ownsMutation(targetKey, targetVersion)) continue;
           try {
             await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',
@@ -1419,8 +1434,9 @@ export const useEditorStore = create<EditorState>()(
         const publisherErrors: string[] = [];
         const updatedSegmentKeys = new Set<string>();
         const batchMutationVersions = new Map<string, number>();
-        
-        // For each group with multiple segments
+        const batchTargets: Array<{ target: Segment; source: Segment }> = [];
+        // Determine every target before the first await, preserving the source
+        // snapshot used by this aggregate.
         for (const [, group] of sourceGroups) {
           if (group.length <= 1) continue;
           
@@ -1442,24 +1458,31 @@ export const useEditorStore = create<EditorState>()(
               skipped++;
               continue; // Already has translation
             }
-            
-            const targetKey = compositeKey(targetSegment);
-            const targetVersion = reserveMutation(targetKey);
-            try {
-              batchMutationVersions.set(targetKey, targetVersion);
-              await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
-                notification: 'silent',
-                operation: 'segment-batch-propagation',
-                context: { segmentId: targetSegment.id },
-              }));
-              if (ownsMutation(targetKey, targetVersion)) updatedSegmentKeys.add(targetKey);
-              propagated++;
-            } catch (err) {
-              failed++;
-              const message = `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`;
-              errors.push(message);
-              if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
-            }
+            batchTargets.push({ target: targetSegment, source: sourceSegment });
+          }
+        }
+        for (const { target } of batchTargets) {
+          const targetKey = compositeKey(target);
+          batchMutationVersions.set(targetKey, reserveMutation(targetKey));
+        }
+        // Execute the pre-authorized targets sequentially.
+        for (const { target: targetSegment, source: sourceSegment } of batchTargets) {
+          const targetKey = compositeKey(targetSegment);
+          const targetVersion = batchMutationVersions.get(targetKey)!;
+          if (!ownsMutation(targetKey, targetVersion)) continue;
+          try {
+            await enqueueMutation(targetKey, () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
+              notification: 'silent',
+              operation: 'segment-batch-propagation',
+              context: { segmentId: targetSegment.id },
+            }));
+            if (ownsMutation(targetKey, targetVersion)) updatedSegmentKeys.add(targetKey);
+            propagated++;
+          } catch (err) {
+            failed++;
+            const message = `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`;
+            errors.push(message);
+            if (ownsMutation(targetKey, targetVersion)) publisherErrors.push(message);
           }
         }
         
@@ -1543,11 +1566,14 @@ export const useEditorStore = create<EditorState>()(
         const publisherErrors: string[] = [];
         const confirmedKeys = new Set<string>();
         const confirmMutationVersions = new Map<string, number>();
-        
         for (const segment of segmentsToConfirm) {
           const targetKey = compositeKey(segment);
-          const targetVersion = reserveMutation(targetKey);
-          confirmMutationVersions.set(targetKey, targetVersion);
+          confirmMutationVersions.set(targetKey, reserveMutation(targetKey));
+        }
+        for (const segment of segmentsToConfirm) {
+          const targetKey = compositeKey(segment);
+          const targetVersion = confirmMutationVersions.get(targetKey)!;
+          if (!ownsMutation(targetKey, targetVersion)) continue;
           try {
             await enqueueMutation(targetKey, () => segmentApi.confirm(segment.id, {
               notification: 'silent',
@@ -1629,11 +1655,14 @@ export const useEditorStore = create<EditorState>()(
         const publisherErrors: string[] = [];
         const clearedKeys = new Set<string>();
         const clearMutationVersions = new Map<string, number>();
-        
         for (const segment of segmentsToClear) {
           const targetKey = compositeKey(segment);
-          const targetVersion = reserveMutation(targetKey);
-          clearMutationVersions.set(targetKey, targetVersion);
+          clearMutationVersions.set(targetKey, reserveMutation(targetKey));
+        }
+        for (const segment of segmentsToClear) {
+          const targetKey = compositeKey(segment);
+          const targetVersion = clearMutationVersions.get(targetKey)!;
+          if (!ownsMutation(targetKey, targetVersion)) continue;
           try {
             await enqueueMutation(targetKey, () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',

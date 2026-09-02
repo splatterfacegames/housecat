@@ -702,6 +702,33 @@ describe('editor store', () => {
     expect(useEditorStore.getState().segments.find(s => s.id === 's2')?.target).toBe('newer-save');
   });
 
+  it('reserves all propagation targets before a newer later-target save intent', async () => {
+    const source = { ...seg('s1', 'aggregate-old'), source: 'Shared' };
+    const firstTarget = { ...seg('s2'), source: 'Shared' };
+    const laterTarget = { ...seg('s3'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, firstTarget, laterTarget], filteredSegments: [source, firstTarget, laterTarget], currentSegment: source, editingTarget: 'aggregate-old', isDirty: false });
+    let resolveFirst!: () => void;
+    let resolveLaterSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveLaterSave = resolve; }));
+
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
+    await Promise.resolve();
+    useEditorStore.setState({ currentSegment: laterTarget, editingTarget: 'newer-save', isDirty: true });
+    const saving = useEditorStore.getState().saveSegment();
+    await Promise.resolve();
+    resolveLaterSave();
+    await saving;
+    resolveFirst();
+    await propagation;
+
+    expect(segmentApi.updateTarget).toHaveBeenCalledTimes(2);
+    expect(segmentApi.updateTarget).not.toHaveBeenCalledWith('s3', 'aggregate-old', expect.anything(), expect.anything());
+    expect(useEditorStore.getState().segments.find(s => s.id === 's3')?.target).toBe('newer-save');
+  });
+
   it('serializes clear before a later save intent', async () => {
     const segment = seg('s1', 'v0');
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });

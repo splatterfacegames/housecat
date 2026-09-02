@@ -268,7 +268,13 @@ export function useKeyboardShortcuts() {
         if (sourceOwner) {
           const latestSegment = useEditorStore.getState().currentSegment;
           const activeProject = useProjectStore.getState().currentProject;
-          if (latestSegment && activeProject && sourceOwner.projectId === activeProject.id && sourceOwner.fileId === latestSegment.file_id) {
+          const activeFile = useProjectStore.getState().currentFile;
+          if (
+            latestSegment &&
+            activeProject &&
+            sourceOwner.projectId === activeProject.id &&
+            (!activeFile || (activeFile.project_id === activeProject.id && sourceOwner.fileId === activeFile.id))
+          ) {
             void selectSegmentById(sourceOwner.segmentId, sourceOwner);
           }
         }

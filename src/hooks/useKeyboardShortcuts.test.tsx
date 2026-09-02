@@ -17,6 +17,8 @@ const tmState = vi.hoisted(() => ({
 
 const mocks = vi.hoisted(() => ({
   insertMatch: vi.fn(),
+  selectSegmentById: vi.fn(),
+  goToMatchSource: vi.fn(),
   noop: vi.fn(),
 }));
 
@@ -50,6 +52,7 @@ const editorState = vi.hoisted(() => ({
   toggleBookmark: mocks.noop,
   nextBookmark: mocks.noop,
   previousBookmark: mocks.noop,
+  selectSegmentById: mocks.selectSegmentById,
 }));
 
 vi.mock('../stores/editorStore', () => ({
@@ -81,12 +84,12 @@ vi.mock('../stores/uiStore', () => ({
   }),
 }));
 vi.mock('../stores/projectStore', () => ({
-  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a' } }), {
-    getState: () => ({ currentProject: { id: 'project-a' } }),
+  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a' }, currentFile: null }), {
+    getState: () => ({ currentProject: { id: 'project-a' }, currentFile: null }),
   }),
 }));
 vi.mock('../stores/tmStore', () => ({
-  useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: () => null }), {
+  useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: mocks.goToMatchSource }), {
     getState: () => tmState,
   }),
   isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number; requestToken?: string | null }) =>
@@ -132,6 +135,8 @@ beforeEach(() => {
     id: 'segment-a', project_id: 'project-a', file_id: 'file-a',
   };
   editorState.selectionGeneration = 1;
+  mocks.goToMatchSource.mockReset();
+  mocks.goToMatchSource.mockReturnValue(null);
 });
 
 afterEach(cleanup);
@@ -173,4 +178,16 @@ it('does not insert or save a TM result after the current segment ownership chan
 
   expect(mocks.insertMatch).not.toHaveBeenCalled();
   expect(editorState.saveSegment).not.toHaveBeenCalled();
+});
+
+it('navigates to a proven cross-file TM source in project-wide scope', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+  mocks.goToMatchSource.mockReturnValue({ projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b' });
+
+  fireEvent.keyDown(target, { key: 'M', ctrlKey: true, shiftKey: true });
+
+  expect(mocks.selectSegmentById).toHaveBeenCalledWith('segment-b', {
+    projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b',
+  });
 });

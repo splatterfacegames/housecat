@@ -147,4 +147,14 @@ describe('TM request ownership', () => {
 
     expect(useTmStore.getState().goToMatchSource()).toEqual({ projectId: 'project-b', fileId: 'file-b', segmentId: 'segment-source' });
   });
+
+  it('preserves a proven same-project cross-file source owner', () => {
+    useTmStore.setState({
+      currentMatches: [{ ...match('source'), tu: { ...match('source').tu, metadata: { properties: { segment_id: 'segment-source', project_id: 'project-a', file_id: 'file-b' } } } }],
+      selectedMatchIndex: 0,
+      matchRequest: { ...ownerA, token: 'request-a', requestToken: 'request-a', status: 'ready' },
+    });
+
+    expect(useTmStore.getState().goToMatchSource()).toEqual({ projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-source' });
+  });
 });
