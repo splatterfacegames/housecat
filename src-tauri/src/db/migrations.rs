@@ -2,6 +2,7 @@
 
 use rusqlite::Connection;
 use std::fs;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -47,19 +48,29 @@ pub fn migrate(conn: &mut Connection) -> MigrationResult<()> {
 /// The backup is named `database.bak-v<N>` where N is the current schema version.
 pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> MigrationResult<()> {
     let current = get_version(conn)?;
-    let requires_legacy_repair = if current == SCHEMA_VERSION {
-        requires_legacy_character_card_repair(conn)?
+    let requires_compatibility_repair = if current == SCHEMA_VERSION {
+        requires_compatibility_mutation(conn)?
     } else {
         false
     };
     // Older/newer lineage handling remains unchanged; only a current-version
     // database needs the read-only shape predicate to reveal a repair.
     if current < SCHEMA_VERSION
-        || (current == SCHEMA_VERSION && requires_legacy_repair)
+        || (current == SCHEMA_VERSION && requires_compatibility_repair)
     {
         create_migration_backup(conn, database_path, current)?;
     }
     migrate_transaction(conn)
+}
+
+/// Read-only admission predicate for mutations performed while bringing a
+/// current-version database to the runtime compatibility shape.  Keep this in
+/// one place so startup and explicit migration both snapshot before any DDL.
+pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<bool> {
+    let missing_publish_columns = !table_exists(conn, "restore_journal")?
+        || !column_exists(conn, "restore_journal", "publish_path")?
+        || !column_exists(conn, "restore_journal", "publish_state")?;
+    Ok(requires_legacy_character_card_repair(conn)? || missing_publish_columns)
 }
 
 fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
@@ -389,19 +400,36 @@ fn create_migration_backup(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("housecat.db");
-    let backup_path = loop {
+    let (backup_path, reservation) = loop {
         let candidate = unique_backup_path(parent, file_name, current_version);
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&candidate)
         {
-            Ok(_) => break candidate,
+            Ok(file) => break (candidate, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(MigrationError::Backup(error)),
         }
     };
+    // Keep the create_new reservation and its authenticated handle through the
+    // SQLite backup publication. A pathname reopen without this reservation
+    // allows a competitor to replace the zero-byte snapshot between create_new
+    // and Connection::open on platforms where unlinking an open file is legal.
+    reservation
+        .set_len(0)
+        .and_then(|_| reservation.sync_all())
+        .map_err(MigrationError::Backup)?;
+    let reservation_identity = backup_file_identity(&reservation).map_err(MigrationError::Backup)?;
     let result = (|| -> MigrationResult<()> {
+        if backup_path_identity(&backup_path).map_err(MigrationError::Backup)?
+            != reservation_identity
+        {
+            return Err(MigrationError::Backup(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "migration backup reservation was replaced",
+            )));
+        }
         let mut dest = Connection::open(&backup_path)
             .map_err(|e| MigrationError::Backup(std::io::Error::other(e)))?;
         let backup = rusqlite::backup::Backup::new(conn, &mut dest)
@@ -412,9 +440,12 @@ fn create_migration_backup(
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_file(&backup_path);
+        if backup_path_identity(&backup_path).ok() == Some(reservation_identity) {
+            let _ = fs::remove_file(&backup_path);
+        }
         return Err(error);
     }
+    reservation.sync_all().map_err(MigrationError::Backup)?;
 
     let prefix = format!("{}.bak-v", file_name);
     let mut backups: Vec<_> = fs::read_dir(parent)
@@ -456,6 +487,39 @@ fn unique_backup_path(parent: &Path, file_name: &str, version: i32) -> PathBuf {
         ));
     }
     path
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct BackupFileIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+fn backup_file_identity(file: &File) -> std::io::Result<BackupFileIdentity> {
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(BackupFileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(BackupFileIdentity {
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+fn backup_path_identity(path: &Path) -> std::io::Result<BackupFileIdentity> {
+    let file = File::open(path)?;
+    backup_file_identity(&file)
 }
 
 fn is_owned_backup_name(name: &str, prefix: &str) -> bool {
@@ -2032,7 +2096,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v3_fixture_does_not_create_migration_backup() {
+    fn canonical_v3_fixture_is_backed_up_before_compatibility_tables_are_created() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("canonical-v3.db");
         let raw = Connection::open(&path).unwrap();
@@ -2048,7 +2112,7 @@ mod tests {
         drop(conn);
         drop(db);
 
-        assert!(!fs::read_dir(dir.path())
+        assert!(fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
             .any(|entry| {

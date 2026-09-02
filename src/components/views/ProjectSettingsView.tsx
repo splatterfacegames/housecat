@@ -4,12 +4,13 @@
  * Configure project-specific settings.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
+import { openDialog, saveDialog } from '../../lib/tauri';
 
 export function ProjectSettingsView() {
-  const { currentProject, updateProject } = useProjectStore();
+  const { currentProject, updateProject, backupProject, restoreProject } = useProjectStore();
   const { tms } = useTmStore();
 
   const [name, setName] = useState(currentProject?.name || '');
@@ -22,6 +23,9 @@ export function ProjectSettingsView() {
   const [autoPropagate, setAutoPropagate] = useState(
     currentProject?.settings.auto_propagate || false
   );
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveGeneration = useRef(0);
+  const archiveBusyRef = useRef(false);
 
   if (!currentProject) {
     return (
@@ -60,6 +64,47 @@ export function ProjectSettingsView() {
         ? prev.filter((id) => id !== tmId)
         : [...prev, tmId]
     );
+  };
+
+  const handleBackup = async () => {
+    const project = currentProject;
+    if (!project || archiveBusyRef.current) return;
+    const generation = ++archiveGeneration.current;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    try {
+      const selected = await saveDialog({
+        title: 'Back up project',
+        defaultPath: `${project.name}.housecat`,
+        filters: [{ name: 'HouseCat backup', extensions: ['housecat'] }],
+      });
+      if (generation !== archiveGeneration.current || !selected || useProjectStore.getState().currentProject?.id !== project.id) return;
+      await backupProject(project.id, selected);
+    } finally {
+      archiveBusyRef.current = false;
+      setArchiveBusy(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (archiveBusyRef.current) return;
+    const generation = ++archiveGeneration.current;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    try {
+      const archive = await openDialog({
+        multiple: false,
+        title: 'Restore HouseCat project backup',
+        filters: [{ name: 'HouseCat backup', extensions: ['housecat'] }],
+      });
+      if (generation !== archiveGeneration.current || typeof archive !== 'string') return;
+      const destination = await openDialog({ directory: true, title: 'Choose restored project folder' });
+      if (generation !== archiveGeneration.current || typeof destination !== 'string') return;
+      await restoreProject(archive, destination);
+    } finally {
+      archiveBusyRef.current = false;
+      setArchiveBusy(false);
+    }
   };
 
   return (
@@ -197,6 +242,19 @@ export function ProjectSettingsView() {
                 />
               </div>
             </div>
+          </div>
+        </section>
+
+        <section>
+          <h2 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--hc-text)', marginBottom: '8px' }}>
+            Backup and restore
+          </h2>
+          <p style={{ color: 'var(--hc-text-subtle)', fontSize: '13px', marginBottom: '12px' }}>
+            Backups include project data while keeping proprietary Master TMs out of the archive.
+          </p>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="button" disabled={archiveBusy} onClick={() => { void handleBackup(); }}>Back up project</button>
+            <button type="button" disabled={archiveBusy} onClick={() => { void handleRestore(); }}>Restore project</button>
           </div>
         </section>
 
