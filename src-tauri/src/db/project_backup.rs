@@ -2281,8 +2281,8 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
     for entry in std::fs::read_dir(parent)? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
-            if let Err(error) = recover_pending_restore(db, &path) {
-                log::warn!("pending restore remains recoverable: {}", error);
+            if let Err(_error) = recover_pending_restore(db, &path) {
+                log::warn!("pending restore remains recoverable: restore_recovery_failed");
             }
         }
     }

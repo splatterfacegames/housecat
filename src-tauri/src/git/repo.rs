@@ -139,11 +139,11 @@ impl GitRepo {
             }
             Ok(result) => {
                 let stderr = String::from_utf8_lossy(&result.stderr);
-                log::warn!("Git LFS initialization returned non-zero: {}", stderr);
+                log::warn!("Git LFS initialization returned non-zero: lfs_init_failed");
                 Err(format!("LFS init failed: {}", stderr))
             }
             Err(e) => {
-                log::warn!("Git LFS not available: {}", e);
+                log::warn!("Git LFS not available: lfs_unavailable");
                 Err(format!("LFS not available: {}", e))
             }
         }

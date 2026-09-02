@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::{
     Formality, MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse,
+    provider_http_error,
     map_language_code,
 };
 
@@ -75,8 +76,7 @@ impl MtProvider for DeepLProvider {
         }
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(MtError::Api(error_text));
+            return Err(provider_http_error("DeepL", response.status().as_u16()));
         }
 
         let result: DeepLResponse = response.json().await?;
@@ -131,8 +131,7 @@ impl MtProvider for DeepLProvider {
             return Err(MtError::RateLimit);
         }
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(MtError::Api(error_text));
+            return Err(provider_http_error("DeepL", response.status().as_u16()));
         }
 
         let result: DeepLResponse = response.json().await?;

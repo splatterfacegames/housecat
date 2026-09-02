@@ -6,6 +6,7 @@ use crate::mt::{
     DeepLProvider, OllamaProvider, OpenAIProvider,
     Formality, GlossaryHint, MtProvider, TranslationRequest, TranslationResponse,
     serialize_prompt_reference, INERT_REFERENCE_POLICY,
+    provider_http_error,
     ollama::{detect_ollama, list_ollama_models, OllamaDetectionResult, OllamaModel},
 };
 
@@ -213,11 +214,10 @@ Generate only the commit message, nothing else:"#,
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Failed to connect to Ollama: {}", e))?;
+        .map_err(|_| "Failed to connect to Ollama".to_string())?;
 
     if !response.status().is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        return Err(format!("Ollama error: {}", error_text));
+        return Err(provider_http_error("Ollama", response.status().as_u16()).to_string());
     }
 
     #[derive(serde::Deserialize)]

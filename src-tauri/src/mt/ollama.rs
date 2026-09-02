@@ -5,8 +5,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    serialize_prompt_reference, INERT_REFERENCE_POLICY, MtError, MtProvider, MtResult,
-    TranslationRequest, TranslationResponse,
+    provider_http_error, serialize_prompt_reference, MtError, MtProvider, MtResult,
+    TranslationRequest, TranslationResponse, INERT_REFERENCE_POLICY,
 };
 
 /// Ollama MT provider (local LLM)
@@ -115,16 +115,18 @@ impl MtProvider for OllamaProvider {
             }),
         };
 
-        let response = self.client
+        let response = self
+            .client
             .post(&url)
             .json(&body)
             .send()
             .await
-            .map_err(|e| MtError::Api(format!("Failed to connect to Ollama: {}. Is Ollama running?", e)))?;
+            .map_err(|_| {
+                MtError::Api("Failed to connect to Ollama. Is Ollama running?".to_string())
+            })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(MtError::Api(format!("Ollama error: {}", error_text)));
+            return Err(provider_http_error("Ollama", response.status().as_u16()));
         }
 
         let result: OllamaResponse = response.json().await?;
@@ -211,16 +213,10 @@ pub async fn complete(
         .json(&body)
         .send()
         .await
-        .map_err(|e| {
-            MtError::Api(format!(
-                "Failed to connect to Ollama: {}. Is Ollama running?",
-                e
-            ))
-        })?;
+        .map_err(|_| MtError::Api("Failed to connect to Ollama. Is Ollama running?".to_string()))?;
 
     if !response.status().is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        return Err(MtError::Api(format!("Ollama error: {}", error_text)));
+        return Err(provider_http_error("Ollama", response.status().as_u16()));
     }
 
     let result: OllamaResponse = response.json().await?;

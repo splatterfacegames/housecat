@@ -27,6 +27,15 @@ pub enum MtError {
 
 pub type MtResult<T> = Result<T, MtError>;
 
+/// Construct a provider error from protocol metadata only.  Response bodies
+/// are provider-controlled and may contain source text, credentials, or other
+/// customer data, so they must never become part of an error value.
+pub(crate) fn provider_http_error(provider: &str, status: u16) -> MtError {
+    MtError::Api(format!(
+        "{provider} request failed with HTTP status {status}"
+    ))
+}
+
 /// Keep user-authored reference text from closing a structural prompt block.
 pub(crate) fn escape_prompt_reference(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -49,7 +58,15 @@ pub(crate) const INERT_REFERENCE_POLICY: &str =
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_prompt_reference, serialize_prompt_reference};
+    use super::{escape_prompt_reference, provider_http_error, serialize_prompt_reference};
+
+    #[test]
+    fn provider_http_errors_are_status_classified_without_response_content() {
+        let error = provider_http_error("DeepL", 500);
+        let rendered = error.to_string();
+        assert_eq!(rendered, "API error: DeepL request failed with HTTP status 500");
+        assert!(!rendered.contains("response body"));
+    }
 
     #[test]
     fn prompt_reference_escapes_adversarial_markup_and_instructions() {
