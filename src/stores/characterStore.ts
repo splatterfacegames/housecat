@@ -34,6 +34,17 @@ interface CharacterCardDeletionBarrier {
   pendingLoads: CharacterCardLoadProjection;
 }
 
+interface CommittedCardMutation {
+  projectId: string | undefined;
+  card: CharacterCard;
+  generation: number;
+}
+
+interface CommittedSpeakerMutation {
+  mapping: SpeakerMapping;
+  generation: number;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -117,6 +128,8 @@ export const useCharacterStore = create<CharacterState>()(
       let saveGeneration = 0;
       let cardMutationGeneration = 0;
       const committedCardRevisions = new Map<string, number>();
+      const committedCardMutations = new Map<string, CommittedCardMutation>();
+      const committedSpeakerMutations = new Map<string, CommittedSpeakerMutation>();
       const pendingSaveProjects = new Map<number, string | undefined>();
       const activeCardLoads = new Set<CharacterCardLoadToken>();
       // This identity is deliberately never reset with Zustand state. BigInt
@@ -125,12 +138,38 @@ export const useCharacterStore = create<CharacterState>()(
 
       const mutationGenerationFor = () => cardMutationGeneration;
 
-      const nextCardMutationGeneration = (card: CharacterCard) => {
+      const nextCardMutationGeneration = (card: CharacterCard, projectId = card.project_id) => {
         cardMutationGeneration += 1;
         const committedRevision = committedCardRevisions.get(card.id) ?? 0;
         if (card.revision > committedRevision) {
           committedCardRevisions.set(card.id, card.revision);
         }
+        committedCardMutations.set(card.id, {
+          projectId,
+          card,
+          generation: cardMutationGeneration,
+        });
+        return cardMutationGeneration;
+      };
+
+      const nextSpeakerMutationGeneration = (
+        projectId: string,
+        speaker: string,
+        cardId: string | null
+      ) => {
+        cardMutationGeneration += 1;
+        const currentMapping = get().speakers.find(
+          (mapping) => mapping.project_id === projectId && mapping.speaker === speaker
+        );
+        committedSpeakerMutations.set(`${projectId}\u0000${speaker}`, {
+          mapping: {
+            project_id: projectId,
+            speaker,
+            card_id: cardId,
+            segment_count: currentMapping?.segment_count ?? 0,
+          },
+          generation: cardMutationGeneration,
+        });
         return cardMutationGeneration;
       };
 
@@ -285,15 +324,43 @@ export const useCharacterStore = create<CharacterState>()(
               characterApi.list(projectId),
               characterApi.listSpeakers(projectId),
             ]);
-            if (!canPublishLoad(cards)) {
+            const reconciledCards = new Map(cards.map((card) => [card.id, card]));
+            for (const mutation of committedCardMutations.values()) {
+              if (
+                mutation.generation > loadMutationGeneration &&
+                mutation.projectId === projectId
+              ) {
+                const snapshotCard = reconciledCards.get(mutation.card.id);
+                if (!snapshotCard || snapshotCard.revision <= mutation.card.revision) {
+                  reconciledCards.set(mutation.card.id, mutation.card);
+                }
+              }
+            }
+            const reconciledCardList = [...reconciledCards.values()];
+            if (!canPublishLoad(reconciledCardList)) {
               if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
               return;
             }
             const { selectedCardId, deletionBarriers } = get();
             const barrierBlocksCard = (cardId: string) =>
               hasPendingLoad(deletionBarriers[cardId], cardLoad);
-            const visibleCards = cards.filter((card) => !barrierBlocksCard(card.id));
-            const visibleSpeakers = speakers.map((speaker) =>
+            const visibleCards = reconciledCardList.filter((card) => !barrierBlocksCard(card.id));
+            const reconciledSpeakers = new Map(
+              speakers.map((speaker) => [`${speaker.project_id}\u0000${speaker.speaker}`, speaker])
+            );
+            for (const [key, mutation] of committedSpeakerMutations) {
+              if (
+                mutation.generation > loadMutationGeneration &&
+                mutation.mapping.project_id === projectId
+              ) {
+                const snapshotSpeaker = reconciledSpeakers.get(key);
+                reconciledSpeakers.set(key, {
+                  ...(snapshotSpeaker ?? mutation.mapping),
+                  card_id: mutation.mapping.card_id ?? null,
+                });
+              }
+            }
+            const visibleSpeakers = [...reconciledSpeakers.values()].map((speaker) =>
               speaker.card_id && barrierBlocksCard(speaker.card_id)
                 ? { ...speaker, card_id: null }
                 : speaker
@@ -356,9 +423,10 @@ export const useCharacterStore = create<CharacterState>()(
         set({ error: null });
         try {
           const card = await characterApi.create(projectId, name);
-          if (!isCurrentProject(projectId, projectGeneration)) return null;
+          nextCardMutationGeneration(card, projectId);
+          if (!isActiveProject(projectId)) return null;
           set((state) => ({
-            cards: [...state.cards, card],
+            cards: [...state.cards.filter((current) => current.id !== card.id), card],
             selectedCardId: card.id,
             revisions: [],
             staleSegments: [],
@@ -390,7 +458,7 @@ export const useCharacterStore = create<CharacterState>()(
           // Invalidate every in-flight card-list snapshot before deciding
           // whether this view is still allowed to publish the result.
           const savedProjectId = saveProjectId ?? result.card.project_id;
-          nextCardMutationGeneration(result.card);
+          nextCardMutationGeneration(result.card, savedProjectId);
           const saveProjectGeneration = get().projectGeneration;
           const isLatestSave = () => saveGeneration === currentSaveGeneration;
           const isSaveProjectActive = () => isActiveProject(savedProjectId);
@@ -486,6 +554,15 @@ export const useCharacterStore = create<CharacterState>()(
           }
           if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
           set((state) => {
+            committedCardMutations.delete(cardId);
+            for (const [key, mutation] of committedSpeakerMutations) {
+              if (
+                mutation.mapping.card_id === cardId &&
+                (scope === 'global' || mutation.mapping.project_id === projectId)
+              ) {
+                committedSpeakerMutations.delete(key);
+              }
+            }
             const cards = state.cards.filter((c) => c.id !== cardId);
             const deletionBarriers = isRecord(state.deletionBarriers)
               ? { ...state.deletionBarriers }
@@ -536,7 +613,8 @@ export const useCharacterStore = create<CharacterState>()(
         set({ error: null });
         try {
           const card = await characterApi.import(projectId, path);
-          if (!isCurrentProject(projectId, projectGeneration)) return null;
+          nextCardMutationGeneration(card, projectId);
+          if (!isActiveProject(projectId)) return null;
           set((state) => ({
             cards: [...state.cards.filter((c) => c.id !== card.id), card],
             selectedCardId: card.id,
@@ -553,7 +631,7 @@ export const useCharacterStore = create<CharacterState>()(
               context: { cardId: card.id },
             });
             if (
-              isCurrentProject(projectId, projectGeneration) &&
+              isActiveProject(projectId) &&
               get().selectedCardId === card.id
             ) {
               set({ revisions });
@@ -562,7 +640,7 @@ export const useCharacterStore = create<CharacterState>()(
             // The card is already durably imported.  Keep it in state and
             // report the optional history refresh separately so a retry cannot
             // import a duplicate card.
-            if (isCurrentProject(projectId, projectGeneration)) {
+            if (isActiveProject(projectId)) {
               set({
                 error: `Card imported, but revision history could not be refreshed: ${String(revisionError)}`,
               });
@@ -594,13 +672,21 @@ export const useCharacterStore = create<CharacterState>()(
         const projectGeneration = get().projectGeneration;
         try {
           await characterApi.setSpeakerCard(projectId, speaker, cardId);
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          nextSpeakerMutationGeneration(projectId, speaker, cardId);
+          if (!isActiveProject(projectId)) return;
           set((state) => ({
-            speakers: state.speakers.map((s) =>
-              s.project_id === projectId && s.speaker === speaker
-                ? { ...s, card_id: cardId }
-                : s
-            ),
+            speakers: state.speakers.some(
+              (s) => s.project_id === projectId && s.speaker === speaker
+            )
+              ? state.speakers.map((s) =>
+                  s.project_id === projectId && s.speaker === speaker
+                    ? { ...s, card_id: cardId }
+                    : s
+                )
+              : [
+                  ...state.speakers,
+                  { project_id: projectId, speaker, card_id: cardId, segment_count: 0 },
+                ],
           }));
         } catch (error) {
           if (!isCurrentProject(projectId, projectGeneration)) return;

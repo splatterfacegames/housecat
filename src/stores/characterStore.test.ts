@@ -59,6 +59,157 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().revisions).toEqual(revisions);
   });
 
+  it('keeps a durably created card when an older same-project load settles', async () => {
+    const created = card('created-during-load');
+    const listCards = deferred<CharacterCard[]>();
+    const listSpeakers = deferred<SpeakerMapping[]>();
+    const createResponse = deferred<CharacterCard>();
+    vi.spyOn(characterApi, 'list').mockReturnValue(listCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(listSpeakers.promise);
+    vi.spyOn(characterApi, 'create').mockReturnValue(createResponse.promise);
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    await Promise.resolve();
+    const creating = useCharacterStore.getState().createCard('project', 'Created');
+    createResponse.resolve(created);
+
+    await expect(creating).resolves.toEqual(created);
+    expect(useCharacterStore.getState().cards).toContainEqual(created);
+
+    listCards.resolve([]);
+    listSpeakers.resolve([]);
+    await loading;
+
+    expect(useCharacterStore.getState().cards).toContainEqual(created);
+  });
+
+  it('returns and publishes a created card when a same-project load starts during creation', async () => {
+    const created = card('created-before-load-start');
+    const createResponse = deferred<CharacterCard>();
+    const listCards = deferred<CharacterCard[]>();
+    const listSpeakers = deferred<SpeakerMapping[]>();
+    vi.spyOn(characterApi, 'create').mockReturnValue(createResponse.promise);
+    vi.spyOn(characterApi, 'list').mockReturnValue(listCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(listSpeakers.promise);
+
+    const creating = useCharacterStore.getState().createCard('project', 'Created');
+    await Promise.resolve();
+    const loading = useCharacterStore.getState().loadCards('project');
+    createResponse.resolve(created);
+
+    await expect(creating).resolves.toEqual(created);
+    expect(useCharacterStore.getState().cards).toContainEqual(created);
+
+    listCards.resolve([]);
+    listSpeakers.resolve([]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toContainEqual(created);
+  });
+
+  it('keeps a durably imported card when an older same-project load settles', async () => {
+    const imported = card('imported-during-load');
+    const listCards = deferred<CharacterCard[]>();
+    const listSpeakers = deferred<SpeakerMapping[]>();
+    const importResponse = deferred<CharacterCard>();
+    vi.spyOn(characterApi, 'list').mockReturnValue(listCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(listSpeakers.promise);
+    vi.spyOn(characterApi, 'import').mockReturnValue(importResponse.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    await Promise.resolve();
+    const importing = useCharacterStore.getState().importCard('project', 'card.png');
+    importResponse.resolve(imported);
+
+    await expect(importing).resolves.toEqual(imported);
+    expect(useCharacterStore.getState().cards).toContainEqual(imported);
+
+    listCards.resolve([]);
+    listSpeakers.resolve([]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toContainEqual(imported);
+  });
+
+  it('returns and publishes an imported card when a same-project load starts during import', async () => {
+    const imported = card('imported-before-load-start');
+    const importResponse = deferred<CharacterCard>();
+    const listCards = deferred<CharacterCard[]>();
+    const listSpeakers = deferred<SpeakerMapping[]>();
+    vi.spyOn(characterApi, 'import').mockReturnValue(importResponse.promise);
+    vi.spyOn(characterApi, 'list').mockReturnValue(listCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(listSpeakers.promise);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+
+    const importing = useCharacterStore.getState().importCard('project', 'card.png');
+    await Promise.resolve();
+    const loading = useCharacterStore.getState().loadCards('project');
+    importResponse.resolve(imported);
+
+    await expect(importing).resolves.toEqual(imported);
+    expect(useCharacterStore.getState().cards).toContainEqual(imported);
+
+    listCards.resolve([]);
+    listSpeakers.resolve([]);
+    await loading;
+    expect(useCharacterStore.getState().cards).toContainEqual(imported);
+  });
+
+  it('does not let an older speaker snapshot overwrite a committed mapping', async () => {
+    const oldMapping: SpeakerMapping = {
+      project_id: 'project', speaker: 'INES', card_id: null, segment_count: 1,
+    };
+    const speakerSnapshot = deferred<SpeakerMapping[]>();
+    const setSpeakerResponse = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(speakerSnapshot.promise);
+    vi.spyOn(characterApi, 'setSpeakerCard').mockReturnValue(setSpeakerResponse.promise);
+    useCharacterStore.setState({
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      speakers: [oldMapping],
+    });
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    await Promise.resolve();
+    const assigning = useCharacterStore.getState().setSpeakerCard('project', 'INES', 'new-card');
+    setSpeakerResponse.resolve();
+
+    await assigning;
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('new-card');
+
+    speakerSnapshot.resolve([oldMapping]);
+    await loading;
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('new-card');
+  });
+
+  it('returns and publishes a speaker assignment when a same-project load starts during mutation', async () => {
+    const oldMapping: SpeakerMapping = {
+      project_id: 'project', speaker: 'INES', card_id: null, segment_count: 1,
+    };
+    const speakerSnapshot = deferred<SpeakerMapping[]>();
+    const setSpeakerResponse = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(speakerSnapshot.promise);
+    vi.spyOn(characterApi, 'setSpeakerCard').mockReturnValue(setSpeakerResponse.promise);
+    useCharacterStore.setState({
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      speakers: [oldMapping],
+    });
+
+    const assigning = useCharacterStore.getState().setSpeakerCard('project', 'INES', 'new-card');
+    await Promise.resolve();
+    const loading = useCharacterStore.getState().loadCards('project');
+    setSpeakerResponse.resolve();
+
+    await assigning;
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('new-card');
+
+    speakerSnapshot.resolve([oldMapping]);
+    await loading;
+    expect(useCharacterStore.getState().speakers[0]?.card_id).toBe('new-card');
+  });
+
   it('keeps a durably imported card when the optional history refresh fails', async () => {
     const imported = card('history-refresh-fails');
     const importCard = vi.spyOn(characterApi, 'import').mockResolvedValue(imported);
