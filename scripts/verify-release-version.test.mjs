@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateReleaseTag } from './verify-release-version.mjs';
+import { validateMsrvAlignment } from './verify-msrv.mjs';
 
 const matching = {
   package: '1.2.3',
@@ -40,4 +42,29 @@ test('supports CLI and RELEASE_TAG input precedence', () => {
   assert.throws(() => execFileSync(process.execPath, [script, 'v0.1.0'], {
     env: { ...process.env, RELEASE_TAG: 'not-a-tag' }, encoding: 'utf8',
   }));
+});
+
+test('keeps the declared MSRV aligned across Cargo, CI, and public docs', () => {
+  const result = validateMsrvAlignment({
+    cargoToml: fs.readFileSync('src-tauri/Cargo.toml', 'utf8'),
+    cargoLock: fs.readFileSync('src-tauri/Cargo.lock', 'utf8'),
+    ciWorkflow: fs.readFileSync('.github/workflows/ci.yml', 'utf8'),
+    releaseWorkflow: fs.readFileSync('.github/workflows/release.yml', 'utf8'),
+    readme: fs.readFileSync('README.md', 'utf8'),
+  });
+
+  assert.deepEqual(result, { ok: true, msrv: '1.88.0' });
+});
+
+test('rejects a release workflow that silently falls back to another Rust toolchain', () => {
+  const result = validateMsrvAlignment({
+    cargoToml: 'rust-version = "1.88.0"',
+    cargoLock: '[[package]]\nname = "time"\nversion = "0.3.55"\n[[package]]\nname = "plist"\nversion = "1.10.0"\n[[package]]\nname = "icu_collections"\nversion = "2.3.0"',
+    ciWorkflow: `\n  msrv:\n    steps:\n      - toolchain: 1.88.0\n      - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib\n  platform-compile:\n    matrix:\n      - ubuntu-latest\n      - macos-latest\n    - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib`,
+    releaseWorkflow: 'toolchain: stable',
+    readme: '- Rust 1.88+',
+  });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error, /release workflow/i);
 });

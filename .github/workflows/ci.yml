@@ -62,3 +62,58 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
       # Exercise the same production bundler used by tagged releases.
       - run: npm run tauri:build
+
+  msrv:
+    name: Rust MSRV (1.88.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.88.0
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            file \
+            build-essential
+      - name: Check the locked dependency graph at the MSRV
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
+      - name: Build the locked dependency graph at the MSRV
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked --lib
+
+  platform-compile:
+    name: Compile target-gated Rust (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.88.0
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            file \
+            build-essential
+      - name: Compile target-gated backend
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib

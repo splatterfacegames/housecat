@@ -110,7 +110,7 @@ pub struct MtResponse {
 pub struct MtProviderConfig {
     /// Provider type
     pub provider: MtProvider,
-    /// API key (encrypted)
+    /// API key, supplied only for the provider request
     pub api_key: Option<String>,
     /// API endpoint (for custom/Ollama)
     pub endpoint: Option<String>,
