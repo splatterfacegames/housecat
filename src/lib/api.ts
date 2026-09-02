@@ -49,7 +49,7 @@ import type {
   StaleSegment,
   ReworkRequest,
   ReworkStatus,
-  ReworkAssignee,
+  ReworkRequestPatch,
   CardSpec,
   VoiceContext,
   VoiceConsistencyResult,
@@ -1945,11 +1945,14 @@ export const characterApi = {
 
   updateReworkRequest: async (
     requestId: string,
-    status: ReworkStatus,
-    assignee: ReworkAssignee = 'unassigned'
+    patch: ReworkRequestPatch
   ): Promise<void> => {
     if (isTauri()) {
-      return invoke('update_rework_request', { requestId, status, assignee }, { notification: 'interactive' });
+      return invoke('update_rework_request', {
+        requestId,
+        status: patch.status ?? null,
+        assignee: patch.assignee ?? null,
+      }, { notification: 'interactive' });
     }
     await delay();
   },

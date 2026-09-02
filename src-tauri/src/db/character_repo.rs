@@ -769,6 +769,45 @@ impl<'a> CharacterRepository<'a> {
         Ok(())
     }
 
+    pub fn update_rework_request_patch(
+        &self,
+        id: &Uuid,
+        status: Option<ReworkStatus>,
+        assignee: Option<ReworkAssignee>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        if status.is_none() {
+            if let Some(assignee) = assignee {
+                conn.execute(
+                    "UPDATE rework_requests SET assignee = ? WHERE id = ?",
+                    params![assignee.as_str(), id.to_string()],
+                )?;
+            }
+            return Ok(());
+        }
+        let Some(status) = status else {
+            return Ok(());
+        };
+        let resolved_at = match status {
+            ReworkStatus::Done | ReworkStatus::Dismissed => {
+                Some(chrono::Utc::now().to_rfc3339())
+            }
+            _ => None,
+        };
+        conn.execute(
+            "UPDATE rework_requests
+             SET status = ?, assignee = COALESCE(?, assignee), resolved_at = ?
+             WHERE id = ?",
+            params![
+                status.as_str(),
+                assignee.map(|value| value.as_str()),
+                resolved_at,
+                id.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+
     // =========================================================
     // Row mapping
     // =========================================================
@@ -1082,6 +1121,37 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn partial_rework_updates_preserve_the_other_field() {
+        let (db, project_id) = setup();
+        let repo = CharacterRepository::new(&db);
+        let card = card(&project_id, "Ines");
+        repo.create_card(&card).unwrap();
+        let segment_id = insert_segment(
+            &db,
+            &project_id,
+            1,
+            "いや。",
+            Some("INES, rooms/hall.moon"),
+            "2020-01-01T00:00:00Z",
+        );
+        repo.create_rework_requests(&card.id, &[segment_id], None)
+            .unwrap();
+        let request = repo.list_rework_requests(&project_id, None).unwrap()[0].clone();
+
+        repo.update_rework_request_patch(&request.id, None, Some(ReworkAssignee::Ai))
+            .unwrap();
+        let assigned = repo.list_rework_requests(&project_id, None).unwrap()[0].clone();
+        assert_eq!(assigned.status, ReworkStatus::Pending);
+        assert_eq!(assigned.assignee, ReworkAssignee::Ai);
+
+        repo.update_rework_request_patch(&request.id, Some(ReworkStatus::Done), None)
+            .unwrap();
+        let done = repo.list_rework_requests(&project_id, Some(ReworkStatus::Done)).unwrap()[0].clone();
+        assert_eq!(done.assignee, ReworkAssignee::Ai);
+        assert!(done.resolved_at.is_some());
     }
 
     #[test]

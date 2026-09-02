@@ -16,6 +16,7 @@ import type {
   CharacterCardRevision,
   ReworkAssignee,
   ReworkRequest,
+  ReworkRequestPatch,
   ReworkStatus,
   SpeakerMapping,
   StaleSegment,
@@ -28,7 +29,6 @@ export type CharacterCardRemovalScope = 'unlink' | 'global';
 
 type CharacterCardLoadToken = string;
 type CharacterCardLoadProjection = Readonly<Record<CharacterCardLoadToken, true>>;
-
 interface CharacterCardDeletionBarrier {
   /** JSON-safe projection of the private active-load identity set. */
   pendingLoads: CharacterCardLoadProjection;
@@ -163,8 +163,7 @@ interface CharacterState {
   loadReworkRequests: (projectId: string, status?: ReworkStatus) => Promise<void>;
   updateReworkRequest: (
     requestId: string,
-    status: ReworkStatus,
-    assignee?: ReworkAssignee
+    patch: ReworkRequestPatch
   ) => Promise<void>;
   dismissStalePrompt: () => void;
   clearError: () => void;
@@ -182,7 +181,16 @@ export const useCharacterStore = create<CharacterState>()(
       const pendingSaveCards = new Map<number, string>();
       const pendingSpeakerMutations = new Map<number, PendingSpeakerMutation>();
       const speakerMutationTails = new Map<string, Promise<void>>();
+      const reworkMutationTails = new Map<string, Promise<void>>();
+      const reworkMutationVersions = new Map<string, number>();
+      const committedReworkMutations = new Map<string, {
+        projectId: string;
+        status: ReworkStatus;
+        assignee: ReworkAssignee;
+      }>();
+      const implicitHistoryInFlight = new Set<string>();
       let speakerMutationGeneration = 0;
+      let reworkMutationGeneration = 0;
       const activeCardLoads = new Map<CharacterCardLoadToken, string>();
       // This identity is deliberately never reset with Zustand state. BigInt
       // keeps the string token collision-safe beyond Number.MAX_SAFE_INTEGER.
@@ -199,8 +207,13 @@ export const useCharacterStore = create<CharacterState>()(
         pendingSaveCards.clear();
         pendingSpeakerMutations.clear();
         speakerMutationTails.clear();
+        reworkMutationTails.clear();
+        reworkMutationVersions.clear();
+        committedReworkMutations.clear();
+        implicitHistoryInFlight.clear();
         activeCardLoads.clear();
         nextCardLoadIdentity = 0n;
+        reworkMutationGeneration = 0;
       };
 
       const mutationGenerationFor = () => cardMutationGeneration;
@@ -535,15 +548,80 @@ export const useCharacterStore = create<CharacterState>()(
                 ? { ...speaker, card_id: null }
                 : speaker
             );
+            const nextSelectedCardId =
+              selectedCardId && visibleCards.some((c) => c.id === selectedCardId)
+                ? selectedCardId
+                : (visibleCards[0]?.id ?? null);
+            const selectionChanged = nextSelectedCardId !== selectedCardId;
+            const historyRequestGeneration = selectionChanged
+              ? nextRequestGeneration()
+              : get().requestGeneration;
+            const priorSelectionHistory = get().revisions;
+            const preservePriorSelectionHistory =
+              selectionChanged &&
+              nextSelectedCardId !== null &&
+              priorSelectionHistory.length > 0 &&
+              priorSelectionHistory.every((revision) => revision.card_id === nextSelectedCardId);
             set({
               cards: visibleCards,
               speakers: visibleSpeakers,
               isLoading: false,
-              selectedCardId:
-                selectedCardId && visibleCards.some((c) => c.id === selectedCardId)
-                  ? selectedCardId
-                  : (visibleCards[0]?.id ?? null),
+              selectedCardId: nextSelectedCardId,
+              ...(selectionChanged
+                ? {
+                    revisions: preservePriorSelectionHistory ? priorSelectionHistory : [],
+                    staleSegments: preservePriorSelectionHistory ? get().staleSegments : [],
+                    pendingStaleCount: preservePriorSelectionHistory
+                      ? get().pendingStaleCount
+                      : null,
+                    queuedReworkCount: preservePriorSelectionHistory
+                      ? get().queuedReworkCount
+                      : null,
+                  }
+                : {}),
             });
+            const historyKey = `${projectId}\u0000${nextSelectedCardId ?? ''}`;
+            if (
+              selectionChanged &&
+              nextSelectedCardId &&
+              !implicitHistoryInFlight.has(historyKey)
+            ) {
+              implicitHistoryInFlight.add(historyKey);
+              const historyCardMutationGeneration =
+                get().cardMutationGenerations?.[nextSelectedCardId] ?? 0;
+              const historySaveGeneration = saveGeneration;
+              const refreshImplicitSelectionHistory = async () => {
+                try {
+                  const revisions = await characterApi.listRevisions(nextSelectedCardId, {
+                    notification: 'silent',
+                    operation: 'character-revision-refresh',
+                    context: { projectId, cardId: nextSelectedCardId },
+                  });
+                  if (
+                    isCurrentRequest(projectId, projectGeneration, historyRequestGeneration) &&
+                    get().selectedCardId === nextSelectedCardId &&
+                    (get().cardMutationGenerations?.[nextSelectedCardId] ?? 0) ===
+                      historyCardMutationGeneration &&
+                    saveGeneration === historySaveGeneration
+                  ) {
+                    if (revisions.length > 0 || !preservePriorSelectionHistory) set({ revisions });
+                  }
+                } catch (historyError) {
+                  if (
+                    isCurrentRequest(projectId, projectGeneration, historyRequestGeneration) &&
+                    get().selectedCardId === nextSelectedCardId &&
+                    (get().cardMutationGenerations?.[nextSelectedCardId] ?? 0) ===
+                      historyCardMutationGeneration &&
+                    saveGeneration === historySaveGeneration
+                  ) {
+                    set({ error: String(historyError) });
+                  }
+                }
+              };
+              void refreshImplicitSelectionHistory()
+                .catch(() => undefined)
+                .finally(() => implicitHistoryInFlight.delete(historyKey));
+            }
           } catch (error) {
             if (!canPublishLoad()) {
               if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
@@ -1083,6 +1161,7 @@ export const useCharacterStore = create<CharacterState>()(
       loadReworkRequests: async (projectId, status) => {
         const projectGeneration = get().projectGeneration;
         const reworkLoadGeneration = get().reworkLoadGeneration + 1;
+        const reworkMutationAtStart = reworkMutationGeneration;
         const deletionGeneration = get().deletionGeneration;
         const projectDeletionGeneration = get().projectDeletionGenerations?.[projectId] ?? 0;
         set({ reworkLoadGeneration });
@@ -1092,17 +1171,33 @@ export const useCharacterStore = create<CharacterState>()(
             operation: 'character-rework-refresh',
             context: { projectId },
           });
+          const reconciledRequests = new Map(
+            reworkRequests.map((request) => [request.id, request])
+          );
+          for (const [requestId, mutation] of committedReworkMutations) {
+            if (mutation.projectId !== projectId) continue;
+            const snapshot = reconciledRequests.get(requestId);
+            if (snapshot) {
+              reconciledRequests.set(requestId, {
+                ...snapshot,
+                status: mutation.status,
+                assignee: mutation.assignee,
+              });
+            }
+          }
           if (
             !isCurrentProject(projectId, projectGeneration) ||
             get().reworkLoadGeneration !== reworkLoadGeneration ||
+            reworkMutationGeneration !== reworkMutationAtStart ||
             get().deletionGeneration !== deletionGeneration
             || (get().projectDeletionGenerations?.[projectId] ?? 0) !== projectDeletionGeneration
           ) return;
-          set({ reworkRequests });
+          set({ reworkRequests: [...reconciledRequests.values()] });
         } catch (error) {
           if (
             !isCurrentProject(projectId, projectGeneration) ||
             get().reworkLoadGeneration !== reworkLoadGeneration ||
+            reworkMutationGeneration !== reworkMutationAtStart ||
             get().deletionGeneration !== deletionGeneration
             || (get().projectDeletionGenerations?.[projectId] ?? 0) !== projectDeletionGeneration
           ) return;
@@ -1110,20 +1205,75 @@ export const useCharacterStore = create<CharacterState>()(
         }
       },
 
-      updateReworkRequest: async (requestId, status, assignee = 'unassigned') => {
+      updateReworkRequest: async (requestId, patch) => {
         const projectGeneration = get().projectGeneration;
-        set((state) => ({ reworkLoadGeneration: state.reworkLoadGeneration + 1 }));
+        const currentRequest = get().reworkRequests.find((request) => request.id === requestId);
+        if (!currentRequest) return;
+        const projectId = currentRequest.project_id;
+        const committed = committedReworkMutations.get(requestId) ?? {
+          projectId,
+          status: currentRequest.status,
+          assignee: currentRequest.assignee,
+        };
+        committedReworkMutations.set(requestId, committed);
+        const version = (reworkMutationVersions.get(requestId) ?? 0) + 1;
+        reworkMutationVersions.set(requestId, version);
+        reworkMutationGeneration += 1;
+        set((state) => ({
+          reworkLoadGeneration: state.reworkLoadGeneration + 1,
+          reworkRequests: state.reworkRequests.map((request) =>
+            request.id === requestId ? { ...request, ...patch } : request
+          ),
+        }));
+
+        const previous = reworkMutationTails.get(requestId) ?? Promise.resolve();
+        const operation = previous.catch(() => undefined).then(async () => {
+          const durable = committedReworkMutations.get(requestId) ?? committed;
+          const next = {
+            projectId,
+            status: patch.status ?? durable.status,
+            assignee: patch.assignee ?? durable.assignee,
+          };
+          try {
+            await characterApi.updateReworkRequest(requestId, patch);
+            committedReworkMutations.set(requestId, next);
+            reworkMutationGeneration += 1;
+            set((state) => ({ reworkLoadGeneration: state.reworkLoadGeneration + 1 }));
+            if (
+              reworkMutationVersions.get(requestId) === version &&
+              isCurrentProject(projectId, projectGeneration)
+            ) {
+              set((state) => ({
+                reworkRequests: state.reworkRequests.map((request) =>
+                  request.id === requestId
+                    ? { ...request, status: next.status, assignee: next.assignee }
+                    : request
+                ),
+              }));
+            }
+          } catch (error) {
+            if (
+              reworkMutationVersions.get(requestId) === version &&
+              isCurrentProject(projectId, projectGeneration)
+            ) {
+              set((state) => ({
+                reworkRequests: state.reworkRequests.map((request) =>
+                  request.id === requestId
+                    ? { ...request, status: durable.status, assignee: durable.assignee }
+                    : request
+                ),
+                error: String(error),
+              }));
+            }
+          }
+        });
+        reworkMutationTails.set(requestId, operation);
         try {
-          await characterApi.updateReworkRequest(requestId, status, assignee);
-          if (!isCurrentProject(undefined, projectGeneration)) return;
-          set((state) => ({
-            reworkRequests: state.reworkRequests.map((r) =>
-              r.id === requestId ? { ...r, status, assignee } : r
-            ),
-          }));
-        } catch (error) {
-          if (!isCurrentProject(undefined, projectGeneration)) return;
-          set({ error: String(error) });
+          await operation;
+        } finally {
+          if (reworkMutationTails.get(requestId) === operation) {
+            reworkMutationTails.delete(requestId);
+          }
         }
       },
 

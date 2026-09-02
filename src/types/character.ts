@@ -89,6 +89,8 @@ export interface ReworkRequest {
   resolved_at?: string | null;
 }
 
+export type ReworkRequestPatch = Partial<Pick<ReworkRequest, 'status' | 'assignee'>>;
+
 /**
  * Result of saving a card. `stale_segment_count` is informational only —
  * queueing those lines is a separate, explicit action. `null` means the card

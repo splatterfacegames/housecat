@@ -483,19 +483,26 @@ pub async fn list_rework_requests(
 pub async fn update_rework_request(
     state: State<'_, AppState>,
     request_id: String,
-    status: String,
+    status: Option<String>,
     assignee: Option<String>,
 ) -> Result<(), String> {
     let request_id = parse_id(&request_id)?;
-    let status = ReworkStatus::parse(&status)
-        .ok_or_else(|| format!("Unknown rework status '{}'", status))?;
+    let status = match status.as_deref() {
+        None => None,
+        Some(status) => Some(
+            ReworkStatus::parse(status)
+                .ok_or_else(|| format!("Unknown rework status '{}'", status))?,
+        ),
+    };
     let assignee = match assignee.as_deref() {
-        None => ReworkAssignee::Unassigned,
-        Some(assignee) => ReworkAssignee::parse(assignee)
-            .ok_or_else(|| format!("Unknown rework assignee '{}'", assignee))?,
+        None => None,
+        Some(assignee) => Some(
+            ReworkAssignee::parse(assignee)
+                .ok_or_else(|| format!("Unknown rework assignee '{}'", assignee))?,
+        ),
     };
     CharacterRepository::new(&state.db)
-        .update_rework_request(&request_id, status, assignee)
+        .update_rework_request_patch(&request_id, status, assignee)
         .map_err(|e| e.to_string())
 }
 
