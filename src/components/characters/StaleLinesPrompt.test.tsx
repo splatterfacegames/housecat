@@ -38,7 +38,7 @@ describe('StaleLinesPrompt project scope', () => {
     vi.restoreAllMocks();
     useCharacterStore.setState({
       staleSegments: [staleSegment],
-      loadStaleSegments: vi.fn().mockResolvedValue(undefined),
+      loadStaleSegments: vi.fn().mockResolvedValue([staleSegment]),
       requestRework: vi.fn().mockResolvedValue(1),
       dismissStalePrompt: vi.fn(),
     });
@@ -75,7 +75,7 @@ describe('StaleLinesPrompt project scope', () => {
   });
 
   it('ignores a deferred review completion after the project changes', async () => {
-    const review = deferred<void>();
+    const review = deferred<StaleSegment[]>();
     useCharacterStore.setState({
       loadStaleSegments: vi.fn().mockReturnValue(review.promise),
     });
@@ -85,11 +85,23 @@ describe('StaleLinesPrompt project scope', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
     rerender(<StaleLinesPrompt card={card} count={1} projectId="project-b" />);
-    review.resolve();
+    review.resolve([staleSegment]);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Review affected lines' })).toBeTruthy());
 
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByPlaceholderText('Why this rework is needed (optional)')).toBeNull();
+  });
+
+  it('does not consume stale IDs when the current review refresh fails', async () => {
+    useCharacterStore.setState({
+      loadStaleSegments: vi.fn().mockResolvedValue(null),
+    });
+    render(<StaleLinesPrompt card={card} count={1} projectId="project-a" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review affected lines' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Review affected lines' })).toBeTruthy());
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
   it('clears the existing selection when the project identity changes', () => {

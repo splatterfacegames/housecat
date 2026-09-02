@@ -55,9 +55,9 @@ export function StaleLinesPrompt({ card, count, projectId }: Props) {
 
   const handleReview = async () => {
     const generation = ++interactionGeneration.current;
-    await loadStaleSegments(card.id, projectId);
+    const segments = await loadStaleSegments(card.id, projectId);
     if (interactionGeneration.current !== generation) return;
-    const segments = useCharacterStore.getState().staleSegments;
+    if (segments === null) return;
     setSelected(new Set(segments.map((s) => s.segment_id)));
     setExpanded(true);
   };
