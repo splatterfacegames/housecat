@@ -424,7 +424,7 @@ export const useCharacterStore = create<CharacterState>()(
         try {
           const card = await characterApi.create(projectId, name);
           nextCardMutationGeneration(card, projectId);
-          if (!isActiveProject(projectId)) return null;
+          if (!isActiveProject(projectId)) return card;
           set((state) => ({
             cards: [...state.cards.filter((current) => current.id !== card.id), card],
             selectedCardId: card.id,
@@ -554,13 +554,21 @@ export const useCharacterStore = create<CharacterState>()(
           }
           if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
           set((state) => {
-            committedCardMutations.delete(cardId);
-            for (const [key, mutation] of committedSpeakerMutations) {
-              if (
-                mutation.mapping.card_id === cardId &&
-                (scope === 'global' || mutation.mapping.project_id === projectId)
-              ) {
-                committedSpeakerMutations.delete(key);
+            if (scope === 'global') {
+              // A restored card may legitimately reuse the ID at a lower
+              // revision. Do not let pre-delete watermarks reject that fresh
+              // backend truth when an unrelated mutation overlaps its load.
+              committedCardRevisions.delete(cardId);
+              committedCardMutations.delete(cardId);
+              for (const [key, mutation] of committedSpeakerMutations) {
+                if (mutation.mapping.card_id === cardId) {
+                  committedSpeakerMutations.delete(key);
+                }
+              }
+            } else {
+              const mutation = committedCardMutations.get(cardId);
+              if (mutation?.projectId === projectId) {
+                committedCardMutations.delete(cardId);
               }
             }
             const cards = state.cards.filter((c) => c.id !== cardId);
@@ -614,38 +622,57 @@ export const useCharacterStore = create<CharacterState>()(
         try {
           const card = await characterApi.import(projectId, path);
           nextCardMutationGeneration(card, projectId);
-          if (!isActiveProject(projectId)) return null;
+          if (!isActiveProject(projectId)) return card;
+          const importedProjectGeneration = get().projectGeneration;
+          const selectedCardBeforeImport = get().selectedCardId;
+          const shouldSelectImportedCard =
+            selectedCardBeforeImport === null || selectedCardBeforeImport === card.id;
+          const selectedImportedCard = selectedCardBeforeImport === card.id;
+          const importedRequestGeneration = shouldSelectImportedCard
+            ? nextRequestGeneration()
+            : get().requestGeneration;
           set((state) => ({
             cards: [...state.cards.filter((c) => c.id !== card.id), card],
-            selectedCardId: card.id,
-            revisions: [],
-            staleSegments: [],
-            reworkRequests: [],
-            pendingStaleCount: null,
-            queuedReworkCount: null,
+            selectedCardId: shouldSelectImportedCard ? card.id : state.selectedCardId,
+            ...(selectedImportedCard
+              ? {
+                  revisions: [],
+                  staleSegments: [],
+                  reworkRequests: state.reworkRequests.filter(
+                    (request) => request.card_id !== card.id
+                  ),
+                  pendingStaleCount: null,
+                  queuedReworkCount: null,
+                }
+              : {}),
           }));
-          try {
-            const revisions = await characterApi.listRevisions(card.id, {
-              notification: 'silent',
-              operation: 'character-import-revision-refresh',
-              context: { cardId: card.id },
-            });
-            if (
-              isActiveProject(projectId) &&
-              get().selectedCardId === card.id
-            ) {
-              set({ revisions });
-            }
-          } catch (revisionError) {
-            // The card is already durably imported.  Keep it in state and
-            // report the optional history refresh separately so a retry cannot
-            // import a duplicate card.
-            if (isActiveProject(projectId)) {
-              set({
-                error: `Card imported, but revision history could not be refreshed: ${String(revisionError)}`,
+          const refreshImportedHistory = async () => {
+            try {
+              const revisions = await characterApi.listRevisions(card.id, {
+                notification: 'silent',
+                operation: 'character-import-revision-refresh',
+                context: { cardId: card.id },
               });
+              if (
+                isCurrentRequest(projectId, importedProjectGeneration, importedRequestGeneration) &&
+                get().selectedCardId === card.id
+              ) {
+                set({ revisions });
+              }
+            } catch (revisionError) {
+              // The card is already durably imported. Keep the optional
+              // history refresh independent from the mutation result.
+              if (
+                isCurrentRequest(projectId, importedProjectGeneration, importedRequestGeneration) &&
+                get().selectedCardId === card.id
+              ) {
+                set({
+                  error: `Card imported, but revision history could not be refreshed: ${String(revisionError)}`,
+                });
+              }
             }
-          }
+          };
+          void refreshImportedHistory().catch(() => undefined);
           return card;
         } catch (error) {
           if (!isCurrentProject(projectId, projectGeneration)) return null;

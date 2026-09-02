@@ -59,6 +59,145 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().revisions).toEqual(revisions);
   });
 
+  it('publishes a low-revision restored card after an unrelated speaker mutation', async () => {
+    const original = { ...card('restored-after-delete'), revision: 5 };
+    const saved = { ...original, revision: 6 };
+    const restored = { ...original, revision: 1 };
+    const unrelatedSpeaker: SpeakerMapping = {
+      project_id: 'project', speaker: 'MARA', card_id: null, segment_count: 1,
+    };
+    const restoredCards = deferred<CharacterCard[]>();
+    const restoredSpeakers = deferred<SpeakerMapping[]>();
+    const setSpeakerResponse = deferred<void>();
+    vi.spyOn(characterApi, 'save').mockResolvedValue({ card: saved, stale_segment_count: 0 });
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+    vi.spyOn(characterApi, 'list').mockReturnValue(restoredCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(restoredSpeakers.promise);
+    vi.spyOn(characterApi, 'setSpeakerCard').mockReturnValue(setSpeakerResponse.promise);
+    useCharacterStore.setState({
+      cards: [original],
+      speakers: [unrelatedSpeaker],
+      selectedCardId: original.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+    });
+
+    await useCharacterStore.getState().saveCard(original.id, saved.data, null, undefined, 'project');
+    await useCharacterStore.getState().deleteCard(original.id, 'project', 'global');
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    await Promise.resolve();
+    const assigning = useCharacterStore.getState().setSpeakerCard('project', 'MARA', 'other-card');
+    setSpeakerResponse.resolve();
+    await assigning;
+    restoredCards.resolve([restored]);
+    restoredSpeakers.resolve([{ ...unrelatedSpeaker, card_id: 'other-card' }]);
+    await loading;
+
+    expect(useCharacterStore.getState().cards).toEqual([restored]);
+  });
+
+  it('does not let delayed import history overwrite a newer same-card selection', async () => {
+    const imported = card('import-history-race');
+    const olderHistory = deferred<CharacterCardRevision[]>();
+    const newerHistory = deferred<CharacterCardRevision[]>();
+    const oldRevision: CharacterCardRevision = { ...imported, card_id: imported.id, note: 'import' };
+    const newRevision: CharacterCardRevision = { ...oldRevision, note: 'selected later' };
+    let historyCall = 0;
+    vi.spyOn(characterApi, 'import').mockResolvedValue(imported);
+    vi.spyOn(characterApi, 'listRevisions').mockImplementation(() => {
+      historyCall += 1;
+      return historyCall === 1 ? olderHistory.promise : newerHistory.promise;
+    });
+    useCharacterStore.setState({ activeProjectId: 'project', projectGeneration: 1 });
+
+    const importing = useCharacterStore.getState().importCard('project', 'card.png');
+    await expect(importing).resolves.toEqual(imported);
+    const selecting = useCharacterStore.getState().selectCard(imported.id);
+    await Promise.resolve();
+    newerHistory.resolve([newRevision]);
+    await selecting;
+    olderHistory.resolve([oldRevision]);
+
+    expect(useCharacterStore.getState().revisions).toEqual([newRevision]);
+  });
+
+  it('returns a durable create result after switching projects before it settles', async () => {
+    const created = card('created-before-project-switch');
+    const createResponse = deferred<CharacterCard>();
+    vi.spyOn(characterApi, 'create').mockReturnValue(createResponse.promise);
+    vi.spyOn(characterApi, 'list').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    useCharacterStore.setState({ activeProjectId: 'project-a', projectGeneration: 1 });
+
+    const creating = useCharacterStore.getState().createCard('project-a', 'Created');
+    await useCharacterStore.getState().loadCards('project-b');
+    createResponse.resolve(created);
+
+    await expect(creating).resolves.toEqual(created);
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    expect(useCharacterStore.getState().cards).toEqual([]);
+  });
+
+  it('returns a durable import result after switching projects before it settles', async () => {
+    const imported = card('imported-before-project-switch');
+    const importResponse = deferred<CharacterCard>();
+    vi.spyOn(characterApi, 'import').mockReturnValue(importResponse.promise);
+    vi.spyOn(characterApi, 'list').mockResolvedValue([]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+    useCharacterStore.setState({ activeProjectId: 'project-a', projectGeneration: 1 });
+
+    const importing = useCharacterStore.getState().importCard('project-a', 'card.png');
+    await useCharacterStore.getState().loadCards('project-b');
+    importResponse.resolve(imported);
+
+    await expect(importing).resolves.toEqual(imported);
+    expect(useCharacterStore.getState().activeProjectId).toBe('project-b');
+    expect(useCharacterStore.getState().cards).toEqual([]);
+  });
+
+  it('preserves unrelated derived state when importing an unselected card', async () => {
+    const imported = card('import-preserves-state');
+    const selected = card('still-selected');
+    const priorRevision: CharacterCardRevision = {
+      ...selected, card_id: selected.id, note: 'prior',
+    };
+    const staleSegment: StaleSegment = {
+      segment_id: 'prior-stale', index: 1, source: 'source', target: 'target',
+      speaker: 'MARA', modified_at: '2026-01-01T00:00:00Z',
+    };
+    const request: ReworkRequest = {
+      id: 'prior-request', project_id: 'project', segment_id: 'prior-stale',
+      card_id: selected.id, card_revision: 1, status: 'pending', assignee: 'unassigned',
+      note: null, created_at: '2026-01-01T00:00:00Z', resolved_at: null,
+    };
+    vi.spyOn(characterApi, 'import').mockResolvedValue(imported);
+    vi.spyOn(characterApi, 'listRevisions').mockResolvedValue([]);
+    useCharacterStore.setState({
+      cards: [selected],
+      selectedCardId: selected.id,
+      activeProjectId: 'project',
+      projectGeneration: 1,
+      revisions: [priorRevision],
+      staleSegments: [staleSegment],
+      reworkRequests: [request],
+      pendingStaleCount: 7,
+      queuedReworkCount: 4,
+    });
+
+    await expect(useCharacterStore.getState().importCard('project', 'card.png')).resolves.toEqual(imported);
+
+    const state = useCharacterStore.getState();
+    expect(state.cards).toEqual([selected, imported]);
+    expect(state.selectedCardId).toBe(selected.id);
+    expect(state.revisions).toEqual([priorRevision]);
+    expect(state.staleSegments).toEqual([staleSegment]);
+    expect(state.reworkRequests).toEqual([request]);
+    expect(state.pendingStaleCount).toBe(7);
+    expect(state.queuedReworkCount).toBe(4);
+  });
+
   it('keeps a durably created card when an older same-project load settles', async () => {
     const created = card('created-during-load');
     const listCards = deferred<CharacterCard[]>();
