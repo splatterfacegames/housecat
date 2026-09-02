@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use regex::Regex;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// Markdown parser
 pub struct MarkdownParser {
@@ -309,11 +309,44 @@ impl BilingualParser for MarkdownParser {
             source_lang: None,
             target_lang: None,
             format: FileFormat::Markdown,
-            metadata: FileMetadata::default(),
+            metadata: source_metadata(&content, FileMetadata::default()),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
+            return Err(ParserError::InvalidFormat("Markdown export requires the imported source template".to_string()));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let mut output = template.clone();
+            let mut cursor = 0usize;
+            let crlf = file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf");
+            for segment in &file.segments {
+                let value = if segment.target.is_empty() { &segment.source } else { &segment.target };
+                if value == &segment.source { continue; }
+                let source_value = if crlf { segment.source.replace('\n', "\r\n") } else { segment.source.clone() };
+                let replacement = if crlf { value.replace('\n', "\r\n") } else { value.clone() };
+                let source = &source_value;
+                let exact = output[cursor..].find(source);
+                let range = if let Some(relative) = exact {
+                    let start = cursor + relative;
+                    start..start + source.len()
+                } else {
+                    let pattern = source
+                        .split_whitespace()
+                        .map(regex::escape)
+                        .collect::<Vec<_>>().join(r"\s+");
+                    let re = Regex::new(&pattern).map_err(|_| ParserError::InvalidFormat("Invalid Markdown source segment".to_string()))?;
+                    let found = re.find(&output[cursor..]).ok_or_else(|| ParserError::InvalidFormat("Markdown export could not locate a source segment in the imported template".to_string()))?;
+                    let start = cursor + found.start();
+                    start..cursor + found.end()
+                };
+                output.replace_range(range.clone(), &replacement);
+                cursor = range.start + replacement.len();
+            }
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         let mut output = File::create(path)?;
         
         // Group segments by type for reconstruction
@@ -442,6 +475,21 @@ Final paragraph.
         
         // First segment should be frontmatter
         assert_eq!(result.segments[0].properties.get("type").map(|s| s.as_str()), Some("frontmatter"));
+    }
+
+    #[test]
+    fn template_export_changes_text_without_rebuilding_markdown_structure() {
+        let parser = MarkdownParser::new();
+        let input = "---\ntitle: Keep me\n---\n\n# Heading\n\nA paragraph.\n\n- Item\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "Translated heading".into();
+        let path = std::env::temp_dir().join(format!("housecat-md-{}.md", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("# Translated heading"));
+        assert!(output.contains("title: Keep me"));
+        assert!(output.contains("- Item"));
     }
 
     #[test]

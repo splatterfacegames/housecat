@@ -230,6 +230,9 @@ pub struct ProjectFile {
     pub modified_at: DateTime<Utc>,
     /// File statistics
     pub stats: FileStats,
+    /// Parser metadata retained for faithful export (format headers/templates).
+    #[serde(default)]
+    pub metadata: std::collections::HashMap<String, String>,
 }
 
 /// Supported file formats

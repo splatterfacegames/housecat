@@ -18,7 +18,7 @@ use quick_xml::writer::Writer;
 
 use crate::models::FileFormat;
 use super::{
-    BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
 };
 
 /// SDL Namespace URI
@@ -349,7 +349,10 @@ impl SdlXliffParser {
                 }
                 Ok(Event::Text(ref e)) => {
                     if in_source || in_target || in_note {
-                        current_text.push_str(&e.unescape().unwrap_or_default());
+                        let text = e.unescape().map_err(|error| {
+                            ParserError::Xml(format!("SDLXLIFF text decode error: {}", error))
+                        })?;
+                        current_text.push_str(&text);
                     }
                 }
                 Ok(Event::Empty(ref e)) => {
@@ -414,10 +417,52 @@ impl BilingualParser for SdlXliffParser {
             ));
         }
         
-        self.parse_sdlxliff(&content)
+        let mut parsed = self.parse_sdlxliff(&content)?;
+        parsed.metadata = source_metadata(&content, parsed.metadata);
+        Ok(parsed)
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
+            return Err(ParserError::InvalidFormat("SDLXLIFF export requires the imported source template".to_string()));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let mut output = template.clone();
+            let mut cursor = 0usize;
+            let mut attribute_cursor = 0usize;
+            for segment in &file.segments {
+                for (attribute, key) in [("origin", "sdl:origin"), ("percent", "sdl:percent"), ("conf", "sdl:confirmation")] {
+                    let state_value = if key == "sdl:confirmation" { segment.state.as_ref() } else { None };
+                    if let Some(value) = segment.properties.get(key).or(state_value) {
+                        let marker = format!("{}=\"", attribute);
+                        if let Some(relative) = output[attribute_cursor..].find(&marker) {
+                            let start = attribute_cursor + relative + marker.len();
+                            if let Some(end_rel) = output[start..].find('"') {
+                                output.replace_range(start..start + end_rel, value);
+                                attribute_cursor = start + value.len();
+                            }
+                        }
+                    }
+                }
+                for element in ["source", "target"] {
+                    let Some(open_rel) = output[cursor..].find(&format!("<{}", element)) else { continue };
+                    let open = cursor + open_rel;
+                    let Some(open_end_rel) = output[open..].find('>') else {
+                        return Err(ParserError::InvalidFormat("Malformed SDLXLIFF source template".to_string()));
+                    };
+                    let content_start = open + open_end_rel + 1;
+                    let Some(close_rel) = output[content_start..].find(&format!("</{}>", element)) else {
+                        return Err(ParserError::InvalidFormat("Malformed SDLXLIFF source template".to_string()));
+                    };
+                    let close = content_start + close_rel;
+                    let value = if element == "source" { &segment.source } else { &segment.target };
+                    output.replace_range(content_start..close, value);
+                    cursor = content_start + value.len() + element.len() + 3;
+                }
+            }
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         let mut output = File::create(path)?;
         let mut writer = Writer::new_with_indent(&mut output, b' ', 2);
 

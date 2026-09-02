@@ -68,10 +68,10 @@ pub async fn import_file(
         Ok(rel) => rel.to_path_buf(),
         Err(_) => {
             std::fs::create_dir_all(&project_path)
-                .map_err(|e| format!("Failed to create project directory: {}", e))?;
+                .map_err(|_| "Failed to create project directory".to_string())?;
             let destination = project_path.join(&filename);
             std::fs::copy(&canonical_file, &destination)
-                .map_err(|e| format!("Failed to copy file into project: {}", e))?;
+                .map_err(|_| "Failed to copy imported file into project".to_string())?;
             PathBuf::from(&filename)
         }
     };
@@ -90,6 +90,7 @@ pub async fn import_file(
             total_words: 0, // Calculate later
             translated_words: 0,
         },
+        metadata: parsed.metadata.properties.clone(),
     };
     
     // Save project file, replacing any earlier import of the same path
@@ -111,19 +112,9 @@ pub async fn import_file(
     project_repo.add_file(&project_file).map_err(|e| e.to_string())?;
     
     // Create segments
-    let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
-        let mut segment = Segment::new(project_file.id, project_uuid, i as u32, s.source.clone());
-        segment.target = s.target.clone();
-        if !s.target.is_empty() {
-            segment.status = crate::models::SegmentStatus::Translated;
-        }
-        if let Some(ref ctx) = s.context {
-            segment.metadata.resname = Some(ctx.clone());
-        }
-        segment.metadata.original_id = s.id.clone();
-        segment.metadata.max_length = s.max_length;
-        segment
-    }).collect();
+    let segments: Vec<Segment> = parsed.segments.iter().enumerate()
+        .map(|(i, s)| parsed_segment_to_model(project_file.id, project_uuid, i as u32, s))
+        .collect();
     
     // Save segments
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
@@ -134,9 +125,9 @@ pub async fn import_file(
         if let Ok(repo) = GitRepo::open(&PathBuf::from(&project.path)) {
             // Stage the project's copy of the imported file
             let staged_path = PathBuf::from(&project.path).join(&project_file.relative_path);
-            if let Err(e) = repo.stage_file(&staged_path) {
+            if repo.stage_file(&staged_path).is_err() {
                 // Log but don't fail - staging is nice-to-have
-                eprintln!("Warning: Failed to stage imported file in git: {}", e);
+                log::warn!("file_stage_failed");
             }
         }
     }
@@ -222,71 +213,42 @@ pub async fn reimport_file(
     file_id: String,
 ) -> Result<ImportResult, String> {
     let file_uuid = Uuid::parse_str(&file_id).map_err(|e| e.to_string())?;
-    println!("[reimport] Starting reimport for file: {}", file_id);
-
     // Get file info
     let project_repo = ProjectRepository::new(&state.db);
     let file_info = project_repo.get_file(&file_uuid)
         .map_err(|e| e.to_string())?
         .ok_or("File not found")?;
-    println!("[reimport] File info: {} (format: {:?})", file_info.filename, file_info.format);
-    println!("[reimport] Stored relative_path: {:?}", file_info.relative_path);
 
     // Get project to find absolute path
     let project = project_repo.get_project(&file_info.project_id)
         .map_err(|e| e.to_string())?
         .ok_or("Project not found")?;
-    println!("[reimport] Project path: {:?}", project.path);
 
     // Construct absolute path - join handles both relative and absolute paths
     // If relative_path is absolute, join returns it as-is
     let project_path = PathBuf::from(&project.path);
     let file_path = project_path.join(&file_info.relative_path);
-    println!("[reimport] Resolved file path: {:?}", file_path);
-
     if !file_path.exists() {
-        return Err(format!("File not found at: {:?}. The file may have been moved or the stored path is incorrect.", file_path));
+        return Err("Imported file is unavailable".to_string());
     }
 
     // Parse file
-    println!("[reimport] Parsing file...");
     let parsed = parse_file_by_format(&file_path, file_info.format)?;
-    println!("[reimport] Parsed {} segments", parsed.segments.len());
-
-    // Log first few segment IDs for debugging
-    for (i, seg) in parsed.segments.iter().take(3).enumerate() {
-        println!("[reimport] Segment {}: id={:?}, source={:.30}...", i, seg.id, seg.source);
-    }
 
     // Delete existing segments for this file
     let segment_repo = SegmentRepository::new(&state.db);
-    let deleted_count = segment_repo.delete_segments_by_file(&file_uuid)
+    segment_repo.delete_segments_by_file(&file_uuid)
         .map_err(|e| e.to_string())?;
-    println!("[reimport] Deleted {} existing segments", deleted_count);
 
     // Create new segments
-    let segments: Vec<Segment> = parsed.segments.iter().enumerate().map(|(i, s)| {
-        let mut segment = Segment::new(file_uuid, file_info.project_id, i as u32, s.source.clone());
-        segment.target = s.target.clone();
-        if !s.target.is_empty() {
-            segment.status = crate::models::SegmentStatus::Translated;
-        }
-        if let Some(ref ctx) = s.context {
-            segment.metadata.resname = Some(ctx.clone());
-        }
-        segment.metadata.original_id = s.id.clone();
-        segment.metadata.max_length = s.max_length;
-        segment
-    }).collect();
-
-    // Log first few created segments for debugging
-    for (i, seg) in segments.iter().take(3).enumerate() {
-        println!("[reimport] Created segment {}: original_id={:?}", i, seg.metadata.original_id);
-    }
+    let segments: Vec<Segment> = parsed.segments.iter().enumerate()
+        .map(|(i, s)| parsed_segment_to_model(file_uuid, file_info.project_id, i as u32, s))
+        .collect();
 
     // Save segments
     segment_repo.bulk_insert_segments(&segments).map_err(|e| e.to_string())?;
-    println!("[reimport] Inserted {} new segments", segments.len());
+    project_repo.update_file_metadata(&file_uuid, &parsed.metadata.properties)
+        .map_err(|e| e.to_string())?;
 
     Ok(ImportResult {
         file_id: file_uuid.to_string(),
@@ -319,21 +281,13 @@ pub async fn export_file(
     
     // Convert to ParsedFile
     let mut parsed = ParsedFile {
-        segments: segments.iter().map(|s| crate::parser::ParsedSegment {
-            id: s.metadata.original_id.clone(),
-            source: s.source.clone(),
-            target: s.target.clone(),
-            state: None,
-            notes: Vec::new(),
-            context: s.metadata.resname.clone(),
-            max_length: s.metadata.max_length,
-            properties: std::collections::HashMap::new(),
-        }).collect(),
+        segments: segments.iter().map(model_to_parsed_segment).collect(),
         source_lang: None,
         target_lang: None,
         format: file_info.format,
         metadata: crate::parser::FileMetadata {
             original_file: Some(file_info.filename),
+            properties: file_info.metadata.clone(),
             ..Default::default()
         },
     };
@@ -341,21 +295,63 @@ pub async fn export_file(
     // Formats that rewrite strings in place need the imported file as a template,
     // so untranslated lines and non-translatable fields survive the export.
     if matches!(format.as_str(), "lua") {
-        if let Some(project) = project_repo
+        let project = project_repo
             .get_project(&file_info.project_id)
             .map_err(|e| e.to_string())?
-        {
-            let source_path = PathBuf::from(&project.path).join(&file_info.relative_path);
-            if let Ok(template) = std::fs::read_to_string(&source_path) {
-                parsed.metadata.properties.insert(
-                    crate::parser::lua_table::TEMPLATE_KEY.to_string(),
-                    template,
-                );
-            }
-        }
+            .ok_or("Project not found")?;
+        let source_path = PathBuf::from(&project.path).join(&file_info.relative_path);
+        let template = std::fs::read_to_string(&source_path)
+            .map_err(|_| "Lua export requires the imported source file")?;
+        parsed.metadata.properties.insert(
+            crate::parser::lua_table::TEMPLATE_KEY.to_string(),
+            template,
+        );
     }
 
     write_parsed_file(&path, format.as_str(), &parsed)
+}
+
+fn parsed_segment_to_model(
+    file_id: Uuid,
+    project_id: Uuid,
+    index: u32,
+    parsed: &crate::parser::ParsedSegment,
+) -> Segment {
+    let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
+    segment.target = parsed.target.clone();
+    if !parsed.target.is_empty() {
+        segment.status = crate::models::SegmentStatus::Translated;
+    }
+    if let Some(state) = &parsed.state {
+        segment.metadata.state_qualifier = Some(state.clone());
+        segment.metadata.properties.insert("state".to_string(), state.clone());
+    }
+    if let Some(ctx) = &parsed.context {
+        segment.metadata.resname = Some(ctx.clone());
+    }
+    segment.metadata.original_id = parsed.id.clone();
+    segment.metadata.max_length = parsed.max_length;
+    segment.metadata.properties.extend(parsed.properties.clone());
+    segment.notes = parsed.notes.iter().map(|note| {
+        crate::models::SegmentNote::new(note.clone(), crate::models::NoteType::Comment)
+    }).collect();
+    segment
+}
+
+fn model_to_parsed_segment(segment: &Segment) -> crate::parser::ParsedSegment {
+    let mut properties = segment.metadata.properties.clone();
+    let explicit_state = properties.remove("state");
+    let state = segment.metadata.state_qualifier.clone().or(explicit_state);
+    crate::parser::ParsedSegment {
+        id: segment.metadata.original_id.clone(),
+        source: segment.source.clone(),
+        target: segment.target.clone(),
+        state,
+        notes: segment.notes.iter().map(|n| n.content.clone()).collect(),
+        context: segment.metadata.resname.clone(),
+        max_length: segment.metadata.max_length,
+        properties,
+    }
 }
 
 /// Serialize a parsed file with the writer matching `format`
@@ -601,5 +597,30 @@ mod tests {
         std::fs::write(&path, "local t = {}\nt.credits = { { \"Ada\", \"Writer\" } }\nreturn t\n").unwrap();
         let error = parse_file_by_format(&path, FileFormat::Lua).unwrap_err();
         assert!(error.contains("unsupported"), "{error}");
+    }
+
+    #[test]
+    fn parsed_segment_database_projection_is_lossless_for_structured_fields() {
+        let mut properties = std::collections::HashMap::new();
+        properties.insert("msgid_plural".into(), "Many".into());
+        properties.insert("flags".into(), "fuzzy".into());
+        let parsed = crate::parser::ParsedSegment {
+            id: Some("entry-1".into()),
+            source: "One".into(),
+            target: "Une".into(),
+            state: Some("translated".into()),
+            notes: vec!["translator note".into()],
+            context: Some("menu".into()),
+            max_length: Some(42),
+            properties,
+        };
+        let model = parsed_segment_to_model(Uuid::nil(), Uuid::nil(), 0, &parsed);
+        let roundtrip = model_to_parsed_segment(&model);
+        assert_eq!(roundtrip.id, parsed.id);
+        assert_eq!(roundtrip.state, parsed.state);
+        assert_eq!(roundtrip.notes, parsed.notes);
+        assert_eq!(roundtrip.properties, parsed.properties);
+        assert_eq!(roundtrip.context, parsed.context);
+        assert_eq!(roundtrip.max_length, parsed.max_length);
     }
 }

@@ -7,7 +7,7 @@ use std::io::Write;
 use regex::Regex;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// SRT parser
 pub struct SrtParser;
@@ -19,7 +19,7 @@ impl SrtParser {
 
     fn parse_timecode(s: &str) -> Option<u64> {
         // Format: HH:MM:SS,mmm
-        let re = Regex::new(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})").ok()?;
+        let re = Regex::new(r"^(\d{2}):(\d{2}):(\d{2}),(\d{3})$").ok()?;
         let caps = re.captures(s)?;
         
         let hours: u64 = caps.get(1)?.as_str().parse().ok()?;
@@ -27,6 +27,7 @@ impl SrtParser {
         let seconds: u64 = caps.get(3)?.as_str().parse().ok()?;
         let millis: u64 = caps.get(4)?.as_str().parse().ok()?;
         
+        if minutes >= 60 || seconds >= 60 { return None; }
         Some(hours * 3600000 + minutes * 60000 + seconds * 1000 + millis)
     }
 
@@ -53,13 +54,14 @@ impl BilingualParser for SrtParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let content = String::from_utf8_lossy(data);
+        let raw_content = String::from_utf8_lossy(data);
+        let content = raw_content.replace("\r\n", "\n");
         let mut segments = Vec::new();
         
         // Split by blank lines (subtitle blocks)
         let blocks: Vec<&str> = content.split("\n\n").collect();
         
-        let timecode_re = Regex::new(r"(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})").unwrap();
+        let timecode_re = Regex::new(r"^\s*(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})\s*$").unwrap();
         
         for block in blocks {
             let lines: Vec<&str> = block.lines().collect();
@@ -79,6 +81,9 @@ impl BilingualParser for SrtParser {
                     caps.get(1).unwrap().as_str().to_string(),
                     caps.get(2).unwrap().as_str().to_string(),
                 ));
+            let Some((start, end)) = timecodes else {
+                return Err(ParserError::InvalidFormat("Invalid SRT cue timecode".to_string()));
+            };
             
             // Rest is subtitle text
             let text = lines[2..].join("\n");
@@ -88,13 +93,11 @@ impl BilingualParser for SrtParser {
             }
             
             let mut properties = std::collections::HashMap::new();
-            if let Some((start, end)) = timecodes {
-                if Self::parse_timecode(&start).is_none() || Self::parse_timecode(&end).is_none() {
-                    continue;
-                }
-                properties.insert("timecode_start".to_string(), start);
-                properties.insert("timecode_end".to_string(), end);
-            }
+            let start_ms = Self::parse_timecode(&start).ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
+            let end_ms = Self::parse_timecode(&end).ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
+            if start_ms >= end_ms { return Err(ParserError::InvalidFormat("SRT cue has invalid time range".to_string())); }
+            properties.insert("timecode_start".to_string(), start);
+            properties.insert("timecode_end".to_string(), end);
             
             segments.push(ParsedSegment {
                 id: Some(index.to_string()),
@@ -113,7 +116,7 @@ impl BilingualParser for SrtParser {
             source_lang: None,
             target_lang: None,
             format: FileFormat::Srt,
-            metadata: FileMetadata::default(),
+            metadata: source_metadata(&raw_content, FileMetadata::default()),
         })
     }
 
@@ -132,16 +135,17 @@ impl BilingualParser for SrtParser {
                 .cloned()
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000 + 4000));
             
+            let start_ms = Self::parse_timecode(&start).ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
+            let end_ms = Self::parse_timecode(&end).ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
+            if start_ms >= end_ms { return Err(ParserError::InvalidFormat("SRT cue has invalid time range".to_string())); }
             let text = if segment.target.is_empty() {
                 &segment.source
             } else {
                 &segment.target
             };
             
-            writeln!(output, "{}", index)?;
-            writeln!(output, "{} --> {}", start, end)?;
-            writeln!(output, "{}", text)?;
-            writeln!(output)?;
+            let newline = if file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf") { "\r\n" } else { "\n" };
+            write!(output, "{}{}{} --> {}{}{}{}{}", index, newline, start, end, newline, text.replace('\n', newline), newline, newline)?;
         }
 
         Ok(())
@@ -183,5 +187,27 @@ With multiple lines.
         
         let formatted = SrtParser::format_timecode(ms);
         assert_eq!(formatted, "01:30:45,500");
+    }
+
+    #[test]
+    fn parses_crlf_blocks_and_rejects_out_of_range_timecodes() {
+        let crlf = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nWorld\r\n";
+        assert_eq!(SrtParser::new().parse_bytes(crlf).unwrap().segments.len(), 2);
+        let invalid = b"1\n00:99:01,000 --> 00:00:02,000\nBad\n";
+        assert!(SrtParser::new().parse_bytes(invalid).is_err());
+    }
+
+    #[test]
+    fn export_keeps_crlf_line_endings_and_original_timing() {
+        let input = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n\r\n";
+        let parser = SrtParser::new();
+        let mut parsed = parser.parse_bytes(input).unwrap();
+        parsed.segments[0].target = "Bonjour".into();
+        let path = std::env::temp_dir().join(format!("housecat-srt-{}.srt", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.windows(2).any(|w| w == b"\r\n"));
+        assert!(String::from_utf8_lossy(&output).contains("00:00:01,000 --> 00:00:02,000"));
     }
 }

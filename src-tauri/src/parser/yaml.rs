@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use serde_yaml::{Value, Mapping};
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
+use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// YAML parser
 pub struct YamlParser {
@@ -198,11 +198,43 @@ impl BilingualParser for YamlParser {
             source_lang,
             target_lang: None,
             format: FileFormat::Yaml,
-            metadata: FileMetadata::default(),
+            metadata: source_metadata(&content, FileMetadata::default()),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
+            return Err(ParserError::InvalidFormat("YAML export requires the imported source template".to_string()));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let mut output = template.clone();
+            let mut cursor = 0usize;
+            for segment in &file.segments {
+                let value = if segment.target.is_empty() { &segment.source } else { &segment.target };
+                if value == &segment.source { continue; }
+                let source = &segment.source;
+                let candidates = [
+                    (format!("\"{}\"", source), format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))),
+                    (format!("'{}'", source), format!("'{}'", value.replace('\'', "''"))),
+                    (source.clone(), value.clone()),
+                ];
+                let mut replaced = false;
+                for (from, to) in candidates {
+                    if let Some(relative) = output[cursor..].find(&from) {
+                        let start = cursor + relative;
+                        output.replace_range(start..start + from.len(), &to);
+                        cursor = start + to.len();
+                        replaced = true;
+                        break;
+                    }
+                }
+                if !replaced {
+                    return Err(ParserError::InvalidFormat("YAML export could not locate a source scalar in the imported template".to_string()));
+                }
+            }
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         // For proper roundtrip, we'd need the original YAML structure
         // Here we create a flat key-value structure as fallback
         
@@ -399,5 +431,20 @@ items:
         
         let first = result.segments.iter().find(|s| s.source == "First item").unwrap();
         assert_eq!(first.properties.get("key"), Some(&"items[0]".to_string()));
+    }
+
+    #[test]
+    fn template_export_changes_scalar_without_losing_comments_or_order() {
+        let parser = YamlParser::new();
+        let input = "# keep this\nfirst: Hello\nsecond: World\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour".into();
+        let path = std::env::temp_dir().join(format!("housecat-yaml-{}.yaml", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("# keep this"));
+        assert!(output.contains("first: Bonjour"));
+        assert!(output.contains("second: World"));
     }
 }

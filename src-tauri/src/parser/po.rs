@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Write;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// PO/POT parser
 pub struct PoParser;
@@ -345,11 +345,33 @@ impl BilingualParser for PoParser {
             source_lang,
             target_lang,
             format: FileFormat::Po,
-            metadata,
+            metadata: source_metadata(&content, metadata),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
+            return Err(ParserError::InvalidFormat("PO export requires the imported source template".to_string()));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let newline = if file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf") { "\r\n" } else { "\n" };
+            let normalized = template.replace("\r\n", "\n");
+            let mut blocks = Vec::new();
+            let mut segment_index = 0usize;
+            for block in normalized.split("\n\n") {
+                if block.lines().any(|line| line.starts_with("msgid \"") && line != "msgid \"\"") {
+                    if let Some(segment) = file.segments.get(segment_index) {
+                        blocks.push(replace_msgstr(block, segment));
+                        segment_index += 1;
+                        continue;
+                    }
+                }
+                blocks.push(block.to_string());
+            }
+            let output = blocks.join(&format!("{}{}", newline, newline));
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         let mut output = File::create(path)?;
         
         // Write header if not present
@@ -436,6 +458,27 @@ impl BilingualParser for PoParser {
     }
 }
 
+fn replace_msgstr(block: &str, segment: &ParsedSegment) -> String {
+        let mut lines: Vec<String> = block.lines().map(str::to_string).collect();
+        let plural = segment.properties.contains_key("msgid_plural");
+        for index in 0.. {
+            let prefix = if plural { format!("msgstr[{}]", index) } else { "msgstr".to_string() };
+            let Some(pos) = lines.iter().position(|line| line.starts_with(&format!("{} ", prefix))) else { break };
+            let value = if plural {
+                segment.properties.get(&format!("msgstr_{}", index)).cloned().unwrap_or_else(|| segment.target.clone())
+            } else {
+                segment.target.clone()
+            };
+            let rendered = PoParser::format_multiline(&prefix, &value);
+            let replacement: Vec<String> = rendered.lines().map(str::to_string).collect();
+            let mut end = pos + 1;
+            while end < lines.len() && lines[end].starts_with('"') { end += 1; }
+            lines.splice(pos..end, replacement);
+            if !plural { break; }
+        }
+        lines.join("\n")
+    }
+
 /// Extract quoted string from a line like 'prefix "content"'
 fn extract_quoted(line: &str, prefix: &str) -> Option<String> {
     let rest = line.strip_prefix(prefix)?;
@@ -494,6 +537,24 @@ msgstr[1] "複数件"
         let file_entry = result.segments.iter().find(|s| s.source == "File").unwrap();
         assert_eq!(file_entry.target, "ファイル");
         assert_eq!(file_entry.context.as_deref(), Some("menu"));
+    }
+
+    #[test]
+    fn template_export_preserves_header_flags_references_and_plural_fields() {
+        let input = "# translator\nmsgid \"\"\nmsgstr \"Language: ja\\n\"\n\n#: menu.rs:1\n#, fuzzy\nmsgctxt \"menu\"\nmsgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[0] \"Old\"\nmsgstr[1] \"Olds\"\n";
+        let parser = PoParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "New".into();
+        parsed.segments[0].properties.insert("msgstr_0".into(), "New".into());
+        parsed.segments[0].properties.insert("msgstr_1".into(), "News".into());
+        let path = std::env::temp_dir().join(format!("housecat-po-{}.po", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("Language: ja"));
+        assert!(output.contains("#, fuzzy"));
+        assert!(output.contains("#: menu.rs:1"));
+        assert!(output.contains("msgstr[1] \"News\""));
     }
 
     #[test]

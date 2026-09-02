@@ -10,7 +10,7 @@ use std::io::Write;
 use regex::Regex;
 
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
+use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// WebVTT parser
 pub struct VttParser;
@@ -26,21 +26,23 @@ impl VttParser {
         let s = s.trim();
         
         // Try HH:MM:SS.mmm format first
-        let re_full = Regex::new(r"(\d{2,}):(\d{2}):(\d{2})\.(\d{3})").ok()?;
+        let re_full = Regex::new(r"^(\d{2,}):(\d{2}):(\d{2})\.(\d{3})$").ok()?;
         if let Some(caps) = re_full.captures(s) {
             let hours: u64 = caps.get(1)?.as_str().parse().ok()?;
             let minutes: u64 = caps.get(2)?.as_str().parse().ok()?;
             let seconds: u64 = caps.get(3)?.as_str().parse().ok()?;
             let millis: u64 = caps.get(4)?.as_str().parse().ok()?;
+            if minutes >= 60 || seconds >= 60 { return None; }
             return Some(hours * 3600000 + minutes * 60000 + seconds * 1000 + millis);
         }
         
         // Try MM:SS.mmm format
-        let re_short = Regex::new(r"(\d{2}):(\d{2})\.(\d{3})").ok()?;
+        let re_short = Regex::new(r"^(\d{2}):(\d{2})\.(\d{3})$").ok()?;
         if let Some(caps) = re_short.captures(s) {
             let minutes: u64 = caps.get(1)?.as_str().parse().ok()?;
             let seconds: u64 = caps.get(2)?.as_str().parse().ok()?;
             let millis: u64 = caps.get(3)?.as_str().parse().ok()?;
+            if seconds >= 60 { return None; }
             return Some(minutes * 60000 + seconds * 1000 + millis);
         }
         
@@ -72,7 +74,8 @@ impl BilingualParser for VttParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let content = String::from_utf8_lossy(data);
+        let raw_content = String::from_utf8_lossy(data);
+        let content = raw_content.replace("\r\n", "\n");
         let mut segments = Vec::new();
         
         // Verify WEBVTT header
@@ -96,7 +99,7 @@ impl BilingualParser for VttParser {
         
         // VTT timecode pattern: 00:00:00.000 --> 00:00:00.000 [optional settings]
         let timecode_re = Regex::new(
-            r"(\d{2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})"
+            r"^\s*(\d{2,}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2,}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})(?:\s+.*)?$"
         ).unwrap();
         
         // Parse cue by cue
@@ -164,10 +167,9 @@ impl BilingualParser for VttParser {
                 if let Some(caps) = timecode_re.captures(tc_line) {
                     let start = caps.get(1).unwrap().as_str().to_string();
                     let end = caps.get(2).unwrap().as_str().to_string();
-                    if Self::parse_timecode(&start).is_none() || Self::parse_timecode(&end).is_none() {
-                        i += 1;
-                        continue;
-                    }
+                    let start_ms = Self::parse_timecode(&start).ok_or_else(|| ParserError::InvalidFormat("Invalid VTT timecode".to_string()))?;
+                    let end_ms = Self::parse_timecode(&end).ok_or_else(|| ParserError::InvalidFormat("Invalid VTT timecode".to_string()))?;
+                    if start_ms >= end_ms { return Err(ParserError::InvalidFormat("VTT cue has invalid time range".to_string())); }
                     
                     // Extract optional cue settings (position, align, etc.)
                     let settings = tc_line
@@ -224,11 +226,38 @@ impl BilingualParser for VttParser {
             source_lang,
             target_lang: None,
             format: FileFormat::Vtt,
-            metadata,
+            metadata: source_metadata(&raw_content, metadata),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
+            return Err(ParserError::InvalidFormat("VTT export requires the imported source template".to_string()));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let mut output = template.clone();
+            let mut cursor = 0usize;
+            for segment in &file.segments {
+                let value = if segment.target.is_empty() { &segment.source } else { &segment.target };
+                if value == &segment.source { continue; }
+                let source = if file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf") {
+                    segment.source.replace('\n', "\r\n")
+                } else {
+                    segment.source.clone()
+                };
+                let replacement = if file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf") {
+                    value.replace('\n', "\r\n")
+                } else {
+                    value.clone()
+                };
+                let relative = output[cursor..].find(&source).ok_or_else(|| ParserError::InvalidFormat("VTT export could not locate a source cue in the imported template".to_string()))?;
+                let start = cursor + relative;
+                output.replace_range(start..start + source.len(), &replacement);
+                cursor = start + replacement.len();
+            }
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         let mut output = File::create(path)?;
         
         // Write WEBVTT header
@@ -257,6 +286,9 @@ impl BilingualParser for VttParser {
                 .cloned()
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000 + 4000));
             
+            let start_ms = Self::parse_timecode(&start).ok_or_else(|| ParserError::InvalidFormat("Invalid VTT timecode".to_string()))?;
+            let end_ms = Self::parse_timecode(&end).ok_or_else(|| ParserError::InvalidFormat("Invalid VTT timecode".to_string()))?;
+            if start_ms >= end_ms { return Err(ParserError::InvalidFormat("VTT cue has invalid time range".to_string())); }
             // Get optional cue settings
             let settings = segment.properties.get("cue_settings")
                 .map(|s| format!(" {}", s))
@@ -371,5 +403,30 @@ Hello
         // Should skip STYLE and NOTE blocks
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].source, "Hello");
+    }
+
+    #[test]
+    fn rejects_unanchored_or_reversed_time_ranges() {
+        let parser = VttParser::new();
+        let invalid = b"WEBVTT\n\n00:00:05.000 --> 00:00:04.000\nBad\n";
+        assert!(parser.parse_bytes(invalid).is_err());
+        let malformed = b"WEBVTT\n\nnoise 00:00:01.000 --> 00:00:02.000\nBad\n";
+        assert_eq!(parser.parse_bytes(malformed).unwrap().segments.len(), 0);
+        assert!(parser.parse_bytes(b"WEBVTT\n\n00:99:01.000 --> 00:00:02.000\nBad\n").is_err());
+    }
+
+    #[test]
+    fn template_export_keeps_header_notes_and_cue_settings() {
+        let parser = VttParser::new();
+        let input = "WEBVTT\nLanguage: en\n\nNOTE preserve\ncomment\n\ncue\n00:00:01.000 --> 00:00:02.000 align:center\nHello\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour".into();
+        let path = std::env::temp_dir().join(format!("housecat-vtt-{}.vtt", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("NOTE preserve"));
+        assert!(output.contains("align:center"));
+        assert!(output.contains("Bonjour"));
     }
 }

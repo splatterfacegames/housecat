@@ -929,6 +929,11 @@ impl LuaTableParser {
                     "Lua table contains an unsupported or nested assignment".to_string(),
                 ));
             }
+            if bytes.get(cursor) == Some(&b'[') && Self::long_string_open_end(bytes, cursor).is_some() {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains an unsupported long-bracket localization value".to_string(),
+                ));
+            }
             return Ok(None);
         };
         let (value_start, value_end) =
@@ -1581,6 +1586,23 @@ return t
                 "{assignment}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_localization_bearing_multi_assignment_on_returned_root() {
+        for input in [
+            "t.one, t.two = \"A\", \"B\"\nreturn t\n",
+            "t.one, other = \"A\", \"B\"\nreturn t\n",
+        ] {
+            let error = LuaTableParser::new().parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_localization_bearing_long_bracket_values_instead_of_silently_omitting_them() {
+        let input = "local t = {}\nt.ok = \"A\"\nt.long = [[B]]\nreturn t\n";
+        assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
     }
 
     #[test]

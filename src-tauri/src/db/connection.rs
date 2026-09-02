@@ -69,10 +69,12 @@ impl Database {
                     } else {
                         false
                     };
+                    let requires_parser_metadata = super::migrations::requires_parser_metadata_column(&conn)
+                        .map_err(|e| DbError::Migration(e.to_string()))?;
                     // Preserve snapshots for every historical v1/v2/v4/v5
                     // lineage; the shape predicate additionally catches a
                     // legacy repair whose database records the current v3.
-                    version != super::schema::SCHEMA_VERSION || requires_legacy_repair
+                    version != super::schema::SCHEMA_VERSION || requires_legacy_repair || requires_parser_metadata
                 }
                 Err(_) => true,
             };
@@ -141,6 +143,8 @@ impl Database {
         super::migrations::repair_legacy_character_cards(&mut conn)
             .map_err(|e| DbError::Migration(e.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)?;
+        super::migrations::ensure_parser_metadata_column(&conn)
+            .map_err(|e| DbError::Migration(e.to_string()))?;
         Ok(())
     }
 
