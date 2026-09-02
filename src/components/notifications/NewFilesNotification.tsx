@@ -30,14 +30,20 @@ interface ImportToast {
   isCommit?: boolean;
 }
 
+interface PendingCheckpointFile {
+  filename: string;
+  owner: { projectId: string; sessionToken: number; path: string };
+}
+
 export function NewFilesNotification() {
   const { currentProject, files, importFile, isImportOperationOwned, getProjectSessionToken } = useProjectStore();
   const [toasts, setToasts] = useState<ImportToast[]>([]);
   const importingRef = useRef<Set<string>>(new Set());
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const importedFilesRef = useRef<string[]>([]);
-  const checkpointOwnerRef = useRef<{ projectId: string; sessionToken: number; path: string } | null>(null);
+  const pendingCheckpointFilesRef = useRef<PendingCheckpointFile[]>([]);
+  const checkpointInFlightRef = useRef(false);
+  const projectSessionToken = getProjectSessionToken();
 
   // Show a toast notification
   const showToast = useCallback((filename: string, success: boolean, message?: string, isCommit?: boolean) => {
@@ -55,16 +61,25 @@ export function NewFilesNotification() {
 
   // Create a checkpoint commit for imported files
   const createCheckpoint = useCallback(async () => {
-    const owner = checkpointOwnerRef.current;
-    if (!owner || importedFilesRef.current.length === 0) return;
-    if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) return;
+    if (checkpointInFlightRef.current) return;
+    const pending = pendingCheckpointFilesRef.current;
+    const owner = pending[0]?.owner;
+    if (!owner) return;
+    if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) {
+      // A pending result belongs to a detached session. It must not leak into
+      // a later project/session, even if that project has the same ID.
+      pendingCheckpointFilesRef.current = [];
+      return;
+    }
 
-    const files = importedFilesRef.current;
-    importedFilesRef.current = [];
+    const files = pendingCheckpointFilesRef.current
+      .filter(file => file.owner.projectId === owner.projectId && file.owner.sessionToken === owner.sessionToken);
+    pendingCheckpointFilesRef.current = pendingCheckpointFilesRef.current.slice(files.length);
+    checkpointInFlightRef.current = true;
 
     try {
       const message = files.length === 1
-        ? `Import ${files[0]}`
+        ? `Import ${files[0]?.filename ?? 'file'}`
         : `Import ${files.length} files`;
 
       await gitApi.createCheckpoint(owner.path, message, {
@@ -76,6 +91,16 @@ export function NewFilesNotification() {
     } catch {
       console.error('[AutoImport] checkpoint failed');
       // Don't show error toast for this - it's a background operation
+    } finally {
+      checkpointInFlightRef.current = false;
+      // Results that settle while the checkpoint is in flight need their own
+      // grace-period timer; never let an in-flight request consume them.
+      if (pendingCheckpointFilesRef.current.length > 0 && !commitTimeoutRef.current) {
+        commitTimeoutRef.current = setTimeout(() => {
+          commitTimeoutRef.current = null;
+          void createCheckpoint();
+        }, COMMIT_GRACE_PERIOD);
+      }
     }
   }, [getProjectSessionToken, showToast]);
 
@@ -88,9 +113,21 @@ export function NewFilesNotification() {
 
     // Schedule new commit
     commitTimeoutRef.current = setTimeout(() => {
-      createCheckpoint();
+      commitTimeoutRef.current = null;
+      void createCheckpoint();
     }, COMMIT_GRACE_PERIOD);
   }, [createCheckpoint]);
+
+  // Discard pending checkpoint work only when the project/session changes or
+  // the component unmounts. Polling dependencies can change after a durable
+  // import and must not cancel that import's checkpoint promise.
+  useEffect(() => () => {
+    if (commitTimeoutRef.current) {
+      clearTimeout(commitTimeoutRef.current);
+      commitTimeoutRef.current = null;
+    }
+    pendingCheckpointFilesRef.current = [];
+  }, [currentProject?.id, projectSessionToken]);
 
   // Auto-import a file
   const autoImport = useCallback(async (file: UntrackedFile, expectedProjectId: string, expectedSessionToken: number) => {
@@ -102,12 +139,20 @@ export function NewFilesNotification() {
 
     try {
       const result = await importFile(file.path, { projectId, sessionToken: expectedSessionToken });
-      if (!result.owned || getProjectSessionToken() !== expectedSessionToken || !isImportOperationOwned(result.operationToken, projectId)) return;
-      showToast(file.filename, true);
+      const activeProject = useProjectStore.getState().currentProject;
+      if (!result.file_id || activeProject?.id !== projectId || getProjectSessionToken() !== expectedSessionToken) return;
 
-      // Track this file for batched commit
-      importedFilesRef.current.push(file.filename);
-      checkpointOwnerRef.current = { projectId, sessionToken: expectedSessionToken, path: useProjectStore.getState().currentProject?.path ?? '' };
+      // UI ownership is intentionally separate from durable success. A newer
+      // import may own selection/toasts while this result still needs its
+      // checkpoint promise fulfilled.
+      if (result.owned && isImportOperationOwned(result.operationToken, projectId)) {
+        showToast(file.filename, true);
+      }
+
+      pendingCheckpointFilesRef.current.push({
+        filename: file.filename,
+        owner: { projectId, sessionToken: expectedSessionToken, path: activeProject.path },
+      });
       scheduleCommit();
     } catch (error) {
       if (useProjectStore.getState().currentProject?.id !== projectId || getProjectSessionToken() !== expectedSessionToken) return;
@@ -174,9 +219,6 @@ export function NewFilesNotification() {
     return () => {
       if (pollTimeoutRef.current) {
         clearTimeout(pollTimeoutRef.current);
-      }
-      if (commitTimeoutRef.current) {
-        clearTimeout(commitTimeoutRef.current);
       }
       window.removeEventListener('focus', handleFocus);
     };

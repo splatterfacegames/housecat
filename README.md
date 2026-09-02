@@ -4,7 +4,7 @@ A local-first Computer-Assisted Translation (CAT) tool for independent translato
 localizers, built with Tauri 2, React 19 and Rust.
 
 Projects, translation memories and glossaries live in SQLite databases on your own disk.
-Nothing is uploaded anywhere, master TMs are never written into client deliverables, and
+Local project data is not uploaded unless you invoke an external MT provider; then only the selected translation, context, and terminology needed for that request are sent. Master TMs are never written into client deliverables, and
 projects can be versioned with the embedded git implementation.
 
 - [PRD.md](PRD.md) — product requirements and philosophy

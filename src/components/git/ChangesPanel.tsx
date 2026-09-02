@@ -48,7 +48,15 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [ollamaModel, setOllamaModel] = useState<string>('');
   const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
 
-  useEffect(() => () => { mountedRef.current = false; requestTokenRef.current += 1; }, []);
+  useEffect(() => {
+    // React StrictMode replays effect setup/cleanup on mount. Re-establish
+    // ownership in every setup so the replayed instance can publish loads.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestTokenRef.current += 1;
+    };
+  }, []);
 
   // Check if Ollama is available for commit message generation
   useEffect(() => {

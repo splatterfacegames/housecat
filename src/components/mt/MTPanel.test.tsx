@@ -270,6 +270,14 @@ async function configureOllamaAndTranslate() {
   await waitFor(() => expect(mocks.translateWithOllama).toHaveBeenCalled());
 }
 
+it('describes Ollama as local or self-hosted at its configured endpoint', () => {
+  render(<MTPanel />);
+
+  expect(screen.getByRole('button', { name: 'Ollama' }).getAttribute('title')).toBe(
+    'Local or self-hosted LLM (configured endpoint)',
+  );
+});
+
 const voiceResult: TestVoiceResult = {
   verdict: 'in_voice',
   rationale: 'Voice matches the character',

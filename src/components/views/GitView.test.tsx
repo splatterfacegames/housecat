@@ -1,5 +1,6 @@
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { GitView } from './GitView';
 
 const invoke = vi.fn();
@@ -53,4 +54,16 @@ it('records Git extension probe diagnostics with opaque project metadata only', 
   expect(diagnostic?.context).toEqual({ projectId: 'project-opaque-id' });
   expect(diagnostic?.context).not.toHaveProperty('path');
   expect(JSON.stringify(diagnostic)).not.toContain(project.path);
+});
+
+it('restores mounted ownership when StrictMode replays the effects', async () => {
+  render(
+    <StrictMode>
+      <GitView />
+    </StrictMode>,
+  );
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'History' })).toBeTruthy());
+  screen.getByRole('button', { name: 'History' }).click();
+  await waitFor(() => expect(screen.getByText('No version history yet')).toBeTruthy());
 });
