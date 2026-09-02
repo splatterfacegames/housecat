@@ -63,18 +63,16 @@ impl Database {
                             super::schema::SCHEMA_VERSION
                         )));
                     }
-                    let requires_legacy_repair = if version == super::schema::SCHEMA_VERSION {
-                        super::migrations::requires_legacy_character_card_repair(&conn)
+                    let requires_compatibility_repair = if version == super::schema::SCHEMA_VERSION {
+                        super::migrations::requires_compatibility_mutation(&conn)
                             .map_err(|e| DbError::Migration(e.to_string()))?
                     } else {
                         false
                     };
-                    let requires_parser_metadata = super::migrations::requires_parser_metadata_column(&conn)
-                        .map_err(|e| DbError::Migration(e.to_string()))?;
                     // Preserve snapshots for every historical v1/v2/v4/v5
                     // lineage; the shape predicate additionally catches a
                     // legacy repair whose database records the current v3.
-                    version != super::schema::SCHEMA_VERSION || requires_legacy_repair || requires_parser_metadata
+                    version != super::schema::SCHEMA_VERSION || requires_compatibility_repair
                 }
                 Err(_) => true,
             };

@@ -182,6 +182,8 @@ const DIAGNOSTIC_OPERATION_CODES = new Set([
   'segment-propagation', 'segment-propagation-undo',
   'startup-project-list', 'startup-settings-read',
   'character-stale-refresh', 'character-rework-refresh',
+  'project-backup',
+  'project-restore', 'project-restore-portable',
 ]);
 
 function diagnosticCode(value: string, allowlist: Set<string>): string {
@@ -349,6 +351,30 @@ export const projectApi = {
     }
     await delay();
     mockState.projects = mockState.projects.filter(p => p.id !== id);
+  },
+
+  backup: async (projectId: string, destination: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('backup_project', { projectId, destination }, { notification: 'interactive', operation: 'project-backup', context: { projectId } });
+    }
+    await delay();
+    throw new Error('Project backups require the desktop app');
+  },
+
+  restore: async (archive: string): Promise<string> => {
+    if (isTauri()) {
+      return invoke('restore_project', { archive }, { notification: 'interactive', operation: 'project-restore' });
+    }
+    await delay();
+    throw new Error('Project restore requires the desktop app');
+  },
+
+  restorePortable: async (archive: string, destination: string): Promise<string> => {
+    if (isTauri()) {
+      return invoke('restore_project_portable', { archive, destination }, { notification: 'interactive', operation: 'project-restore-portable' });
+    }
+    await delay();
+    throw new Error('Project restore requires the desktop app');
   },
 
   getStats: async (id: string): Promise<ProjectStats> => {

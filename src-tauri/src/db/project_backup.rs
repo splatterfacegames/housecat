@@ -54,20 +54,23 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
 const TABLES: &[(&str, &str)] = &[
     (
         "clients",
-        "id IN (SELECT client_id FROM projects WHERE id = ?1 UNION SELECT client_id FROM translation_memories WHERE id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1) UNION SELECT client_id FROM glossaries WHERE id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1))",
+        "id IN (SELECT client_id FROM projects WHERE id = ?1 UNION SELECT client_id FROM translation_memories WHERE tm_type <> 'master' AND id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1) UNION SELECT client_id FROM glossaries WHERE id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1))",
     ),
     ("projects", "id = ?1"),
     ("project_files", "project_id = ?1"),
     ("segments", "project_id = ?1"),
     (
         "translation_memories",
-        "id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1)",
+        "id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1) AND tm_type <> 'master'",
     ),
     (
         "translation_units",
-        "tm_id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1)",
+        "tm_id IN (SELECT tm_id FROM project_tm_links WHERE project_id = ?1 AND tm_id IN (SELECT id FROM translation_memories WHERE tm_type <> 'master'))",
     ),
-    ("project_tm_links", "project_id = ?1"),
+    (
+        "project_tm_links",
+        "project_id = ?1 AND tm_id IN (SELECT id FROM translation_memories WHERE tm_type <> 'master')",
+    ),
     (
         "glossaries",
         "id IN (SELECT glossary_id FROM project_glossary_links WHERE project_id = ?1)",
@@ -118,6 +121,10 @@ struct RestoreCleanup {
     owner_token: Option<String>,
     reservation: Option<PathBuf>,
     destination_lock: Option<PathBuf>,
+    reservation_handle: Option<OwnedLock>,
+    destination_lock_handle: Option<OwnedLock>,
+    restore_id: Option<String>,
+    publish_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -156,14 +163,22 @@ impl Drop for TempFileGuard {
 
 impl Drop for RestoreCleanup {
     fn drop(&mut self) {
+        if let Some(lock) = self.reservation_handle.take() {
+            lock.release();
+        }
+        if let Some(lock) = self.destination_lock_handle.take() {
+            lock.release();
+        }
         if self.committed {
             return;
         }
         if let Some(path) = self.temp.take() {
-            let _ = std::fs::remove_dir_all(path);
+            let token = self.owner_token.as_deref().unwrap_or_default();
+            let _ = remove_owned_directory(&path, token);
         }
         if let Some(path) = self.destination.take() {
-            let _ = std::fs::remove_dir_all(path);
+            let token = self.owner_token.as_deref().unwrap_or_default();
+            let _ = remove_owned_directory(&path, token);
         }
         if let Some(path) = self.marker.take() {
             let _ = std::fs::remove_file(path);
@@ -373,6 +388,7 @@ pub fn backup_project(
             rows,
         });
     }
+    augment_tables_from_project_settings(&read_tx, &id, &mut tables)?;
     if tables
         .iter()
         .find(|table| table.name == "projects")
@@ -437,7 +453,18 @@ pub fn backup_project(
     }
     validate_archive_destination(db, destination)?;
     let temp = destination.with_extension(format!("tmp-{}", Uuid::new_v4()));
-    let mut temp_guard = write_backup_archive_with_limits(&temp, &id, &tables, &assets, ARCHIVE_LIMITS)?;
+    let asset_handles = assets
+        .iter()
+        .map(|(source, _)| File::open(source))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut temp_guard = write_backup_archive_with_authenticated_assets(
+        &temp,
+        &id,
+        &tables,
+        &assets,
+        &asset_handles,
+        ARCHIVE_LIMITS,
+    )?;
     read_tx.commit()?;
     sync_parent(&temp)?;
     publish_backup_no_replace(&temp, destination)?;
@@ -447,11 +474,30 @@ pub fn backup_project(
     Ok(())
 }
 
+#[cfg(test)]
 fn write_backup_archive_with_limits(
     destination: &Path,
     project_id: &str,
     tables: &[ArchiveTable],
     assets: &[(PathBuf, ManifestAsset)],
+    limits: ArchiveLimits,
+) -> ProjectBackupResult<TempFileGuard> {
+    write_backup_archive_with_authenticated_assets(
+        destination,
+        project_id,
+        tables,
+        assets,
+        &[],
+        limits,
+    )
+}
+
+fn write_backup_archive_with_authenticated_assets(
+    destination: &Path,
+    project_id: &str,
+    tables: &[ArchiveTable],
+    assets: &[(PathBuf, ManifestAsset)],
+    asset_handles: &[File],
     limits: ArchiveLimits,
 ) -> ProjectBackupResult<TempFileGuard> {
     let member_count = 1usize
@@ -520,8 +566,12 @@ fn write_backup_archive_with_limits(
         zip.start_file(format!("{}.json", table.name), options)?;
         zip.write_all(&encoded)?;
     }
-    for (source, asset) in assets {
-        let size = std::fs::metadata(source)?.len();
+    for (index, (source, asset)) in assets.iter().enumerate() {
+        let size = if let Some(handle) = asset_handles.get(index) {
+            handle.metadata()?.len()
+        } else {
+            std::fs::metadata(source)?.len()
+        };
         if size == 0 {
             return Err(ProjectBackupError::Invalid(format!(
                 "required asset is empty: {}",
@@ -541,7 +591,11 @@ fn write_backup_archive_with_limits(
             "backup assets exceed the total expanded size limit",
         )?;
         zip.start_file(&asset.member, options)?;
-        let mut input = File::open(source)?;
+        let mut input = if let Some(handle) = asset_handles.get(index) {
+            handle.try_clone()?
+        } else {
+            File::open(source)?
+        };
         copy_limited(&mut input, &mut zip, limits.max_asset_bytes, size)?;
     }
     let archive = zip.finish()?;
@@ -613,6 +667,10 @@ fn asset_paths(
     root: &str,
 ) -> ProjectBackupResult<Vec<(PathBuf, String, PathBuf, &'static str, &'static str)>> {
     let mut paths = Vec::new();
+    let root_path = Path::new(root);
+    let canonical_root = root_path.canonicalize().map_err(|_| {
+        ProjectBackupError::Invalid("project asset root is unavailable".into())
+    })?;
     for row in dump_rows(conn, "project_files", "project_id = ?1", id)? {
         let row_id = row
             .get("id")
@@ -626,14 +684,22 @@ fn asset_paths(
             })?;
         let path = safe_relative(raw)
             .ok_or_else(|| ProjectBackupError::Invalid("project file has unsafe path".into()))?;
-        let source = Path::new(root).join(&path);
+        let source = root_path.join(&path);
         if !source.is_file() {
             return Err(ProjectBackupError::Invalid(format!(
                 "project asset is missing: {}",
                 source.display()
             )));
         }
-        paths.push((source, row_id.to_owned(), path, "files", "project_files"));
+        let canonical_source = source.canonicalize().map_err(|_| {
+            ProjectBackupError::Invalid("project asset is unavailable".into())
+        })?;
+        if !canonical_source.starts_with(&canonical_root) {
+            return Err(ProjectBackupError::Invalid(
+                "project asset resolves outside project root".into(),
+            ));
+        }
+        paths.push((canonical_source, row_id.to_owned(), path, "files", "project_files"));
     }
     for row in dump_rows(conn, "character_cards", "project_id = ?1 OR id IN (SELECT character_card_id FROM project_character_cards WHERE project_id = ?1)", id)? {
         let row_id = row
@@ -651,8 +717,11 @@ fn asset_paths(
                     path.display()
                 )));
             }
+            let canonical_path = path.canonicalize().map_err(|_| {
+                ProjectBackupError::Invalid("avatar asset is unavailable".into())
+            })?;
             let relative = path
-                .strip_prefix(root)
+                .strip_prefix(root_path)
                 .ok()
                 .and_then(|value| safe_relative(value.to_string_lossy().as_ref()))
                 .or_else(|| {
@@ -663,7 +732,7 @@ fn asset_paths(
                     ProjectBackupError::Invalid(format!("unsafe avatar path: {}", path.display()))
                 })?;
             paths.push((
-                path,
+                canonical_path,
                 row_id.to_owned(),
                 relative,
                 "avatars",
@@ -832,17 +901,9 @@ pub fn restore_project_to(
         ));
     }
     validate_archive_ownership(&decoded, project_id)?;
+    reject_master_translation_memories(&decoded)?;
     validate_manifest_assets(&archive_manifest.assets, &decoded, &mut zip)?;
-    let row_ids = decoded
-        .iter()
-        .flat_map(|(table, t)| {
-            t.rows.iter().filter_map(|r| {
-                r.get("id")
-                    .and_then(|v| v.as_str())
-                    .map(|id| (table.clone(), id.to_owned()))
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut row_ids = Vec::<JournalRow>::new();
     let mut cleanup = if let Some(destination) = portable_path {
         if destination.exists() {
             return Err(ProjectBackupError::Invalid(
@@ -939,6 +1000,10 @@ pub fn restore_project_to(
             let _ = std::fs::remove_dir_all(&temp);
             return Err(error);
         }
+        let publish_path = destination
+            .parent()
+            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
+            .join(format!(".housecat-restore-publish-{}", restore_id));
         let mut guard = RestoreCleanup {
             temp: Some(temp.clone()),
             destination: None,
@@ -947,40 +1012,28 @@ pub fn restore_project_to(
             owner_token: None,
             reservation: None,
             destination_lock: None,
+            reservation_handle: None,
+            destination_lock_handle: None,
+            restore_id: Some(restore_id.to_string()),
+            publish_path: Some(publish_path.clone()),
         };
-        // A marker makes the post-commit publication recoverable if the
-        // process dies between the SQL commit and directory publication.
+        // Reserve the marker pathname now, but publish its contents only after
+        // the SQL journal transaction is durable. This prevents a concurrent
+        // startup recovery pass from deleting active pre-journal staging.
         let marker = root.join(format!("{}.json", restore_id));
-        let publish_path = destination
-            .parent()
-            .ok_or_else(|| std::io::Error::other("destination has no parent"))?
-            .join(format!(".housecat-restore-publish-{}", restore_id));
-        let pending = PendingRestore {
-            restore_id: restore_id.to_string(),
-            token: token.clone(),
-            destination: Some(destination.to_string_lossy().to_string()),
-            publish_path: Some(publish_path.to_string_lossy().to_string()),
-        };
-        let mut marker_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker)?;
-        serde_json::to_writer(&mut marker_file, &pending)?;
-        marker_file.sync_all()?;
-        drop(marker_file);
-        sync_parent(&marker)?;
         guard.marker = Some(marker);
-        sync_parent(&root)?;
         guard.owner_token = Some(token.clone());
         // Acquire the destination reservation before inserting the journal so
         // every failure is covered by RestoreCleanup and cannot leave stale
         // recovery state behind.
         let reservation = reservation_path(db, destination, &restore_id.to_string())?;
-        acquire_owned_lock(&reservation, &token)?;
+        let reservation_handle = acquire_owned_lock_handle(&reservation, &token)?;
         guard.reservation = Some(reservation);
+        guard.reservation_handle = Some(reservation_handle);
         let destination_lock = destination_lock_path(db, destination)?;
-        acquire_owned_lock(&destination_lock, &token)?;
+        let destination_lock_handle = acquire_owned_lock_handle(&destination_lock, &token)?;
         guard.destination_lock = Some(destination_lock);
+        guard.destination_lock_handle = Some(destination_lock_handle);
         guard
     } else {
         RestoreCleanup {
@@ -991,9 +1044,14 @@ pub fn restore_project_to(
             owner_token: None,
             reservation: None,
             destination_lock: None,
+            reservation_handle: None,
+            destination_lock_handle: None,
+            restore_id: None,
+            publish_path: None,
         }
     };
     let read_conn = &conn;
+    let mut reconciled = HashSet::<(String, String)>::new();
     for (name, table) in &decoded {
         let checks_ids = matches!(
             name.as_str(),
@@ -1005,36 +1063,51 @@ pub fn restore_project_to(
                 | "glossaries"
                 | "glossary_entries"
                 | "character_cards"
-                | "character_card_revisions"
                 | "clients"
         );
-        if !checks_ids {
-            continue;
-        }
         for row in &table.rows {
-            let value = row.get("id").ok_or_else(|| {
-                ProjectBackupError::Invalid(format!("{} row is missing id", name))
-            })?;
-            let id = value.as_str().ok_or_else(|| {
-                ProjectBackupError::Invalid(format!("{} row has a non-string id", name))
-            })?;
-            let exists: bool = read_conn.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {} WHERE id=?1)",
-                    quote_identifier(name)?
-                ),
-                [id],
-                |r| r.get(0),
-            )?;
-            if exists {
-                return Err(ProjectBackupError::Invalid(format!(
-                    "collision in {} for {}",
-                    name, id
-                )));
+            let Some(key) = archive_row_key(name, row)? else {
+                if checks_ids {
+                    return Err(ProjectBackupError::Invalid(format!("{} row is missing id", name)));
+                }
+                continue;
+            };
+            if let Some(existing) = existing_row_matches(read_conn, name, row, &key)? {
+                if is_reconcilable_table(name) {
+                    if !existing {
+                        return Err(ProjectBackupError::Invalid(format!(
+                            "conflicting shared resource in {} for {}", name, key
+                        )));
+                    }
+                    reconciled.insert((name.clone(), key));
+                } else {
+                    return Err(ProjectBackupError::Invalid(format!(
+                        "collision in {} for {}", name, key
+                    )));
+                }
             }
         }
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Revalidate every identity under the write transaction. A resource can
+    // be adopted or changed between the read-only preflight and this point;
+    // never insert over that race or reconcile a payload no longer identical.
+    for (name, table) in &decoded {
+        for row in &table.rows {
+            let Some(key) = archive_row_key(name, row)? else {
+                continue;
+            };
+            if let Some(existing) = existing_row_matches(&tx, name, row, &key)? {
+                if !is_reconcilable_table(name) || !existing {
+                    return Err(ProjectBackupError::Invalid(format!(
+                        "conflicting resource in {} for {}",
+                        name, key
+                    )));
+                }
+                reconciled.insert((name.clone(), key));
+            }
+        }
+    }
     // Parents first, then children; foreign keys remain enabled throughout.
     for (name, mut table) in decoded {
         if table.name != name || !TABLES.iter().any(|(allowed, _)| *allowed == name) {
@@ -1085,6 +1158,13 @@ pub fn restore_project_to(
             }
         }
         for row in table.rows {
+            let key = archive_row_key(&name, &row)?;
+            if key
+                .as_ref()
+                .is_some_and(|key| reconciled.contains(&(name.clone(), key.clone())))
+            {
+                continue;
+            }
             let columns: Vec<_> = row.keys().map(String::as_str).collect();
             let allowed_columns = table_columns(&tx, &name)?;
             if columns
@@ -1123,62 +1203,85 @@ pub fn restore_project_to(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             tx.execute(&sql, params_from_iter(values))?;
+            if let Some(key) = key {
+                row_ids.push(JournalRow {
+                    table: name.clone(),
+                    key,
+                    row: Some(row.clone()),
+                });
+            }
         }
     }
     // The journal is part of the same transaction as every restored row.  Any
     // FK, schema, or non-project identity collision rolls back both data and
     // the recovery record together.
-    if let Some(id) = cleanup
-        .marker
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-    {
+    if let Some(id) = cleanup.restore_id.as_deref() {
         let token = cleanup.owner_token.as_deref().unwrap_or_default();
         let destination = portable_path
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         tx.execute(
             "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,publish_path) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?, cleanup.marker.as_ref().and_then(|marker| marker.file_stem()).and_then(|_| portable_path.and_then(|p| p.parent())).map(|parent| parent.join(format!(".housecat-restore-publish-{}", id)).to_string_lossy().to_string())],
+            params![id, token, project_id.to_string(), destination, serde_json::to_string(&row_ids)?, cleanup.publish_path.as_ref().map(|path| path.to_string_lossy().to_string())],
         )?;
     }
     if let Err(error) = tx.commit() {
         return Err(ProjectBackupError::Database(error));
     }
+    // The pool uses WAL+NORMAL for interactive work.  A restore is an
+    // operation-scoped durability boundary: force the committed rows and
+    // journal record through a FULL checkpoint before any recovery metadata
+    // can be retired. If the barrier fails, retain every marker/staging path
+    // so startup recovery can retry it.
+    if let Err(error) = database_durability_barrier(&conn) {
+        cleanup.committed = true;
+        return Err(ProjectBackupError::Database(error));
+    }
     cleanup.committed = true;
+    if let (Some(marker), Some(id), Some(token), Some(destination), Some(publish_path)) = (
+        cleanup.marker.as_ref(),
+        cleanup.restore_id.as_deref(),
+        cleanup.owner_token.as_deref(),
+        portable_path,
+        cleanup.publish_path.as_ref(),
+    ) {
+        let pending = PendingRestore {
+            restore_id: id.to_owned(),
+            token: token.to_owned(),
+            destination: Some(destination.to_string_lossy().to_string()),
+            publish_path: Some(publish_path.to_string_lossy().to_string()),
+        };
+        let mut marker_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(marker)?;
+        serde_json::to_writer(&mut marker_file, &pending)?;
+        marker_file.sync_all()?;
+        drop(marker_file);
+        sync_parent(marker)?;
+    }
     let restore_id = cleanup
-        .marker
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .map(str::to_owned);
+        .restore_id
+        .clone();
     if let Some(id) = &restore_id {
         conn.execute(
             "UPDATE restore_journal SET state='publishing' WHERE restore_id=?1",
             [id],
         )?;
+        database_durability_barrier(&conn)?;
     }
     if let (Some(temp), Some(destination)) = (cleanup.temp.take(), portable_path) {
         let reservation = cleanup
             .reservation
             .take()
             .ok_or_else(|| std::io::Error::other("missing restore reservation"))?;
-        let publish_path = cleanup
-            .marker
-            .as_ref()
-            .and_then(|_| portable_path.and_then(|p| p.parent()))
-            .map(|parent| {
-                parent.join(format!(
-                    ".housecat-restore-publish-{}",
-                    restore_id.as_deref().unwrap_or_default()
-                ))
-            });
+        let publish_path = cleanup.publish_path.clone();
         if let Some(id) = &restore_id {
             conn.execute(
                 "UPDATE restore_journal SET publish_state='copying' WHERE restore_id=?1",
                 [id],
             )?;
+            database_durability_barrier(&conn)?;
         }
         if let Err(error) = publish_staged(&temp, destination, publish_path.as_deref()) {
             if let Some(id) = &restore_id {
@@ -1191,7 +1294,7 @@ pub fn restore_project_to(
                 // not complete. Keep it in publishing state so recovery can
                 // roll it back. Only rewrite to the sibling staging path when
                 // promotion never created the destination.
-                let tx = conn.transaction()?;
+                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 if owner {
                     tx.execute(
                         "UPDATE restore_journal SET state='publishing' WHERE restore_id=?1",
@@ -1212,6 +1315,7 @@ pub fn restore_project_to(
                     )?;
                 }
                 tx.commit()?;
+                database_durability_barrier(&conn)?;
             }
             return Err(ProjectBackupError::Io(error));
         }
@@ -1242,22 +1346,18 @@ pub fn restore_project_to(
                 }
             }
             Ok(_) => {
-                log::warn!("restore publication state update deferred");
+                return Err(ProjectBackupError::Invalid(
+                    "restore publication state transition affected no journal row".into(),
+                ));
             }
-            Err(_) => {
-                // Publication and its durability barriers have completed. A
-                // transient journal-state write must remain recoverable, but
-                // must not turn a committed restore into a reported failure.
-                log::warn!("restore publication state update deferred");
-            }
+            Err(error) => return Err(error),
         }
     }
-    if let Some(lock) = cleanup.destination_lock.take() {
-        if published_retired || cleanup.destination.is_none() {
-            remove_owned_reservation(&lock, cleanup.owner_token.as_deref().unwrap_or_default());
-        } else {
-            cleanup.destination_lock = Some(lock);
+    if published_retired || cleanup.destination.is_none() {
+        if let Some(lock) = cleanup.destination_lock_handle.take() {
+            lock.release();
         }
+        cleanup.destination_lock.take();
     }
     Ok(project_id)
 }
@@ -1281,6 +1381,22 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     let Some((token, project_id, destination_text, row_json, state, journal_publish_path)) =
         journal
     else {
+        // A marker can briefly precede its journal during restore admission.
+        // If either authenticated reservation still contains an owner (or is
+        // actively locked), another restore owns the staging and this recovery
+        // pass must leave all three artifacts discoverable.
+        let active = pending.destination.as_deref().is_some_and(|destination| {
+            let destination = PathBuf::from(destination);
+            reservation_path(db, &destination, &pending.restore_id)
+                .map(|path| recovery_artifact_is_active(&path))
+                .unwrap_or(false)
+                || destination_lock_path(db, &destination)
+                    .map(|path| recovery_artifact_is_active(&path))
+                    .unwrap_or(false)
+        });
+        if active || root.join(&pending.restore_id).exists() {
+            return Ok(());
+        }
         let _ = std::fs::remove_dir_all(root.join(&pending.restore_id));
         // A crash can leave the marker before the journal insert.  Only remove
         // a reservation when its contents prove it belongs to this marker.
@@ -1321,6 +1437,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
     }
     let staging = root.join(&pending.restore_id);
     let reservation = reservation_path(db, &destination, &pending.restore_id)?;
+    // Recovery participates in the same lifetime lock as an active restore.
+    // Keep both OS handles alive until every journal/filesystem transition is
+    // complete; pathname tokens alone cannot serialize two processes.
+    let _reservation_lock = acquire_owned_lock_handle(&reservation, &token)?;
+    let destination_lock = destination_lock_path(db, &destination)?;
+    let _destination_lock = acquire_owned_lock_handle(&destination_lock, &token)?;
     // Cross-device publication builds an unjournaled sibling until its owner
     // sentinel is present, then atomically renames it to publish_path. Remove
     // only the deterministic work path for this authenticated restore.
@@ -1394,17 +1516,19 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                     }
                 }
             }
-            Ok(_) | Err(_) => {
-                // The destination and parent are already durable. Leave the
-                // publishing record and owner sentinel for an idempotent
-                // retry instead of reporting a misleading failure.
-                log::warn!("restore publication state update deferred");
+            Ok(_) => {
+                return Err(ProjectBackupError::Invalid(
+                    "restore publication state transition affected no journal row".into(),
+                ));
             }
+            Err(error) => return Err(error),
         }
         return Ok(());
     }
     if !exists && state != "rolling_back" {
-        let _ = std::fs::remove_dir_all(&staging);
+        if staging.exists() && staging.join(".housecat-restore-owner").exists() {
+            remove_owned_directory(&staging, &token)?;
+        }
         remove_owned_reservation(&reservation, &token);
         if let Ok(lock) = destination_lock_path(db, &destination) {
             remove_owned_reservation(&lock, &token);
@@ -1413,6 +1537,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             "DELETE FROM restore_journal WHERE restore_id=?1",
             [&pending.restore_id],
         )?;
+        database_durability_barrier(&conn)?;
         let _ = std::fs::remove_file(marker);
         return Ok(());
     }
@@ -1435,33 +1560,53 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             ));
         }
         let owner = destination.join(".housecat-restore-owner");
-        if state != "rolling_back"
-            && std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str())
-        {
+        if std::fs::read_to_string(&owner).ok().as_deref() != Some(token.as_str()) {
             return Err(ProjectBackupError::Invalid(
                 "pending destination is not owned by restore".into(),
             ));
         }
-        let ids: Vec<(String, String)> = serde_json::from_str(&row_json)?;
-        let tx = conn.transaction()?;
-        for (table, id) in ids.iter().rev() {
-            tx.execute(
-                &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
-                [id],
-            )?;
-        }
-        tx.execute(
-            "UPDATE restore_journal SET state='rolling_back' WHERE restore_id=?1",
-            [&pending.restore_id],
+        let ids = journal_rows_from_json(&row_json)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE restore_journal SET state='rolling_back' WHERE restore_id=?1 AND state=?2",
+            params![pending.restore_id, state],
         )?;
-        tx.commit()?;
-        if destination.exists() {
-            std::fs::remove_dir_all(&destination)?;
-            sync_parent(&destination)?;
+        if changed != 1 {
+            return Err(ProjectBackupError::Invalid(
+                "restore journal state changed during recovery".into(),
+            ));
         }
-        if staging.exists() {
-            std::fs::remove_dir_all(&staging)?;
-            sync_parent(&staging)?;
+        for row in ids.iter().rev() {
+            if !journal_row_is_unchanged(&tx, row, &project_id)? {
+                continue;
+            }
+            let table = &row.table;
+            let id = &row.key;
+            if table == "character_card_revisions" {
+                let (card_id, revision) = id.split_once(':').ok_or_else(|| {
+                    ProjectBackupError::Invalid("invalid revision journal identity".into())
+                })?;
+                let revision: i64 = revision.parse().map_err(|_| {
+                    ProjectBackupError::Invalid("invalid revision journal identity".into())
+                })?;
+                tx.execute(
+                    "DELETE FROM character_card_revisions WHERE card_id=?1 AND revision=?2",
+                    params![card_id, revision],
+                )?;
+            } else {
+                tx.execute(
+                    &format!("DELETE FROM {} WHERE id=?1", quote_identifier(table)?),
+                    [id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        database_durability_barrier(&conn)?;
+        if destination.exists() {
+            remove_owned_directory(&destination, &token)?;
+        }
+        if staging.exists() && staging.join(".housecat-restore-owner").exists() {
+            remove_owned_directory(&staging, &token)?;
         }
         std::fs::remove_file(marker)?;
         sync_parent(marker)?;
@@ -1502,11 +1647,12 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
                 }
             }
         }
-        Ok(_) | Err(_) => {
-            // The publication barriers above completed. Leave the journal in
-            // place for retry and keep the recovery call successful.
-            log::warn!("restore publication state update deferred");
+        Ok(_) => {
+            return Err(ProjectBackupError::Invalid(
+                "restore publication state transition affected no journal row".into(),
+            ));
         }
+        Err(error) => return Err(error),
     }
     Ok(())
 }
@@ -1626,10 +1772,247 @@ fn destination_owned_by(destination: &Path, token: &str) -> bool {
 }
 
 fn mark_restore_published(conn: &mut Connection, restore_id: &str) -> ProjectBackupResult<usize> {
-    Ok(conn.execute(
+    let changed = conn.execute(
         "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
         [restore_id],
-    )?)
+    )?;
+    database_durability_barrier(conn)?;
+    Ok(changed)
+}
+
+fn reject_master_translation_memories(
+    decoded: &[(String, ArchiveTable)],
+) -> ProjectBackupResult<()> {
+    if decoded.iter().filter(|(name, _)| name == "translation_memories").any(|(_, table)| {
+        table.rows.iter().any(|row| row.get("tm_type").and_then(|value| value.as_str()) == Some("master"))
+    }) {
+        return Err(ProjectBackupError::Invalid(
+            "archive contains proprietary Master TM".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Remove an authenticated restore directory without ever recursively
+/// deleting a pathname that may have been replaced. First atomically rename
+/// the currently named directory to a private tombstone, then authenticate
+/// the moved directory's identity and owner before deleting the tombstone.
+fn remove_owned_directory(path: &Path, token: &str) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restore cleanup target is not a directory",
+        ));
+    }
+    if std::fs::read_to_string(path.join(".housecat-restore-owner"))
+        .ok()
+        .map_or(true, |contents| contents.trim() != token)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "restore cleanup target ownership changed",
+        ));
+    }
+    let identity = path_identity(path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("restore cleanup target has no parent"))?;
+    let tombstone = parent.join(format!(".housecat-restore-rollback-{}", Uuid::new_v4()));
+    std::fs::rename(path, &tombstone)?;
+    let moved_identity = path_identity(&tombstone)?;
+    let moved_owner = std::fs::read_to_string(tombstone.join(".housecat-restore-owner"))
+        .ok()
+        .is_some_and(|contents| contents.trim() == token);
+    if moved_identity != identity || !moved_owner {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "restore cleanup target identity changed",
+        ));
+    }
+    std::fs::remove_dir_all(&tombstone)?;
+    sync_parent(&tombstone)
+}
+
+fn path_identity(path: &Path) -> std::io::Result<FileIdentity> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(FileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(FileIdentity {
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+/// Project settings are the runtime source of truth for selected TMs and
+/// glossaries. Older databases may not have maintained the relation tables,
+/// so include those resources directly and normalize proprietary Master TMs
+/// out of the archived project settings.
+fn augment_tables_from_project_settings(
+    conn: &Connection,
+    project_id: &str,
+    tables: &mut [ArchiveTable],
+) -> ProjectBackupResult<()> {
+    let Some(project_table_index) = tables.iter().position(|table| table.name == "projects") else {
+        return Ok(());
+    };
+    let Some(project_row_index) = tables[project_table_index].rows.iter().position(|row| {
+        row.get("id").and_then(|value| value.as_str()) == Some(project_id)
+    }) else {
+        return Ok(());
+    };
+    let (mut settings, project_client_id) = {
+        let project_row = &tables[project_table_index].rows[project_row_index];
+        let settings = project_row
+        .get("settings")
+        .and_then(|value| value.as_str())
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+        let client_id = project_row
+            .get("client_id")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        (settings, client_id)
+    };
+
+    let configured_tm_ids = settings
+        .get("tm_ids")
+        .and_then(|value| value.as_array())
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut retained_tm_ids = Vec::new();
+    for tm_id in configured_tm_ids {
+        let Some(tm_rows) = dump_rows(conn, "translation_memories", "id = ?1", &tm_id)?
+            .first()
+            .cloned()
+        else {
+            continue;
+        };
+        if tm_rows.get("tm_type").and_then(|value| value.as_str()) == Some("master") {
+            continue;
+        }
+        retained_tm_ids.push(tm_id.clone());
+        append_archive_row(tables, "translation_memories", tm_rows);
+        for row in dump_rows(conn, "translation_units", "tm_id = ?1", &tm_id)? {
+            append_archive_row(tables, "translation_units", row);
+        }
+    }
+    if let Some(object) = settings.as_object_mut() {
+        object.insert("tm_ids".into(), serde_json::json!(retained_tm_ids));
+    }
+
+    let configured_glossary_ids = settings
+        .get("glossary_ids")
+        .and_then(|value| value.as_array())
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut retained_glossary_ids = Vec::new();
+    for glossary_id in configured_glossary_ids {
+        let Some(glossary) = dump_rows(conn, "glossaries", "id = ?1", &glossary_id)?
+            .first()
+            .cloned()
+        else {
+            continue;
+        };
+        retained_glossary_ids.push(glossary_id.clone());
+        append_archive_row(tables, "glossaries", glossary);
+        for row in dump_rows(conn, "glossary_entries", "glossary_id = ?1", &glossary_id)? {
+            append_archive_row(tables, "glossary_entries", row);
+        }
+    }
+    if let Some(object) = settings.as_object_mut() {
+        object.insert("glossary_ids".into(), serde_json::json!(retained_glossary_ids));
+    }
+    tables[project_table_index].rows[project_row_index]
+        .insert("settings".into(), settings.to_string().into());
+
+    // Clients are reachable through settings-selected resources even when the
+    // legacy link tables are absent.
+    let mut client_ids = HashSet::new();
+    if let Some(client_id) = project_client_id {
+        client_ids.insert(client_id.to_owned());
+    }
+    for table_name in ["translation_memories", "glossaries"] {
+        if let Some(table) = tables.iter().find(|table| table.name == table_name) {
+            for row in &table.rows {
+                if let Some(client_id) = row.get("client_id").and_then(|value| value.as_str()) {
+                    client_ids.insert(client_id.to_owned());
+                }
+            }
+        }
+    }
+    for client_id in client_ids {
+        if let Some(client) = dump_rows(conn, "clients", "id = ?1", &client_id)?.first().cloned() {
+            append_archive_row(tables, "clients", client);
+        }
+    }
+    Ok(())
+}
+
+fn append_archive_row(
+    tables: &mut [ArchiveTable],
+    table_name: &str,
+    row: BTreeMap<String, serde_json::Value>,
+) {
+    if let Some(table) = tables.iter_mut().find(|table| table.name == table_name) {
+        let key = archive_row_key(table_name, &row).ok().flatten();
+        if key.is_none()
+            || !table.rows.iter().any(|existing| {
+                archive_row_key(table_name, existing).ok().flatten() == key
+            })
+        {
+            table.rows.push(row);
+        }
+    }
+}
+
+fn recovery_artifact_is_active(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    if file.try_lock_exclusive().is_err() {
+        return true;
+    }
+    let mut contents = String::new();
+    let nonempty = file.read_to_string(&mut contents).map(|_| !contents.is_empty()).unwrap_or(true);
+    let _ = fs2::FileExt::unlock(&file);
+    nonempty
+}
+
+fn database_durability_barrier(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("PRAGMA synchronous=FULL;")?;
+    let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = conn.query_row(
+        "PRAGMA wal_checkpoint(FULL)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+    if busy != 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("WAL checkpoint remained busy".into()),
+        ));
+    }
+    Ok(())
 }
 
 fn finalize_promoted_destination(
@@ -1708,6 +2091,10 @@ fn retire_published_restore(
         .is_err()
     {
         log::warn!("restore journal cleanup deferred");
+        return false;
+    }
+    if database_durability_barrier(conn).is_err() {
+        log::warn!("restore journal retirement durability deferred");
         return false;
     }
     remove_owned_reservation(reservation, token);
@@ -2161,7 +2548,7 @@ fn remove_owned_reservation(path: &Path, token: &str) {
         .write(true)
         .open(path)
     {
-        if file.lock_exclusive().is_ok() {
+        if file.try_lock_exclusive().is_ok() {
             let mut contents = String::new();
             use std::io::Read;
             if file.read_to_string(&mut contents).is_ok() && contents == token {
@@ -2174,7 +2561,45 @@ fn remove_owned_reservation(path: &Path, token: &str) {
     }
 }
 
-fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
+struct OwnedLock {
+    file: Option<File>,
+}
+
+impl OwnedLock {
+    fn release(mut self) {
+        if let Some(mut file) = self.file.take() {
+            use std::io::{Seek, SeekFrom};
+            if file.set_len(0).is_ok() {
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = file.sync_all();
+            }
+            let _ = fs2::FileExt::unlock(&file);
+        }
+    }
+
+    #[cfg(test)]
+    fn unlock_preserving_token(mut self) -> std::io::Result<()> {
+        if let Some(file) = self.file.take() {
+            fs2::FileExt::unlock(&file)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        if let Some(mut file) = self.file.take() {
+            use std::io::{Seek, SeekFrom};
+            if file.set_len(0).is_ok() {
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = file.sync_all();
+            }
+            let _ = fs2::FileExt::unlock(&file);
+        }
+    }
+}
+
+fn acquire_owned_lock_handle(path: &Path, token: &str) -> std::io::Result<OwnedLock> {
     use std::io::{Read, Seek, Write};
     let mut file = std::fs::OpenOptions::new()
         .read(true)
@@ -2196,7 +2621,19 @@ fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
     file.seek(std::io::SeekFrom::Start(0))?;
     file.write_all(token.as_bytes())?;
     file.flush()?;
-    fs2::FileExt::unlock(&file)
+    file.sync_all()?;
+    Ok(OwnedLock {
+        file: Some(file),
+    })
+}
+
+#[cfg(test)]
+fn acquire_owned_lock(path: &Path, token: &str) -> std::io::Result<()> {
+    let lock = acquire_owned_lock_handle(path, token)?;
+    // Compatibility helper for callers/tests that only need to reserve a
+    // pathname. The lock is intentionally released while its token remains,
+    // preserving the old reservation semantics.
+    lock.unlock_preserving_token()
 }
 
 fn destination_lock_path(db: &Database, destination: &Path) -> ProjectBackupResult<PathBuf> {
@@ -2367,10 +2804,11 @@ fn validate_archive_ownership(
         }
     }
     let tm_ids = owned_ids("translation_memories", "id")?;
-    let linked_tm_ids: HashSet<String> = table("project_tm_links")?
+    let mut linked_tm_ids: HashSet<String> = table("project_tm_links")?
         .iter()
         .filter_map(|r| r.get("tm_id").and_then(|v| v.as_str()).map(str::to_owned))
         .collect();
+    linked_tm_ids.extend(archive_project_settings_ids(table("projects")?, "tm_ids"));
     if tm_ids.iter().any(|id| !linked_tm_ids.contains(id)) {
         return Err(ProjectBackupError::Invalid(
             "archive contains unlinked TM".into(),
@@ -2391,7 +2829,7 @@ fn validate_archive_ownership(
         }
     }
     let glossary_ids = owned_ids("glossaries", "id")?;
-    let linked_glossary_ids: HashSet<String> = table("project_glossary_links")?
+    let mut linked_glossary_ids: HashSet<String> = table("project_glossary_links")?
         .iter()
         .filter_map(|r| {
             r.get("glossary_id")
@@ -2399,6 +2837,7 @@ fn validate_archive_ownership(
                 .map(str::to_owned)
         })
         .collect();
+    linked_glossary_ids.extend(archive_project_settings_ids(table("projects")?, "glossary_ids"));
     if glossary_ids
         .iter()
         .any(|id| !linked_glossary_ids.contains(id))
@@ -2594,6 +3033,23 @@ fn validate_manifest_assets(
     Ok(())
 }
 
+fn archive_project_settings_ids(
+    projects: &[BTreeMap<String, serde_json::Value>],
+    key: &str,
+) -> HashSet<String> {
+    projects
+        .first()
+        .and_then(|row| row.get("settings"))
+        .and_then(|value| value.as_str())
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .and_then(|value| value.get(key).cloned())
+        .and_then(|value| value.as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn owned_ids_from_rows(rows: &[BTreeMap<String, serde_json::Value>]) -> HashSet<String> {
     rows.iter()
         .filter_map(|row| {
@@ -2602,6 +3058,261 @@ fn owned_ids_from_rows(rows: &[BTreeMap<String, serde_json::Value>]) -> HashSet<
                 .map(str::to_owned)
         })
         .collect()
+}
+
+fn is_reconcilable_table(table: &str) -> bool {
+    matches!(
+        table,
+        "clients"
+            | "translation_memories"
+            | "translation_units"
+            | "glossaries"
+            | "glossary_entries"
+            | "character_cards"
+            | "character_card_revisions"
+    )
+}
+
+/// Return the archive identity used for collision checks.  Most tables have a
+/// textual id; production character-card revisions intentionally use their
+/// composite `(card_id, revision)` key and never had an `id` column.
+fn archive_row_key(
+    table: &str,
+    row: &BTreeMap<String, serde_json::Value>,
+) -> ProjectBackupResult<Option<String>> {
+    if table == "character_card_revisions" {
+        let card_id = row
+            .get("card_id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| ProjectBackupError::Invalid("revision has invalid card_id".into()))?;
+        let revision = row
+            .get("revision")
+            .and_then(|value| value.as_i64())
+            .ok_or_else(|| ProjectBackupError::Invalid("revision has invalid revision".into()))?;
+        return Ok(Some(format!("{card_id}:{revision}")));
+    }
+    row
+        .get("id")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| ProjectBackupError::Invalid(format!("{table} row has a non-string id")))
+        })
+        .transpose()
+}
+
+/// Return `Some(true)` when a key exists and its payload matches exactly,
+/// `Some(false)` for a conflicting payload, and `None` when the key is absent.
+fn existing_row_matches(
+    conn: &Connection,
+    table: &str,
+    row: &BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> ProjectBackupResult<Option<bool>> {
+    let (where_sql, key_values) = if table == "character_card_revisions" {
+        let card_id = row.get("card_id").and_then(|v| v.as_str()).ok_or_else(|| {
+            ProjectBackupError::Invalid("revision has invalid card_id".into())
+        })?;
+        let revision = row.get("revision").and_then(|v| v.as_i64()).ok_or_else(|| {
+            ProjectBackupError::Invalid("revision has invalid revision".into())
+        })?;
+        (
+            "\"card_id\"=?1 AND \"revision\"=?2".to_owned(),
+            vec![SqlValue::Text(card_id.to_owned()), SqlValue::Integer(revision)],
+        )
+    } else {
+        (
+            "\"id\"=?1".to_owned(),
+            vec![SqlValue::Text(key.to_owned())],
+        )
+    };
+    let columns = table_columns(conn, table)?;
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {}",
+        columns.iter().map(|c| quote_identifier(c)).collect::<Result<Vec<_>, _>>()?.join(","),
+        quote_identifier(table)?,
+        where_sql
+    );
+    let existing: Option<Vec<SqlValue>> = conn
+        .query_row(&sql, params_from_iter(key_values), |row| {
+            (0..columns.len())
+                .map(|index| Ok(row.get_ref(index)?.to_owned().into()))
+                .collect()
+        })
+        .optional()?;
+    let Some(existing) = existing else { return Ok(None) };
+    for (index, column) in columns.iter().enumerate() {
+        // A shared card may be canonically owned by a different project; the
+        // card payload itself (including its avatar identity) must still match.
+        if table == "character_cards" && column == "project_id" {
+            continue;
+        }
+        let Some(value) = row.get(column) else {
+            continue;
+        };
+        if json_to_sql(value)? != existing[index] {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct JournalRow {
+    table: String,
+    key: String,
+    #[serde(default)]
+    row: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+fn journal_rows_from_json(value: &str) -> ProjectBackupResult<Vec<JournalRow>> {
+    let raw: serde_json::Value = serde_json::from_str(value)?;
+    let rows = raw.as_array().ok_or_else(|| {
+        ProjectBackupError::Invalid("restore journal row identities are not an array".into())
+    })?;
+    rows.iter()
+        .map(|value| {
+            if let Ok(row) = serde_json::from_value::<JournalRow>(value.clone()) {
+                return Ok(row);
+            }
+            let tuple = value.as_array().ok_or_else(|| {
+                ProjectBackupError::Invalid("invalid restore journal row identity".into())
+            })?;
+            if tuple.len() != 2 {
+                return Err(ProjectBackupError::Invalid(
+                    "invalid restore journal row identity".into(),
+                ));
+            }
+            Ok(JournalRow {
+                table: tuple[0].as_str().ok_or_else(|| {
+                    ProjectBackupError::Invalid("invalid restore journal table".into())
+                })?.to_owned(),
+                key: tuple[1].as_str().ok_or_else(|| {
+                    ProjectBackupError::Invalid("invalid restore journal key".into())
+                })?.to_owned(),
+                row: None,
+            })
+        })
+        .collect()
+}
+
+fn journal_row_is_unchanged(
+    conn: &Connection,
+    journal_row: &JournalRow,
+    project_id: &str,
+) -> ProjectBackupResult<bool> {
+    let Some(row) = journal_row.row.as_ref() else {
+        // Pre-payload journals cannot prove a row was not adopted or changed;
+        // retain legacy compatibility while never treating them as an exact
+        // ownership proof for newly written journals.
+        return Ok(true);
+    };
+    if !current_row_matches_exact(conn, &journal_row.table, row, &journal_row.key)? {
+        return Ok(false);
+    }
+    Ok(!row_has_external_reference(
+        conn,
+        &journal_row.table,
+        row,
+        project_id,
+    )?)
+}
+
+fn current_row_matches_exact(
+    conn: &Connection,
+    table: &str,
+    expected: &BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> ProjectBackupResult<bool> {
+    let (where_sql, values) = if table == "character_card_revisions" {
+        let card_id = expected.get("card_id").and_then(|value| value.as_str()).ok_or_else(|| {
+            ProjectBackupError::Invalid("revision has invalid card_id".into())
+        })?;
+        let revision = expected.get("revision").and_then(|value| value.as_i64()).ok_or_else(|| {
+            ProjectBackupError::Invalid("revision has invalid revision".into())
+        })?;
+        (
+            "card_id=?1 AND revision=?2".to_owned(),
+            vec![SqlValue::Text(card_id.to_owned()), SqlValue::Integer(revision)],
+        )
+    } else {
+        (
+            "id=?1".to_owned(),
+            vec![SqlValue::Text(key.to_owned())],
+        )
+    };
+    let columns = table_columns(conn, table)?;
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {}",
+        columns.iter().map(|column| quote_identifier(column)).collect::<Result<Vec<_>, _>>()?.join(","),
+        quote_identifier(table)?,
+        where_sql,
+    );
+    let Some(actual) = conn
+        .query_row(&sql, params_from_iter(values), |row| {
+            (0..columns.len())
+                .map(|index| Ok(row.get_ref(index)?.to_owned().into()))
+                .collect::<rusqlite::Result<Vec<SqlValue>>>()
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    Ok(columns.iter().enumerate().all(|(index, column)| {
+        expected
+            .get(column)
+            .and_then(|value| json_to_sql(value).ok())
+            .is_some_and(|value| value == actual[index])
+    }))
+}
+
+fn row_has_external_reference(
+    conn: &Connection,
+    table: &str,
+    row: &BTreeMap<String, serde_json::Value>,
+    project_id: &str,
+) -> ProjectBackupResult<bool> {
+    let key = row.get("id").and_then(|value| value.as_str()).unwrap_or_default();
+    let exists = match table {
+        "translation_memories" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_tm_links WHERE tm_id=?1 AND project_id<>?2)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        "translation_units" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_tm_links WHERE tm_id=(SELECT tm_id FROM translation_units WHERE id=?1) AND project_id<>?2)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        "glossaries" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_glossary_links WHERE glossary_id=?1 AND project_id<>?2)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        "glossary_entries" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_glossary_links WHERE glossary_id=(SELECT glossary_id FROM glossary_entries WHERE id=?1) AND project_id<>?2)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        "character_cards" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM character_cards WHERE id=?1 AND project_id<>?2) OR EXISTS(SELECT 1 FROM project_character_cards WHERE character_card_id=?1 AND project_id<>?2)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        "character_card_revisions" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM character_cards c JOIN character_card_revisions r ON r.card_id=c.id WHERE r.card_id=?1 AND r.revision=?2 AND c.project_id<>?3) OR EXISTS(SELECT 1 FROM project_character_cards WHERE character_card_id=?1 AND project_id<>?3)",
+            params![row.get("card_id").and_then(|value| value.as_str()).unwrap_or_default(), row.get("revision").and_then(|value| value.as_i64()).unwrap_or_default(), project_id],
+            |r| r.get(0),
+        )?,
+        "clients" => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE client_id=?1 AND id<>?2) OR EXISTS(SELECT 1 FROM translation_memories WHERE client_id=?1 AND tm_type<>'master') OR EXISTS(SELECT 1 FROM glossaries WHERE client_id=?1)",
+            params![key, project_id],
+            |r| r.get(0),
+        )?,
+        _ => false,
+    };
+    Ok(exists)
 }
 
 fn dump_rows(
@@ -2841,30 +3552,85 @@ fn sync_parent(_path: &Path) -> std::io::Result<()> {
 
 struct DestinationGuard {
     path: Option<PathBuf>,
+    identity: Option<FileIdentity>,
+    handle: Option<File>,
     cleanup_attempted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(not(unix))]
+    created: Option<std::time::SystemTime>,
+}
+
+fn file_identity(file: &File) -> std::io::Result<FileIdentity> {
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(FileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(FileIdentity {
+            created: metadata.created().ok(),
+        })
+    }
 }
 
 impl DestinationGuard {
     fn new() -> Self {
         Self {
             path: None,
+            identity: None,
+            handle: None,
             cleanup_attempted: false,
         }
     }
 
-    fn arm(&mut self, destination: &Path) {
+    fn arm(&mut self, destination: &Path) -> std::io::Result<()> {
         self.path = Some(destination.to_path_buf());
+        let file = File::open(destination)?;
+        self.identity = Some(file_identity(&file)?);
+        // Keep the handle alive until cleanup/disarm. On platforms that honor
+        // open-file sharing this also prevents an unrelated process from
+        // replacing the authenticated file while cleanup is in flight.
+        #[cfg(unix)]
+        {
+            self.handle = Some(file);
+        }
+        #[cfg(not(unix))]
+        drop(file);
+        Ok(())
     }
 
     fn disarm(&mut self) {
         self.path = None;
+        self.identity = None;
+        self.handle = None;
     }
 
     fn cleanup(&mut self) -> std::io::Result<()> {
         self.cleanup_attempted = true;
         if let Some(destination) = self.path.as_deref() {
+            let current = File::open(destination).and_then(|file| file_identity(&file));
+            if current.as_ref().ok().copied() != self.identity {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "published destination identity changed",
+                ));
+            }
             remove_published_destination(destination)?;
             self.path = None;
+            self.identity = None;
+            self.handle = None;
         }
         Ok(())
     }
@@ -2890,7 +3656,7 @@ fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result
         };
         match initial_rename {
             Ok(()) => {
-                destination_guard.arm(destination);
+                destination_guard.arm(destination)?;
                 publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
                 sync_parent(destination)?;
                 Ok(())
@@ -2906,7 +3672,7 @@ fn publish_backup_no_replace(temp: &Path, destination: &Path) -> std::io::Result
                     .write(true)
                     .create_new(true)
                     .open(destination)?;
-                destination_guard.arm(destination);
+                destination_guard.arm(destination)?;
                 publish_failure_checkpoint(PublishFailure::Copy)?;
                 let temp_size = std::fs::metadata(temp)?.len();
                 let copy_result = copy_limited(&mut input, &mut output, temp_size, temp_size);
@@ -3196,6 +3962,229 @@ mod tests {
         assert!(
             matches!(collision, ProjectBackupError::Invalid(message) if message.contains("collision"))
         );
+    }
+
+    #[test]
+    fn backup_excludes_master_translation_memory_and_units() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let db = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let master = Uuid::new_v4();
+        let project_tm = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,'{}')",
+            params![project.to_string(), root.to_string_lossy().to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+            params![file.to_string(), project.to_string()],
+        )
+        .unwrap();
+        for (id, kind) in [(master, "master"), (project_tm, "project")] {
+            conn.execute(
+                "INSERT INTO translation_memories(id,name,tm_type,source_lang,target_lang) VALUES (?1,?2,?3,'en','ja')",
+                params![id.to_string(), kind, kind],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project_tm_links(project_id,tm_id) VALUES (?1,?2)",
+                params![project.to_string(), id.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja',?3,?4,?3,1)",
+                params![Uuid::new_v4().to_string(), id.to_string(), kind, kind],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let archive = dir.path().join("backup.housecat");
+        backup_project(&db, project, &archive).unwrap();
+        let mut zip = ZipArchive::new(File::open(archive).unwrap()).unwrap();
+        let mut tms = String::new();
+        zip.by_name("translation_memories.json").unwrap().read_to_string(&mut tms).unwrap();
+        assert!(!tms.contains(&master.to_string()));
+        assert!(tms.contains(&project_tm.to_string()));
+        let mut tus = String::new();
+        zip.by_name("translation_units.json").unwrap().read_to_string(&mut tus).unwrap();
+        assert!(!tus.contains("master"));
+        let mut links = String::new();
+        zip.by_name("project_tm_links.json").unwrap().read_to_string(&mut links).unwrap();
+        assert!(!links.contains(&master.to_string()));
+    }
+
+    #[test]
+    fn backup_uses_authoritative_project_settings_and_repairs_master_ids() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let db = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let shared_tm = Uuid::new_v4();
+        let master_tm = Uuid::new_v4();
+        let unit = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let settings = serde_json::json!({
+            "tm_ids": [shared_tm.to_string(), master_tm.to_string()],
+            "glossary_ids": [],
+        });
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,?3)",
+            params![project.to_string(), root.to_string_lossy().to_string(), settings.to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+            params![file.to_string(), project.to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO translation_memories(id,name,tm_type,source_lang,target_lang) VALUES (?1,'Shared','project','en','ja'),(?2,'Master','master','en','ja')",
+            params![shared_tm.to_string(), master_tm.to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja','shared','共有','shared',1)",
+            params![unit.to_string(), shared_tm.to_string()],
+        ).unwrap();
+        drop(conn);
+
+        let archive = dir.path().join("settings.housecat");
+        backup_project(&db, project, &archive).unwrap();
+        let restored = Database::in_memory().unwrap();
+        restore_project(&restored, &archive).unwrap();
+        let conn = restored.get().unwrap();
+        let restored_settings: serde_json::Value = serde_json::from_str(
+            &conn.query_row("SELECT settings FROM projects WHERE id=?1", [project.to_string()], |r| r.get::<_, String>(0)).unwrap(),
+        ).unwrap();
+        assert_eq!(restored_settings["tm_ids"], serde_json::json!([shared_tm.to_string()]));
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_memories WHERE id=?1", [shared_tm.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_memories WHERE id=?1", [master_tm.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_units WHERE id=?1", [unit.to_string()], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn restore_round_trips_production_character_card_revisions() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let conn = source.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,'{}')",
+            params![project.to_string(), root.to_string_lossy().to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO character_cards(id,project_id,name,data,revision) VALUES (?1,?2,'Hero','{\"name\":\"Hero\"}',3)",
+            params![card.to_string(), project.to_string()],
+        ).unwrap();
+        for (revision, data) in [(1, "old"), (2, "new"), (3, "latest")] {
+            conn.execute(
+                "INSERT INTO character_card_revisions(card_id,revision,data,note) VALUES (?1,?2,?3,?4)",
+                params![card.to_string(), revision, data, format!("note-{revision}")],
+            ).unwrap();
+        }
+        drop(conn);
+        let archive = dir.path().join("cards.housecat");
+        backup_project(&source, project, &archive).unwrap();
+        let restored = Database::in_memory().unwrap();
+        restore_project(&restored, &archive).unwrap();
+        let check = restored.get().unwrap();
+        let rows = check
+            .prepare("SELECT revision,data,note FROM character_card_revisions WHERE card_id=?1 ORDER BY revision")
+            .unwrap()
+            .query_map([card.to_string()], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(1, "old".into(), "note-1".into()), (2, "new".into(), "note-2".into()), (3, "latest".into(), "note-3".into())]);
+    }
+
+    #[test]
+    fn restore_reconciles_identical_shared_resources_and_rejects_conflicts() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let client = Uuid::new_v4();
+        let tm = Uuid::new_v4();
+        let tu = Uuid::new_v4();
+        let glossary = Uuid::new_v4();
+        let entry = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let conn = source.get().unwrap();
+        conn.execute("INSERT INTO clients(id,name,created_at) VALUES (?1,'Shared client','2024-01-01T00:00:00Z')", [client.to_string()]).unwrap();
+        conn.execute("INSERT INTO projects(id,name,source_lang,target_lang,path,settings,client_id) VALUES (?1,'P','en','ja',?2,'{}',?3)", params![project.to_string(), root.to_string_lossy().to_string(), client.to_string()]).unwrap();
+        conn.execute("INSERT INTO translation_memories(id,name,tm_type,source_lang,target_lang,client_id) VALUES (?1,'Shared TM','project','en','ja',?2)", params![tm.to_string(), client.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_tm_links(project_id,tm_id) VALUES (?1,?2)", params![project.to_string(), tm.to_string()]).unwrap();
+        conn.execute("INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja','hello','こんにちは','hello',1)", params![tu.to_string(), tm.to_string()]).unwrap();
+        conn.execute("INSERT INTO glossaries(id,name,source_lang,target_lang,client_id) VALUES (?1,'Shared glossary','en','ja',?2)", params![glossary.to_string(), client.to_string()]).unwrap();
+        conn.execute("INSERT INTO glossary_entries(id,glossary_id,source_term,target_term) VALUES (?1,?2,'hello','こんにちは')", params![entry.to_string(), glossary.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_glossary_links(project_id,glossary_id) VALUES (?1,?2)", params![project.to_string(), glossary.to_string()]).unwrap();
+        conn.execute("INSERT INTO character_cards(id,project_id,name,data) VALUES (?1,?2,'Shared card','{}')", params![card.to_string(), project.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards(project_id,character_card_id) VALUES (?1,?2)", params![project.to_string(), card.to_string()]).unwrap();
+        drop(conn);
+        let archive = dir.path().join("shared.housecat");
+        backup_project(&source, project, &archive).unwrap();
+
+        let conflicting = Database::in_memory().unwrap();
+        conflicting
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO clients(id,name) VALUES (?1,'Different client')",
+                [client.to_string()],
+            )
+            .unwrap();
+        let error = restore_project(&conflicting, &archive).unwrap_err();
+        assert!(error.to_string().contains("conflicting shared resource in clients"));
+
+        let target = Database::in_memory().unwrap();
+        let owner = Uuid::new_v4();
+        let conn = target.get().unwrap();
+        conn.execute("INSERT INTO clients(id,name,created_at) VALUES (?1,'Shared client','2024-01-01T00:00:00Z')", [client.to_string()]).unwrap();
+        conn.execute("INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'Owner','en','ja','/owner','{}')", [owner.to_string()]).unwrap();
+        conn.execute("INSERT INTO translation_memories(id,name,tm_type,source_lang,target_lang,client_id) VALUES (?1,'Shared TM','project','en','ja',?2)", params![tm.to_string(), client.to_string()]).unwrap();
+        conn.execute("INSERT INTO translation_units(id,tm_id,source_lang,target_lang,source,target,source_normalized,source_hash) VALUES (?1,?2,'en','ja','hello','こんにちは','hello',1)", params![tu.to_string(), tm.to_string()]).unwrap();
+        conn.execute("INSERT INTO glossaries(id,name,source_lang,target_lang,client_id) VALUES (?1,'Shared glossary','en','ja',?2)", params![glossary.to_string(), client.to_string()]).unwrap();
+        conn.execute("INSERT INTO glossary_entries(id,glossary_id,source_term,target_term) VALUES (?1,?2,'hello','こんにちは')", params![entry.to_string(), glossary.to_string()]).unwrap();
+        conn.execute("INSERT INTO character_cards(id,project_id,name,data) VALUES (?1,?2,'Shared card','{}')", params![card.to_string(), owner.to_string()]).unwrap();
+        drop(conn);
+        restore_project(&target, &archive).unwrap();
+        let conn = target.get().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM clients WHERE id=?1", [client.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM translation_units WHERE id=?1", [tu.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [project.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_rejects_project_asset_symlink_that_escapes_project_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.path().join("secret.txt");
+        std::fs::write(&outside, b"proprietary").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("source.txt")).unwrap();
+        let db = Database::in_memory().unwrap();
+        let project = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute("INSERT INTO projects(id,name,source_lang,target_lang,path,settings) VALUES (?1,'P','en','ja',?2,'{}')", params![project.to_string(), root.to_string_lossy().to_string()]).unwrap();
+        conn.execute("INSERT INTO project_files(id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')", params![file.to_string(), project.to_string()]).unwrap();
+        drop(conn);
+        let error = backup_project(&db, project, &dir.path().join("escape.housecat")).unwrap_err();
+        assert!(error.to_string().contains("outside project root"));
     }
 
     #[test]
@@ -3843,10 +4832,7 @@ mod tests {
         install_publish_transition_trigger(&restored, "block_normal_publish", action);
         let portable = dir.path().join("portable");
 
-        assert_eq!(
-            restore_project_to(&restored, &archive, Some(&portable)).unwrap(),
-            project_id
-        );
+        assert!(restore_project_to(&restored, &archive, Some(&portable)).is_err());
         assert!(portable.join("source.txt").is_file());
         assert!(portable.join(".housecat-restore-owner").is_file());
         assert_eq!(
@@ -3960,7 +4946,7 @@ mod tests {
         set_force_cross_device(true);
         let first = recover_pending_restore(&db, &marker);
         set_force_cross_device(false);
-        assert!(first.is_ok());
+        assert!(first.is_err());
         assert!(destination.join("payload").is_file());
         assert!(destination.join(".housecat-restore-owner").is_file());
         assert_eq!(
@@ -4512,6 +5498,20 @@ mod tests {
             assert_eq!(std::fs::read(&destination).unwrap(), b"existing archive");
             assert!(temp.exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destination_cleanup_preserves_a_competitor_replacement() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("archive.housecat");
+        std::fs::write(&destination, b"ours").unwrap();
+        let mut guard = DestinationGuard::new();
+        guard.arm(&destination).unwrap();
+        std::fs::remove_file(&destination).unwrap();
+        std::fs::write(&destination, b"competitor").unwrap();
+        assert!(guard.cleanup().is_err());
+        assert_eq!(std::fs::read(destination).unwrap(), b"competitor");
     }
 
     fn literal_archive_table(name: &str) -> ArchiveTable {

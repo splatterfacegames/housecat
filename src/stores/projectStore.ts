@@ -99,6 +99,8 @@ interface ProjectState {
   closeProject: () => void;
   updateProject: (project: Project) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
+  backupProject: (projectId: string, destination: string) => Promise<void>;
+  restoreProject: (archive: string, destination?: string) => Promise<string>;
   
   // File actions
   importFile: (filePath: string, owner?: ImportRequestOwner) => Promise<ImportOperationResult>;
@@ -344,6 +346,24 @@ export const useProjectStore = create<ProjectState>()(
             });
           finish();
         }
+      },
+
+      backupProject: async (projectId, destination) => {
+        if (get().currentProject?.id !== projectId) {
+          throw new Error('The selected project is no longer active');
+        }
+        await projectApi.backup(projectId, destination);
+      },
+
+      restoreProject: async (archive, destination) => {
+        const restoredId = destination
+          ? await projectApi.restorePortable(archive, destination)
+          : await projectApi.restore(archive);
+        // Refresh only after durable backend success. A restore never silently
+        // replaces the currently edited project; the caller may explicitly
+        // open the returned ID when its UI session still owns the action.
+        await get().loadProjects();
+        return restoredId;
       },
 
       // Re-read progress counters for the open project
