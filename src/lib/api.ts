@@ -79,6 +79,8 @@ import {
 } from './mockData';
 import { backendErrorMessage } from './errors';
 import { toast } from '../components/ui/Toast';
+import { glossaryEntryMatchesText } from './glossaryMatching';
+export { glossaryEntryMatchesText } from './glossaryMatching';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -979,9 +981,8 @@ export const glossaryApi = {
       return nativeEntries.map(fromNativeGlossaryEntry);
     }
     await delay();
-    const textLower = text.toLowerCase();
     return mockGlossaryEntries.filter(e =>
-      textLower.includes(e.source_term.toLowerCase())
+      glossaryIds.includes(e.glossary_id) && e.status === 'approved' && glossaryEntryMatchesText(e, text)
     );
   },
 };
@@ -1354,7 +1355,7 @@ export const fileApi = {
 // MT Commands
 // =============================================================================
 
-export interface OpenAiTranslationInvokePayload {
+export interface OpenAiTranslationInvokePayload extends Record<string, unknown> {
   apiKey: string;
   text: string;
   sourceLang: string;
@@ -1379,9 +1380,9 @@ export const buildOpenAiTranslationInvokePayload = (
   text,
   sourceLang,
   targetLang,
-  model,
-  glossaryHints,
-  characterContext,
+  ...(model === undefined ? {} : { model }),
+  ...(glossaryHints === undefined ? {} : { glossaryHints }),
+  ...(characterContext === undefined ? {} : { characterContext }),
 });
 
 export const mtApi = {

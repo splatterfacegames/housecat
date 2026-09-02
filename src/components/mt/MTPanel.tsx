@@ -12,7 +12,7 @@ import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } fr
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useGlossaryStore } from '../../stores/glossaryStore';
-import { hasOwnedMtResult, useMtStore, type MtResultOwner } from '../../stores/mtStore';
+import { hasOwnedMtResult, opaqueMtRequestIdentity, useMtStore, type MtResultOwner } from '../../stores/mtStore';
 import {
   setMtApiConfiguration,
   useMtApiConfiguration,
@@ -396,7 +396,7 @@ export function MTPanel() {
   );
 
   const { currentSegment, editingTarget, insertMatch, selectionGeneration, selectionToken } = useEditorStore();
-  const { currentProject } = useProjectStore();
+  const { currentProject, currentFile } = useProjectStore();
   const glossaryContentRevision = useGlossaryStore((state) => state.contentRevision);
 
   // Character voice context: opt-in, and only offered when the line's speaker
@@ -569,24 +569,26 @@ export function MTPanel() {
         acceptedGlossaryHintsRef.current
       )
   );
-  const currentResultOwner: MtResultOwner | null = liveSegment && currentProject
-    ? {
-        requestIdentity: resultIdentity ?? '',
-        projectId: currentProject.id,
-        projectSourceLang: currentProject.source_lang,
-        projectTargetLang: currentProject.target_lang,
-        fileId: liveSegment.file_id,
-        segmentId: liveSegment.id,
-        segmentSource: liveSegment.source,
-        segmentTarget: liveSegment.target,
-        selectionGeneration: selectionGeneration ?? 0,
-        selectionToken: selectionToken ?? '',
-        provider,
-        configurationRevision,
-        glossaryIds: [...(currentProject.settings.glossary_ids ?? [])],
-        glossaryRevision: glossaryContentRevision,
-      }
-    : null;
+  const currentResultOwner: MtResultOwner | null = useMemo(() => {
+    if (!liveSegment || !currentProject || !currentFile ||
+      currentFile.project_id !== currentProject.id || currentFile.id !== liveSegment.file_id) return null;
+    return {
+      requestIdentity: resultIdentity ? opaqueMtRequestIdentity(resultIdentity) : '',
+      projectId: currentProject.id,
+      projectSourceLang: currentProject.source_lang,
+      projectTargetLang: currentProject.target_lang,
+      fileId: liveSegment.file_id,
+      segmentId: liveSegment.id,
+      segmentSource: liveSegment.source,
+      segmentTarget: liveSegment.target,
+      selectionGeneration: selectionGeneration ?? 0,
+      selectionToken: selectionToken ?? '',
+      provider,
+      configurationRevision,
+      glossaryIds: [...(currentProject.settings.glossary_ids ?? [])],
+      glossaryRevision: glossaryContentRevision,
+    };
+  }, [liveSegment, currentProject, currentFile, resultIdentity, selectionGeneration, selectionToken, provider, configurationRevision, glossaryContentRevision]);
   const resultCanBeInserted = currentResultIsOwned &&
     hasOwnedMtResult(currentResult, resultIdentity, resultOwned);
   const currentTranslationLoading =
@@ -1059,7 +1061,7 @@ export function MTPanel() {
         acceptedGlossaryRevisionRef.current = requestedGlossaryRevision;
         acceptedGlossarySnapshotVerifiedRef.current = true;
         setResult(response, requestedSegment.source, requestedResultIdentity, {
-          requestIdentity: requestedResultIdentity,
+          requestIdentity: opaqueMtRequestIdentity(requestedResultIdentity),
           projectId: requestedProject.id,
           projectSourceLang: requestedProject.source_lang,
           projectTargetLang: requestedProject.target_lang,
@@ -1256,7 +1258,7 @@ export function MTPanel() {
                 type="text"
                 value={apiKeys.ollamaModel}
                 onChange={(e) => updateApiSetting('ollamaModel', e.target.value)}
-                placeholder="llama3.2"
+                placeholder="translategemma:12b"
                 style={{
                   width: '100%',
                   padding: '8px 12px',

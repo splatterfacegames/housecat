@@ -227,16 +227,7 @@ function findTermMatches(text: string, terms: GlossaryEntry[]): TermMatch[] {
 
       switch (entry.match_type) {
         case 'exact': {
-          // Word boundary matching for exact
-          const regex = new RegExp(
-            `\\b${escapeRegex(termLower)}\\b`,
-            entry.case_sensitive ? 'g' : 'gi'
-          );
-          regex.lastIndex = startIndex;
-          const match = regex.exec(searchText);
-          if (match) {
-            matchIndex = match.index;
-          }
+          matchIndex = findUnicodeBoundedIndex(searchText, termLower, startIndex);
           break;
         }
         case 'contains': {
@@ -283,11 +274,19 @@ function findTermMatches(text: string, terms: GlossaryEntry[]): TermMatch[] {
   return filtered;
 }
 
-/**
- * Escape special regex characters
- */
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function findUnicodeBoundedIndex(text: string, term: string, start: number): number {
+  if (!term) return -1;
+  let offset = start;
+  while (offset <= text.length - term.length) {
+    const index = text.indexOf(term, offset);
+    if (index < 0) return -1;
+    const before = Array.from(text.slice(0, index)).at(-1);
+    const after = Array.from(text.slice(index + term.length))[0];
+    const isWord = (value: string | undefined) => value !== undefined && /[\p{L}\p{N}_]/u.test(value);
+    if (!isWord(before) && !isWord(after)) return index;
+    offset = index + Math.max(term.length, 1);
+  }
+  return -1;
 }
 
 /**

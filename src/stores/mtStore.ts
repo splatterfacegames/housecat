@@ -10,6 +10,7 @@ import { devtools } from 'zustand/middleware';
 import type { TranslationResponse, MtProvider } from '../types';
 
 export interface MtResultOwner {
+  /** Opaque fingerprint; never carries source text, glossary text, or endpoints. */
   requestIdentity: string;
   projectId: string;
   projectSourceLang: string;
@@ -25,6 +26,19 @@ export interface MtResultOwner {
   glossaryIds: string[];
   glossaryRevision: number;
 }
+
+/** Stable, non-sensitive fingerprint for event-time ownership checks. */
+export const opaqueMtRequestIdentity = (identity: string): string => {
+  let hash = 2166136261;
+  for (let index = 0; index < identity.length; index += 1) {
+    hash ^= identity.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `mt-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+};
+
+const normalizeOpaqueRequestIdentity = (identity: string): string =>
+  /^mt-[0-9a-f]{8}$/.test(identity) ? identity : opaqueMtRequestIdentity(identity);
 
 interface MtState {
   // State
@@ -67,12 +81,12 @@ export const hasOwnedMtResult = (
 export const hasOwnedMtResultAtEvent = (
   result: TranslationResponse | null,
   identity: string | null,
-  owned: boolean,
+  _owned: boolean,
   owner: MtResultOwner | null,
   current: MtResultOwner | null,
 ): result is TranslationResponse => {
-  if (!hasOwnedMtResult(result, identity, owned) || !owner || !current) return false;
-  if (owner.requestIdentity !== identity) return false;
+  if (!result || !identity || !owner || !current) return false;
+  if (owner.requestIdentity !== opaqueMtRequestIdentity(identity)) return false;
   return (Object.keys(owner) as Array<keyof MtResultOwner>).every((key) => {
     const left = owner[key];
     const right = current[key];
@@ -104,7 +118,7 @@ export const useMtStore = create<MtState>()(
         resultIdentity: identity,
         resultOwned: false,
         resultOwnerToken: null,
-        resultOwner: owner ?? null,
+        resultOwner: owner ? { ...owner, requestIdentity: normalizeOpaqueRequestIdentity(owner.requestIdentity) } : null,
         error: null,
       }),
 
@@ -143,7 +157,11 @@ export const useMtStore = create<MtState>()(
         return {
           resultOwned: owned,
           resultOwnerToken: nextOwnerToken,
-          resultOwner: owned ? owner ?? state.resultOwner : state.resultOwner,
+          resultOwner: owned
+            ? (owner
+              ? { ...owner, requestIdentity: normalizeOpaqueRequestIdentity(owner.requestIdentity) }
+              : state.resultOwner)
+            : null,
         };
       }),
 
@@ -158,6 +176,14 @@ export const useMtStore = create<MtState>()(
         error: null,
       }),
     }),
-    { name: 'mt-store' }
+    {
+      name: 'mt-store',
+      // State snapshots sent to Redux DevTools must not expose source text,
+      // glossary payloads, or endpoint-bearing request identities.
+      serialize: {
+        replacer: (key: string, value: unknown) =>
+          key === 'resultIdentity' || key === 'lastTranslatedSource' ? '[redacted]' : value,
+      },
+    }
   )
 );

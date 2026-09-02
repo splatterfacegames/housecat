@@ -90,18 +90,18 @@ export function Sidebar() {
     try {
       const result = await reimportFile(fileId, { projectId: projectId ?? '', fileId });
       if (!result.owned || !isImportOperationOwned(result.operationToken, projectId ?? '')) return;
-      console.log(`Reimported ${result.filename}: ${result.segment_count} segments`);
+      console.log('[FileReimport] completed');
 
       // Reload segments if this was the current file
       const latest = useProjectStore.getState();
       if (wasCurrentFile && latest.currentProject?.id === projectId && latest.currentFile?.id === fileId) {
         await loadSegments(fileId);
       }
-    } catch (error) {
+    } catch {
       const latest = useProjectStore.getState();
       if (latest.currentProject?.id !== projectId || (wasCurrentFile && latest.currentFile?.id !== fileId)) return;
-      console.error('Failed to reimport file:', error);
-      alert(`Failed to reimport: ${error}`);
+      console.error('[FileReimport] failed');
+      alert('Failed to reimport file');
     } finally {
       setIsReimporting(false);
     }

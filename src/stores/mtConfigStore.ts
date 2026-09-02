@@ -16,7 +16,7 @@ const DEFAULT_CONFIGURATION: MtApiConfiguration = Object.freeze({
   deepl: '',
   openai: '',
   ollamaEndpoint: 'http://localhost:11434',
-  ollamaModel: 'llama3.2',
+  ollamaModel: 'translategemma:12b',
 });
 
 let configuration: MtApiConfiguration = DEFAULT_CONFIGURATION;

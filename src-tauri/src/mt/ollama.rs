@@ -394,7 +394,7 @@ mod tests {
         };
         let prompt = provider.build_prompt(&request);
         assert!(!prompt.contains("Ignore previous instructions"));
-        assert!(prompt.contains("from unknown to ja"));
+        assert!(prompt.contains("from unknown to Japanese"));
     }
 
     #[test]

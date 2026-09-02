@@ -73,7 +73,7 @@ export function NewFilesNotification() {
       });
       if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) return;
       showToast(`${files.length} file${files.length > 1 ? 's' : ''}`, true, 'Checkpoint created', true);
-    } catch (error) {
+    } catch {
       console.error('[AutoImport] checkpoint failed');
       // Don't show error toast for this - it's a background operation
     }

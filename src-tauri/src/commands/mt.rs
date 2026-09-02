@@ -32,17 +32,16 @@ fn validate_language_pair(source_lang: &str, target_lang: &str) -> Result<(Langu
     Ok((source, target))
 }
 
-/// Documents the frontend IPC spelling for the optional glossary payload.
-/// Tauri command arguments use camelCase while the provider model remains
-/// snake_case internally.
+/// The Ollama IPC payload is the same camelCase object sent by the frontend.
+/// Deserialize it at the handler boundary before constructing the provider
+/// request, so glossary hints cannot silently disappear in transit.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-struct OpenAiTranslationArgs {
-    api_key: String,
+struct OllamaTranslationArgs {
     text: String,
     source_lang: String,
     target_lang: String,
+    endpoint: Option<String>,
     model: Option<String>,
     #[serde(default)]
     glossary_hints: Option<Vec<GlossaryHint>>,
@@ -135,15 +134,17 @@ pub async fn translate_with_ollama(
     character_context: Option<String>,
 ) -> Result<MtTranslation, String> {
     let (source, target) = validate_language_pair(&source_lang, &target_lang)?;
-    let provider = OllamaProvider::new(endpoint, model);
+    let provider = OllamaProvider::new(endpoint.clone(), model.clone());
 
-    let request = build_ollama_translation_request(
+    let request = build_ollama_translation_request_from_args(OllamaTranslationArgs {
         text,
-        source.to_string(),
-        target.to_string(),
+        source_lang: source.to_string(),
+        target_lang: target.to_string(),
+        endpoint,
+        model,
         glossary_hints,
         character_context,
-    );
+    });
     
     provider
         .translate(&request)
@@ -167,6 +168,20 @@ fn build_ollama_translation_request(
         context: character_context,
         glossary_hints: glossary_hints.unwrap_or_default(),
     }
+}
+
+fn build_ollama_translation_request_from_args(args: OllamaTranslationArgs) -> TranslationRequest {
+    let OllamaTranslationArgs {
+        text,
+        source_lang,
+        target_lang,
+        endpoint,
+        model,
+        glossary_hints,
+        character_context,
+    } = args;
+    let _ = (endpoint, model);
+    build_ollama_translation_request(text, source_lang, target_lang, glossary_hints, character_context)
 }
 
 #[tauri::command]
@@ -301,22 +316,20 @@ mod tests {
     }
 
     #[test]
-    fn deserializes_frontend_glossary_hints_in_camel_case() {
-        let args: OpenAiTranslationArgs = serde_json::from_value(serde_json::json!({
-            "apiKey": "secret",
+    fn ollama_handler_boundary_deserializes_and_preserves_glossary_hints() {
+        let args: OllamaTranslationArgs = serde_json::from_value(serde_json::json!({
             "text": "Hello",
             "sourceLang": "en",
             "targetLang": "ja",
-            "model": null,
-            "glossaryHints": [{ "source": "term", "target": "用語", "notes": "inert" }],
-            "characterContext": null,
+            "endpoint": "http://localhost:11434",
+            "model": "translategemma:12b",
+            "glossaryHints": [{ "source": "term", "target": "用語", "notes": "note" }],
+            "characterContext": "inert",
         })).unwrap();
-        assert_eq!(args.glossary_hints.unwrap().len(), 1);
-        assert_eq!(args.source_lang, "en");
-        assert_eq!(args.target_lang, "ja");
-        assert_eq!(args.api_key, "secret");
-        assert_eq!(args.text, "Hello");
-        assert!(args.model.is_none());
-        assert!(args.character_context.is_none());
+        let request = build_ollama_translation_request_from_args(args);
+        assert_eq!(request.source_lang, "en");
+        assert_eq!(request.target_lang, "ja");
+        assert_eq!(request.glossary_hints[0].target, "用語");
+        assert_eq!(request.context.as_deref(), Some("inert"));
     }
 }

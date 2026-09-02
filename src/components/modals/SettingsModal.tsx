@@ -4,7 +4,7 @@
  * Application-wide settings dialog with Atlassian styling.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import CloseIcon from '@mui/icons-material/Close';
@@ -15,7 +15,7 @@ import { errorMessage } from '../../lib/errors';
 import {
   getMtApiConfiguration,
   setMtApiConfiguration,
-  useMtApiConfiguration,
+  type MtApiConfiguration,
 } from '../../stores/mtConfigStore';
 import { useMtStore } from '../../stores/mtStore';
 
@@ -25,9 +25,20 @@ export function SettingsModal() {
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [activeTab, setActiveTab] = useState<'general' | 'editor' | 'display' | 'mt'>('general');
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [localMtConfiguration, setLocalMtConfiguration] = useState<MtApiConfiguration>(() => ({ ...getMtApiConfiguration() }));
+  const bumpConfigurationRevision = useMtStore((state) => state.bumpConfigurationRevision);
 
   const handleSave = async () => {
     await saveSettings(localSettings);
+    const currentMtConfiguration = getMtApiConfiguration();
+    let mtChanged = false;
+    (Object.keys(localMtConfiguration) as Array<keyof MtApiConfiguration>).forEach((key) => {
+      if (currentMtConfiguration[key] !== localMtConfiguration[key]) {
+        setMtApiConfiguration(key, localMtConfiguration[key]);
+        mtChanged = true;
+      }
+    });
+    if (mtChanged) bumpConfigurationRevision();
     setTheme(localSettings.theme);
     closeSettingsModal();
   };
@@ -175,7 +186,7 @@ export function SettingsModal() {
             <DisplaySettings settings={localSettings} updateSetting={updateSetting} />
           )}
           {activeTab === 'mt' && (
-            <MTSettings />
+            <MTSettings configuration={localMtConfiguration} onChange={(key, value) => setLocalMtConfiguration((prev) => ({ ...prev, [key]: value }))} />
           )}
         </div>
 
@@ -555,12 +566,15 @@ function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
   );
 }
 
-function MTSettings() {
-  const apiConfiguration = useMtApiConfiguration();
-  const bumpConfigurationRevision = useMtStore((state) => state.bumpConfigurationRevision);
-  const updateMtSetting = (key: keyof typeof apiConfiguration, value: string) => {
-    if (setMtApiConfiguration(key, value)) bumpConfigurationRevision();
-  };
+interface MTSettingsProps {
+  configuration: MtApiConfiguration;
+  onChange: <K extends keyof MtApiConfiguration>(key: K, value: MtApiConfiguration[K]) => void;
+}
+
+function MTSettings({ configuration: apiConfiguration, onChange }: MTSettingsProps) {
+  const updateMtSetting = useCallback(<K extends keyof MtApiConfiguration>(key: K, value: MtApiConfiguration[K]) => {
+    onChange(key, value);
+  }, [onChange]);
 
   const [ollamaStatus, setOllamaStatus] = useState<{
     checking: boolean;
@@ -573,7 +587,7 @@ function MTSettings() {
   }>({
     checking: true,
     running: false,
-    endpoint: 'http://localhost:11434',
+    endpoint: apiConfiguration.ollamaEndpoint,
     models: [],
     translationModel: apiConfiguration.ollamaModel,
     commitModel: 'gemma4:e4b',
@@ -581,6 +595,7 @@ function MTSettings() {
 
   // Auto-detect Ollama on mount
   useEffect(() => {
+    let cancelled = false;
     const detectOllama = async () => {
       try {
         const { mtApi } = await import('../../lib/api');
@@ -588,6 +603,13 @@ function MTSettings() {
           notification: 'silent',
           operation: 'ollama-detection',
         });
+        if (cancelled) return;
+
+        // Install a detected endpoint only while this draft is alive. Save
+        // commits it; closing the modal leaves the process configuration intact.
+        if (result.running && result.endpoint !== apiConfiguration.ollamaEndpoint) {
+          updateMtSetting('ollamaEndpoint', result.endpoint);
+        }
 
         // Load saved preferences or find best defaults
         const savedCommitModel = localStorage.getItem('housecat_ollama_commit_model');
@@ -602,8 +624,8 @@ function MTSettings() {
           return found?.name ?? result.models[0]?.name ?? fallback;
         };
 
-        const translationModel = findModel(getMtApiConfiguration().ollamaModel, ['translategemma', 'gemma'], 'translategemma:12b');
-        if (translationModel !== getMtApiConfiguration().ollamaModel) {
+        const translationModel = findModel(apiConfiguration.ollamaModel, ['translategemma', 'gemma'], 'translategemma:12b');
+        if (translationModel !== apiConfiguration.ollamaModel) {
           updateMtSetting('ollamaModel', translationModel);
         }
         setOllamaStatus({
@@ -616,11 +638,13 @@ function MTSettings() {
           commitModel: findModel(savedCommitModel, ['gemma4:e4b', 'gemma4', 'gemma3'], 'gemma4:e4b'),
         });
       } catch {
+        if (cancelled) return;
         setOllamaStatus(prev => ({ ...prev, checking: false, running: false }));
       }
     };
     detectOllama();
-  }, []);
+    return () => { cancelled = true; };
+  }, [apiConfiguration.ollamaEndpoint, apiConfiguration.ollamaModel, updateMtSetting]);
 
   const inputStyle: React.CSSProperties = {
     width: '100%',

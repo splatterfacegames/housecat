@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { StrictMode, useLayoutEffect } from 'react';
 import type {
   Project,
+  ProjectFile,
   Segment,
   TranslationResponse,
   VoiceConsistencyResult,
@@ -105,6 +106,12 @@ const project: Project = {
   },
 };
 
+const fileOne: ProjectFile = {
+  id: 'lifecycle-f1', project_id: 'lifecycle-p1', filename: 'test.xliff', format: 'xliff',
+  relative_path: 'test.xliff', imported_at: '2026-09-01T00:00:00Z', modified_at: '2026-09-01T00:00:00Z',
+  stats: { total_segments: 2, translated_segments: 2, total_words: 2, translated_words: 2 },
+};
+
 const voiceContext: VoiceContext = {
   card_id: 'lifecycle-card',
   character_name: 'Ada',
@@ -157,13 +164,14 @@ beforeEach(() => {
     editingTarget: segmentOne.target,
     isDirty: false,
   });
-  useProjectStore.setState({ currentProject: project });
+  useProjectStore.setState({ currentProject: project, currentFile: fileOne });
   useMtStore.setState({
     currentResult: null,
     lastTranslatedSource: null,
     resultIdentity: null,
     resultOwned: false,
     resultOwnerToken: null,
+    resultOwner: null,
     isTranslating: false,
     error: null,
     provider: 'deepl',
