@@ -119,6 +119,7 @@ describe('characterStore import safety', () => {
     newerHistory.resolve([newRevision]);
     await selecting;
     olderHistory.resolve([oldRevision]);
+    await Promise.resolve();
 
     expect(useCharacterStore.getState().revisions).toEqual([newRevision]);
   });
@@ -196,6 +197,36 @@ describe('characterStore import safety', () => {
     expect(state.reworkRequests).toEqual([request]);
     expect(state.pendingStaleCount).toBe(7);
     expect(state.queuedReworkCount).toBe(4);
+  });
+
+  it('retires a speaker overlay when unlinking after the mapping mutation', async () => {
+    const linked = card('unlink-overlay-card');
+    const mapping: SpeakerMapping = {
+      project_id: 'project', speaker: 'INES', card_id: null, segment_count: 1,
+    };
+    const delayedCards = deferred<CharacterCard[]>();
+    const delayedSpeakers = deferred<SpeakerMapping[]>();
+    vi.spyOn(characterApi, 'list').mockReturnValue(delayedCards.promise);
+    vi.spyOn(characterApi, 'listSpeakers').mockReturnValue(delayedSpeakers.promise);
+    vi.spyOn(characterApi, 'setSpeakerCard').mockResolvedValue(undefined);
+    vi.spyOn(characterApi, 'unlink').mockResolvedValue(undefined);
+    useCharacterStore.setState({
+      cards: [linked],
+      speakers: [mapping],
+      activeProjectId: 'project',
+      projectGeneration: 1,
+    });
+
+    const loading = useCharacterStore.getState().loadCards('project');
+    await useCharacterStore.getState().setSpeakerCard('project', 'INES', linked.id);
+    await useCharacterStore.getState().deleteCard(linked.id, 'project', 'unlink');
+
+    delayedCards.resolve([]);
+    delayedSpeakers.resolve([mapping]);
+    await loading;
+
+    expect(useCharacterStore.getState().cards).toEqual([]);
+    expect(useCharacterStore.getState().speakers).toEqual([mapping]);
   });
 
   it('keeps a durably created card when an older same-project load settles', async () => {

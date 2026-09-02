@@ -570,6 +570,14 @@ export const useCharacterStore = create<CharacterState>()(
               if (mutation?.projectId === projectId) {
                 committedCardMutations.delete(cardId);
               }
+              for (const [key, mutation] of committedSpeakerMutations) {
+                if (
+                  mutation.mapping.project_id === projectId &&
+                  mutation.mapping.card_id === cardId
+                ) {
+                  committedSpeakerMutations.delete(key);
+                }
+              }
             }
             const cards = state.cards.filter((c) => c.id !== cardId);
             const deletionBarriers = isRecord(state.deletionBarriers)
