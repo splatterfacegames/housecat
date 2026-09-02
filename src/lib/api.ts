@@ -123,24 +123,61 @@ function newCorrelationId(): string {
   return `hc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const DIAGNOSTIC_CONTEXT_KEYS = new Set([
+  'projectId',
+  'fileId',
+  'segmentId',
+  'tmId',
+  'glossaryId',
+  'cardId',
+  'projectCount',
+  'fileCount',
+  'tmCount',
+  'glossaryCount',
+  'segmentCount',
+]);
+
+type DiagnosticCategory =
+  | 'authentication'
+  | 'rate_limit'
+  | 'network'
+  | 'configuration'
+  | 'not_found'
+  | 'validation'
+  | 'backend';
+
+function diagnosticCategory(error: unknown): DiagnosticCategory {
+  const message = backendErrorMessage(error).toLowerCase();
+  if (/auth|credential|api key|unauthori[sz]ed|forbidden/.test(message)) return 'authentication';
+  if (/rate.?limit|too many requests|\b429\b/.test(message)) return 'rate_limit';
+  if (/network|connect|timeout|offline|\beof\b/.test(message)) return 'network';
+  if (/config|not configured|unsupported/.test(message)) return 'configuration';
+  if (/not found|does not exist|missing/.test(message)) return 'not_found';
+  if (/invalid|validation|malformed|required/.test(message)) return 'validation';
+  return 'backend';
+}
+
+function opaqueDiagnosticIdentifier(value: string): string | undefined {
+  if (value.length === 0 || value.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(value)) {
+    return undefined;
+  }
+  return value;
+}
+
 function diagnosticContext(context?: Record<string, unknown>): Record<string, unknown> {
   if (!context) return {};
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(context)) {
-    // Context is an allow-list by shape: never forward text, credentials, or
-    // arbitrary payloads from a failed command into diagnostic logs.
-    if (
-      /(?:key|token|secret|password|credential|source|target|text|prompt|content)/i.test(key)
-    ) {
+    if (!DIAGNOSTIC_CONTEXT_KEYS.has(key)) continue;
+    if (/Count$/.test(key)) {
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000) {
+        safe[key] = value;
+      }
       continue;
     }
-    if (
-      typeof value === 'string' ||
-      typeof value === 'number' ||
-      typeof value === 'boolean' ||
-      value === null
-    ) {
-      safe[key] = value;
+    if (typeof value === 'string') {
+      const identifier = opaqueDiagnosticIdentifier(value);
+      if (identifier) safe[key] = identifier;
     }
   }
   return safe;
@@ -161,12 +198,14 @@ export async function invoke<T>(
     return await tauriInvoke<T>(cmd, args);
   } catch (error) {
     const message = backendErrorMessage(error);
+    const category = diagnosticCategory(error);
     const diagnostic = {
       command: cmd,
       operation,
       operationId: operation,
       correlationId,
-      normalizedError: message,
+      normalizedError: 'backend_command_failed',
+      errorCategory: category,
       context: diagnosticContext(options.context),
     };
     // Deliberately bypass this policy for the diagnostic write: routing it

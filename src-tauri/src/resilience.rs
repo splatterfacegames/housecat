@@ -40,8 +40,10 @@ impl FileLogger {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    pub fn record_crash(&self, info: &str) {
-        self.write_line("ERROR", &format!("PANIC: {info}"));
+    pub fn record_crash(&self, _info: &str) {
+        // Panic payloads can include customer content or filesystem paths.
+        // Persist only a fixed category; the payload remains process-local.
+        self.write_line("ERROR", "PANIC: application panic");
     }
     fn write_line(&self, level: &str, message: &str) {
         if let Ok(mut file) = self.file.lock() {
@@ -133,9 +135,18 @@ mod tests {
     fn panic_records_are_written() {
         let dir = tempdir().unwrap();
         let logger = FileLogger::initialize(dir.path()).unwrap();
-        logger.record_crash("test panic");
+        logger.record_crash("test panic with C:/private/SENTINEL_SECRET");
         assert!(fs::read_to_string(logger.path())
             .unwrap()
-            .contains("PANIC: test panic"));
+            .contains("PANIC: application panic"));
+    }
+
+    #[test]
+    fn panic_diagnostics_do_not_persist_payloads() {
+        let dir = tempdir().unwrap();
+        let logger = FileLogger::initialize(dir.path()).unwrap();
+        logger.record_crash("PANIC_SECRET_SOURCE_TARGET_GLOSSARY_RESPONSE");
+        let contents = fs::read_to_string(logger.path()).unwrap();
+        assert!(!contents.contains("PANIC_SECRET_SOURCE_TARGET_GLOSSARY_RESPONSE"));
     }
 }

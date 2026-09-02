@@ -72,14 +72,14 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE file_id = ? ORDER BY idx",
         )?;
 
-        log::info!("Loading segments for file_id: {}", file_id);
+        log::info!("Loading segments for file");
 
         let segments = stmt
             .query_map([file_id.to_string()], |row| {
                 match Self::row_to_segment(row) {
                     Ok(seg) => Ok(seg),
                     Err(e) => {
-                        log::error!("Failed to parse segment row: {:?}", e);
+                        log::error!("Failed to parse segment row: invalid_segment_row");
                         Err(e)
                     }
                 }

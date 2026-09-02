@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     serialize_prompt_reference, INERT_REFERENCE_POLICY, MtError, MtProvider, MtResult,
+    provider_http_error,
     TranslationRequest, TranslationResponse,
 };
 
@@ -131,8 +132,7 @@ impl MtProvider for OpenAIProvider {
         }
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(MtError::Api(error_text));
+            return Err(provider_http_error("OpenAI", response.status().as_u16()));
         }
 
         let result: OpenAIResponse = response.json().await?;
