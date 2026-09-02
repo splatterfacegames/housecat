@@ -7,7 +7,7 @@
 
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
-import { useTmStore } from '../../stores/tmStore';
+import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
 import { AutoComplete, useAutoComplete } from './AutoComplete';
 import type { Segment } from '../../types';
@@ -46,6 +46,34 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   } = useEditorStore();
 
   const { currentMatches } = useTmStore();
+
+  // Read both stores at event time. A navigation/filter replacement can occur
+  // between render and click/keydown, so a match captured by this component
+  // must not be trusted solely because it was visible during render.
+  const currentOwnedMatches = useCallback(() => {
+    const latestEditor = useEditorStore.getState();
+    const latestTm = useTmStore.getState();
+    const latestSegment = latestEditor.currentSegment;
+    if (
+      !latestSegment ||
+      latestSegment.id !== segment.id ||
+      latestSegment.project_id !== segment.project_id ||
+      latestSegment.file_id !== segment.file_id
+    ) return [];
+    const owner = {
+      projectId: latestSegment.project_id,
+      fileId: latestSegment.file_id,
+      segmentId: latestSegment.id,
+    };
+    return isTmMatchOwnedBy(latestTm.matchRequest, owner) ? latestTm.currentMatches : [];
+  }, [segment.id, segment.project_id, segment.file_id]);
+
+  const insertOwnedMatch = useCallback((matchTarget: string, matchId?: string) => {
+    const matches = currentOwnedMatches();
+    const match = matches.find(candidate => !matchId || candidate.tu.id === matchId);
+    if (!match) return;
+    insertMatch(match.tu.target || matchTarget);
+  }, [currentOwnedMatches, insertMatch]);
 
   // Reset last pushed value when segment changes
   useEffect(() => {
@@ -203,8 +231,9 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     // Ctrl/Cmd + I: Insert best TM match at cursor
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'i') {
       e.preventDefault();
-      if (currentMatches.length > 0 && currentMatches[0]) {
-        insertMatchAtCursor(currentMatches[0].tu.target);
+      const matches = currentOwnedMatches();
+      if (matches[0]) {
+        insertMatchAtCursor(matches[0].tu.target);
       }
       return;
     }
@@ -223,7 +252,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [currentMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
+  }, [currentOwnedMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {
@@ -477,7 +506,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           {/* Insert best match */}
           {currentMatches.length > 0 && currentMatches[0] && (
             <button
-              onClick={() => insertMatch(currentMatches[0]!.tu.target)}
+              onClick={() => insertOwnedMatch(currentMatches[0]!.tu.target, currentMatches[0]!.tu.id)}
               disabled={segment.locked}
               style={{
                 display: 'flex',

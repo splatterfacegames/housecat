@@ -7,7 +7,7 @@
  */
 
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { useTmStore } from '../../stores/tmStore';
+import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -33,6 +33,19 @@ export function TMPanel() {
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
+
+  const insertOwnedMatch = (match: TmMatch) => {
+    const latestEditor = useEditorStore.getState();
+    const latestTm = useTmStore.getState();
+    const segment = latestEditor.currentSegment;
+    if (!segment || !isTmMatchOwnedBy(latestTm.matchRequest, {
+      projectId: segment.project_id,
+      fileId: segment.file_id,
+      segmentId: segment.id,
+    })) return;
+    if (!latestTm.currentMatches.some(candidate => candidate.tu.id === match.tu.id)) return;
+    insertMatch(match.tu.target);
+  };
 
   // Focus concordance input when switching to concordance tab
   useEffect(() => {
@@ -106,7 +119,7 @@ export function TMPanel() {
       {/* Content */}
       <div style={{ flex: 1, overflow: 'hidden' }}>
         {tmPanelTab === 'matches' ? (
-          <MatchList matches={currentMatches} onInsert={insertMatch} />
+          <MatchList matches={currentMatches} onInsert={insertOwnedMatch} />
         ) : (
           <ConcordancePanel
             query={concordanceQuery}
@@ -124,7 +137,7 @@ export function TMPanel() {
 
 interface MatchListProps {
   matches: TmMatch[];
-  onInsert: (target: string) => void;
+  onInsert: (match: TmMatch) => void;
 }
 
 function MatchList({ matches, onInsert }: MatchListProps) {
@@ -200,7 +213,7 @@ function MatchList({ matches, onInsert }: MatchListProps) {
 interface MatchCardProps {
   match: TmMatch;
   index: number;
-  onInsert: (target: string) => void;
+  onInsert: (match: TmMatch) => void;
 }
 
 function MatchCard({ match, index, onInsert }: MatchCardProps) {
@@ -217,7 +230,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
         overflow: 'hidden',
         cursor: 'pointer',
       }}
-      onClick={() => onInsert(match.tu.target)}
+      onClick={() => onInsert(match)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -274,7 +287,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
           title="Insert (Ctrl+Num)"
           onClick={(e) => {
             e.stopPropagation();
-            onInsert(match.tu.target);
+            onInsert(match);
           }}
         >
           <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />

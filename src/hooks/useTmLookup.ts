@@ -31,10 +31,11 @@ export function useTmLookup(options: UseTmLookupOptions = {}) {
     }
 
     // Skip if same segment
-    if (currentSegment.id === lastSegmentIdRef.current) {
+    const segmentOwnerKey = `${currentProject.id}:${currentSegment.file_id}:${currentSegment.id}`;
+    if (segmentOwnerKey === lastSegmentIdRef.current) {
       return;
     }
-    lastSegmentIdRef.current = currentSegment.id;
+    lastSegmentIdRef.current = segmentOwnerKey;
 
     // Clear existing timer
     if (debounceTimerRef.current) {
@@ -62,6 +63,11 @@ export function useTmLookup(options: UseTmLookupOptions = {}) {
           notification: 'silent',
           operation: 'tm-match-refresh',
           context: { segmentId: currentSegment.id },
+        },
+        {
+          projectId: currentProject.id,
+          fileId: currentSegment.file_id,
+          segmentId: currentSegment.id,
         }
       );
     }, debounceMs);
@@ -74,6 +80,7 @@ export function useTmLookup(options: UseTmLookupOptions = {}) {
   }, [
     enabled,
     currentSegment?.id,
+    currentSegment?.file_id,
     currentSegment?.source,
     currentProject?.id,
     currentProject?.settings.tm_ids,

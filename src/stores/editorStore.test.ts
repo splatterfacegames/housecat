@@ -15,7 +15,7 @@ const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_i
 
 describe('editor store', () => {
   beforeEach(() => {
-    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 });
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, navigationHistory: [], navigationHistoryIndex: -1 });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
     invoke.mockReset();
@@ -109,5 +109,31 @@ describe('editor store', () => {
     });
     expect(useEditorStore.getState().segmentContext).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('rejects a late context response from the previously selected segment', async () => {
+    const segments = [seg('s1'), seg('s2')];
+    useEditorStore.setState({
+      segments,
+      filteredSegments: segments,
+      currentSegment: segments[0]!,
+      currentSegmentIndex: 0,
+    });
+    let resolveFirst!: (value: { current: Segment }) => void;
+    let resolveSecond!: (value: { current: Segment }) => void;
+    vi.spyOn(segmentApi, 'getWithContext')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+
+    const firstSelection = useEditorStore.getState().selectSegment(1);
+    const secondSelection = useEditorStore.getState().selectSegment(0);
+    resolveFirst({ current: segments[1]! });
+    await firstSelection;
+    expect(useEditorStore.getState().segmentContext).toBeNull();
+
+    resolveSecond({ current: segments[0]! });
+    await secondSelection;
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+    expect(useEditorStore.getState().segmentContext?.current.id).toBe('s1');
   });
 });

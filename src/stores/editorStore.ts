@@ -13,9 +13,16 @@ import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
+import { useTmStore } from './tmStore';
 
 /** Coalesce the project stat refreshes triggered by rapid segment edits */
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let contextRequestToken = 0;
+let selectionRequestToken = 0;
+const invalidateSegmentOwnership = (): void => {
+  contextRequestToken += 1;
+  useTmStore.getState().clearMatches();
+};
 const scheduleStatsRefresh = (): void => {
   if (statsRefreshTimer) clearTimeout(statsRefreshTimer);
   statsRefreshTimer = setTimeout(() => {
@@ -49,6 +56,13 @@ export interface HistoryEntry {
   timestamp: number;
 }
 
+interface SegmentContextRequest {
+  projectId: string;
+  fileId: string;
+  segmentId: string;
+  token: string;
+}
+
 /** Maximum history entries to keep per segment */
 const MAX_HISTORY_PER_SEGMENT = 50;
 
@@ -61,6 +75,7 @@ interface EditorState {
   currentSegmentIndex: number;
   currentSegment: Segment | null;
   segmentContext: SegmentWithContext | null;
+  segmentContextRequest: SegmentContextRequest | null;
   editingTarget: string;
   isDirty: boolean;
   isLoading: boolean;
@@ -165,6 +180,7 @@ export const useEditorStore = create<EditorState>()(
       currentSegmentIndex: 0,
       currentSegment: null,
       segmentContext: null,
+      segmentContextRequest: null,
       editingTarget: '',
       isDirty: false,
       isLoading: false,
@@ -185,9 +201,12 @@ export const useEditorStore = create<EditorState>()(
 
       // Load segments by file
       loadSegments: async (fileId) => {
-        set({ isLoading: true, error: null });
+        const loadToken = ++selectionRequestToken;
+        invalidateSegmentOwnership();
+        set({ isLoading: true, error: null, segmentContext: null, segmentContextRequest: null });
         try {
           const segments = await segmentApi.listByFile(fileId);
+          if (loadToken !== selectionRequestToken) return;
           const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
           set({
             segments,
@@ -201,11 +220,30 @@ export const useEditorStore = create<EditorState>()(
           
           // Load context for first segment
           if (filtered[0]) {
+            const contextToken = ++contextRequestToken;
+            const contextOwner = filtered[0];
+            const contextRequest = {
+              projectId: contextOwner.project_id,
+              fileId: contextOwner.file_id,
+              segmentId: contextOwner.id,
+              token: `segment-context-${contextToken}`,
+            };
+            set({ segmentContextRequest: contextRequest });
             const context = await segmentApi.getWithContext(filtered[0].id, {
               notification: 'silent',
               context: { segmentId: filtered[0].id },
             });
-            set({ segmentContext: context });
+            const current = get().currentSegment;
+            if (
+              loadToken === selectionRequestToken &&
+              contextToken === contextRequestToken &&
+              get().segmentContextRequest?.token === contextRequest.token &&
+              current?.project_id === contextOwner.project_id &&
+              current.file_id === contextOwner.file_id &&
+              current.id === contextOwner.id
+            ) {
+              set({ segmentContext: context });
+            }
           }
         } catch (error) {
           set({
@@ -217,9 +255,12 @@ export const useEditorStore = create<EditorState>()(
 
       // Load segments by project
       loadProjectSegments: async (projectId) => {
-        set({ isLoading: true, error: null });
+        const loadToken = ++selectionRequestToken;
+        invalidateSegmentOwnership();
+        set({ isLoading: true, error: null, segmentContext: null, segmentContextRequest: null });
         try {
           const segments = await segmentApi.listByProject(projectId);
+          if (loadToken !== selectionRequestToken) return;
           const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
           set({
             segments,
@@ -240,6 +281,8 @@ export const useEditorStore = create<EditorState>()(
 
       // Select segment by index
       selectSegment: async (index) => {
+        const requestToken = ++selectionRequestToken;
+        invalidateSegmentOwnership();
         const { filteredSegments, isDirty, navigationHistory, currentSegmentIndex } = get();
         
         if (index < 0 || index >= filteredSegments.length) return;
@@ -247,6 +290,7 @@ export const useEditorStore = create<EditorState>()(
         // Auto-save if dirty
         if (isDirty) {
           await get().saveSegment();
+          if (requestToken !== selectionRequestToken) return;
         }
         
         const segment = filteredSegments[index];
@@ -275,17 +319,36 @@ export const useEditorStore = create<EditorState>()(
           editingTarget: segment.target,
           isDirty: false,
           segmentContext: null,
+          segmentContextRequest: null,
           navigationHistory: newHistory,
           navigationHistoryIndex: -1, // Reset to latest
         });
         
         // Load context
+        const contextToken = ++contextRequestToken;
+        const contextRequest = {
+          projectId: segment.project_id,
+          fileId: segment.file_id,
+          segmentId: segment.id,
+          token: `segment-context-${contextToken}`,
+        };
+        set({ segmentContextRequest: contextRequest });
         try {
           const context = await segmentApi.getWithContext(segment.id, {
             notification: 'silent',
             context: { segmentId: segment.id },
           });
-          set({ segmentContext: context });
+          const current = get().currentSegment;
+          if (
+            requestToken === selectionRequestToken &&
+            contextToken === contextRequestToken &&
+            get().segmentContextRequest?.token === contextRequest.token &&
+            current?.project_id === segment.project_id &&
+            current.file_id === segment.file_id &&
+            current.id === segment.id
+          ) {
+            set({ segmentContext: context });
+          }
         } catch {
           // Ignore context errors
         }
@@ -632,6 +695,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter status
       setFilterStatus: (status) => {
+        invalidateSegmentOwnership();
         const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, status, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
@@ -640,11 +704,14 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: 0,
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
+          segmentContext: null,
+          segmentContextRequest: null,
         });
       },
 
       // Set filter match type
       setFilterMatchType: (matchType) => {
+        invalidateSegmentOwnership();
         const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, filterStatus, matchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
@@ -653,11 +720,14 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: 0,
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
+          segmentContext: null,
+          segmentContextRequest: null,
         });
       },
 
       // Set search query
       setSearchQuery: (query) => {
+        invalidateSegmentOwnership();
         const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, query);
         set({
@@ -666,11 +736,14 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: 0,
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
+          segmentContext: null,
+          segmentContextRequest: null,
         });
       },
 
       // Set QA issues filter
       setFilterQaIssues: (enabled) => {
+        invalidateSegmentOwnership();
         const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, enabled, segmentsWithQaIssues, searchQuery);
         set({
@@ -679,6 +752,8 @@ export const useEditorStore = create<EditorState>()(
           currentSegmentIndex: 0,
           currentSegment: filtered[0] || null,
           editingTarget: filtered[0]?.target || '',
+          segmentContext: null,
+          segmentContextRequest: null,
         });
       },
 

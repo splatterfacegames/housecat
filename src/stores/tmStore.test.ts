@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TmMatch } from '../types';
+
+const findMatches = vi.hoisted(() => vi.fn());
+
+vi.mock('../lib/api', () => ({
+  tmApi: {
+    findMatches,
+    list: vi.fn(),
+    create: vi.fn(),
+    delete: vi.fn(),
+    concordanceSearch: vi.fn(),
+    addTu: vi.fn(),
+  },
+  fileApi: { importTmx: vi.fn(), exportTmx: vi.fn() },
+}));
+
+import { isTmMatchOwnedBy, useTmStore } from './tmStore';
+
+const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a' };
+const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b' };
+
+const match = (target: string): TmMatch => ({
+  tu: {
+    id: `tu-${target}`,
+    tm_id: 'tm-1',
+    source_lang: 'en',
+    target_lang: 'ja',
+    source: 'source',
+    target,
+    source_normalized: 'source',
+    source_hash: 'hash',
+    metadata: { properties: {} },
+    created_at: '',
+    modified_at: '',
+    use_count: 0,
+  },
+  match_type: 'exact',
+  match_percentage: 100,
+});
+
+function resetStore() {
+  useTmStore.setState({
+    currentMatches: [],
+    selectedMatchIndex: 0,
+    matchRequest: null,
+    isSearching: false,
+    error: null,
+  });
+  findMatches.mockReset();
+}
+
+describe('TM request ownership', () => {
+  beforeEach(resetStore);
+
+  it('clears prior matches synchronously and rejects a late A response after B starts', async () => {
+    let resolveA!: (value: TmMatch[]) => void;
+    let resolveB!: (value: TmMatch[]) => void;
+    findMatches
+      .mockReturnValueOnce(new Promise<TmMatch[]>(resolve => { resolveA = resolve; }))
+      .mockReturnValueOnce(new Promise<TmMatch[]>(resolve => { resolveB = resolve; }));
+
+    const find = useTmStore.getState().findMatches;
+    const options = { notification: 'silent' as const };
+    const requestA = find('A', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined, options, ownerA);
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+
+    const requestB = find('B', 'en', 'ja', ['tm-1'], ownerB.projectId, undefined, undefined, options, ownerB);
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+    expect(useTmStore.getState().matchRequest?.segmentId).toBe(ownerB.segmentId);
+
+    resolveA([match('stale A')]);
+    await requestA;
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+
+    resolveB([match('current B')]);
+    await requestB;
+    expect(useTmStore.getState().currentMatches[0]?.tu.target).toBe('current B');
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerB)).toBe(true);
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
+  });
+
+  it('does not leave a completed response actionable after selection ownership is cleared', async () => {
+    findMatches.mockResolvedValue([match('current')]);
+    await useTmStore.getState().findMatches(
+      'source', 'en', 'ja', ['tm-1'], ownerA.projectId, undefined, undefined,
+      { notification: 'silent' }, ownerA
+    );
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(true);
+
+    useTmStore.getState().clearMatches();
+
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+    expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
+  });
+});

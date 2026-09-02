@@ -1,10 +1,18 @@
-import { fireEvent, render } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   currentResult: { translated_text: 'MT suggestion', provider: 'deepl' } as { translated_text: string; provider: string } | null,
   resultIdentity: 'request-a' as string | null,
   resultOwned: true,
+}));
+
+const tmState = vi.hoisted(() => ({
+  currentMatches: [{ tu: { id: 'tu-a', target: 'A target' } }],
+  matchRequest: {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a',
+    token: 'tm-match-a', status: 'ready' as const,
+  },
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -29,7 +37,7 @@ const editorState = vi.hoisted(() => ({
   redo: mocks.noop,
   canUndo: () => false,
   canRedo: () => false,
-  currentSegment: null,
+  currentSegment: null as { id: string; project_id: string; file_id: string } | null,
   lockSegment: mocks.noop,
   setEditingTarget: mocks.noop,
   cycleCase: mocks.noop,
@@ -44,7 +52,7 @@ const editorState = vi.hoisted(() => ({
 }));
 
 vi.mock('../stores/editorStore', () => ({
-  useEditorStore: () => editorState,
+  useEditorStore: Object.assign(() => editorState, { getState: () => editorState }),
 }));
 vi.mock('../stores/uiStore', () => ({
   useUIStore: Object.assign(() => ({
@@ -72,7 +80,11 @@ vi.mock('../stores/uiStore', () => ({
   }),
 }));
 vi.mock('../stores/tmStore', () => ({
-  useTmStore: () => ({ currentMatches: [], goToMatchSource: () => null }),
+  useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: () => null }), {
+    getState: () => tmState,
+  }),
+  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string }) =>
+    Boolean(request && request.status === 'ready' && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId),
 }));
 vi.mock('../stores/mtStore', () => ({
   hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>
@@ -105,7 +117,17 @@ beforeEach(() => {
   state.currentResult = { translated_text: 'MT suggestion', provider: 'deepl' };
   state.resultIdentity = 'request-a';
   state.resultOwned = true;
+  tmState.currentMatches = [{ tu: { id: 'tu-a', target: 'A target' } }];
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a',
+    token: 'tm-match-a', status: 'ready',
+  };
+  editorState.currentSegment = {
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a',
+  };
 });
+
+afterEach(cleanup);
 
 it('does not let the global MT shortcut insert after result ownership changes', () => {
   const { rerender } = render(<Harness />);
@@ -120,4 +142,27 @@ it('does not let the global MT shortcut insert after result ownership changes', 
   fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
 
   expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
+});
+
+it('does not insert or save a TM result after the current segment ownership changes', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+  expect(mocks.insertMatch).toHaveBeenCalledWith('A target');
+  expect(editorState.saveSegment).toHaveBeenCalledTimes(1);
+
+  vi.clearAllMocks();
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b',
+    token: 'tm-match-b', status: 'ready',
+  };
+  tmState.currentMatches = [];
+  editorState.currentSegment = {
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-a',
+  };
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  expect(editorState.saveSegment).not.toHaveBeenCalled();
 });

@@ -62,6 +62,11 @@ export function EditorView() {
           notification: 'silent',
           operation: 'tm-match-refresh',
           context: { segmentId: currentSegment.id },
+        },
+        {
+          projectId: currentProject.id,
+          fileId: currentSegment.file_id,
+          segmentId: currentSegment.id,
         }
       );
     } else {

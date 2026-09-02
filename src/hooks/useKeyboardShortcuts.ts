@@ -7,7 +7,7 @@
 import { useEffect, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
-import { useTmStore } from '../stores/tmStore';
+import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
 import { hasOwnedMtResult, useMtStore } from '../stores/mtStore';
 
 export function useKeyboardShortcuts() {
@@ -66,6 +66,22 @@ export function useKeyboardShortcuts() {
   
   const { currentMatches, goToMatchSource } = useTmStore();
   const { selectSegmentById } = useEditorStore();
+
+  const ownedMatchesAtEvent = useCallback(() => {
+    const latestEditor = typeof useEditorStore.getState === 'function'
+      ? useEditorStore.getState()
+      : { currentSegment };
+    const latestTm = typeof useTmStore.getState === 'function'
+      ? useTmStore.getState()
+      : { currentMatches, matchRequest: null };
+    const segment = latestEditor.currentSegment;
+    if (!segment || !isTmMatchOwnedBy(latestTm.matchRequest, {
+      projectId: segment.project_id,
+      fileId: segment.file_id,
+      segmentId: segment.id,
+    })) return [];
+    return latestTm.currentMatches;
+  }, [currentMatches, currentSegment]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
@@ -157,8 +173,9 @@ export function useKeyboardShortcuts() {
       if (isMod && e.key >= '1' && e.key <= '9') {
         e.preventDefault();
         const matchIndex = parseInt(e.key) - 1;
-        if (currentMatches[matchIndex]) {
-          insertMatch(currentMatches[matchIndex].tu.target);
+        const matches = ownedMatchesAtEvent();
+        if (matches[matchIndex]) {
+          insertMatch(matches[matchIndex].tu.target);
         }
         return;
       }
@@ -213,8 +230,9 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + R: Replace with first TM match (insert + save)
       if (isMod && !e.shiftKey && e.key === 'r') {
         e.preventDefault();
-        if (currentMatches[0]) {
-          insertMatch(currentMatches[0].tu.target);
+        const matches = ownedMatchesAtEvent();
+        if (matches[0]) {
+          insertMatch(matches[0].tu.target);
           saveSegment();
         }
         return;
@@ -240,7 +258,7 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + Shift + M: Go to source of selected TM match
       if (isMod && e.shiftKey && e.key === 'M') {
         e.preventDefault();
-        const segmentId = goToMatchSource();
+        const segmentId = ownedMatchesAtEvent().length > 0 ? goToMatchSource() : null;
         if (segmentId) {
           selectSegmentById(segmentId);
         }
@@ -573,7 +591,7 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
-    currentMatches,
+    ownedMatchesAtEvent,
     openSettingsModal,
     openNewProjectModal,
     openImportFileModal,

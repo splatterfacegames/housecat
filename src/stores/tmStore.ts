@@ -11,10 +11,39 @@ import type { TranslationMemory, TranslationUnit, TmMatch } from '../types';
 import { tmApi, fileApi } from '../lib/api';
 import type { ApiInvokeOptions } from '../lib/api';
 
+export interface TmMatchOwner {
+  projectId: string;
+  fileId: string;
+  segmentId: string;
+}
+
+export interface TmMatchRequest extends TmMatchOwner {
+  token: string;
+  status: 'pending' | 'ready';
+}
+
+/** A result is actionable only for the exact segment that requested it. */
+export function isTmMatchOwnedBy(
+  request: TmMatchRequest | null,
+  owner: TmMatchOwner | null | undefined,
+): boolean {
+  return Boolean(
+    request &&
+      request.status === 'ready' &&
+      owner &&
+      request.projectId === owner.projectId &&
+      request.fileId === owner.fileId &&
+      request.segmentId === owner.segmentId,
+  );
+}
+
+let nextMatchRequestToken = 0;
+
 interface TmState {
   // State
   tms: TranslationMemory[];
   currentMatches: TmMatch[];
+  matchRequest: TmMatchRequest | null;
   selectedMatchIndex: number;  // Currently selected match (0-based)
   concordanceResults: TranslationUnit[];
   isLoading: boolean;
@@ -40,7 +69,8 @@ interface TmState {
     projectId: string,
     precedingSource: string | undefined,
     followingSource: string | undefined,
-    options: ApiInvokeOptions
+    options: ApiInvokeOptions,
+    owner: TmMatchOwner
   ) => Promise<void>;
   clearMatches: () => void;
   selectMatch: (index: number) => void;
@@ -84,6 +114,7 @@ export const useTmStore = create<TmState>()(
       // Initial state
       tms: [],
       currentMatches: [],
+      matchRequest: null,
       selectedMatchIndex: 0,
       concordanceResults: [],
       isLoading: false,
@@ -149,10 +180,19 @@ export const useTmStore = create<TmState>()(
         projectId,
         precedingSource,
         followingSource,
-        options
+        options,
+        owner
       ) => {
+        const token = `tm-match-${++nextMatchRequestToken}`;
+        const request: TmMatchRequest = { ...owner, token, status: 'pending' };
+
+        // Invalidate the prior result before yielding to the API. This keeps
+        // navigation/filter replacement from displaying an actionable A
+        // result while B is still being searched.
+        set({ currentMatches: [], selectedMatchIndex: 0, matchRequest: request, isSearching: false, error: null });
+
         if (!sourceText.trim()) {
-          set({ currentMatches: [] });
+          set({ matchRequest: null });
           return;
         }
 
@@ -169,10 +209,15 @@ export const useTmStore = create<TmState>()(
             undefined,
             options
           );
-          set({ currentMatches: matches, isSearching: false });
+          const currentRequest = get().matchRequest;
+          if (!currentRequest || currentRequest.token !== token) return;
+          set({ currentMatches: matches, matchRequest: { ...request, status: 'ready' }, isSearching: false });
         } catch (error) {
+          const currentRequest = get().matchRequest;
+          if (!currentRequest || currentRequest.token !== token) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to find matches',
+            currentMatches: [],
             isSearching: false,
           });
         }
@@ -180,7 +225,7 @@ export const useTmStore = create<TmState>()(
 
       // Clear current matches
       clearMatches: () => {
-        set({ currentMatches: [], selectedMatchIndex: 0 });
+        set({ currentMatches: [], selectedMatchIndex: 0, matchRequest: null, isSearching: false });
       },
 
       // Select a match by index
