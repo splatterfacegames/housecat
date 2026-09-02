@@ -98,6 +98,27 @@ describe('project store', () => {
     expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
+  it('keeps a durable create in the project list after a newer project opens', async () => {
+    let resolveCreateA!: (value: typeof project) => void;
+    let resolveCreateB!: (value: typeof project) => void;
+    vi.spyOn(projectApi, 'create').mockImplementationOnce(() => new Promise(resolve => { resolveCreateA = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveCreateB = resolve; }));
+    vi.spyOn(projectApi, 'get').mockResolvedValue({ ...project, id: 'p2' });
+    vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    const projectA = { ...project, id: 'created-a' };
+    const projectB = { ...project, id: 'created-b' };
+
+    const creatingA = useProjectStore.getState().createProject('A', 'en', 'fr', '/a');
+    const creatingB = useProjectStore.getState().createProject('B', 'en', 'fr', '/b');
+    resolveCreateB(projectB);
+    await creatingB;
+    resolveCreateA(projectA);
+    await expect(creatingA).rejects.toThrow('superseded');
+
+    expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created-b', 'created-a']);
+    expect(useProjectStore.getState().currentProject?.id).toBe('created-b');
+  });
+
   it('does not let an older project list erase a durable create', async () => {
     let resolveList!: (value: typeof project[]) => void;
     vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
@@ -123,6 +144,26 @@ describe('project store', () => {
     resolveList([]);
     await loading;
     expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created']);
+  });
+
+  it('keeps loading owned while an overlapping project list fails before create succeeds', async () => {
+    let resolveCreate!: (value: typeof project) => void;
+    let rejectList!: (error: Error) => void;
+    const created = { ...project, id: 'created' };
+    vi.spyOn(projectApi, 'create').mockImplementation(() => new Promise(resolve => { resolveCreate = resolve; }));
+    vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise((_resolve, reject) => { rejectList = reject; }));
+
+    const loading = useProjectStore.getState().loadProjects();
+    const creating = useProjectStore.getState().createProject('Created', 'en', 'fr', '/created');
+    rejectList(new Error('stale list failure'));
+    await loading;
+    expect(useProjectStore.getState().isLoading).toBe(true);
+    resolveCreate(created);
+    await creating;
+
+    expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created']);
+    expect(useProjectStore.getState().error).toBeNull();
+    expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
   it('does not let an older project list revive a durably deleted project', async () => {
@@ -215,6 +256,34 @@ describe('project store', () => {
 
     expect(result).toMatchObject({ file_id: 'file-a', owned: false });
     expect(useProjectStore.getState().files).toEqual([]);
+  });
+
+  it('does not let an unresolved old-session refresh block a new A session', async () => {
+    const current = { ...project, id: 'p1' };
+    const oldFile = { id: 'file-old', project_id: 'p1', filename: 'old.po' } as unknown as ProjectFile;
+    const newFile = { id: 'file-new', project_id: 'p1', filename: 'new.po' } as unknown as ProjectFile;
+    let resolveOldList!: (files: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'import')
+      .mockResolvedValueOnce({ file_id: 'file-old', filename: 'old.po', segment_count: 1 })
+      .mockResolvedValueOnce({ file_id: 'file-new', filename: 'new.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOldList = resolve; }))
+      .mockResolvedValueOnce([newFile]);
+    useProjectStore.setState({ currentProject: current });
+
+    const oldImport = useProjectStore.getState().importFile('/old.po');
+    await Promise.resolve();
+    useProjectStore.getState().closeProject();
+    // Reopen the same project identity with a new session while old A's
+    // authoritative refresh is still unresolved.
+    useProjectStore.setState({ currentProject: current, files: [] });
+    const newImport = useProjectStore.getState().importFile('/new.po');
+    const newResult = await newImport;
+
+    expect(newResult.owned).toBe(true);
+    expect(useProjectStore.getState().files).toEqual([newFile]);
+    resolveOldList([oldFile]);
+    await oldImport;
   });
 
   it('keeps an owned import continuation valid through its exact file selection', async () => {

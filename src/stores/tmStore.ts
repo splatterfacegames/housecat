@@ -193,10 +193,11 @@ export const useTmStore = create<TmState>()(
         set({ isLoading: true, error: null });
         try {
           const tm = await tmApi.create(name, sourceLang, targetLang, tmType);
-          if (requestToken !== tmManagementRequestToken) { finish(); return tm; }
           tmDurableCompletionToken += 1;
           set((state) => ({
-            tms: [...state.tms, tm],
+            tms: state.tms.some(item => item.id === tm.id)
+              ? state.tms.map(item => item.id === tm.id ? tm : item)
+              : [...state.tms, tm],
           }));
           finish();
           return tm;

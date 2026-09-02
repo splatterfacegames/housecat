@@ -538,7 +538,7 @@ export const useEditorStore = create<EditorState>()(
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) return null;
-        
+
         if (index < 0 || index >= filteredSegments.length) return null;
         const segment = filteredSegments[index];
         if (!segment) return null;
@@ -780,7 +780,7 @@ export const useEditorStore = create<EditorState>()(
         const runSave = async (): Promise<boolean> => {
           try {
           const newStatus: SegmentStatus = 'draft';
-          
+
           await segmentApi.updateTarget(
             savedSegment.id,
             savedTarget,
@@ -876,7 +876,7 @@ export const useEditorStore = create<EditorState>()(
           const publishesVersion = publishMutation(confirmMutationKey, confirmMutationVersion);
           const ownsCurrent = sameSegment(latest.currentSegment, ownedSegment);
           const ownsEditor = publishesVersion && ownsCurrent && latest.editingTarget === confirmedTarget;
-          
+
           // Update local state
           set((state) => ({
             isDirty: publishesVersion && ownsCurrent
@@ -1229,7 +1229,7 @@ export const useEditorStore = create<EditorState>()(
         
         // Find all segments with identical source text (excluding the source segment itself)
         const normalizedSource = sourceSegment.source.toLowerCase().trim();
-        return segments.filter(s => 
+        return segments.filter(s =>
           !sameSegment(s, sourceSegment) &&
           s.project_id === sourceSegment.project_id &&
           (!activeFile || s.file_id === sourceSegment.file_id) &&
@@ -1246,7 +1246,7 @@ export const useEditorStore = create<EditorState>()(
         const sourceSegment = currentSegment?.id === fromSegmentId && isActiveSegment(currentSegment)
           ? currentSegment
           : segments.find(s => s.id === fromSegmentId && isActiveSegment(s));
-        
+
         if (!sourceSegment || !sourceSegment.target) {
           throw new Error('Source segment has no translation');
         }
@@ -1336,7 +1336,7 @@ export const useEditorStore = create<EditorState>()(
           const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id));
           return Boolean(target && successfulTargetKeys.has(compositeKey(target)));
         });
-        
+
         const result: PropagationResult = {
           projectId: sourceSegment.project_id,
           fileId: sourceSegment.file_id,
@@ -1617,7 +1617,7 @@ export const useEditorStore = create<EditorState>()(
         const currentWasUpdated = Boolean(currentBatchKey && currentBatchVersion !== undefined && updatedSegmentKeys.has(currentBatchKey) &&
           mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentBatchVersion));
         const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
-        
+
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
@@ -1751,7 +1751,7 @@ export const useEditorStore = create<EditorState>()(
         if (!clearActiveProject || (clearActiveFile && clearActiveFile.project_id !== clearProjectId)) {
           return { cleared: 0, skipped: 0, failed: 0 };
         }
-        
+
         // Find all segments that have translations and are not locked
         // Include a dirty current draft even when its canonical row still has
         // the previous persisted target: a save→clear sequence must clear the
@@ -1968,7 +1968,7 @@ export const useEditorStore = create<EditorState>()(
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
         set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
-        
+
         set({
           navigationHistoryIndex: newIdx,
           currentSegmentIndex: targetSegmentIndex,
@@ -2039,10 +2039,10 @@ export const useEditorStore = create<EditorState>()(
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
         set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
-        
+
         // If we're at the end, reset to -1
         const finalIdx = newIdx === navigationHistory.length - 1 ? -1 : newIdx;
-        
+
         set({
           navigationHistoryIndex: finalIdx,
           currentSegmentIndex: targetSegmentIndex,
@@ -2116,7 +2116,7 @@ export const useEditorStore = create<EditorState>()(
           : currentSegment;
         if (!target || !isActiveSegment(target)) return;
         const targetKey = compositeKey(target);
-        
+
         const newBookmarks = new Set(bookmarkedSegments);
         if (newBookmarks.has(targetKey)) {
           newBookmarks.delete(targetKey);

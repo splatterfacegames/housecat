@@ -74,8 +74,13 @@ pub struct ProjectSettings {
     pub voice_profiles: Vec<VoiceProfile>,
     /// Auto-propagate translations to identical segments
     pub auto_propagate: bool,
-    /// Fuzzy match threshold (50-99)
-    pub fuzzy_threshold: u8,
+    /// Fuzzy match threshold (50-99).
+    ///
+    /// `fuzzy_threshold` is accepted as an alias for project files written by
+    /// older releases, while new JSON uses the frontend's canonical
+    /// `match_threshold` name.
+    #[serde(alias = "fuzzy_threshold")]
+    pub match_threshold: u8,
     /// Lock 100% matches automatically
     pub auto_lock_100: bool,
     /// Lock context matches automatically
@@ -128,7 +133,7 @@ impl Default for ProjectSettings {
             qa_profile: QaProfile::default(),
             voice_profiles: Vec::new(),
             auto_propagate: true,
-            fuzzy_threshold: 75,
+            match_threshold: 75,
             auto_lock_100: false,
             auto_lock_context: false,
             confirm_on_navigate: true,
@@ -442,5 +447,32 @@ impl Client {
             rate_per_word: None,
             currency: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectSettings;
+
+    #[test]
+    fn project_settings_round_trip_uses_match_threshold() {
+        let settings = ProjectSettings { match_threshold: 99, ..Default::default() };
+        let encoded = serde_json::to_value(&settings).unwrap();
+        assert_eq!(encoded.get("match_threshold").and_then(|value| value.as_u64()), Some(99));
+        assert!(encoded.get("fuzzy_threshold").is_none());
+
+        let decoded: ProjectSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.match_threshold, 99);
+    }
+
+    #[test]
+    fn project_settings_accepts_legacy_fuzzy_threshold() {
+        let mut legacy = serde_json::to_value(ProjectSettings::default()).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("match_threshold");
+        object.insert("fuzzy_threshold".into(), serde_json::json!(50));
+
+        let decoded: ProjectSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.match_threshold, 50);
     }
 }

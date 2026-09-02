@@ -11,7 +11,7 @@
  * Triggered by Ctrl+F keyboard shortcut.
  */
 
-import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -323,7 +323,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
   // Perform search
   const performSearch = useCallback((revision: number) => {
-    if (revision !== searchRevisionRef.current) return;
+    if (!isOpen || revision !== searchRevisionRef.current) return;
     if (!searchText.trim()) {
       setMatches([]);
       setCurrentMatchIndex(0);
@@ -406,10 +406,21 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
       setRegexError(e instanceof Error ? e.message : 'Search error');
       setMatches([]);
     }
-  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById, ownerForSegment]);
+  }, [isOpen, searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById, ownerForSegment]);
+
+  // Closing is an immediate ownership boundary. Layout-time invalidation
+  // removes old rows before a same-tick click or a segment-list update can
+  // reuse them, and the debounced effect below cannot start while closed.
+  useLayoutEffect(() => {
+    if (!isOpen) invalidateSearch();
+  }, [isOpen, invalidateSearch]);
 
   // Debounced search on text/option change
   useEffect(() => {
+    if (!isOpen) {
+      invalidateSearch();
+      return;
+    }
     const revision = ++searchRevisionRef.current;
     setMatches([]);
     setCurrentMatchIndex(0);
@@ -419,35 +430,36 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [performSearch]);
+  }, [isOpen, performSearch, invalidateSearch]);
 
   // Jump to a specific match
   const jumpToMatch = useCallback((match: SearchMatch) => {
-    if (match.searchRevision !== searchRevisionRef.current) return;
+    if (!isOpen || match.searchRevision !== searchRevisionRef.current) return;
     const owner = ownerForSegment(match);
     if (owner) void selectSegmentById(match.segmentId, owner);
-  }, [ownerForSegment, selectSegmentById]);
+  }, [isOpen, ownerForSegment, selectSegmentById]);
 
   // Navigate to next match
   const nextMatch = useCallback(() => {
-    if (matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
+    if (!isOpen || matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
     const newIndex = (currentMatchIndex + 1) % matches.length;
     setCurrentMatchIndex(newIndex);
     const match = matches[newIndex];
     if (match) jumpToMatch(match);
-  }, [matches, currentMatchIndex, jumpToMatch]);
+  }, [isOpen, matches, currentMatchIndex, jumpToMatch]);
 
   // Navigate to previous match
   const previousMatch = useCallback(() => {
-    if (matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
+    if (!isOpen || matches.length === 0 || matches[0]?.searchRevision !== searchRevisionRef.current) return;
     const newIndex = (currentMatchIndex - 1 + matches.length) % matches.length;
     setCurrentMatchIndex(newIndex);
     const match = matches[newIndex];
     if (match) jumpToMatch(match);
-  }, [matches, currentMatchIndex, jumpToMatch]);
+  }, [isOpen, matches, currentMatchIndex, jumpToMatch]);
 
   // Handle key press
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (e.shiftKey) {

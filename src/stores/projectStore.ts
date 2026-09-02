@@ -27,6 +27,10 @@ let projectOpenRequestToken = 0;
 let projectListRequestToken = 0;
 let projectFileRequestToken = 0;
 let projectFileOperationsPending = 0;
+let projectPendingOperations = 0;
+// Refresh queues belong to a project session, not merely a project ID. A
+// detached A-session refresh must never block a later A session after
+// A→B→A, even though the durable project identity is the same.
 const fileRefreshTails = new Map<string, Promise<ProjectFile[]>>();
 const fileDurableCompletionVersions = new Map<string, number>();
 // List reads must not roll back a successful durable project mutation that
@@ -35,6 +39,7 @@ let projectMutationRequestToken = 0;
 let projectDurableCompletionToken = 0;
 
 function refreshProjectFilesAfterMutation(projectId: string, projectOwnerToken: number, completionVersion: number): Promise<ProjectFile[]> {
+  const sessionKey = `${projectId}:${projectOwnerToken}`;
   const refresh = async (): Promise<ProjectFile[]> => {
     const files = await fileApi.list(projectId);
     const ownsProject = () => projectOpenRequestToken === projectOwnerToken && useProjectStore.getState().currentProject?.id === projectId;
@@ -48,11 +53,11 @@ function refreshProjectFilesAfterMutation(projectId: string, projectOwnerToken: 
     useProjectStore.setState({ files });
     return files;
   };
-  const previous = fileRefreshTails.get(projectId);
+  const previous = fileRefreshTails.get(sessionKey);
   const next = previous ? previous.then(refresh, refresh) : refresh();
-  fileRefreshTails.set(projectId, next);
+  fileRefreshTails.set(sessionKey, next);
   const cleanup = () => {
-    if (fileRefreshTails.get(projectId) === next) fileRefreshTails.delete(projectId);
+    if (fileRefreshTails.get(sessionKey) === next) fileRefreshTails.delete(sessionKey);
   };
   void next.then(cleanup, cleanup);
   return next;
@@ -111,25 +116,36 @@ export const useProjectStore = create<ProjectState>()(
 
       // Load all projects
       loadProjects: async () => {
+        projectPendingOperations += 1;
+        const finish = () => {
+          projectPendingOperations = Math.max(0, projectPendingOperations - 1);
+          if (projectPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++projectListRequestToken;
         const mutationToken = projectMutationRequestToken;
         const durableCompletionToken = projectDurableCompletionToken;
         set({ isLoading: true, error: null });
         try {
           const projects = await projectApi.list();
-          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) return;
-          set({ projects, isLoading: false });
+          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
+          set({ projects });
+          finish();
         } catch (error) {
-          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) return;
+          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to load projects',
-            isLoading: false,
           });
+          finish();
         }
       },
 
       // Create a new project
       createProject: async (name, sourceLang, targetLang, path) => {
+        projectPendingOperations += 1;
+        const finish = () => {
+          projectPendingOperations = Math.max(0, projectPendingOperations - 1);
+          if (projectPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++projectOpenRequestToken;
         const mutationToken = ++projectMutationRequestToken;
         projectListRequestToken += 1;
@@ -143,28 +159,44 @@ export const useProjectStore = create<ProjectState>()(
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.create(name, sourceLang, targetLang, path);
-          if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) throw new Error('Project creation superseded');
           projectDurableCompletionToken += 1;
+          const ownsUi = requestToken === projectOpenRequestToken && mutationToken === projectMutationRequestToken;
           set((state) => ({
-            projects: [...state.projects, project],
-            currentProject: project,
-            currentFile: null,
-            files: [], // New project has no files
-            isLoading: false,
+            projects: state.projects.some(item => item.id === project.id)
+              ? state.projects.map(item => item.id === project.id ? project : item)
+              : [...state.projects, project],
+            ...(ownsUi ? {
+              currentProject: project,
+              currentFile: null,
+              files: [], // New project has no files
+            } : {}),
           }));
+          finish();
+          // The durable project remains in the canonical list even when a
+          // newer open/create owns the UI. Keep the superseded outcome
+          // observable to callers so stale modal continuations stop.
+          if (!ownsUi) throw new Error('Project creation superseded');
           return project;
         } catch (error) {
-          if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) throw error;
+          if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) {
+            finish();
+            throw error;
+          }
           set({
             error: error instanceof Error ? error.message : 'Failed to create project',
-            isLoading: false,
           });
+          finish();
           throw error;
         }
       },
 
       // Open an existing project
       openProject: async (id) => {
+        projectPendingOperations += 1;
+        const finish = () => {
+          projectPendingOperations = Math.max(0, projectPendingOperations - 1);
+          if (projectPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++projectOpenRequestToken;
         projectListRequestToken += 1;
         projectFileRequestToken += 1;
@@ -177,29 +209,29 @@ export const useProjectStore = create<ProjectState>()(
         try {
           const project = await projectApi.get(id);
           if (project) {
-            if (requestToken !== projectOpenRequestToken) return;
+            if (requestToken !== projectOpenRequestToken) { finish(); return; }
             // Load project files
             const files = await fileApi.list(id);
-            if (requestToken !== projectOpenRequestToken) return;
+            if (requestToken !== projectOpenRequestToken) { finish(); return; }
             set({
               currentProject: project,
               currentFile: null,
               files,
-              isLoading: false,
             });
+            finish();
           } else {
-            if (requestToken !== projectOpenRequestToken) return;
+            if (requestToken !== projectOpenRequestToken) { finish(); return; }
             set({
               error: 'Project not found',
-              isLoading: false,
             });
+            finish();
           }
         } catch (error) {
-          if (requestToken !== projectOpenRequestToken) return;
+          if (requestToken !== projectOpenRequestToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to open project',
-            isLoading: false,
           });
+          finish();
         }
       },
 
@@ -223,6 +255,11 @@ export const useProjectStore = create<ProjectState>()(
 
       // Update project
       updateProject: async (project) => {
+        projectPendingOperations += 1;
+        const finish = () => {
+          projectPendingOperations = Math.max(0, projectPendingOperations - 1);
+          if (projectPendingOperations === 0) set({ isLoading: false });
+        };
         const mutationToken = ++projectMutationRequestToken;
         const projectOwnerToken = projectOpenRequestToken;
         const ownsUi = () => mutationToken === projectMutationRequestToken && projectOwnerToken === projectOpenRequestToken;
@@ -236,7 +273,7 @@ export const useProjectStore = create<ProjectState>()(
         set({ isLoading: true, error: null });
         try {
           await projectApi.update(project);
-          if (mutationToken !== projectMutationRequestToken) return;
+          if (mutationToken !== projectMutationRequestToken) { finish(); return; }
           projectDurableCompletionToken += 1;
           set((state) => ({
             projects: state.projects.map((p) =>
@@ -246,37 +283,42 @@ export const useProjectStore = create<ProjectState>()(
               state.currentProject?.id === project.id
                 ? project
                 : state.currentProject,
-            isLoading: ownsUi() ? false : state.isLoading,
           }));
+          finish();
         } catch (error) {
           if (ownsUi()) set({
               error: error instanceof Error ? error.message : 'Failed to update project',
-              isLoading: false,
             });
+          finish();
         }
       },
 
       // Delete project
       deleteProject: async (id) => {
+        projectPendingOperations += 1;
+        const finish = () => {
+          projectPendingOperations = Math.max(0, projectPendingOperations - 1);
+          if (projectPendingOperations === 0) set({ isLoading: false });
+        };
         const mutationToken = ++projectMutationRequestToken;
         const projectOwnerToken = projectOpenRequestToken;
         const ownsUi = () => mutationToken === projectMutationRequestToken && projectOwnerToken === projectOpenRequestToken;
         set({ isLoading: true, error: null });
         try {
           await projectApi.delete(id);
-          if (mutationToken !== projectMutationRequestToken) return;
+          if (mutationToken !== projectMutationRequestToken) { finish(); return; }
           projectDurableCompletionToken += 1;
           set((state) => ({
             projects: state.projects.filter((p) => p.id !== id),
             currentProject:
               state.currentProject?.id === id ? null : state.currentProject,
-            isLoading: ownsUi() ? false : state.isLoading,
           }));
+          finish();
         } catch (error) {
           if (ownsUi()) set({
               error: error instanceof Error ? error.message : 'Failed to delete project',
-              isLoading: false,
             });
+          finish();
         }
       },
 

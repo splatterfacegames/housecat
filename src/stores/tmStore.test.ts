@@ -149,6 +149,40 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().isLoading).toBe(false);
   });
 
+  it('retains both durable creates when the older request completes last', async () => {
+    let resolveA!: (value: TranslationMemory) => void;
+    let resolveB!: (value: TranslationMemory) => void;
+    vi.mocked(tmApi.create).mockImplementationOnce(() => new Promise(resolve => { resolveA = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveB = resolve; }));
+    const creatingA = useTmStore.getState().createTm('A', 'en', 'ja', 'project');
+    const creatingB = useTmStore.getState().createTm('B', 'en', 'ja', 'project');
+    resolveB({ id: 'tm-b' } as never);
+    await creatingB;
+    resolveA({ id: 'tm-a' } as never);
+    await creatingA;
+
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-b', 'tm-a']);
+  });
+
+  it('keeps loading owned while an overlapping TM list fails before create succeeds', async () => {
+    let resolveCreate!: (value: TranslationMemory) => void;
+    let rejectList!: (error: Error) => void;
+    vi.mocked(tmApi.create).mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    vi.mocked(tmApi.list).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectList = reject; }));
+
+    const loading = useTmStore.getState().loadTms();
+    const creating = useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    rejectList(new Error('stale list failure'));
+    await loading;
+    expect(useTmStore.getState().isLoading).toBe(true);
+    resolveCreate({ id: 'tm-new' } as never);
+    await creating;
+
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
+    expect(useTmStore.getState().error).toBeNull();
+    expect(useTmStore.getState().isLoading).toBe(false);
+  });
+
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(

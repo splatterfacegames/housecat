@@ -56,7 +56,7 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, importFile, isLoading, error } = useProjectStore();
+  const { createProject, importFile, getProjectSessionToken, isLoading, error } = useProjectStore();
   const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
@@ -103,12 +103,22 @@ export function NewProjectModal() {
     setIsSubmitting(true);
 
     try {
-      await createProject(name, sourceLang, targetLang, path);
+      const createdProject = await createProject(name, sourceLang, targetLang, path);
       if (!mountedRef.current || operation !== operationRef.current) return;
       setPendingImportPath(null);
       if (fileToImport) {
         try {
-          await importFile(fileToImport);
+          const importOwner = createdProject && typeof getProjectSessionToken === 'function'
+            ? { projectId: createdProject.id, sessionToken: getProjectSessionToken() }
+            : undefined;
+          const imported = importOwner
+            ? await importFile(fileToImport, importOwner)
+            : await importFile(fileToImport);
+          // An import that outlived the project/session is a silent stale
+          // completion. Do not toast or close a modal now owned by another
+          // project. Older test/dev adapters may return void and remain
+          // compatible until they adopt the structured result.
+          if (imported?.owned === false) return;
           if (mountedRef.current && operation === operationRef.current) {
             addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
           }
