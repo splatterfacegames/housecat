@@ -19,6 +19,9 @@ export interface ProjectProgress { segment: number; word: number; }
 let projectOpenRequestToken = 0;
 let projectListRequestToken = 0;
 let projectFileRequestToken = 0;
+// List reads must not roll back a successful durable project mutation that
+// started after the read.  This is intentionally separate from list ordering.
+let projectMutationRequestToken = 0;
 
 export const deriveProjectProgress = (stats: ProjectStats): ProjectProgress => ({
   segment: stats.total_segments === 0 ? 0 : stats.translated_segments / stats.total_segments * 100,
@@ -50,7 +53,7 @@ interface ProjectState {
   
   // File actions
   importFile: (filePath: string) => Promise<ImportResult>;
-  reimportFile: (fileId: string) => Promise<ImportResult>;
+  reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportResult>;
   selectFile: (file: ProjectFile | null) => void;
   
   // Utility
@@ -71,13 +74,14 @@ export const useProjectStore = create<ProjectState>()(
       // Load all projects
       loadProjects: async () => {
         const requestToken = ++projectListRequestToken;
+        const mutationToken = projectMutationRequestToken;
         set({ isLoading: true, error: null });
         try {
           const projects = await projectApi.list();
-          if (requestToken !== projectListRequestToken) return;
+          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken) return;
           set({ projects, isLoading: false });
         } catch (error) {
-          if (requestToken !== projectListRequestToken) return;
+          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to load projects',
             isLoading: false,
@@ -88,6 +92,7 @@ export const useProjectStore = create<ProjectState>()(
       // Create a new project
       createProject: async (name, sourceLang, targetLang, path) => {
         const requestToken = ++projectOpenRequestToken;
+        const mutationToken = ++projectMutationRequestToken;
         projectListRequestToken += 1;
         projectFileRequestToken += 1;
         // Invalidate the editor before the new project becomes visible. This
@@ -95,10 +100,11 @@ export const useProjectStore = create<ProjectState>()(
         // project's rows during the transition.
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();
+        useTmStore.getState().clearConcordance();
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.create(name, sourceLang, targetLang, path);
-          if (requestToken !== projectOpenRequestToken) throw new Error('Project creation superseded');
+          if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) throw new Error('Project creation superseded');
           set((state) => ({
             projects: [...state.projects, project],
             currentProject: project,
@@ -108,7 +114,7 @@ export const useProjectStore = create<ProjectState>()(
           }));
           return project;
         } catch (error) {
-          if (requestToken !== projectOpenRequestToken) throw error;
+          if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to create project',
             isLoading: false,
@@ -126,6 +132,7 @@ export const useProjectStore = create<ProjectState>()(
         // fetching the project/files is asynchronous.
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();
+        useTmStore.getState().clearConcordance();
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.get(id);
@@ -164,6 +171,7 @@ export const useProjectStore = create<ProjectState>()(
         // Teardown invalidates any pending TM result before the editor view is
         // unmounted; stale buttons/shortcuts must not remain actionable.
         useTmStore.getState().clearMatches();
+        useTmStore.getState().clearConcordance();
         useEditorStore.getState().clearSelectionOwnership();
         set({
           currentProject: null,
@@ -175,9 +183,11 @@ export const useProjectStore = create<ProjectState>()(
 
       // Update project
       updateProject: async (project) => {
+        const mutationToken = ++projectMutationRequestToken;
         set({ isLoading: true, error: null });
         try {
           await projectApi.update(project);
+          if (mutationToken !== projectMutationRequestToken) return;
           set((state) => ({
             projects: state.projects.map((p) =>
               p.id === project.id ? project : p
@@ -198,9 +208,11 @@ export const useProjectStore = create<ProjectState>()(
 
       // Delete project
       deleteProject: async (id) => {
+        const mutationToken = ++projectMutationRequestToken;
         set({ isLoading: true, error: null });
         try {
           await projectApi.delete(id);
+          if (mutationToken !== projectMutationRequestToken) return;
           set((state) => ({
             projects: state.projects.filter((p) => p.id !== id),
             currentProject:
@@ -271,10 +283,14 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       // Reimport a file (refresh from disk)
-      reimportFile: async (fileId: string) => {
+      reimportFile: async (fileId: string, owner) => {
         const { currentProject, currentFile } = get();
         if (!currentProject) {
           throw new Error('No project open');
+        }
+        if (owner && (owner.projectId !== currentProject.id || owner.fileId !== fileId ||
+          !get().files.some(file => file.id === fileId && file.project_id === currentProject.id))) {
+          throw new Error('Reimport request is stale');
         }
 
         const projectId = currentProject.id;
@@ -322,6 +338,7 @@ export const useProjectStore = create<ProjectState>()(
         const activeProject = get().currentProject;
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();
+        useTmStore.getState().clearConcordance();
         if (!file || !activeProject || file.project_id !== activeProject.id) {
           set({ currentFile: null, isLoading: false });
           return;

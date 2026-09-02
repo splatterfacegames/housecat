@@ -4,7 +4,7 @@
  * Clean Atlassian-style left navigation panel.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -44,6 +44,13 @@ export function Sidebar() {
   const [contextMenu, setContextMenu] = useState<FileContextMenuPosition | null>(null);
   const [isReimporting, setIsReimporting] = useState(false);
 
+  useEffect(() => {
+    if (contextMenu && (!currentProject || contextMenu.file.project_id !== currentProject.id ||
+      !files.some(file => file.id === contextMenu.file.id && file.project_id === currentProject.id))) {
+      setContextMenu(null);
+    }
+  }, [contextMenu, currentProject, files]);
+
   const handleContextMenu = useCallback((e: React.MouseEvent, file: ProjectFile) => {
     e.preventDefault();
     setContextMenu({ x: e.clientX, y: e.clientY, file });
@@ -75,25 +82,29 @@ export function Sidebar() {
 
     const fileId = contextMenu.file.id;
     const wasCurrentFile = currentFile?.id === fileId;
+    const projectId = currentProject?.id;
 
     setIsReimporting(true);
     closeContextMenu();
 
     try {
-      const result = await reimportFile(fileId);
+      const result = await reimportFile(fileId, { projectId: projectId ?? '', fileId });
       console.log(`Reimported ${result.filename}: ${result.segment_count} segments`);
 
       // Reload segments if this was the current file
-      if (wasCurrentFile) {
+      const latest = useProjectStore.getState();
+      if (wasCurrentFile && latest.currentProject?.id === projectId && latest.currentFile?.id === fileId) {
         await loadSegments(fileId);
       }
     } catch (error) {
+      const latest = useProjectStore.getState();
+      if (latest.currentProject?.id !== projectId || (wasCurrentFile && latest.currentFile?.id !== fileId)) return;
       console.error('Failed to reimport file:', error);
       alert(`Failed to reimport: ${error}`);
     } finally {
       setIsReimporting(false);
     }
-  }, [contextMenu, currentFile, reimportFile, loadSegments, closeContextMenu]);
+  }, [contextMenu, currentFile, currentProject?.id, reimportFile, loadSegments, closeContextMenu]);
 
   if (!currentProject || !leftPanelOpen) return null;
 

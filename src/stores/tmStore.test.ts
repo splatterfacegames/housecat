@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TmMatch, TranslationUnit } from '../types';
+import type { TmMatch, TranslationMemory, TranslationUnit } from '../types';
 
 const findMatches = vi.hoisted(() => vi.fn());
 
@@ -42,7 +42,10 @@ const match = (target: string): TmMatch => ({
 
 function resetStore() {
   useTmStore.setState({
+    tms: [],
     currentMatches: [],
+    concordanceResults: [],
+    concordanceProjectId: null,
     selectedMatchIndex: 0,
     matchRequest: null,
     isSearching: false,
@@ -84,6 +87,18 @@ describe('TM request ownership', () => {
       requestToken: useTmStore.getState().matchRequest?.token,
     })).toBe(true);
     expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
+  });
+
+  it('does not let a pre-create TM list overwrite the durable created TM', async () => {
+    let resolveList!: (value: TranslationMemory[]) => void;
+    vi.mocked(tmApi.list).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+    vi.mocked(tmApi.create).mockResolvedValueOnce({ id: 'tm-new' } as never);
+    const loading = useTmStore.getState().loadTms();
+    await useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
+    resolveList([]);
+    await loading;
+    expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
   });
 
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
@@ -169,8 +184,8 @@ describe('TM request ownership', () => {
       .mockReturnValueOnce(new Promise(resolve => { resolveA = resolve; }))
       .mockReturnValueOnce(new Promise(resolve => { resolveB = resolve; }));
     const search = useTmStore.getState().concordanceSearch;
-    const a = search('A', 'en', 'ja', ['tm-1']);
-    const b = search('B', 'en', 'ja', ['tm-1']);
+    const a = search('A', 'en', 'ja', ['tm-1'], 'project-a');
+    const b = search('B', 'en', 'ja', ['tm-1'], 'project-b');
     expect(tmApi.concordanceSearch).toHaveBeenCalledTimes(2);
     resolveB([match('B') as unknown as TranslationUnit]);
     await b;
@@ -179,6 +194,17 @@ describe('TM request ownership', () => {
     await a;
     expect((useTmStore.getState().concordanceResults[0] as unknown as TmMatch)?.tu.target).toBe('B');
     expect(useTmStore.getState().isSearching).toBe(false);
+  });
+
+  it('rejects a settled concordance result after the project owner changes', async () => {
+    vi.mocked(tmApi.concordanceSearch).mockResolvedValueOnce([match('A') as unknown as TranslationUnit]);
+    await useTmStore.getState().concordanceSearch('A', 'en', 'ja', ['tm-1'], 'project-a');
+    expect(useTmStore.getState().concordanceProjectId).toBe('project-a');
+    useTmStore.getState().clearConcordance();
+    vi.mocked(tmApi.concordanceSearch).mockReturnValueOnce(new Promise(() => undefined));
+    void useTmStore.getState().concordanceSearch('B', 'en', 'ja', ['tm-1'], 'project-b');
+    expect(useTmStore.getState().concordanceResults).toEqual([]);
+    expect(useTmStore.getState().concordanceProjectId).toBe('project-b');
   });
 
   it('clears concordance ownership synchronously so a late result cannot repopulate it', async () => {

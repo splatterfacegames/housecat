@@ -93,7 +93,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
 
   // Push history only when the value differs from last pushed value
   const maybePushHistory = useCallback((previousValue: string, newValue: string) => {
-    if (previousValue !== newValue && lastPushedValueRef.current !== previousValue) {
+    const branchingAfterUndo = useEditorStore.getState().redoStack.length > 0;
+    if (previousValue !== newValue && (branchingAfterUndo || lastPushedValueRef.current !== previousValue)) {
       pushHistory(previousValue, newValue);
       lastPushedValueRef.current = previousValue;
     }

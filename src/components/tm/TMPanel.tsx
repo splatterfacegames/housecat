@@ -68,7 +68,8 @@ export function TMPanel() {
       concordanceQuery,
       currentProject.source_lang,
       currentProject.target_lang,
-      tmIds
+      tmIds,
+      currentProject.id
     );
   };
 

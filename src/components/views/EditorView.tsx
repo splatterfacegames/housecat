@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -39,37 +39,50 @@ export function EditorView() {
     splitViewHorizontal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
+  const tmIdsKey = (currentProject?.settings.tm_ids || []).join('\u001f');
+  const tmIds = useMemo(() => currentProject?.settings.tm_ids || [], [currentProject?.settings.tm_ids]);
+  const currentProjectId = currentProject?.id;
+  const currentFileId = currentFile?.id;
+  const currentSegmentId = currentSegment?.id;
+  const currentSegmentProjectId = currentSegment?.project_id;
+  const currentSegmentFileId = currentSegment?.file_id;
+  const currentSegmentSource = currentSegment?.source;
+  const currentProjectSourceLang = currentProject?.source_lang;
+  const currentProjectTargetLang = currentProject?.target_lang;
+  const segmentContextStatus = segmentContextRequest?.status;
 
   // Keyed on ids: the project object is replaced whenever its stats refresh,
   // and reloading segments here would reset the selection mid-edit.
   useEffect(() => {
-    if (currentFile) {
-      loadSegments(currentFile.id);
-    } else if (currentProject) {
-      loadProjectSegments(currentProject.id);
+    if (currentFileId) {
+      loadSegments(currentFileId);
+    } else if (currentProjectId) {
+      loadProjectSegments(currentProjectId);
     }
-  }, [currentFile?.id, currentProject?.id, loadSegments, loadProjectSegments]);
+  }, [currentFileId, currentProjectId, loadSegments, loadProjectSegments]);
 
-  useEffect(() => {
-    if (currentSegment && currentProject && segmentContextRequest?.status !== 'pending') {
-      const tmIds = currentProject.settings.tm_ids || [];
+  // Invalidate the prior ready result before the settings-driven lookup can
+  // paint. This prevents a same-segment settings change from briefly making
+  // the old TM result actionable.
+  useLayoutEffect(() => {
+    if (currentSegmentId && currentSegmentSource && currentProjectId && currentProjectSourceLang && currentProjectTargetLang && segmentContextStatus !== 'pending') {
       findMatches(
-        currentSegment.source,
-        currentProject.source_lang,
-        currentProject.target_lang,
+        currentSegmentSource,
+        currentProjectSourceLang,
+        currentProjectTargetLang,
         tmIds,
-        currentProject.id,
+        currentProjectId,
         segmentContext?.previous?.source,
         segmentContext?.next?.source,
         {
           notification: 'silent',
           operation: 'tm-match-refresh',
-          context: { segmentId: currentSegment.id },
+          context: { segmentId: currentSegmentId },
         },
         {
-          projectId: currentProject.id,
-          fileId: currentSegment.file_id,
-          segmentId: currentSegment.id,
+          projectId: currentProjectId,
+          fileId: currentSegmentFileId!,
+          segmentId: currentSegmentId,
           selectionGeneration,
           selectionToken,
         }
@@ -77,7 +90,7 @@ export function EditorView() {
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentSegment?.project_id, currentSegment?.file_id, currentSegment?.target, currentProject?.id, segmentContext, segmentContextRequest, selectionGeneration, selectionToken, findMatches, clearMatches]);
+  }, [currentSegmentId, currentSegmentProjectId, currentSegmentFileId, currentSegmentSource, currentProjectId, currentProjectSourceLang, currentProjectTargetLang, tmIdsKey, tmIds, segmentContext, segmentContextStatus, selectionGeneration, selectionToken, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {

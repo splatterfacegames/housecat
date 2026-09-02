@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/ui/Toast';
@@ -7,12 +7,14 @@ import { useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
 import { useTmStore } from './tmStore';
+import { TargetEditor } from '../components/editor/TargetEditor';
 import type { Segment } from '../types';
 
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null });
+const toIdentityForTest = (segment: Segment) => ({ projectId: segment.project_id, fileId: segment.file_id, segmentId: segment.id });
 
 describe('editor store', () => {
   beforeEach(() => {
@@ -72,6 +74,47 @@ describe('editor store', () => {
 
     expect(useEditorStore.getState().segments[0]?.status).toBe('reviewed');
     expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's1', status: 'reviewed' });
+  });
+
+  it('does not auto-navigate when a confirm completes after A-B-A navigation', async () => {
+    const first = seg('s1', 'one');
+    const second = seg('s2', 'two');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [first, second], filteredSegments: [first, second], currentSegment: first,
+      currentSegmentIndex: 0, editingTarget: 'one', isDirty: false,
+    });
+    let resolveConfirm!: () => void;
+    vi.spyOn(segmentApi, 'confirm').mockImplementation(() => new Promise(resolve => { resolveConfirm = resolve; }));
+    vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: first });
+
+    const confirming = useEditorStore.getState().confirmSegment();
+    await useEditorStore.getState().selectSegment(1);
+    await useEditorStore.getState().selectSegment(0);
+    resolveConfirm();
+    await confirming;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
+    expect(useEditorStore.getState().currentSegment?.status).toBe('reviewed');
+  });
+
+  it('continues a dirty confirm when a filter retains the exact editor owner', async () => {
+    const segment = seg('s1', 'v0');
+    useEditorStore.setState({
+      segments: [segment], filteredSegments: [segment], currentSegment: segment,
+      currentSegmentIndex: 0, editingTarget: 'v1', isDirty: true,
+    });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    vi.spyOn(segmentApi, 'confirm').mockResolvedValue();
+    const confirming = useEditorStore.getState().confirmSegment();
+    await Promise.resolve();
+    useEditorStore.getState().setSearchQuery('Source s1');
+    resolveSave();
+    await confirming;
+
+    expect(useEditorStore.getState().currentSegment?.status).toBe('reviewed');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('v1');
   });
 
   it('reconciles lock state after the current segment is re-acquired', async () => {
@@ -237,6 +280,92 @@ describe('editor store', () => {
     expect(useEditorStore.getState().segmentContext?.current.file_id).toBe('f');
     expect(getContext).toHaveBeenCalledTimes(1);
     expect(getContext).toHaveBeenCalledWith('same', expect.anything());
+  });
+
+  it('does not navigate history back when the dirty draft autosave fails', async () => {
+    const first = seg('s1', 'first');
+    const second = seg('s2', 'second');
+    const context = { current: second };
+    useEditorStore.setState({
+      segments: [first, second], filteredSegments: [first, second], currentSegment: second,
+      currentSegmentIndex: 1, editingTarget: 'unsaved second', isDirty: true,
+      navigationHistory: [toIdentityForTest(first), toIdentityForTest(second)], navigationHistoryIndex: -1,
+      segmentContext: context as never,
+    });
+    vi.spyOn(segmentApi, 'updateTarget').mockRejectedValue(new Error('save failed'));
+
+    await useEditorStore.getState().historyBack();
+
+    const state = useEditorStore.getState();
+    expect(state.currentSegment?.id).toBe('s2');
+    expect(state.editingTarget).toBe('unsaved second');
+    expect(state.isDirty).toBe(true);
+    expect(state.navigationHistoryIndex).toBe(-1);
+    expect(state.segmentContext).toBe(context);
+  });
+
+  it('does not navigate history forward when the dirty draft autosave fails', async () => {
+    const first = seg('s1', 'first');
+    const second = seg('s2', 'second');
+    useEditorStore.setState({
+      segments: [first, second], filteredSegments: [first, second], currentSegment: first,
+      currentSegmentIndex: 0, editingTarget: 'unsaved first', isDirty: true,
+      navigationHistory: [toIdentityForTest(first), toIdentityForTest(second)], navigationHistoryIndex: 0,
+    });
+    vi.spyOn(segmentApi, 'updateTarget').mockRejectedValue(new Error('save failed'));
+
+    await useEditorStore.getState().historyForward();
+
+    const state = useEditorStore.getState();
+    expect(state.currentSegment?.id).toBe('s1');
+    expect(state.editingTarget).toBe('unsaved first');
+    expect(state.isDirty).toBe(true);
+    expect(state.navigationHistoryIndex).toBe(0);
+  });
+
+  it('truncates redo with the actual value when editing branches after undo', () => {
+    const segment = seg('s1', '');
+    useEditorStore.setState({
+      currentSegment: segment,
+      editingTarget: 'a',
+      undoStack: [],
+      redoStack: [],
+    });
+
+    useEditorStore.getState().pushHistory('a', 'ab');
+    useEditorStore.getState().setEditingTarget('ab');
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().editingTarget).toBe('a');
+    expect(useEditorStore.getState().canRedo()).toBe(true);
+
+    // This is the first edit after undo. It must replace the redo branch,
+    // even if the editor's de-duplication ref still contains "a".
+    useEditorStore.getState().pushHistory('a', 'ac');
+    useEditorStore.getState().setEditingTarget('ac');
+    expect(useEditorStore.getState().redoStack).toHaveLength(0);
+    expect(useEditorStore.getState().canRedo()).toBe(false);
+    useEditorStore.getState().undo();
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().editingTarget).toBe('ac');
+  });
+
+  it('TargetEditor pushes a real branch edit after undo instead of preserving stale redo', () => {
+    const segment = seg('s1', '');
+    useEditorStore.setState({
+      currentSegment: segment, editingTarget: 'a', isDirty: true,
+      undoStack: [], redoStack: [],
+    });
+    useProjectStore.setState({ currentProject: { id: 'p', source_lang: 'en', target_lang: 'fr', settings: { tm_ids: [], glossary_ids: [] } } as never, currentFile: null });
+    const view = render(createElement(TargetEditor, { segment }));
+    const textarea = view.container.querySelector('textarea')!;
+
+    fireEvent.change(textarea, { target: { value: 'ab' } });
+    useEditorStore.getState().undo();
+    fireEvent.change(textarea, { target: { value: 'ac' } });
+
+    const state = useEditorStore.getState();
+    expect(state.undoStack.at(-1)?.newValue).toBe('ac');
+    expect(state.redoStack).toHaveLength(0);
   });
 
   it('preserves a dirty draft when a filter retains the exact current segment', () => {

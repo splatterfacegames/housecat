@@ -79,6 +79,30 @@ describe('project store', () => {
     expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
+  it('does not let an older project list erase a durable create', async () => {
+    let resolveList!: (value: typeof project[]) => void;
+    vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    const created = { ...project, id: 'created' };
+    vi.spyOn(projectApi, 'create').mockResolvedValue(created);
+    const loading = useProjectStore.getState().loadProjects();
+    await useProjectStore.getState().createProject('Created', 'en', 'fr', '/created');
+    resolveList([]);
+    await loading;
+    expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created']);
+  });
+
+  it('does not let an older project list revive a durably deleted project', async () => {
+    let resolveList!: (value: typeof project[]) => void;
+    vi.spyOn(projectApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    vi.spyOn(projectApi, 'delete').mockResolvedValue();
+    useProjectStore.setState({ projects: [project] });
+    const loading = useProjectStore.getState().loadProjects();
+    await useProjectStore.getState().deleteProject(project.id);
+    resolveList([project]);
+    await loading;
+    expect(useProjectStore.getState().projects).toEqual([]);
+  });
+
   it('does not publish an import file list after the project is closed', async () => {
     const current = { ...project, id: 'p1' };
     const imported = { id: 'file-a', project_id: 'p1', name: 'a', path: '/a', source_lang: 'en', target_lang: 'fr' };

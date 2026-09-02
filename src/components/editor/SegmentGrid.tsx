@@ -379,9 +379,9 @@ export function SegmentGrid() {
             onClick={() => {
               if (!filterQaIssues && currentProject?.id) {
                 // The filter reads the freshly loaded issue set, so wait for it
-                void loadQaResults(currentProject.id).then(() =>
-                  setFilterQaIssues(true)
-                );
+                void loadQaResults(currentProject.id).then((loaded) => {
+                  if (loaded) setFilterQaIssues(true);
+                });
                 return;
               }
               setFilterQaIssues(!filterQaIssues);

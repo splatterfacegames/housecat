@@ -27,10 +27,32 @@ export function GlossaryPanel() {
   const [searchResults, setSearchResults] = useState<GlossaryEntry[]>([]);
   const matchRequestRef = useRef(0);
   const searchRequestRef = useRef(0);
+  // A search is owned by the project and the exact glossary configuration
+  // that initiated it.  Keep this identity in refs so a settings change
+  // invalidates an in-flight result during the render that observes it.
+  const glossarySettingsKey = (currentProject?.settings.glossary_ids ?? []).join('\u001f');
+  const searchOwnerKey = `${currentProject?.id ?? ''}:${glossarySettingsKey}`;
+  const searchOwnerKeyRef = useRef(searchOwnerKey);
+  const searchResultsOwnerKeyRef = useRef<string | null>(null);
+  const searchQueryOwnerKeyRef = useRef<string | null>(searchOwnerKey);
+  const matchingOwnerKeyRef = useRef<string | null>(null);
+  if (searchOwnerKeyRef.current !== searchOwnerKey) {
+    searchOwnerKeyRef.current = searchOwnerKey;
+    searchRequestRef.current += 1;
+    searchResultsOwnerKeyRef.current = null;
+    searchQueryOwnerKeyRef.current = null;
+    matchingOwnerKeyRef.current = null;
+  }
+
+  const matchingOwnerKey = currentSegment
+    ? `${searchOwnerKey}:${currentSegment.project_id}:${currentSegment.file_id}:${currentSegment.id}:${selectionGeneration}:${selectionToken}`
+    : null;
+  const visibleSearchQuery = searchQueryOwnerKeyRef.current === searchOwnerKey ? searchQuery : '';
 
   useEffect(() => {
     const requestId = ++matchRequestRef.current;
     setMatchingTerms([]);
+    matchingOwnerKeyRef.current = null;
     setIsLoading(false);
     if (currentSegment && currentProject?.settings.glossary_ids?.length) {
       const projectId = currentProject.id;
@@ -43,17 +65,22 @@ export function GlossaryPanel() {
           if (requestId === matchRequestRef.current &&
             latest.selectionGeneration === selectionGeneration && latest.selectionToken === selectionToken &&
             latest.currentSegment?.project_id === projectId && latest.currentSegment.file_id === fileId && latest.currentSegment.id === segmentId &&
-            useProjectStore.getState().currentProject?.id === projectId) setMatchingTerms(terms);
+            useProjectStore.getState().currentProject?.id === projectId) {
+            matchingOwnerKeyRef.current = `${searchOwnerKey}:${projectId}:${fileId}:${segmentId}:${selectionGeneration}:${selectionToken}`;
+            setMatchingTerms(terms);
+          }
         })
         .catch(() => { /* stale/failed panel refresh is non-critical */ })
         .finally(() => { if (requestId === matchRequestRef.current) setIsLoading(false); });
     }
-  }, [currentSegment, currentSegment?.id, currentSegment?.file_id, currentSegment?.project_id, currentSegment?.source, currentProject?.id, currentProject?.settings?.glossary_ids, selectionGeneration, selectionToken]);
+  }, [currentSegment, currentSegment?.id, currentSegment?.file_id, currentSegment?.project_id, currentSegment?.source, currentProject?.id, currentProject?.settings?.glossary_ids, searchOwnerKey, selectionGeneration, selectionToken]);
 
   const handleSearch = async () => {
     const requestId = ++searchRequestRef.current;
+    const ownerKey = searchOwnerKeyRef.current;
     setSearchResults([]);
-    if (!searchQuery.trim() || !currentProject?.settings.glossary_ids?.length) {
+    searchResultsOwnerKeyRef.current = null;
+    if (searchQueryOwnerKeyRef.current !== ownerKey || !searchQuery.trim() || !currentProject?.settings.glossary_ids?.length) {
       return;
     }
 
@@ -63,9 +90,17 @@ export function GlossaryPanel() {
         searchQuery,
         currentProject.settings.glossary_ids
       );
-      if (requestId === searchRequestRef.current && useProjectStore.getState().currentProject?.id === projectId) setSearchResults(terms);
+      const latestProject = useProjectStore.getState().currentProject;
+      const latestSettingsKey = (latestProject?.settings.glossary_ids ?? []).join('\u001f');
+      if (requestId === searchRequestRef.current &&
+        ownerKey === searchOwnerKeyRef.current &&
+        latestProject?.id === projectId &&
+        `${latestProject.id}:${latestSettingsKey}` === ownerKey) {
+        searchResultsOwnerKeyRef.current = ownerKey;
+        setSearchResults(terms);
+      }
     } catch (error) {
-      if (requestId === searchRequestRef.current) console.error('Search failed:', error);
+      if (requestId === searchRequestRef.current && ownerKey === searchOwnerKeyRef.current) console.error('Search failed:', error);
     }
   };
 
@@ -142,8 +177,8 @@ export function GlossaryPanel() {
           />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(e) => { searchRequestRef.current += 1; setSearchResults([]); setSearchQuery(e.target.value); }}
+            value={visibleSearchQuery}
+            onChange={(e) => { searchQueryOwnerKeyRef.current = searchOwnerKey; searchRequestRef.current += 1; setSearchResults([]); searchResultsOwnerKeyRef.current = null; setSearchQuery(e.target.value); }}
             onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
             placeholder="Search terms..."
             style={{
@@ -176,9 +211,9 @@ export function GlossaryPanel() {
           }}>
             Loading...
           </div>
-        ) : searchQuery && searchResults.length > 0 ? (
+        ) : searchResultsOwnerKeyRef.current === searchOwnerKey && visibleSearchQuery && searchResults.length > 0 ? (
           <TermList terms={searchResults} title="Search Results" />
-        ) : matchingTerms.length > 0 ? (
+        ) : matchingOwnerKeyRef.current === matchingOwnerKey && matchingTerms.length > 0 ? (
           <TermList terms={matchingTerms} title="Matched Terms" />
         ) : (
           <div style={{

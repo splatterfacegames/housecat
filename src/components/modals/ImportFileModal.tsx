@@ -154,9 +154,11 @@ export function ImportFileModal() {
 
   const handleImport = async () => {
     if (!selectedFile || !currentProject) return;
+    const projectId = currentProject.id;
 
     try {
       const result = await importFile(selectedFile);
+      if (useProjectStore.getState().currentProject?.id !== projectId) return;
       const imported = useProjectStore
         .getState()
         .files.find((f) => f.filename === result.filename);
@@ -172,6 +174,7 @@ export function ImportFileModal() {
       });
       closeImportFileModal();
     } catch (err) {
+      if (useProjectStore.getState().currentProject?.id !== projectId) return;
       addNotification({
         type: 'error',
         title: 'Import failed',
