@@ -916,6 +916,76 @@ describe('characterStore import safety', () => {
     expect(state.deletionBarriers).toEqual({});
   });
 
+  it('survives a devtools JSON round-trip while a delete barrier is pending', async () => {
+    const ownerProject = 'project-a';
+    const linkedProject = 'project-b';
+    const shared = { ...card('devtools-restored-card'), project_id: ownerProject };
+    const restored = {
+      ...shared,
+      revision: 2,
+      data: { ...shared.data, description: 'restored after devtools jump' },
+    };
+    const unrelated = { ...card('devtools-unrelated-card'), project_id: linkedProject };
+    const delayedCards = deferred<CharacterCard[]>();
+    const delayedSpeakers = deferred<SpeakerMapping[]>();
+    const listCards = vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === ownerProject ? Promise.resolve([shared]) : delayedCards.promise
+    );
+    const listSpeakers = vi
+      .spyOn(characterApi, 'listSpeakers')
+      .mockImplementation((projectId) =>
+        projectId === ownerProject
+          ? Promise.resolve([
+              { project_id: ownerProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+            ])
+          : delayedSpeakers.promise
+      );
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(ownerProject);
+    const loading = useCharacterStore.getState().loadCards(linkedProject);
+    await Promise.resolve();
+    await useCharacterStore.getState().deleteCard(shared.id, ownerProject, 'global');
+
+    const stateBeforeRoundTrip = useCharacterStore.getState();
+    const restoredState = JSON.parse(JSON.stringify(stateBeforeRoundTrip));
+    expect(restoredState.deletionBarriers[shared.id]?.pendingLoads).toEqual(
+      stateBeforeRoundTrip.deletionBarriers[shared.id]?.pendingLoads
+    );
+    useCharacterStore.setState(restoredState);
+
+    delayedCards.resolve([shared, unrelated]);
+    delayedSpeakers.resolve([
+      { project_id: linkedProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    await expect(loading).resolves.toBeUndefined();
+
+    let state = useCharacterStore.getState();
+    expect(state.cards).toEqual([unrelated]);
+    expect(state.speakers).toEqual([
+      { project_id: linkedProject, speaker: 'INES', card_id: null, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    expect(state.deletionBarriers).toEqual({});
+
+    listCards.mockResolvedValue([restored, unrelated]);
+    listSpeakers.mockResolvedValue([
+      { project_id: linkedProject, speaker: 'INES', card_id: restored.id, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    await useCharacterStore.getState().loadCards(linkedProject);
+
+    state = useCharacterStore.getState();
+    expect(state.cards).toEqual([restored, unrelated]);
+    expect(state.speakers[0]?.card_id).toBe(restored.id);
+
+    await useCharacterStore.getState().deleteCard(shared.id, linkedProject, 'global');
+    state = useCharacterStore.getState();
+    expect(state.cards).toEqual([unrelated]);
+    expect(state.deletionBarriers).toEqual({});
+  });
+
   it('does not retain a delete barrier when no card load is active', async () => {
     const projectId = 'project-no-active-load';
     const shared = { ...card('no-active-load-card'), project_id: projectId };
