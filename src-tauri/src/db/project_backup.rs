@@ -839,9 +839,9 @@ pub fn restore_project_to(
         if (asset.table != "project_files" && asset.table != "character_cards")
             || asset.row_id.is_empty()
             || safe_relative(relative_member)
-                .map_or(true, |path| path.as_os_str().is_empty())
+                .is_none_or(|path| path.as_os_str().is_empty())
             || safe_relative(&asset.restored_path)
-                .map_or(true, |path| path.as_os_str().is_empty())
+                .is_none_or(|path| path.as_os_str().is_empty())
         {
             return Err(ProjectBackupError::Invalid(format!(
                 "missing or unsafe asset member: {}",
@@ -861,7 +861,7 @@ pub fn restore_project_to(
             .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
         if expanded_total
             .checked_add(declared_asset_total)
-            .map_or(true, |total| total > limits.max_total_expanded_bytes)
+            .is_none_or(|total| total > limits.max_total_expanded_bytes)
         {
             return Err(ProjectBackupError::Invalid(
                 "archive exceeds the total expanded size limit".into(),
@@ -894,7 +894,7 @@ pub fn restore_project_to(
     }
     if expanded_total
         .checked_add(declared_asset_total)
-        .map_or(true, |total| total > limits.max_total_expanded_bytes)
+        .is_none_or(|total| total > limits.max_total_expanded_bytes)
     {
         return Err(ProjectBackupError::Invalid(
             "archive exceeds the total expanded size limit".into(),
@@ -1807,7 +1807,7 @@ fn remove_owned_directory(path: &Path, token: &str) -> std::io::Result<()> {
     }
     if std::fs::read_to_string(path.join(".housecat-restore-owner"))
         .ok()
-        .map_or(true, |contents| contents.trim() != token)
+        .is_none_or(|contents| contents.trim() != token)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -2993,7 +2993,7 @@ fn validate_manifest_assets(
             }
         }
         if asset.table == "character_cards"
-            && row.get("avatar_path").map_or(true, |v| v.is_null())
+            && row.get("avatar_path").is_none_or(|v| v.is_null())
         {
             return Err(ProjectBackupError::Invalid(
                 "manifest maps card without avatar".into(),
@@ -3812,7 +3812,7 @@ fn read_zip_table_limited(
     check_zip_entry_limits(name, declared_size, entry.compressed_size(), max_size)?;
     if expanded_total
         .checked_add(declared_size)
-        .map_or(true, |total| total > limits.max_total_expanded_bytes)
+        .is_none_or(|total| total > limits.max_total_expanded_bytes)
     {
         return Err(ProjectBackupError::Invalid(
             "archive exceeds the total expanded size limit".into(),
@@ -3872,7 +3872,7 @@ fn read_zip_entry_limited(
     check_zip_entry_limits(name, declared_size, entry.compressed_size(), max_size)?;
     if expanded_total
         .checked_add(declared_size)
-        .map_or(true, |total| total > limits.max_total_expanded_bytes)
+        .is_none_or(|total| total > limits.max_total_expanded_bytes)
     {
         return Err(ProjectBackupError::Invalid(
             "archive exceeds the total expanded size limit".into(),

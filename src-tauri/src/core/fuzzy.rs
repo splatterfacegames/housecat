@@ -118,7 +118,7 @@ impl FuzzyMatcher {
             .collect();
 
         // Sort by score descending
-        matches.sort_by(|a, b| b.score.cmp(&a.score));
+        matches.sort_by_key(|a| std::cmp::Reverse(a.score));
         
         // Limit results
         matches.truncate(self.config.max_results);

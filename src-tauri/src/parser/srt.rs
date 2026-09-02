@@ -281,6 +281,45 @@ impl BilingualParser for SrtParser {
     }
 }
 
+struct LineRange<'a> {
+    start: usize,
+    content_end: usize,
+    ending: &'a str,
+    content: &'a str,
+}
+
+fn line_ranges<'a>(text: &'a str) -> Vec<LineRange<'a>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    for (offset, line) in text.split_inclusive('\n').enumerate() {
+        let _ = offset;
+        let ending = if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let content_end = start + line.len() - ending.len();
+        result.push(LineRange {
+            start,
+            content_end,
+            ending,
+            content: &text[start..content_end],
+        });
+        start += line.len();
+    }
+    if start < text.len() || text.is_empty() {
+        result.push(LineRange {
+            start,
+            content_end: text.len(),
+            ending: "",
+            content: &text[start..],
+        });
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,43 +377,4 @@ With multiple lines.
         assert!(output.windows(2).any(|w| w == b"\r\n"));
         assert!(String::from_utf8_lossy(&output).contains("00:00:01,000 --> 00:00:02,000"));
     }
-}
-
-struct LineRange<'a> {
-    start: usize,
-    content_end: usize,
-    ending: &'a str,
-    content: &'a str,
-}
-
-fn line_ranges<'a>(text: &'a str) -> Vec<LineRange<'a>> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    for (offset, line) in text.split_inclusive('\n').enumerate() {
-        let _ = offset;
-        let ending = if line.ends_with("\r\n") {
-            "\r\n"
-        } else if line.ends_with('\n') {
-            "\n"
-        } else {
-            ""
-        };
-        let content_end = start + line.len() - ending.len();
-        result.push(LineRange {
-            start,
-            content_end,
-            ending,
-            content: &text[start..content_end],
-        });
-        start += line.len();
-    }
-    if start < text.len() || text.is_empty() {
-        result.push(LineRange {
-            start,
-            content_end: text.len(),
-            ending: "",
-            content: &text[start..],
-        });
-    }
-    result
 }

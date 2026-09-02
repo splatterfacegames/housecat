@@ -389,6 +389,77 @@ impl YamlParser {
     }
 }
 
+/// Find a scalar by its parsed mapping path, never by its text. This keeps a
+/// comment or an earlier duplicate value from capturing a translation.
+fn locate_yaml_scalar(
+    text: &str,
+    path: Option<&String>,
+    ordinal: Option<usize>,
+) -> Option<(usize, usize, Option<char>)> {
+    let wanted = path?;
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut scalar_count = 0usize;
+    let mut offset = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line = raw
+            .strip_suffix('\n')
+            .unwrap_or(raw)
+            .strip_suffix('\r')
+            .unwrap_or(raw.strip_suffix('\n').unwrap_or(raw));
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+            offset += raw.len();
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        while stack.last().is_some_and(|(level, _)| *level >= indent) {
+            stack.pop();
+        }
+        let colon = trimmed.find(':')?;
+        let key = trimmed[..colon].trim().trim_matches(['\"', '\'']);
+        if key.is_empty() {
+            offset += raw.len();
+            continue;
+        }
+        let current = if stack.is_empty() {
+            key.to_string()
+        } else {
+            format!(
+                "{}.{}",
+                stack
+                    .iter()
+                    .map(|(_, k)| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+                key
+            )
+        };
+        let value_start_rel =
+            colon + 1 + trimmed[colon + 1..].len() - trimmed[colon + 1..].trim_start().len();
+        let value_text = trimmed[colon + 1..].trim_start();
+        let value_text = value_text
+            .split_once(" #")
+            .map(|(v, _)| v.trim_end())
+            .unwrap_or(value_text);
+        if !value_text.is_empty() && !value_text.starts_with('|') && !value_text.starts_with('>') {
+            scalar_count += 1;
+            if &current == wanted || ordinal == Some(scalar_count) {
+                let start = offset + line.len() - trimmed.len() + value_start_rel;
+                let end = start + value_text.len();
+                let quote = value_text
+                    .chars()
+                    .next()
+                    .filter(|c| *c == '\'' || *c == '"');
+                return Some((start, end, quote));
+            }
+        } else {
+            stack.push((indent, key.to_string()));
+        }
+        offset += raw.len();
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,75 +591,4 @@ items:
         assert!(output.starts_with("# Hello\n"));
         assert!(output.contains("greeting: こんにちは"));
     }
-}
-
-/// Find a scalar by its parsed mapping path, never by its text. This keeps a
-/// comment or an earlier duplicate value from capturing a translation.
-fn locate_yaml_scalar(
-    text: &str,
-    path: Option<&String>,
-    ordinal: Option<usize>,
-) -> Option<(usize, usize, Option<char>)> {
-    let wanted = path?;
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut scalar_count = 0usize;
-    let mut offset = 0usize;
-    for raw in text.split_inclusive('\n') {
-        let line = raw
-            .strip_suffix('\n')
-            .unwrap_or(raw)
-            .strip_suffix('\r')
-            .unwrap_or(raw.strip_suffix('\n').unwrap_or(raw));
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
-            offset += raw.len();
-            continue;
-        }
-        let indent = line.len() - trimmed.len();
-        while stack.last().is_some_and(|(level, _)| *level >= indent) {
-            stack.pop();
-        }
-        let colon = trimmed.find(':')?;
-        let key = trimmed[..colon].trim().trim_matches(['\"', '\'']);
-        if key.is_empty() {
-            offset += raw.len();
-            continue;
-        }
-        let current = if stack.is_empty() {
-            key.to_string()
-        } else {
-            format!(
-                "{}.{}",
-                stack
-                    .iter()
-                    .map(|(_, k)| k.as_str())
-                    .collect::<Vec<_>>()
-                    .join("."),
-                key
-            )
-        };
-        let value_start_rel =
-            colon + 1 + trimmed[colon + 1..].len() - trimmed[colon + 1..].trim_start().len();
-        let value_text = trimmed[colon + 1..].trim_start();
-        let value_text = value_text
-            .split_once(" #")
-            .map(|(v, _)| v.trim_end())
-            .unwrap_or(value_text);
-        if !value_text.is_empty() && !value_text.starts_with('|') && !value_text.starts_with('>') {
-            scalar_count += 1;
-            if &current == wanted || ordinal == Some(scalar_count) {
-                let start = offset + line.len() - trimmed.len() + value_start_rel;
-                let end = start + value_text.len();
-                let quote = value_text
-                    .chars()
-                    .next()
-                    .filter(|c| *c == '\'' || *c == '"');
-                return Some((start, end, quote));
-            }
-        } else {
-            stack.push((indent, key.to_string()));
-        }
-        offset += raw.len();
-    }
-    None
 }

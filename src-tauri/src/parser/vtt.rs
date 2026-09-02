@@ -421,6 +421,38 @@ impl BilingualParser for VttParser {
     }
 }
 
+struct LineRange<'a> {
+    start: usize,
+    content_end: usize,
+    ending: &'a str,
+    content: &'a str,
+}
+
+fn line_ranges<'a>(text: &'a str) -> Vec<LineRange<'a>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+        let content_end = start + line.len() - ending.len();
+        result.push(LineRange {
+            start,
+            content_end,
+            ending,
+            content: &text[start..content_end],
+        });
+        start += line.len();
+    }
+    if start < text.len() || text.is_empty() {
+        result.push(LineRange {
+            start,
+            content_end: text.len(),
+            ending: "",
+            content: &text[start..],
+        });
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,36 +569,4 @@ Hello
         assert!(output.contains("align:center"));
         assert!(output.contains("Bonjour"));
     }
-}
-
-struct LineRange<'a> {
-    start: usize,
-    content_end: usize,
-    ending: &'a str,
-    content: &'a str,
-}
-
-fn line_ranges<'a>(text: &'a str) -> Vec<LineRange<'a>> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
-        let content_end = start + line.len() - ending.len();
-        result.push(LineRange {
-            start,
-            content_end,
-            ending,
-            content: &text[start..content_end],
-        });
-        start += line.len();
-    }
-    if start < text.len() || text.is_empty() {
-        result.push(LineRange {
-            start,
-            content_end: text.len(),
-            ending: "",
-            content: &text[start..],
-        });
-    }
-    result
 }

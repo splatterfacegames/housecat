@@ -549,7 +549,7 @@ fn is_owned_backup_name(name: &str, prefix: &str) -> bool {
         && parts
             .next()
             .is_some_and(|stamp| !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit()))
-        && parts.next().map_or(true, |attempt| {
+        && parts.next().is_none_or(|attempt| {
             !attempt.is_empty()
                 && attempt.chars().all(|c| c.is_ascii_digit())
                 && parts.next().is_none()
