@@ -19,7 +19,8 @@ fn main() {
     let db = match initialize_database() {
         Ok(db) => db,
         Err(e) => {
-            eprintln!("Failed to initialize database: {}", e);
+            let _ = e;
+            eprintln!("Failed to initialize database");
             std::process::exit(1);
         }
     };
@@ -167,7 +168,8 @@ fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
     let data_dir = dirs.data_dir();
     std::fs::create_dir_all(data_dir)?;
     if let Err(error) = housecat_lib::resilience::init_logging(data_dir) {
-        eprintln!("Failed to initialize file logging: {error}");
+        let _ = error;
+        eprintln!("Failed to initialize file logging");
         housecat_lib::resilience::install_fallback_panic_hook();
     }
 
@@ -179,7 +181,7 @@ fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
     // Run migrations
     run_migrations(&db)?;
 
-    println!("Database initialized at: {:?}", db_path);
+    log::info!("Database initialized");
 
     Ok(db)
 }

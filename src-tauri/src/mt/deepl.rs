@@ -3,12 +3,28 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
+use crate::models::LanguageCode;
 
 use super::{
     Formality, MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse,
-    provider_http_error,
-    map_language_code,
+    provider_http_error, validated_language_pair,
 };
+
+fn map_language_code_for_deepl(lang: &str, source: bool) -> String {
+    let base = lang.split('-').next().unwrap_or(lang).to_ascii_uppercase();
+    match (base.as_str(), source, lang.to_ascii_uppercase().as_str()) {
+        ("EN", true, _) => "EN".to_string(),
+        ("EN", false, "EN-GB") => "EN-GB".to_string(),
+        ("EN", false, "EN-US") => "EN-US".to_string(),
+        ("EN", false, _) => "EN-US".to_string(),
+        ("PT", false, "PT-BR") => "PT-BR".to_string(),
+        ("PT", true, _) => "PT".to_string(),
+        ("PT", false, _) => "PT-PT".to_string(),
+        ("ZH", _, _) => "ZH".to_string(),
+        ("ES", _, _) => "ES".to_string(),
+        _ => base,
+    }
+}
 
 /// DeepL MT provider
 pub struct DeepLProvider {
@@ -36,8 +52,8 @@ impl DeepLProvider {
     }
 
     fn translate_form(&self, request: &TranslationRequest) -> Vec<(&'static str, String)> {
-        let source_lang = map_language_code(&request.source_lang, "deepl");
-        let target_lang = map_language_code(&request.target_lang, "deepl");
+        let source_lang = map_language_code_for_deepl(&request.source_lang, true);
+        let target_lang = map_language_code_for_deepl(&request.target_lang, false);
         let mut form = vec![("text", request.text.clone()), ("target_lang", target_lang)];
         if !source_lang.is_empty() && source_lang != "AUTO" { form.push(("source_lang", source_lang)); }
         if let Some(formality) = request.formality {
@@ -56,6 +72,7 @@ impl MtProvider for DeepLProvider {
     }
 
     async fn translate(&self, request: &TranslationRequest) -> MtResult<TranslationResponse> {
+        validated_language_pair(request)?;
         let url = format!("{}/translate", self.base_url());
         
         let form = self.translate_form(request);
@@ -101,10 +118,14 @@ impl MtProvider for DeepLProvider {
 
         // Group by language pair
         let first = &requests[0];
+        validated_language_pair(first)?;
+        for request in requests.iter().skip(1) {
+            validated_language_pair(request)?;
+        }
         let url = format!("{}/translate", self.base_url());
         
-        let source_lang = map_language_code(&first.source_lang, "deepl");
-        let target_lang = map_language_code(&first.target_lang, "deepl");
+        let source_lang = map_language_code_for_deepl(&first.source_lang, true);
+        let target_lang = map_language_code_for_deepl(&first.target_lang, false);
 
         let texts: Vec<String> = requests.iter().map(|r| r.text.clone()).collect();
 
@@ -145,16 +166,22 @@ impl MtProvider for DeepLProvider {
     }
 
     fn supports_language(&self, source: &str, target: &str) -> bool {
-        let supported = [
+        if LanguageCode::new(source).is_err() || LanguageCode::new(target).is_err() {
+            return false;
+        }
+        let supported_source = [
             "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI", "FR",
             "HU", "ID", "IT", "JA", "KO", "LT", "LV", "NB", "NL", "PL",
             "PT", "RO", "RU", "SK", "SL", "SV", "TR", "UK", "ZH",
         ];
-        
-        let src = source.split('-').next().unwrap_or(source).to_uppercase();
-        let tgt = target.split('-').next().unwrap_or(target).to_uppercase();
-        
-        supported.contains(&src.as_str()) && supported.contains(&tgt.as_str())
+        let supported_target = [
+            "BG", "CS", "DA", "DE", "EL", "EN-GB", "EN-US", "ES", "ET", "FI", "FR",
+            "HU", "ID", "IT", "JA", "KO", "LT", "LV", "NB", "NL", "PL", "PT-BR", "PT-PT",
+            "RO", "RU", "SK", "SL", "SV", "TR", "UK", "ZH",
+        ];
+        let mapped_source = map_language_code_for_deepl(source, true);
+        let mapped_target = map_language_code_for_deepl(target, false);
+        supported_source.contains(&mapped_source.as_str()) && supported_target.contains(&mapped_target.as_str())
     }
 
     fn is_configured(&self) -> bool {
@@ -195,6 +222,32 @@ mod tests {
         assert!(provider.supports_language("en", "de"));
         assert!(provider.supports_language("ja", "en"));
         assert!(!provider.supports_language("xx", "yy"));
+    }
+
+    #[test]
+    fn maps_deepl_languages_by_direction_without_dropping_valid_variants() {
+        let provider = DeepLProvider::new("test:fx".to_string());
+        let source_form = provider.translate_form(&TranslationRequest {
+            text: "x".to_string(), source_lang: "en-US".to_string(), target_lang: "ja".to_string(),
+            formality: None, context: None, glossary_hints: vec![],
+        });
+        assert!(source_form.iter().any(|(key, value)| *key == "source_lang" && value == "EN"));
+
+        let target_form = provider.translate_form(&TranslationRequest {
+            text: "x".to_string(), source_lang: "en".to_string(), target_lang: "en-US".to_string(),
+            formality: None, context: None, glossary_hints: vec![],
+        });
+        assert!(target_form.iter().any(|(key, value)| *key == "target_lang" && value == "EN-US"));
+        assert_eq!(map_language_code_for_deepl("zh-Hant", false), "ZH");
+        assert_eq!(map_language_code_for_deepl("es-419", false), "ES");
+    }
+
+    #[test]
+    fn rejects_unsupported_directional_deepl_pairs() {
+        let provider = DeepLProvider::new("test:fx".to_string());
+        assert!(provider.supports_language("en", "ja"));
+        assert!(provider.supports_language("en", "en-US"));
+        assert!(!provider.supports_language("qaa", "ja"));
     }
 
     #[test]

@@ -5,6 +5,8 @@ const state = vi.hoisted(() => ({
   currentResult: { translated_text: 'MT suggestion', provider: 'deepl' } as { translated_text: string; provider: string } | null,
   resultIdentity: 'request-a' as string | null,
   resultOwned: true,
+  settingsModalOpen: false,
+  commandPaletteOpen: false,
 }));
 
 const tmState = vi.hoisted(() => ({
@@ -13,6 +15,10 @@ const tmState = vi.hoisted(() => ({
     projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
     token: 'tm-match-a', status: 'ready' as const,
   },
+}));
+
+const projectState = vi.hoisted(() => ({
+  currentFile: { id: 'file-a', project_id: 'project-a' } as { id: string; project_id: string } | null,
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -44,8 +50,9 @@ const editorState = vi.hoisted(() => ({
   redo: mocks.noop,
   canUndo: () => false,
   canRedo: () => false,
-  currentSegment: null as { id: string; project_id: string; file_id: string } | null,
+  currentSegment: null as { id: string; project_id: string; file_id: string; source: string; target: string } | null,
   selectionGeneration: 1,
+  selectionToken: '',
   lockSegment: mocks.noop,
   setEditingTarget: mocks.noop,
   cycleCase: mocks.noop,
@@ -85,12 +92,12 @@ vi.mock('../stores/uiStore', () => ({
     commandPaletteOpen: false,
     toggleCommandPalette: mocks.noop,
   }), {
-    getState: () => ({ lastSearch: null }),
+    getState: () => ({ lastSearch: null, commandPaletteOpen: state.commandPaletteOpen, settingsModalOpen: state.settingsModalOpen }),
   }),
 }));
 vi.mock('../stores/projectStore', () => ({
-  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a' }, currentFile: null }), {
-    getState: () => ({ currentProject: { id: 'project-a' }, currentFile: null }),
+  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a', source_lang: 'en', target_lang: 'ja', settings: { glossary_ids: [] } }, currentFile: projectState.currentFile }), {
+    getState: () => ({ currentProject: { id: 'project-a', source_lang: 'en', target_lang: 'ja', settings: { glossary_ids: [] } }, currentFile: projectState.currentFile }),
   }),
 }));
 vi.mock('../stores/tmStore', () => ({
@@ -101,8 +108,15 @@ vi.mock('../stores/tmStore', () => ({
     Boolean(request && request.status === 'ready' && typeof owner.requestToken === 'string' && request.token === owner.requestToken && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
 }));
 vi.mock('../stores/mtStore', () => ({
-  hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>
-    Boolean(result && identity && owned),
+  opaqueMtRequestIdentity: (identity: string) => `opaque-${identity}`,
+  hasOwnedMtResultAtEvent: (
+    result: { translated_text: string } | null,
+    identity: string | null,
+    owned: boolean,
+    owner: Record<string, unknown> | null,
+    current: Record<string, unknown> | null,
+  ) => Boolean(result && identity && owned && owner && current && owner.requestIdentity === `opaque-${identity}` &&
+    Object.keys(owner).every((key) => JSON.stringify(owner[key]) === JSON.stringify(current[key]))),
   useMtStore: Object.assign(
     () => ({
       currentResult: state.currentResult,
@@ -114,6 +128,15 @@ vi.mock('../stores/mtStore', () => ({
         currentResult: state.currentResult,
         resultIdentity: state.resultIdentity,
         resultOwned: state.resultOwned,
+        provider: 'deepl',
+        configurationRevision: 0,
+        resultOwner: {
+          requestIdentity: 'opaque-request-a',
+          projectId: 'project-a', projectSourceLang: 'en', projectTargetLang: 'ja',
+          fileId: 'file-a', segmentId: 'segment-a', segmentSource: 'Source', segmentTarget: '',
+          selectionGeneration: 1, selectionToken: '', provider: 'deepl',
+          configurationRevision: 0, glossaryIds: [], glossaryRevision: 0,
+        },
       }),
     }
   ),
@@ -136,15 +159,19 @@ beforeEach(() => {
   state.currentResult = { translated_text: 'MT suggestion', provider: 'deepl' };
   state.resultIdentity = 'request-a';
   state.resultOwned = true;
+  state.settingsModalOpen = false;
+  state.commandPaletteOpen = false;
   tmState.currentMatches = [{ tu: { id: 'tu-a', target: 'A target' } }];
   tmState.matchRequest = {
     projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
     token: 'tm-match-a', status: 'ready',
   };
   editorState.currentSegment = {
-    id: 'segment-a', project_id: 'project-a', file_id: 'file-a',
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'Source', target: '',
   };
   editorState.selectionGeneration = 1;
+  editorState.selectionToken = '';
+  projectState.currentFile = { id: 'file-a', project_id: 'project-a' };
   mocks.goToMatchSource.mockReset();
   mocks.goToMatchSource.mockReturnValue(null);
   mocks.openStatisticsModal.mockReset();
@@ -171,6 +198,57 @@ it('does not let the global MT shortcut insert after result ownership changes', 
   expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
 });
 
+it('does not insert a result after the live selection changes synchronously', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  editorState.currentSegment = {
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-b', source: 'Other', target: '',
+  };
+  editorState.selectionGeneration = 2;
+
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+});
+
+it('does not swallow Ctrl+M in API-key inputs or while a modal is open', () => {
+  render(<Harness />);
+  const input = document.createElement('input');
+  input.type = 'password';
+  document.body.appendChild(input);
+
+  const inputEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(inputEvent);
+  expect(inputEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+
+  state.settingsModalOpen = true;
+  const modalEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  document.dispatchEvent(modalEvent);
+  expect(modalEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  state.settingsModalOpen = false;
+  state.commandPaletteOpen = true;
+  const paletteEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  document.dispatchEvent(paletteEvent);
+  expect(paletteEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  input.remove();
+});
+
+it('does not insert when the live target text differs from the accepted owner', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+  editorState.currentSegment = {
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'Source', target: 'edited',
+  };
+
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+});
+
 it('does not insert or save a TM result after the current segment ownership changes', () => {
   render(<Harness />);
   const target = document.querySelector('textarea')!;
@@ -186,7 +264,7 @@ it('does not insert or save a TM result after the current segment ownership chan
   };
   tmState.currentMatches = [];
   editorState.currentSegment = {
-    id: 'segment-b', project_id: 'project-a', file_id: 'file-a',
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-a', source: 'Other', target: '',
   };
   editorState.selectionGeneration = 2;
   fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
@@ -198,6 +276,7 @@ it('does not insert or save a TM result after the current segment ownership chan
 it('navigates to a proven cross-file TM source in project-wide scope', () => {
   render(<Harness />);
   const target = document.querySelector('textarea')!;
+  projectState.currentFile = null;
   mocks.goToMatchSource.mockReturnValue({ projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b' });
 
   fireEvent.keyDown(target, { key: 'M', ctrlKey: true, shiftKey: true });

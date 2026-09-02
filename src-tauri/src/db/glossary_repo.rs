@@ -251,28 +251,9 @@ impl<'a> GlossaryRepository<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         
         // Filter to entries that match in text
-        let text_lower = text.to_lowercase();
         let matching: Vec<GlossaryEntry> = entries
             .into_iter()
-            .filter(|entry| {
-                let term = if entry.case_sensitive {
-                    entry.source_term.clone()
-                } else {
-                    entry.source_term.to_lowercase()
-                };
-                
-                if entry.exact_match {
-                    // Word boundary check
-                    let pattern = format!(r"\b{}\b", regex::escape(&term));
-                    regex::Regex::new(&pattern)
-                        .map(|re| re.is_match(if entry.case_sensitive { text } else { &text_lower }))
-                        .unwrap_or(false)
-                } else if entry.case_sensitive {
-                    text.contains(&term)
-                } else {
-                    text_lower.contains(&term)
-                }
-            })
+            .filter(|entry| entry.matches_in(text).is_some())
             .collect();
         
         Ok(matching)

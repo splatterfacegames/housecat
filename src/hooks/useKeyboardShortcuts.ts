@@ -9,7 +9,8 @@ import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
 import { useProjectStore } from '../stores/projectStore';
-import { hasOwnedMtResult, useMtStore } from '../stores/mtStore';
+import { hasOwnedMtResultAtEvent, opaqueMtRequestIdentity, useMtStore } from '../stores/mtStore';
+import { useGlossaryStore } from '../stores/glossaryStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -59,7 +60,6 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
-    commandPaletteOpen,
     toggleCommandPalette,
   } = useUIStore();
   
@@ -89,6 +89,26 @@ export function useKeyboardShortcuts() {
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
+    // Read overlay state at event time. A stale listener from a replaced tree
+    // must not consume keystrokes belonging to a modal or command palette.
+    const latestUiState = useUIStore.getState();
+    const overlayOpen = latestUiState.commandPaletteOpen ||
+      latestUiState.settingsModalOpen ||
+      latestUiState.newProjectModalOpen ||
+      latestUiState.importFileModalOpen ||
+      latestUiState.exportFileModalOpen ||
+      latestUiState.newTmModalOpen ||
+      latestUiState.newGlossaryModalOpen ||
+      latestUiState.addGlossaryTermModalOpen ||
+      latestUiState.checkpointModalOpen ||
+      latestUiState.propagationModalOpen ||
+      latestUiState.jumpToSegmentModalOpen ||
+      latestUiState.searchSegmentModalOpen ||
+      latestUiState.batchQaModalOpen ||
+      latestUiState.statisticsModalOpen ||
+      latestUiState.pretranslateModalOpen ||
+      latestUiState.findReplaceModalOpen ||
+      latestUiState.keyboardShortcutsModalOpen;
     
     // Ignore shortcuts when typing in input fields (except for specific ones)
     const target = e.target as HTMLElement | null;
@@ -110,7 +130,7 @@ export function useKeyboardShortcuts() {
     }
 
     // The palette owns the keyboard while it is open
-    if (commandPaletteOpen) return;
+    if (latestUiState.commandPaletteOpen || (overlayOpen && !(isMod && e.key.toLowerCase() === 'k'))) return;
 
     // Global shortcuts (work even in input fields)
     // More specific modifier chords must win over their generic letter
@@ -267,16 +287,45 @@ export function useKeyboardShortcuts() {
 
       // Ctrl/Cmd + M: Insert MT suggestion
       if (isMod && !e.shiftKey && e.key === 'm') {
-        e.preventDefault();
+        // API-key and other modal inputs own this key. Only the editor target
+        // textarea is eligible for the MT insertion command.
+        if (target.tagName !== 'TEXTAREA' && !(target as HTMLElement).isContentEditable) return;
         // Read the store at event time. During a keyed replacement React may
         // run layout cleanup before the hook's passive listener cleanup, so a
         // closure from the old panel must not retain its ownership decision.
         const latestMtState = useMtStore.getState();
-        if (hasOwnedMtResult(
+        const latestEditorState = useEditorStore.getState();
+        const latestProjectState = useProjectStore.getState();
+        const latestSegment = latestEditorState.currentSegment;
+        const latestProject = latestProjectState.currentProject;
+        const latestFile = latestProjectState.currentFile;
+        const currentOwner = latestSegment && latestProject && latestFile &&
+          latestFile.project_id === latestProject.id && latestFile.id === latestSegment.file_id
+          ? {
+              requestIdentity: latestMtState.resultIdentity ? opaqueMtRequestIdentity(latestMtState.resultIdentity) : '',
+              projectId: latestProject.id,
+              projectSourceLang: latestProject.source_lang,
+              projectTargetLang: latestProject.target_lang,
+              fileId: latestSegment.file_id,
+              segmentId: latestSegment.id,
+              segmentSource: latestSegment.source,
+              segmentTarget: latestSegment.target,
+              selectionGeneration: latestEditorState.selectionGeneration,
+              selectionToken: latestEditorState.selectionToken,
+              provider: latestMtState.provider,
+              configurationRevision: latestMtState.configurationRevision,
+              glossaryIds: [...(latestProject.settings.glossary_ids ?? [])],
+              glossaryRevision: useGlossaryStore.getState().contentRevision,
+            }
+          : null;
+        if (hasOwnedMtResultAtEvent(
           latestMtState.currentResult,
           latestMtState.resultIdentity,
-          latestMtState.resultOwned
+          latestMtState.resultOwned,
+          latestMtState.resultOwner,
+          currentOwner,
         )) {
+          e.preventDefault();
           insertMatch(latestMtState.currentResult.translated_text);
         }
         return;
@@ -630,7 +679,6 @@ export function useKeyboardShortcuts() {
     previousBookmark,
     goToMatchSource,
     selectSegmentById,
-    commandPaletteOpen,
     toggleCommandPalette,
   ]);
 

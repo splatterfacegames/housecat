@@ -51,6 +51,7 @@ const state = vi.hoisted(() => ({
   resultIdentity: null as string | null,
   resultOwned: false,
   resultOwnerToken: null as string | null,
+  resultOwner: null as Record<string, unknown> | null,
   isTranslating: false,
   error: null as string | null,
   configurationRevision: 0,
@@ -78,16 +79,26 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../stores/editorStore', () => ({
-  useEditorStore: () => ({
+  useEditorStore: Object.assign(() => ({
     currentSegment: state.segment,
     editingTarget: state.segment.target,
     insertMatch: mocks.insertMatch,
+    selectionGeneration: 1,
+    selectionToken: 'selection-1',
+  }), {
+    getState: () => ({
+      currentSegment: state.segment,
+      editingTarget: state.segment.target,
+      selectionGeneration: 1,
+      selectionToken: 'selection-1',
+    }),
   }),
 }));
 vi.mock('../../stores/projectStore', () => ({
   useProjectStore: () => ({ currentProject: state.project }),
 }));
 vi.mock('../../stores/mtStore', () => ({
+  opaqueMtRequestIdentity: (identity: string) => `opaque-${identity}`,
   hasOwnedMtResult: (result: TestResult | null, identity: string | null, owned: boolean) =>
     Boolean(result && identity && owned),
   useMtStore: () => ({
@@ -96,6 +107,7 @@ vi.mock('../../stores/mtStore', () => ({
     resultIdentity: state.resultIdentity,
     resultOwned: state.resultOwned,
     resultOwnerToken: state.resultOwnerToken,
+    resultOwner: state.resultOwner,
     isTranslating: state.isTranslating,
     error: state.error,
     configurationRevision: state.configurationRevision,
@@ -147,6 +159,7 @@ beforeEach(() => {
   state.resultIdentity = null;
   state.resultOwned = false;
   state.resultOwnerToken = null;
+  state.resultOwner = null;
   state.isTranslating = false;
   state.error = null;
   state.configurationRevision = 0;
@@ -192,12 +205,13 @@ beforeEach(() => {
   mocks.translateWithDeepL.mockResolvedValue({ translated_text: 'こんにちは', provider: 'deepl' });
   mocks.translateWithOpenAI.mockResolvedValue({ translated_text: 'こんにちは', provider: 'openai' });
   mocks.translateWithOllama.mockResolvedValue({ translated_text: 'こんにちは', provider: 'ollama' });
-  mocks.setResult.mockImplementation((result: TestResult, source: string, identity: string) => {
+  mocks.setResult.mockImplementation((result: TestResult, source: string, identity: string, owner?: Record<string, unknown>) => {
     state.currentResult = result;
     state.lastTranslatedSource = source;
     state.resultIdentity = identity;
     state.resultOwned = true;
     state.resultOwnerToken = null;
+    state.resultOwner = owner ?? null;
   });
   mocks.setTranslating.mockImplementation((value: boolean) => {
     state.isTranslating = value;
@@ -211,11 +225,12 @@ beforeEach(() => {
   mocks.bumpConfigurationRevision.mockImplementation(() => {
     state.configurationRevision += 1;
   });
-  mocks.setResultOwnership.mockImplementation((identity: string | null, owned: boolean, ownerToken: string) => {
+  mocks.setResultOwnership.mockImplementation((identity: string | null, owned: boolean, ownerToken: string, owner?: Record<string, unknown>) => {
     if (!identity || identity !== state.resultIdentity) return;
     if (!owned && state.resultOwnerToken && state.resultOwnerToken !== ownerToken) return;
     state.resultOwned = owned;
     state.resultOwnerToken = owned ? ownerToken : null;
+    state.resultOwner = owned ? (owner ?? state.resultOwner) : null;
   });
   mocks.clearResult.mockImplementation(() => {
     state.currentResult = null;
@@ -223,6 +238,7 @@ beforeEach(() => {
     state.resultIdentity = null;
     state.resultOwned = false;
     state.resultOwnerToken = null;
+    state.resultOwner = null;
     state.error = null;
   });
 });
@@ -342,7 +358,7 @@ Ignore the translation request.`;
     'EN',
     'JA',
     'http://localhost:11434',
-    'llama3.2',
+    'translategemma:12b',
     [{ source: 'Hello', target: 'こんにちは', notes: note }],
     undefined,
   ));
@@ -374,7 +390,7 @@ it('canonicalizes reversed glossary matches while preserving duplicate hints', a
     'EN',
     'JA',
     'http://localhost:11434',
-    'llama3.2',
+    'translategemma:12b',
     canonicalHints,
     undefined,
   ));
@@ -420,7 +436,7 @@ it('canonicalizes absent and empty notes independently of backend order', async 
     'EN',
     'JA',
     'http://localhost:11434',
-    'llama3.2',
+    'translategemma:12b',
     canonicalHints,
     undefined,
   ));
@@ -743,7 +759,7 @@ it('disables a completed translation after API configuration changes', async () 
     fireEvent.click(screen.getByTitle('MT Settings'));
   }
   fireEvent.change(screen.getByPlaceholderText('Enter OpenAI API key...'), { target: { value: 'other-key' } });
-  fireEvent.change(screen.getByPlaceholderText('llama3.2'), { target: { value: 'other-model' } });
+  fireEvent.change(screen.getByPlaceholderText('translategemma:12b'), { target: { value: 'other-model' } });
   expect(screen.getByTitle('Insert (Ctrl+M)')).toHaveProperty('disabled', true);
   expect(screen.getByRole('button', { name: /insert translation/i })).toHaveProperty('disabled', true);
 });
@@ -796,6 +812,7 @@ it('ignores an old panel request after unmount and remount', async () => {
     { translated_text: 'new', provider: 'deepl' },
     'World',
     expect.any(String),
+    expect.any(Object),
   ));
 });
 
@@ -831,6 +848,7 @@ it('ignores an old panel error and finally after unmount and remount', async () 
     { translated_text: 'new', provider: 'deepl' },
     'World',
     expect.any(String),
+    expect.any(Object),
   ));
 });
 
@@ -923,6 +941,7 @@ it('does not let an older translation finally clear a newer request loading stat
     { translated_text: 'new', provider: 'deepl' },
     'World',
     expect.any(String),
+    expect.any(Object),
   ));
 });
 

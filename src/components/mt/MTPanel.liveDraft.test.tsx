@@ -114,6 +114,9 @@ beforeEach(() => {
     currentResult: null,
     lastTranslatedSource: null,
     resultIdentity: null,
+    resultOwned: false,
+    resultOwnerToken: null,
+    resultOwner: null,
     isTranslating: false,
     error: null,
     provider: 'deepl',
@@ -140,7 +143,7 @@ it('uses the live editing target for voice checks and replaces an old verdict af
     segment.source,
     'draft target',
     'http://localhost:11434',
-    'llama3.2',
+    'translategemma:12b',
   ));
   await waitFor(() => expect(screen.queryByText('Voice matches the character')).not.toBeNull());
 
@@ -153,7 +156,7 @@ it('uses the live editing target for voice checks and replaces an old verdict af
     segment.source,
     'second draft',
     'http://localhost:11434',
-    'llama3.2',
+    'translategemma:12b',
   ));
 });
 

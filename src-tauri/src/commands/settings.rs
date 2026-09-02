@@ -291,6 +291,17 @@ pub async fn open_logs_directory() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
+    use tempfile::TempDir;
+
+    fn diagnostic_logger() -> &'static TempDir {
+        static LOGGER: OnceLock<&'static TempDir> = OnceLock::new();
+        LOGGER.get_or_init(|| {
+            let directory = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+            crate::resilience::init_logging(directory.path()).unwrap();
+            directory
+        })
+    }
 
     #[test]
     fn round_trips_editor_behavior_and_display_settings() {
@@ -391,5 +402,34 @@ mod tests {
             correlation_identifier("123e4567-e89b-12d3-a456-426614174000"),
             "123e4567-e89b-12d3-a456-426614174000"
         );
+    }
+
+    #[test]
+    fn record_backend_failure_persists_only_redacted_bytes() {
+        let directory = diagnostic_logger();
+        let sentinel = "PERSISTED_DIAGNOSTIC_SECRET_SOURCE_TARGET_RESPONSE";
+        let diagnostic = BackendFailureDiagnostic {
+            command: format!("C:/private/{sentinel}"),
+            operation: sentinel.to_string(),
+            operation_id: sentinel.to_string(),
+            correlation_id: "not-a-correlation".to_string(),
+            normalized_error: sentinel.to_string(),
+            error_category: "backend".to_string(),
+            context: serde_json::json!({
+                "projectId": sentinel,
+                "responseBody": sentinel,
+                "tmCount": 7,
+            }),
+        };
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(record_backend_failure(diagnostic))
+            .unwrap();
+
+        let contents = std::fs::read_to_string(directory.path().join("logs/housecat.log")).unwrap();
+        assert!(!contents.contains(sentinel));
+        assert!(!contents.contains("C:/private"));
+        assert!(contents.contains("backend_failure"));
+        assert!(contents.contains("\"tmCount\":7"));
     }
 }

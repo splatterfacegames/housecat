@@ -79,6 +79,8 @@ import {
 } from './mockData';
 import { backendErrorMessage } from './errors';
 import { toast } from '../components/ui/Toast';
+import { glossaryEntryMatchesText } from './glossaryMatching';
+export { glossaryEntryMatchesText } from './glossaryMatching';
 
 // =============================================================================
 // Tauri Detection & Safe Invoke
@@ -980,9 +982,8 @@ export const glossaryApi = {
       return nativeEntries.map(fromNativeGlossaryEntry);
     }
     await delay();
-    const textLower = text.toLowerCase();
     return mockGlossaryEntries.filter(e =>
-      textLower.includes(e.source_term.toLowerCase())
+      glossaryIds.includes(e.glossary_id) && e.status === 'approved' && glossaryEntryMatchesText(e, text)
     );
   },
 };
@@ -1355,6 +1356,36 @@ export const fileApi = {
 // MT Commands
 // =============================================================================
 
+export interface OpenAiTranslationInvokePayload extends Record<string, unknown> {
+  apiKey: string;
+  text: string;
+  sourceLang: string;
+  targetLang: string;
+  model?: string;
+  glossaryHints?: GlossaryHint[];
+  characterContext?: string;
+}
+
+/** Keep the IPC spelling explicit: Rust's command boundary deserializes
+ * camelCase, while provider structs use snake_case internally. */
+export const buildOpenAiTranslationInvokePayload = (
+  apiKey: string,
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  model?: string,
+  glossaryHints?: GlossaryHint[],
+  characterContext?: string,
+): OpenAiTranslationInvokePayload => ({
+  apiKey,
+  text,
+  sourceLang,
+  targetLang,
+  ...(model === undefined ? {} : { model }),
+  ...(glossaryHints === undefined ? {} : { glossaryHints }),
+  ...(characterContext === undefined ? {} : { characterContext }),
+});
+
 export const mtApi = {
   translateWithDeepL: async (
     apiKey: string,
@@ -1392,15 +1423,13 @@ export const mtApi = {
     characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
-      return invoke('translate_with_openai', {
-        apiKey,
-        text,
-        sourceLang,
-        targetLang,
-        model,
-        glossaryHints,
-        characterContext,
-      }, { notification: 'interactive' });
+      return invoke(
+        'translate_with_openai',
+        buildOpenAiTranslationInvokePayload(
+          apiKey, text, sourceLang, targetLang, model, glossaryHints, characterContext
+        ),
+        { notification: 'interactive' }
+      );
     }
     await delay(700);
     return {
