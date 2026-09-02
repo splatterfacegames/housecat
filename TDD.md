@@ -22,7 +22,7 @@
 10. [MT Integration](#10-mt-integration)
 11. [Voice Profiles & Tone Assessment](#11-voice-profiles--tone-assessment)
 12. [Style References](#12-style-references)
-13. [Encryption & Sync](#13-encryption--sync)
+13. [Local Data, Backup & Future Sync](#13-local-data-backup--future-sync)
 14. [Frontend Architecture](#14-frontend-architecture)
 15. [State Management](#15-state-management)
 16. [Performance Requirements](#16-performance-requirements)
@@ -49,7 +49,7 @@ HouseCat is a desktop CAT (Computer-Assisted Translation) tool built with Tauri 
 | **Small binary** | Tauri + system webview, target <20MB |
 | **Cross-platform** | Windows, macOS, Linux from single codebase |
 | **Offline-capable** | Full functionality without internet |
-| **E2E encrypted sync** | Optional, user holds keys |
+| **Portable local data** | SQLite, Git, and explicit project exports |
 
 ### 1.3 Technology Stack
 
@@ -74,7 +74,6 @@ HouseCat is a desktop CAT (Computer-Assisted Translation) tool built with Tauri 
 │ serde             │ Serialization                           │
 │ tokio             │ Async runtime                           │
 │ reqwest           │ HTTP client (MT APIs)                   │
-│ sodiumoxide       │ libsodium bindings (encryption)         │
 │ quick-xml         │ XML parsing (XLIFF)                     │
 │ zip               │ Archive handling (DOCX, packages)       │
 │ strsim            │ String similarity (fuzzy matching)      │
@@ -123,7 +122,7 @@ HouseCat is a desktop CAT (Computer-Assisted Translation) tool built with Tauri 
 │  │  │  • TM indexing                                 │ │    │
 │  │  │  • File parsing                                │ │    │
 │  │  │  • MT API calls                                │ │    │
-│  │  │  • Sync operations                             │ │    │
+│  │  │  • Backup/export operations                    │ │    │
 │  │  └────────────────────────────────────────────────┘ │    │
 │  └─────────────────────────────────────────────────────┘    │
 │                                                              │
@@ -191,7 +190,6 @@ src-tauri/
 │   │   ├── file.rs             # File import/export
 │   │   ├── mt.rs               # Machine translation
 │   │   ├── qa.rs               # Quality assurance
-│   │   └── sync.rs             # Cloud sync
 │   ├── core/                   # Core business logic
 │   │   ├── mod.rs
 │   │   ├── tm_engine.rs        # TM matching algorithms
@@ -231,10 +229,6 @@ src-tauri/
 │   │   ├── openai.rs           # OpenAI API
 │   │   ├── ollama.rs           # Local Ollama
 │   │   └── provider.rs         # Provider trait
-│   ├── crypto/                 # Encryption
-│   │   ├── mod.rs
-│   │   ├── keys.rs             # Key management
-│   │   └── sync_crypto.rs      # E2E sync encryption
 │   └── models/                 # Data models
 │       ├── mod.rs
 │       ├── project.rs
@@ -780,14 +774,14 @@ CREATE TABLE settings (
 );
 
 -- ============================================================
--- MT PROVIDER CONFIGS (encrypted API keys)
+-- MT PROVIDER CONFIGS (provider metadata; API keys are request-scoped)
 -- ============================================================
 
 CREATE TABLE mt_providers (
     id TEXT PRIMARY KEY,
     provider_type TEXT NOT NULL,  -- 'deepl', 'openai', 'ollama', etc.
     name TEXT NOT NULL,
-    config TEXT NOT NULL,         -- Encrypted JSON
+    config TEXT NOT NULL,         -- Provider metadata; no key encryption is implemented
     created_at INTEGER NOT NULL
 );
 ```
@@ -938,7 +932,6 @@ pub mod git;
 pub mod file;
 pub mod mt;
 pub mod qa;
-pub mod sync;
 
 // Register all commands with Tauri
 pub fn get_handlers() -> impl Fn(tauri::Invoke) {
@@ -1009,10 +1002,6 @@ pub fn get_handlers() -> impl Fn(tauri::Invoke) {
         voice::save_voice_profile,
         voice::assess_tone,
         
-        // Sync
-        sync::start_sync,
-        sync::stop_sync,
-        sync::get_sync_status,
     ]
 }
 ```
@@ -3208,7 +3197,7 @@ pub struct MtProviderConfig {
     pub id: String,
     pub provider_type: MtProviderType,
     pub name: String,
-    pub api_key: Option<String>,  // Encrypted
+    pub api_key: Option<String>,  // Request-scoped; not persisted by current commands
     pub endpoint: Option<String>,  // For custom/self-hosted
     pub model: Option<String>,
 }
@@ -3695,169 +3684,14 @@ pub struct StyleRefQuery {
 
 ---
 
-## 13. Encryption & Sync
+## 13. Local Data, Backup & Future Sync
 
-### 13.1 Key Management
-
-```rust
-// src/crypto/keys.rs
-
-use sodiumoxide::crypto::secretbox;
-use sodiumoxide::crypto::pwhash;
-
-pub struct KeyManager {
-    master_key: Option<secretbox::Key>,
-}
-
-impl KeyManager {
-    pub fn new() -> Self {
-        sodiumoxide::init().expect("Failed to initialize sodiumoxide");
-        Self { master_key: None }
-    }
-    
-    /// Derive master key from password
-    pub fn derive_from_password(&mut self, password: &str, salt: &[u8]) -> Result<(), CryptoError> {
-        let mut key = secretbox::Key([0u8; secretbox::KEYBYTES]);
-        
-        pwhash::derive_key(
-            &mut key.0,
-            password.as_bytes(),
-            &pwhash::Salt::from_slice(salt).ok_or(CryptoError::InvalidSalt)?,
-            pwhash::OPSLIMIT_INTERACTIVE,
-            pwhash::MEMLIMIT_INTERACTIVE,
-        ).map_err(|_| CryptoError::KeyDerivationFailed)?;
-        
-        self.master_key = Some(key);
-        Ok(())
-    }
-    
-    /// Generate new random key
-    pub fn generate_key() -> secretbox::Key {
-        secretbox::gen_key()
-    }
-    
-    /// Generate new salt
-    pub fn generate_salt() -> Vec<u8> {
-        pwhash::gen_salt().0.to_vec()
-    }
-    
-    /// Encrypt data with master key
-    pub fn encrypt(&self, data: &[u8]) -> Result<EncryptedData, CryptoError> {
-        let key = self.master_key.as_ref().ok_or(CryptoError::NoKey)?;
-        let nonce = secretbox::gen_nonce();
-        let ciphertext = secretbox::seal(data, &nonce, key);
-        
-        Ok(EncryptedData {
-            nonce: nonce.0.to_vec(),
-            ciphertext,
-        })
-    }
-    
-    /// Decrypt data with master key
-    pub fn decrypt(&self, encrypted: &EncryptedData) -> Result<Vec<u8>, CryptoError> {
-        let key = self.master_key.as_ref().ok_or(CryptoError::NoKey)?;
-        let nonce = secretbox::Nonce::from_slice(&encrypted.nonce)
-            .ok_or(CryptoError::InvalidNonce)?;
-        
-        secretbox::open(&encrypted.ciphertext, &nonce, key)
-            .map_err(|_| CryptoError::DecryptionFailed)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EncryptedData {
-    pub nonce: Vec<u8>,
-    pub ciphertext: Vec<u8>,
-}
-```
-
-### 13.2 Sync Protocol
-
-```rust
-// src/sync/protocol.rs
-
-pub struct SyncManager {
-    key_manager: Arc<KeyManager>,
-    client: Client,
-    endpoint: Option<String>,
-}
-
-impl SyncManager {
-    /// Sync local changes to remote (E2E encrypted)
-    pub async fn push(&self, changes: &[Change]) -> Result<SyncResult, SyncError> {
-        let endpoint = self.endpoint.as_ref().ok_or(SyncError::NoEndpoint)?;
-        
-        // Serialize and encrypt changes
-        let data = serde_json::to_vec(changes)?;
-        let encrypted = self.key_manager.encrypt(&data)?;
-        
-        // Send to server
-        let response = self.client
-            .post(format!("{}/sync/push", endpoint))
-            .json(&SyncPushRequest {
-                encrypted_data: base64::encode(&serde_json::to_vec(&encrypted)?),
-                timestamp: Utc::now().timestamp(),
-            })
-            .send()
-            .await?;
-        
-        let result: SyncPushResponse = response.json().await?;
-        
-        Ok(SyncResult {
-            pushed: changes.len(),
-            server_timestamp: result.timestamp,
-        })
-    }
-    
-    /// Pull remote changes (E2E encrypted)
-    pub async fn pull(&self, since: i64) -> Result<Vec<Change>, SyncError> {
-        let endpoint = self.endpoint.as_ref().ok_or(SyncError::NoEndpoint)?;
-        
-        let response = self.client
-            .get(format!("{}/sync/pull", endpoint))
-            .query(&[("since", since.to_string())])
-            .send()
-            .await?;
-        
-        let result: SyncPullResponse = response.json().await?;
-        
-        // Decrypt changes
-        let encrypted_bytes = base64::decode(&result.encrypted_data)?;
-        let encrypted: EncryptedData = serde_json::from_slice(&encrypted_bytes)?;
-        let decrypted = self.key_manager.decrypt(&encrypted)?;
-        
-        let changes: Vec<Change> = serde_json::from_slice(&decrypted)?;
-        
-        Ok(changes)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Change {
-    pub id: Uuid,
-    pub entity_type: EntityType,
-    pub entity_id: Uuid,
-    pub operation: Operation,
-    pub data: serde_json::Value,
-    pub timestamp: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum EntityType {
-    TranslationUnit,
-    Term,
-    Segment,
-    VoiceProfile,
-    StyleReference,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Operation {
-    Create,
-    Update,
-    Delete,
-}
-```
+HouseCat currently keeps projects, translation memories, glossaries, settings, and
+diagnostic logs on the user's local filesystem. Project backups are explicit archive
+and restore operations, and project history uses the embedded Git repository. The
+current application has no cloud-sync protocol, encryption module, or key-management
+implementation; any future sync or at-rest protection requires a separate design and
+security review before being described as available.
 
 ---
 
@@ -4410,8 +4244,8 @@ useEditorStore.subscribe(
 
 | Threat | Mitigation |
 |--------|------------|
-| API key exposure | Encrypted storage, never logged |
-| TM data leakage | Local storage, E2E encrypted sync |
+| API key exposure | Request-scoped keys are not logged; OS keychain storage is not implemented |
+| TM data leakage | Local SQLite/filesystem storage; cloud sync is not implemented |
 | Malicious files | Sandboxed parsing, input validation |
 | XSS in webview | CSP headers, sanitized rendering |
 | Local file access | Tauri permissions, scoped access |
@@ -4419,23 +4253,8 @@ useEditorStore.subscribe(
 ### 17.2 API Key Storage
 
 ```rust
-// Store API keys encrypted in SQLite
-// Use OS keychain when available (via keyring crate)
-
-pub fn store_api_key(provider: &str, key: &str) -> Result<(), Error> {
-    let entry = keyring::Entry::new("housecat", provider)?;
-    entry.set_password(key)?;
-    Ok(())
-}
-
-pub fn get_api_key(provider: &str) -> Result<Option<String>, Error> {
-    let entry = keyring::Entry::new("housecat", provider)?;
-    match entry.get_password() {
-        Ok(key) => Ok(Some(key)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
+// Provider API keys are supplied to each MT command and retained only for the
+// request. The current application does not persist them or provide keychain storage.
 ```
 
 ---
@@ -4586,12 +4405,12 @@ jobs:
     runs-on: ${{ matrix.platform }}
     
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 (Node 24)
       
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5 (Node 24)
         with:
-          node-version: '20'
+          node-version: '24'
           
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -4645,7 +4464,6 @@ housecat/
 │   │   ├── git/
 │   │   ├── db/
 │   │   ├── mt/
-│   │   ├── crypto/
 │   │   └── models/
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
