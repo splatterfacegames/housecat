@@ -25,6 +25,11 @@ use crate::models::FileFormat;
 /// can rewrite strings in place instead of regenerating the file.
 pub const TEMPLATE_KEY: &str = "lua_template";
 
+// Prefix analysis recurses through redundant grouping parentheses. Keep that
+// recursion explicitly bounded so adversarial Lua cannot overflow the parser
+// stack before it can be rejected as ambiguous.
+const MAX_PREFIX_NESTING: usize = 256;
+
 #[derive(Debug, Clone)]
 struct LuaEntry {
     /// Identifier immediately to the left of the assignment (`t` in
@@ -36,6 +41,19 @@ struct LuaEntry {
     value_span: Range<usize>,
     comment: Option<String>,
     line: usize,
+}
+
+#[derive(Debug, Default)]
+struct PrefixAnalysis {
+    root: Option<String>,
+    selectors: usize,
+    calls: usize,
+    colon: bool,
+    comments: bool,
+    ambiguous: bool,
+    assignment_intent: bool,
+    grouped: bool,
+    cursor: usize,
 }
 
 /// Characters that form a valid escape sequence after a backslash.
@@ -479,6 +497,310 @@ impl LuaTableParser {
         ))
     }
 
+    fn skip_lua_trivia(content: &str, mut index: usize) -> (usize, bool) {
+        let bytes = content.as_bytes();
+        let mut saw_comment = false;
+        loop {
+            index = Self::skip_lua_whitespace(bytes, index);
+            if !bytes
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(b"--"))
+            {
+                return (index, saw_comment);
+            }
+            saw_comment = true;
+            let comment_start = index + 2;
+            if let Some(open_end) = Self::long_string_open_end(bytes, comment_start) {
+                let equals = open_end - comment_start - 2;
+                index = Self::long_string_close_end(bytes, open_end, equals).unwrap_or(bytes.len());
+            } else {
+                index = Self::skip_line_comment(bytes, comment_start);
+            }
+        }
+    }
+
+    fn is_assignment_operator(bytes: &[u8], index: usize) -> bool {
+        bytes.get(index) == Some(&b'=')
+            && bytes.get(index + 1) != Some(&b'=')
+            && !matches!(
+                bytes.get(index.wrapping_sub(1)),
+                Some(b'=' | b'~' | b'<' | b'>')
+            )
+    }
+
+    fn assignment_ahead(content: &str, mut index: usize) -> bool {
+        let bytes = content.as_bytes();
+        while index < bytes.len() {
+            if Self::line_break_len(bytes, index) > 0 || bytes[index] == b';' {
+                return false;
+            }
+            if bytes
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(b"--"))
+            {
+                index = Self::skip_lua_trivia(content, index).0;
+                continue;
+            }
+            if matches!(bytes[index], b'"' | b'\'') {
+                if let Ok((_, end)) =
+                    Self::short_string_end(content, index, bytes[index], "prefix expression")
+                {
+                    index = end + 1;
+                    continue;
+                }
+                return false;
+            }
+            if Self::is_assignment_operator(bytes, index) {
+                return true;
+            }
+            index += Self::next_char_len(content, index);
+        }
+        false
+    }
+
+    fn skip_balanced_prefix(
+        content: &str,
+        start: usize,
+        opening: u8,
+    ) -> ParserResult<(Option<usize>, bool)> {
+        let bytes = content.as_bytes();
+        let closing = match opening {
+            b'[' => b']',
+            b'(' => b')',
+            b'{' => b'}',
+            _ => return Ok((None, false)),
+        };
+        let mut stack = vec![closing];
+        let mut index = start + 1;
+        let mut saw_assignment = false;
+        while index < bytes.len() {
+            let (next, _) = Self::skip_lua_trivia(content, index);
+            if next != index {
+                index = next;
+                continue;
+            }
+            match bytes[index] {
+                b'"' | b'\'' => {
+                    let (_, end) =
+                        Self::short_string_end(content, index, bytes[index], "prefix expression")?;
+                    index = end + 1;
+                }
+                b'[' => {
+                    if let Some(end) = Self::long_string_open_end(bytes, index) {
+                        let equals = end - index - 2;
+                        index =
+                            Self::long_string_close_end(bytes, end, equals).unwrap_or(bytes.len());
+                    } else {
+                        stack.push(b']');
+                        index += 1;
+                    }
+                }
+                b'(' | b'{' => {
+                    stack.push(if bytes[index] == b'(' { b')' } else { b'}' });
+                    index += 1;
+                }
+                b']' | b')' | b'}' => {
+                    if bytes[index] == *stack.last().unwrap_or(&0) {
+                        stack.pop();
+                        index += 1;
+                        if stack.is_empty() {
+                            return Ok((Some(index), false));
+                        }
+                    } else {
+                        index += 1;
+                    }
+                }
+                b'=' => {
+                    saw_assignment |= Self::is_assignment_operator(bytes, index);
+                    index += 1;
+                }
+                _ => index += Self::next_char_len(content, index),
+            }
+        }
+        Ok((None, saw_assignment))
+    }
+
+    fn analyze_prefix(content: &str, start: usize) -> ParserResult<PrefixAnalysis> {
+        Self::analyze_prefix_at_depth(content, start, 0, None)
+    }
+
+    fn analyze_prefix_at_depth(
+        content: &str,
+        start: usize,
+        depth: usize,
+        terminator: Option<u8>,
+    ) -> ParserResult<PrefixAnalysis> {
+        let bytes = content.as_bytes();
+        let mut analysis = PrefixAnalysis::default();
+        let (mut cursor, saw_comment) = Self::skip_lua_trivia(content, start);
+        analysis.comments = saw_comment;
+        match bytes.get(cursor).copied() {
+            Some(byte) if Self::is_identifier_start(byte) => {
+                let end = Self::identifier_end(bytes, cursor);
+                analysis.root = Some(content[cursor..end].to_string());
+                cursor = end;
+            }
+            Some(b'(') => {
+                if depth >= MAX_PREFIX_NESTING {
+                    return Err(ParserError::Unsupported(
+                        "Lua table prefix nesting exceeds safety limit".to_string(),
+                    ));
+                }
+                let inner = Self::analyze_prefix_at_depth(
+                    content,
+                    cursor + 1,
+                    depth + 1,
+                    Some(b')'),
+                )?;
+                let (after_inner, saw_comment) = Self::skip_lua_trivia(content, inner.cursor);
+                analysis = inner;
+                analysis.comments |= saw_comment;
+                if bytes.get(after_inner) == Some(&b')') {
+                    analysis.grouped = true;
+                    cursor = after_inner + 1;
+                } else {
+                    analysis.ambiguous = true;
+                    analysis.assignment_intent |= Self::assignment_ahead(content, after_inner);
+                    analysis.cursor = after_inner;
+                    return Ok(analysis);
+                }
+            }
+            _ => {
+                analysis.cursor = cursor;
+                return Ok(analysis);
+            }
+        }
+        loop {
+            let syntactic_cursor = cursor;
+            let (next, saw_comment) = Self::skip_lua_trivia(content, cursor);
+            analysis.comments |= saw_comment;
+            cursor = next;
+            match bytes.get(cursor).copied() {
+                Some(b'.') => {
+                    analysis.selectors += 1;
+                    cursor += 1;
+                    let (next, saw_comment) = Self::skip_lua_trivia(content, cursor);
+                    analysis.comments |= saw_comment;
+                    cursor = next;
+                    if bytes
+                        .get(cursor)
+                        .is_some_and(|byte| Self::is_identifier_start(*byte))
+                    {
+                        cursor = Self::identifier_end(bytes, cursor);
+                    } else {
+                        analysis.ambiguous = true;
+                        // A dot/colon starts a continuation. Once the root is
+                        // known, a missing selector is malformed regardless
+                        // of where a later assignment happens to appear.
+                        analysis.assignment_intent = true;
+                        break;
+                    }
+                }
+                Some(b'[') => {
+                    if let Some(open_end) = Self::long_string_open_end(bytes, cursor) {
+                        analysis.calls += 1;
+                        let equals = open_end - cursor - 2;
+                        cursor = Self::long_string_close_end(bytes, open_end, equals)
+                            .unwrap_or(bytes.len());
+                    } else {
+                        analysis.selectors += 1;
+                        let (end, contains_assignment) =
+                            Self::skip_balanced_prefix(content, cursor, b'[')?;
+                        let Some(end) = end else {
+                            analysis.ambiguous = true;
+                            analysis.assignment_intent |= contains_assignment;
+                            break;
+                        };
+                        cursor = end;
+                    }
+                }
+                Some(b'"' | b'\'') => {
+                    analysis.calls += 1;
+                    let (_, end) = Self::short_string_end(
+                        content,
+                        cursor,
+                        bytes[cursor],
+                        "prefix expression",
+                    )?;
+                    cursor = end + 1;
+                }
+                Some(b'(') => {
+                    analysis.calls += 1;
+                    let (end, contains_assignment) =
+                        Self::skip_balanced_prefix(content, cursor, b'(')?;
+                    let Some(end) = end else {
+                        analysis.ambiguous = true;
+                        analysis.assignment_intent |= contains_assignment;
+                        break;
+                    };
+                    cursor = end;
+                }
+                Some(b'{') => {
+                    analysis.calls += 1;
+                    let (end, contains_assignment) =
+                        Self::skip_balanced_prefix(content, cursor, b'{')?;
+                    let Some(end) = end else {
+                        analysis.ambiguous = true;
+                        analysis.assignment_intent |= contains_assignment;
+                        break;
+                    };
+                    cursor = end;
+                }
+                Some(b':') => {
+                    analysis.colon = true;
+                    cursor += 1;
+                    let (next, saw_comment) = Self::skip_lua_trivia(content, cursor);
+                    analysis.comments |= saw_comment;
+                    cursor = next;
+                    if bytes
+                        .get(cursor)
+                        .is_some_and(|byte| Self::is_identifier_start(*byte))
+                    {
+                        cursor = Self::identifier_end(bytes, cursor);
+                    } else {
+                        analysis.ambiguous = true;
+                        analysis.assignment_intent = true;
+                        break;
+                    }
+                }
+                _ => {
+                    // Trivia is only speculative until a suffix follows it;
+                    // leave statement-separating whitespace/comments for the
+                    // outer scanner when this prefix has ended.
+                    cursor = syntactic_cursor;
+                    break;
+                }
+            }
+        }
+        let (trivia_cursor, saw_comment) = Self::skip_lua_trivia(content, cursor);
+        analysis.comments |= saw_comment;
+        analysis.assignment_intent |= Self::is_assignment_operator(bytes, trivia_cursor);
+        let unexpected = match bytes.get(trivia_cursor).copied() {
+            Some(b']' | b'}' | b'.' | b':') => true,
+            Some(b')') => terminator != Some(b')'),
+            _ => false,
+        };
+        if unexpected {
+            analysis.ambiguous = true;
+            analysis.assignment_intent = true;
+        }
+        // Keep the syntactic end separate from trivia used to inspect the
+        // following assignment. A newline/comment can delimit the next Lua
+        // statement and must remain visible to scan_entries.
+        analysis.cursor = cursor;
+        Ok(analysis)
+    }
+
+    fn unsupported_prefix_error(analysis: &PrefixAnalysis) -> ParserError {
+        let message =
+            if analysis.selectors > 1 || analysis.calls > 0 || analysis.colon || analysis.grouped {
+                "Lua table contains an unsupported chained assignment"
+            } else {
+                "Lua table contains an ambiguous assignment prefix"
+            };
+        ParserError::Unsupported(message.to_string())
+    }
+
     /// Try to parse one supported assignment beginning at a statement's first
     /// identifier. A `None` result means the identifier is not an assignment;
     /// malformed/unsupported assignment shapes are returned as errors so they
@@ -492,11 +814,23 @@ impl LuaTableParser {
         let bytes = content.as_bytes();
         let name_end = Self::identifier_end(bytes, start);
         let table = content[start..name_end].to_string();
-        let mut cursor = Self::skip_lua_whitespace(bytes, name_end);
+        let analysis = Self::analyze_prefix(content, start)?;
+        if !analysis.assignment_intent {
+            return Ok(None);
+        }
+        let simple_assignment = analysis.selectors == 1
+            && analysis.calls == 0
+            && !analysis.colon
+            && !analysis.ambiguous
+            && !analysis.grouped;
+        if !simple_assignment {
+            return Err(Self::unsupported_prefix_error(&analysis));
+        }
+        let mut cursor = Self::skip_lua_trivia(content, name_end).0;
         let lhs_key = match bytes.get(cursor).copied() {
             Some(b'.') => {
                 cursor += 1;
-                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                cursor = Self::skip_lua_trivia(content, cursor).0;
                 if !bytes
                     .get(cursor)
                     .is_some_and(|byte| Self::is_identifier_start(*byte))
@@ -505,12 +839,12 @@ impl LuaTableParser {
                 }
                 let field_end = Self::identifier_end(bytes, cursor);
                 let field = &content[cursor..field_end];
-                cursor = Self::skip_lua_whitespace(bytes, field_end);
+                cursor = Self::skip_lua_trivia(content, field_end).0;
                 (field.to_string(), None, false)
             }
             Some(b'[') => {
                 cursor += 1;
-                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                cursor = Self::skip_lua_trivia(content, cursor).0;
                 let Some(first) = bytes.get(cursor).copied() else {
                     return Err(ParserError::Unsupported(
                         "Lua table contains an unterminated table key".to_string(),
@@ -545,14 +879,14 @@ impl LuaTableParser {
                         ));
                     }
                 };
-                cursor = Self::skip_lua_whitespace(bytes, key_end);
+                cursor = Self::skip_lua_trivia(content, key_end).0;
                 if bytes.get(cursor) != Some(&b']') {
                     return Err(ParserError::Unsupported(
                         "Lua table contains an unterminated or malformed key literal".to_string(),
                     ));
                 }
                 cursor += 1;
-                cursor = Self::skip_lua_whitespace(bytes, cursor);
+                cursor = Self::skip_lua_trivia(content, cursor).0;
                 (key.to_string(), quote, dynamic)
             }
             _ => return Ok(None),
@@ -567,7 +901,7 @@ impl LuaTableParser {
             ));
         }
         cursor += 1;
-        cursor = Self::skip_lua_whitespace(bytes, cursor);
+        cursor = Self::skip_lua_trivia(content, cursor).0;
 
         let Some(quote_byte @ (b'"' | b'\'')) = bytes.get(cursor).copied() else {
             if bytes.get(cursor) == Some(&b'{') {
@@ -582,6 +916,7 @@ impl LuaTableParser {
         let after_value = Self::skip_horizontal_whitespace(bytes, value_end + 1);
         let (comment, end) = if bytes.get(after_value) == Some(&b'\r')
             || bytes.get(after_value) == Some(&b'\n')
+            || bytes.get(after_value) == Some(&b';')
             || after_value == bytes.len()
         {
             (None, after_value)
@@ -650,12 +985,32 @@ impl LuaTableParser {
                                 )
                             },
                         )?;
-                        line += Self::line_break_count(bytes, comment_start, index);
+                        let comment_lines = Self::line_break_count(bytes, comment_start, index);
+                        line += comment_lines;
+                        if comment_lines > 0 {
+                            statement_start = true;
+                        }
                         continue;
                     }
                 }
                 index = Self::skip_line_comment(bytes, index + 2);
                 continue;
+            }
+
+            if statement_start && bytes[index] == b'(' {
+                let analysis = Self::analyze_prefix(content, index)?;
+                if let Some(table) = analysis.root.as_deref() {
+                    if analysis.assignment_intent {
+                        unsupported_assignments.push((
+                            table.to_string(),
+                            Self::unsupported_prefix_error(&analysis).to_string(),
+                        ));
+                    }
+                    line += Self::line_break_count(bytes, index, analysis.cursor);
+                    index = analysis.cursor;
+                    statement_start = false;
+                    continue;
+                }
             }
 
             if statement_start && Self::is_identifier_start(bytes[index]) {
@@ -1175,6 +1530,231 @@ return t
 
         let returned_nested = "t.options = {\n  { \"unsupported\" },\n}\nt[1] = \"Source\"\nreturn t\n";
         assert!(parser.parse_bytes(returned_nested.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_chained_assignments_on_the_returned_root() {
+        let parser = LuaTableParser::new();
+        let foreign_chain = "config.nested.value = \"ignored\"; t.ok = \"A\"; return t\n";
+        let parsed = parser.parse_bytes(foreign_chain.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+
+        for assignment in [
+            "t.nested.value = \"B\"",
+            "t[\"nested\"].value = \"B\"",
+            "t.nested[\"value\"] = \"B\"",
+            "t[\"nested\"][\"value\"] = \"B\"",
+            "t[1][2] = \"B\"",
+        ] {
+            let input = format!("t.ok = \"A\"; {assignment}; return t\n");
+            let error = parser.parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(
+                error.to_string().contains("chained assignment"),
+                "{assignment}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_non_assignment_selector_expressions_on_the_returned_root() {
+        let input = "local t = {}\nt.foo[make_key()]\nt.ok = \"A\"\nreturn t\n";
+        let parsed = LuaTableParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+    }
+
+    #[test]
+    fn rejects_returned_root_prefix_continuations_with_assignment_intent() {
+        let parser = LuaTableParser::new();
+        for assignment in [
+            "t.nested -- selector comment\n.value = \"B\"",
+            "t[\"nested\" -- selector comment\n].value = \"B\"",
+            "t.factory().value = \"B\"",
+            "t.factory:build().value = \"B\"",
+            "(t).nested.value = \"B\"",
+            "t.nested[key = \"B\"",
+            "t.nested. = \"B\"",
+            "((t)).nested.value = \"B\"",
+            "(t.nested).value = \"B\"",
+            "(t[\"nested\"]).value = \"B\"",
+            "(t.factory()).value = \"B\"",
+            "t.nested..value = \"B\"",
+            "t.nested.[key] = \"B\"",
+            "t.factory()..value = \"B\"",
+            "t.factory::build().value = \"B\"",
+        ] {
+            let input = format!("local t = {{}}\nt.ok = \"A\";\n{assignment}\nreturn t\n");
+            let error = parser.parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(
+                error.to_string().contains("assignment"),
+                "{assignment}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_returned_root_prefix_expressions_without_assignment_intent() {
+        let input = concat!(
+            "local t = {}\n",
+            "t.factory().value\n",
+            "t.factory:build().value\n",
+            "(t).nested.value\n",
+            "t[make_key()]\n",
+            "t.nested.value == \"comparison\"\n",
+            "t.nested.value ~= \"comparison\"\n",
+            "t.ok = \"A\"\n",
+            "return t\n",
+        );
+        let parsed = LuaTableParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+    }
+
+    #[test]
+    fn ignores_foreign_root_prefix_continuations_with_assignment_intent() {
+        let input = concat!(
+            "config.nested -- selector comment\n",
+            ".value = \"ignored\"\n",
+            "config.factory().value = \"ignored\"\n",
+            "config.factory:build().value = \"ignored\"\n",
+            "(config).nested.value = \"ignored\"\n",
+            "t.ok = \"A\"\n",
+            "return t\n",
+        );
+        let parsed = LuaTableParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+    }
+
+    #[test]
+    fn preserves_supported_assignment_comments_as_trivia_and_after_rhs() {
+        let parser = LuaTableParser::new();
+        let input = concat!(
+            "local t = {}\n",
+            "t -- root line\n",
+            "  .ok -- key line\n",
+            "  = -- rhs line\n",
+            "  \"A\" -- tail\n",
+            "t[\"long\" --[=[ key long ]=] ] = --[[ rhs long ]] \"B\" -- tail\n",
+            "return t\n",
+        );
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+        parsed.segments[0].target = "X".to_string();
+        parsed.segments[1].target = "Y".to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.lua");
+        parser.write_file(&out, &parsed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out).unwrap(),
+            concat!(
+                "local t = {}\n",
+                "t -- root line\n",
+                "  .ok -- key line\n",
+                "  = -- rhs line\n",
+                "  \"X\" -- tail\n",
+                "t[\"long\" --[=[ key long ]=] ] = --[[ rhs long ]] \"Y\" -- tail\n",
+                "return t\n",
+            )
+        );
+    }
+
+    #[test]
+    fn bounds_redundant_grouped_prefix_nesting_without_stack_overflow() {
+        let parser = LuaTableParser::new();
+        for depth in [MAX_PREFIX_NESTING + 1, 2_000] {
+            let input = format!(
+                "{}t{}.nested.value = \"B\"\nreturn t\n",
+                "(".repeat(depth),
+                ")".repeat(depth)
+            );
+            let error = parser.parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(
+                error.to_string().contains("nesting"),
+                "depth {depth}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unexpected_root_prefix_punctuation_even_across_newlines() {
+        let parser = LuaTableParser::new();
+        for malformed in [
+            "t.nested]\n",
+            "t.nested.\n= \"B\"\n",
+            "t.nested.[key]\n= \"B\"\n",
+            "t.factory()..value\n= \"B\"\n",
+            "t.factory::build().value\n= \"B\"\n",
+        ] {
+            let input = format!("t.ok = \"A\"\n{malformed}return t\n");
+            let error = parser.parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(
+                error.to_string().contains("prefix") || error.to_string().contains("chained"),
+                "{malformed}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_prefix_analysis_stops_before_the_next_statement_separator() {
+        let parser = LuaTableParser::new();
+        for prefix in ["(t.factory)()", "(t.factory).build()", "(t)()"] {
+            let input = format!("{prefix}\nt.ok = \"A\"\nreturn t\n");
+            let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+            assert_eq!(parsed.segments.len(), 1, "{prefix}");
+            assert_eq!(parsed.segments[0].source, "A", "{prefix}");
+        }
+    }
+
+    #[test]
+    fn multiline_top_level_long_comments_restore_statement_boundaries() {
+        let parser = LuaTableParser::new();
+        for call in ["(t.factory)()", "t.factory()"] {
+            let input = format!(
+                "local t = {{}}\nt.first = \"A\"\n{call} --[[\nbridge\n]]t.second = \"B\"\nreturn t\n"
+            );
+            let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+            assert_eq!(
+                parsed
+                    .segments
+                    .iter()
+                    .map(|segment| segment.source.as_str())
+                    .collect::<Vec<_>>(),
+                ["A", "B"],
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_newline_top_level_long_comments_do_not_start_a_statement() {
+        let parser = LuaTableParser::new();
+        let input = "local t = {}\nt.first = \"A\"\nt.factory() --[[]]t.second = \"B\"\nreturn t\n";
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        assert_eq!(parsed.segments[0].source, "A");
+    }
+
+    #[test]
+    fn multiline_comments_inside_prefixes_remain_expression_trivia() {
+        let parser = LuaTableParser::new();
+        let input = concat!(
+            "local t = {}\n",
+            "t --[[\nroot bridge\n]].first = \"A\"\n",
+            "t[\"second\" --[[\nkey bridge\n]] ] = \"B\"\n",
+            "return t\n",
+        );
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(
+            parsed
+                .segments
+                .iter()
+                .map(|segment| segment.source.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B"]
+        );
     }
 
     #[test]
