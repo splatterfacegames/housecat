@@ -80,7 +80,7 @@ interface TmState {
   error: string | null;
 
   // Actions
-  loadTms: () => Promise<void>;
+  loadTms: (options?: { preserveExisting?: boolean; suppressError?: boolean }) => Promise<void>;
   createTm: (
     name: string,
     sourceLang: string,
@@ -158,7 +158,7 @@ export const useTmStore = create<TmState>()(
       error: null,
 
       // Load all TMs
-      loadTms: async () => {
+      loadTms: async (options) => {
         tmPendingOperations += 1;
         const finish = () => {
           tmPendingOperations = Math.max(0, tmPendingOperations - 1);
@@ -166,17 +166,23 @@ export const useTmStore = create<TmState>()(
         };
         const requestToken = ++tmListRequestToken;
         const durableCompletionToken = tmDurableCompletionToken;
-        set({ isLoading: true, error: null });
+        const existingTms = options?.preserveExisting ? get().tms : [];
+        set(options?.suppressError ? { isLoading: true } : { isLoading: true, error: null });
         try {
           const tms = await tmApi.list();
           if (requestToken !== tmListRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
-          set({ tms });
+          const mergedTms = options?.preserveExisting
+            ? [...tms, ...existingTms.filter(existing => !tms.some(tm => tm.id === existing.id))]
+            : tms;
+          set({ tms: mergedTms });
           finish();
         } catch (error) {
           if (requestToken !== tmListRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
-          set({
-            error: error instanceof Error ? error.message : 'Failed to load TMs',
-          });
+          if (!options?.suppressError) {
+            set({
+              error: error instanceof Error ? error.message : 'Failed to load TMs',
+            });
+          }
           finish();
         }
       },
@@ -362,7 +368,7 @@ export const useTmStore = create<TmState>()(
           const count = await fileApi.importTmx(tmId, filePath);
           tmDurableCompletionToken += 1;
           // Refresh TM list to get updated entry count
-          await get().loadTms();
+          await get().loadTms({ preserveExisting: true, suppressError: true });
           // The import is durable even when a later management request has
           // taken the UI token. Reconcile the known row/count independently
           // of that token; only the import invocation may clear its error.

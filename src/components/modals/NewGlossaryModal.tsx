@@ -85,6 +85,9 @@ export function NewGlossaryModal() {
       />
 
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-glossary-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -112,6 +115,7 @@ export function NewGlossaryModal() {
           }}
         >
           <h2
+            id="new-glossary-modal-title"
             style={{
               fontSize: '18px',
               fontWeight: 600,

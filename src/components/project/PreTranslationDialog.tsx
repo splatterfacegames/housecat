@@ -310,7 +310,12 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
 
   useEffect(() => {
     runTokenRef.current += 1;
-  }, [isOpen, currentProject?.id, currentFile?.id]);
+    // A project/file/session owner change invalidates any result that may
+    // still be awaiting segment reload or statistics reconciliation.
+    setResult(null);
+    setError(null);
+    if (isOpen) setState('settings');
+  }, [isOpen, currentProject?.id, currentFile?.id, projectSessionToken]);
 
   // Initialize selected TMs from project settings
   const projectTmIds = useMemo(

@@ -1402,6 +1402,63 @@ describe('editor store', () => {
     expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
+  it('clears a noncurrent row whose durable save is queued behind an empty canonical baseline', async () => {
+    const first = seg('s1');
+    const second = seg('s2');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: second, editingTarget: 'queued draft', isDirty: true });
+    let resolveSave!: () => void;
+    const updateTarget = vi.spyOn(segmentApi, 'updateTarget').mockImplementation((_id, target) => {
+      if (target === 'queued draft') return new Promise(resolve => { resolveSave = resolve; });
+      return Promise.resolve();
+    });
+
+    const saving = useEditorStore.getState().saveSegment();
+    useEditorStore.setState({ currentSegment: first, editingTarget: '', isDirty: false, selectionOwnerToken: 'selection-other' });
+    const clearing = useEditorStore.getState().clearAllTargets();
+    await Promise.resolve();
+    expect(updateTarget).toHaveBeenCalledTimes(1);
+    resolveSave();
+    await Promise.all([saving, clearing]);
+
+    expect(updateTarget.mock.calls.map(call => call[1])).toEqual(['queued draft', '']);
+  });
+
+  it('waits for project mutation tails before a durable replacement can proceed', async () => {
+    const segment = seg('s1');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'pending save', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockReturnValue(new Promise(resolve => { resolveSave = resolve; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    let released = false;
+    const barrier = useEditorStore.getState().awaitProjectMutations('p').then(() => { released = true; });
+    await Promise.resolve();
+    expect(released).toBe(false);
+    resolveSave();
+    await Promise.all([saving, barrier]);
+    expect(released).toBe(true);
+  });
+
+  it('reconciles replacement rows without clobbering a newer live draft', async () => {
+    const segment = seg('s1', 'old canonical');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'old canonical', isDirty: false });
+    let resolveList!: (value: Segment[]) => void;
+    vi.spyOn(segmentApi, 'listByProject').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+
+    const reconciling = useEditorStore.getState().reconcileProjectSegments('p');
+    useEditorStore.getState().setEditingTarget('newer user draft');
+    resolveList([{ ...segment, target: 'replacement canonical' }]);
+    await reconciling;
+
+    const state = useEditorStore.getState();
+    expect(state.currentSegment?.target).toBe('replacement canonical');
+    expect(state.editingTarget).toBe('newer user draft');
+    expect(state.isDirty).toBe(true);
+  });
+
   it('does not mark a newer draft reviewed after confirm completes', async () => {
     const segment = seg('s1', 'v0');
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });

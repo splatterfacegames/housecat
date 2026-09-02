@@ -245,6 +245,9 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-file-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -283,6 +286,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
             </div>
             <div>
               <h2
+                id="export-file-modal-title"
                 style={{
                   fontSize: '20px',
                   fontWeight: 500,

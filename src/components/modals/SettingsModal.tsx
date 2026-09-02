@@ -55,6 +55,9 @@ export function SettingsModal() {
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -82,6 +85,7 @@ export function SettingsModal() {
           }}
         >
           <h2
+            id="settings-modal-title"
             style={{
               fontSize: '20px',
               fontWeight: 500,

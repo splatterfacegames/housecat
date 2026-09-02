@@ -1,20 +1,34 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useUIStore, type Notification } from '../../stores/uiStore';
 
 /** Renders notifications published by UI-owned flows (modals and stores). */
 export function StoreNotifications() {
   const notifications = useUIStore((state) => state.notifications);
   const removeNotification = useUIStore((state) => state.removeNotification);
+  const timerIdsRef = useRef(new Map<string, number>());
 
   useEffect(() => {
-    const timers = notifications
-      .filter((notification) => notification.duration !== 0)
-      .map((notification) => window.setTimeout(
-        () => removeNotification(notification.id),
-        notification.duration ?? 5000,
-      ));
-    return () => timers.forEach(window.clearTimeout);
+    const visibleIds = new Set(notifications.map(notification => notification.id));
+    for (const [id, timer] of timerIdsRef.current) {
+      if (!visibleIds.has(id)) {
+        window.clearTimeout(timer);
+        timerIdsRef.current.delete(id);
+      }
+    }
+    for (const notification of notifications) {
+      if (notification.duration === 0 || timerIdsRef.current.has(notification.id)) continue;
+      const timer = window.setTimeout(() => {
+        timerIdsRef.current.delete(notification.id);
+        removeNotification(notification.id);
+      }, notification.duration ?? 5000);
+      timerIdsRef.current.set(notification.id, timer);
+    }
   }, [notifications, removeNotification]);
+
+  useEffect(() => () => {
+    for (const timer of timerIdsRef.current.values()) window.clearTimeout(timer);
+    timerIdsRef.current.clear();
+  }, []);
 
   if (notifications.length === 0) return null;
   return (

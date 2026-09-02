@@ -210,6 +210,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => {
       const next = enqueueToast(prev, newToast);
       toastsRef.current = next;
+      // A capped list can evict a keyed toast. Do not retain its old ID in
+      // the key index: a later operation should receive a new visible ID.
+      for (const [knownKey, knownId] of toastIdsByKeyRef.current) {
+        if (!next.some(toast => toast.dedupeKey === knownKey && toast.id === knownId)) {
+          toastIdsByKeyRef.current.delete(knownKey);
+        }
+      }
       return next;
     });
     return id;

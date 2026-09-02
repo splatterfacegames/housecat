@@ -115,10 +115,9 @@ type ViewTab = 'changes' | 'history';
 function currentProjectOwnership(fallbackProject: { id: string } | null, fallbackSession: number) {
   const store = useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null; getProjectSessionToken?: () => number } };
   const snapshot = store.getState?.();
-  return {
-    projectId: snapshot?.currentProject?.id ?? fallbackProject?.id,
-    sessionToken: snapshot?.getProjectSessionToken?.() ?? fallbackSession,
-  };
+  return snapshot
+    ? { projectId: snapshot.currentProject?.id, sessionToken: snapshot.getProjectSessionToken?.() ?? fallbackSession }
+    : { projectId: fallbackProject?.id, sessionToken: fallbackSession };
 }
 
 export function GitView() {
@@ -140,6 +139,13 @@ export function GitView() {
   const requestTokenRef = useRef(0);
   const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
   useEffect(() => () => { mountedRef.current = false; requestTokenRef.current += 1; }, []);
+
+  // A project/session boundary invalidates commit selection immediately; a
+  // late graph response must never leave details for the previous project
+  // visible in the new one.
+  useEffect(() => {
+    setSelectedCommit(null);
+  }, [currentProject?.id, projectSessionToken]);
 
   const checkAndLoadRepo = useCallback(async () => {
     if (!currentProject) return;

@@ -335,7 +335,9 @@ export const AutoComplete = memo(function AutoComplete({
         break;
       case 'Enter':
       case 'Tab':
-        if (suggestions[selectedIndex]) {
+        // Modified chords belong to the editor/global shortcut owner. The
+        // completion popup only consumes an unmodified accept/navigation key.
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && suggestions[selectedIndex]) {
           e.preventDefault();
           selectSuggestion(suggestions[selectedIndex]);
         }

@@ -27,7 +27,9 @@ interface ChangesPanelProps {
 function projectOwnership(fallbackProject: { id: string } | null, fallbackSession: number) {
   const store = useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null; getProjectSessionToken?: () => number } };
   const snapshot = store.getState?.();
-  return { projectId: snapshot?.currentProject?.id ?? fallbackProject?.id, sessionToken: snapshot?.getProjectSessionToken?.() ?? fallbackSession };
+  return snapshot
+    ? { projectId: snapshot.currentProject?.id, sessionToken: snapshot.getProjectSessionToken?.() ?? fallbackSession }
+    : { projectId: fallbackProject?.id, sessionToken: fallbackSession };
 }
 
 export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
@@ -78,8 +80,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     checkOllama();
   }, []);
 
-  const loadChanges = useCallback(async (expected?: { projectId: string; sessionToken: number; requestToken: number }) => {
-    if (!currentProject) return;
+  const loadChanges = useCallback(async (expected?: { projectId: string; sessionToken: number; requestToken: number }): Promise<boolean> => {
+    if (!currentProject) return false;
     const owner = expected ?? { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
 
     setIsLoading(true);
@@ -87,17 +89,19 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     try {
       const summary = await gitApi.getUncommittedChanges(currentProject.id);
       const latest = projectOwnership(currentProject, owner.sessionToken);
-      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return false;
       setChangeSummary(summary);
       // Pre-select any already staged segments
       const staged = new Set(
         summary.changes.filter(c => c.staged).map(c => c.segment_id)
       );
       setSelectedIds(staged);
+      return true;
     } catch (err) {
       const latest = projectOwnership(currentProject, owner.sessionToken);
-      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return false;
       setError(errorMessage(err, 'Failed to load changes'));
+      return false;
     } finally {
       if (owner.requestToken === requestTokenRef.current) setIsLoading(false);
     }
@@ -111,6 +115,12 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       setIsCommitting(false);
       setShowCommitDialog(false);
       void loadChanges({ projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: requestTokenRef.current });
+    } else {
+      requestTokenRef.current += 1;
+      setChangeSummary(null);
+      setSelectedIds(new Set());
+      setIsCommitting(false);
+      setShowCommitDialog(false);
     }
   }, [currentProject, projectSessionToken, loadChanges]);
 
@@ -219,7 +229,10 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
       setCommitMessage('');
       setShowCommitDialog(false);
       setSelectedIds(new Set());
-      await loadChanges(owner);
+      const refreshed = await loadChanges(owner);
+      if (!refreshed) return;
+      const refreshedOwner = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || refreshedOwner.projectId !== owner.projectId || refreshedOwner.sessionToken !== owner.sessionToken) return;
       onCommitComplete?.();
     } catch (err) {
       if (owner.requestToken === requestTokenRef.current) setError(errorMessage(err, 'Failed to commit changes'));

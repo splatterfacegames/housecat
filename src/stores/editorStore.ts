@@ -198,8 +198,10 @@ interface EditorState {
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
   loadProjectSegments: (projectId: string) => Promise<void>;
+  /** Waits for already queued writes belonging to a project. */
+  awaitProjectMutations: (projectId: string) => Promise<void>;
   /** Reconciles durable project-wide writes without replacing a live draft. */
-  reconcileProjectSegments: (projectId: string) => Promise<boolean>;
+  reconcileProjectSegments: (projectId: string, owner?: { selectionGeneration?: number; sessionToken?: number }) => Promise<boolean>;
   /** Resolves with the exact selection owner token, or null when rejected. */
   selectSegment: (index: number) => Promise<string | null>;
   selectSegmentById: (id: string, owner?: Omit<SegmentIdentity, 'segmentId'>) => Promise<boolean>;
@@ -545,25 +547,38 @@ export const useEditorStore = create<EditorState>()(
         }
       },
 
-      reconcileProjectSegments: async (projectId) => {
+      awaitProjectMutations: async (projectId) => {
+        const projectPrefix = `${projectId}\u0000`;
+        const pending = Array.from(mutationTails.entries())
+          .filter(([key]) => key.startsWith(projectPrefix))
+          .map(([, promise]) => promise);
+        await Promise.allSettled(pending);
+      },
+
+      reconcileProjectSegments: async (projectId, owner) => {
         if (useProjectStore.getState().currentProject?.id !== projectId) return false;
         const before = get();
         const currentIdentity = before.currentSegment ? compositeKey(before.currentSegment) : null;
-        const liveDraft = before.editingTarget;
-        const wasDirty = before.isDirty;
+        const expectedSelectionGeneration = owner?.selectionGeneration ?? before.selectionGeneration;
         try {
           const segments = await segmentApi.listByProject(projectId);
           const latestProject = useProjectStore.getState().currentProject;
           if (latestProject?.id !== projectId) return false;
           const latest = get();
+          const latestProjectSession = useProjectStore.getState().getProjectSessionToken?.();
+          if (expectedSelectionGeneration !== undefined && latest.selectionGeneration !== expectedSelectionGeneration) return false;
+          if (owner?.sessionToken !== undefined && latestProjectSession !== undefined && latestProjectSession !== owner.sessionToken) return false;
           const filtered = applyFilters(segments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
           const current = currentIdentity ? segments.find(segment => compositeKey(segment) === currentIdentity) ?? null : null;
-          const preserveDraft = Boolean(current && wasDirty && liveDraft !== current.target);
+          // Read the live editor baseline after the await. A newer edit made
+          // while the durable replacement was reconciling must remain the
+          // user's draft; never restore the pre-await snapshot over it.
+          const preserveDraft = Boolean(current && latest.isDirty && latest.editingTarget !== current.target);
           set({
             segments,
             filteredSegments: filtered,
             currentSegment: current,
-            editingTarget: preserveDraft ? liveDraft : current?.target ?? '',
+            editingTarget: preserveDraft ? latest.editingTarget : current?.target ?? '',
             isDirty: preserveDraft,
           });
           return true;
@@ -1847,7 +1862,9 @@ export const useEditorStore = create<EditorState>()(
           // A live empty draft must not hide a row that still needs clearing.
           .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId) &&
             isActiveSegment(segment) && !segment.locked &&
-            (segment.target.trim() !== '' || (sameSegment(segment, currentSegment) && isDirty && intendedTarget.trim() !== '')))
+            (segment.target.trim() !== '' ||
+              Boolean(queuedTargetBaselines.get(mutationKey(segment, 'target'))?.trim()) ||
+              (sameSegment(segment, currentSegment) && isDirty && intendedTarget.trim() !== '')))
           .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s);
         
         let cleared = 0;

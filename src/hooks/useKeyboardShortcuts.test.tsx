@@ -19,6 +19,11 @@ const mocks = vi.hoisted(() => ({
   insertMatch: vi.fn(),
   selectSegmentById: vi.fn(),
   goToMatchSource: vi.fn(),
+  openStatisticsModal: vi.fn(),
+  nextWithNote: vi.fn(),
+  previousUntranslated: vi.fn(),
+  saveSegment: vi.fn(),
+  openNewProjectModal: vi.fn(),
   noop: vi.fn(),
 }));
 
@@ -29,11 +34,11 @@ const editorState = vi.hoisted(() => ({
   previousSegment: mocks.noop,
   nextUntranslated: mocks.noop,
   nextTranslated: mocks.noop,
-  previousUntranslated: mocks.noop,
-  nextWithNote: mocks.noop,
+  previousUntranslated: mocks.previousUntranslated,
+  nextWithNote: mocks.nextWithNote,
   previousWithNote: mocks.noop,
   nextUniqueSegment: mocks.noop,
-  saveSegment: mocks.noop,
+  saveSegment: mocks.saveSegment,
   insertMatch: mocks.insertMatch,
   undo: mocks.noop,
   redo: mocks.noop,
@@ -61,14 +66,14 @@ vi.mock('../stores/editorStore', () => ({
 vi.mock('../stores/uiStore', () => ({
   useUIStore: Object.assign(() => ({
     openSettingsModal: mocks.noop,
-    openNewProjectModal: mocks.noop,
+    openNewProjectModal: mocks.openNewProjectModal,
     openImportFileModal: mocks.noop,
     openCheckpointModal: mocks.noop,
     openPropagationModal: mocks.noop,
     openJumpToSegmentModal: mocks.noop,
     openSearchSegmentModal: mocks.noop,
     openBatchQaModal: mocks.noop,
-    openStatisticsModal: mocks.noop,
+    openStatisticsModal: mocks.openStatisticsModal,
     openPretranslateModal: mocks.noop,
     openFindReplaceModal: mocks.noop,
     openKeyboardShortcutsModal: mocks.noop,
@@ -142,6 +147,11 @@ beforeEach(() => {
   editorState.selectionGeneration = 1;
   mocks.goToMatchSource.mockReset();
   mocks.goToMatchSource.mockReturnValue(null);
+  mocks.openStatisticsModal.mockReset();
+  mocks.nextWithNote.mockReset();
+  mocks.previousUntranslated.mockReset();
+  mocks.saveSegment.mockReset();
+  mocks.openNewProjectModal.mockReset();
 });
 
 afterEach(cleanup);
@@ -206,4 +216,19 @@ it('defers global confirm and tab ownership while a modal is mounted', () => {
   fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
 
   expect(editorState.confirmSegment).not.toHaveBeenCalled();
+});
+
+it('dispatches specific modifier chords before generic shortcuts', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 's', ctrlKey: true, altKey: true });
+  fireEvent.keyDown(target, { key: 'n', ctrlKey: true, altKey: true });
+  fireEvent.keyDown(target, { key: 'ArrowUp', ctrlKey: true, altKey: true });
+
+  expect(mocks.openStatisticsModal).toHaveBeenCalledTimes(1);
+  expect(mocks.nextWithNote).toHaveBeenCalledTimes(1);
+  expect(mocks.previousUntranslated).toHaveBeenCalledTimes(1);
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+  expect(mocks.openNewProjectModal).not.toHaveBeenCalled();
 });

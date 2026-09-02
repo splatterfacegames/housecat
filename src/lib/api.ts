@@ -178,6 +178,7 @@ const DIAGNOSTIC_OPERATION_CODES = new Set([
   'auto-import-checkpoint', 'auto-import-scan', 'file-export', 'open-logs-directory',
   'segment-batch-clear', 'segment-batch-confirm', 'segment-batch-propagation',
   'segment-propagation', 'segment-propagation-undo',
+  'startup-project-list', 'startup-settings-read',
 ]);
 
 function diagnosticCode(value: string, allowlist: Set<string>): string {

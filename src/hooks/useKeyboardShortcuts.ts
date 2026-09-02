@@ -113,7 +113,22 @@ export function useKeyboardShortcuts() {
     if (commandPaletteOpen) return;
 
     // Global shortcuts (work even in input fields)
-    if (isMod && e.key === 's') {
+    // More specific modifier chords must win over their generic letter
+    // shortcuts (Ctrl+Alt+S is Statistics, not Save; Ctrl+Alt+N is Notes,
+    // not New Project).
+    if (isMod && e.altKey && e.key === 's') {
+      e.preventDefault();
+      openStatisticsModal();
+      return;
+    }
+
+    if (isMod && e.altKey && e.key === 'n') {
+      e.preventDefault();
+      nextWithNote();
+      return;
+    }
+
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 's') {
       e.preventDefault();
       saveSegment();
       return;
@@ -125,6 +140,13 @@ export function useKeyboardShortcuts() {
       if (isMod && e.key === 'Enter') {
         e.preventDefault();
         confirmSegment();
+        return;
+      }
+
+      // Ctrl/Cmd + Alt + Up: Previous untranslated
+      if (isMod && e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        previousUntranslated();
         return;
       }
 
@@ -171,13 +193,6 @@ export function useKeyboardShortcuts() {
       if (isMod && e.shiftKey && e.key === 'U') {
         e.preventDefault();
         nextTranslated();
-        return;
-      }
-
-      // Ctrl/Cmd + Alt + Up: Previous untranslated
-      if (isMod && e.altKey && e.key === 'ArrowUp') {
-        e.preventDefault();
-        previousUntranslated();
         return;
       }
 
@@ -294,7 +309,7 @@ export function useKeyboardShortcuts() {
     // Shortcuts that only work outside input fields
     
     // Ctrl/Cmd + N: New project
-    if (isMod && e.key === 'n') {
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
       openNewProjectModal();
       return;
@@ -349,13 +364,6 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Ctrl/Cmd + Alt + S: Project statistics
-    if (isMod && e.altKey && e.key === 's') {
-      e.preventDefault();
-      openStatisticsModal();
-      return;
-    }
-
     // Ctrl/Cmd + Alt + T: Pre-translate project
     if (isMod && e.altKey && e.key === 't') {
       e.preventDefault();
@@ -405,13 +413,6 @@ export function useKeyboardShortcuts() {
       e.preventDefault();
       const editor = document.querySelector('textarea');
       editor?.focus();
-      return;
-    }
-
-    // Ctrl/Cmd + Alt + N: Next segment with note
-    if (isMod && e.altKey && e.key === 'n') {
-      e.preventDefault();
-      nextWithNote();
       return;
     }
 

@@ -274,9 +274,12 @@ export function WelcomeView() {
   const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
   const pickerRequestRef = useRef(0);
   const mountedRef = useRef(true);
-  useEffect(() => () => {
-    mountedRef.current = false;
-    pickerRequestRef.current += 1;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pickerRequestRef.current += 1;
+    };
   }, []);
   const handleImportFirstFile = async () => {
     const request = ++pickerRequestRef.current;

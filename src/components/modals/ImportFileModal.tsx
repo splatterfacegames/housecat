@@ -245,6 +245,9 @@ export function ImportFileModal() {
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-file-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -283,6 +286,7 @@ export function ImportFileModal() {
             </div>
             <div>
               <h2
+                id="import-file-modal-title"
                 style={{
                   fontSize: '20px',
                   fontWeight: 500,

@@ -56,7 +56,7 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, importFile, getProjectSessionToken, isLoading, error } = useProjectStore();
+  const { createProject, importFile, getProjectSessionToken, isImportOperationOwned, isLoading, error } = useProjectStore();
   const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
@@ -141,8 +141,11 @@ export function NewProjectModal() {
             const currentAfterImport = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
               ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
               : null;
+            const importStillOwnsUi = typeof isImportOperationOwned === 'function'
+              ? isImportOperationOwned(imported.operationToken, createdProject?.id ?? '')
+              : true;
             const ownsImportContinuation = mountedRef.current && operation === operationRef.current &&
-              Boolean(currentAfterImport && createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken);
+              importStillOwnsUi && Boolean(currentAfterImport && createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken);
             if (ownsImportContinuation) {
               setPendingImportPath(null);
               addNotification({ type: 'info', title: 'File import completed', message: imported.reconciliationPending
@@ -195,6 +198,9 @@ export function NewProjectModal() {
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-project-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -221,6 +227,7 @@ export function NewProjectModal() {
           }}
         >
           <h2
+            id="new-project-modal-title"
             style={{
               fontSize: '18px',
               fontWeight: 600,
