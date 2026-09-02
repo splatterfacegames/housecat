@@ -1754,6 +1754,97 @@ describe('characterStore import safety', () => {
     expect(useCharacterStore.getState().reworkRequests).toEqual([request('done', 'done')]);
   });
 
+  it('loads revision history when cards implicitly select their first card', async () => {
+    const first = card('implicit-first-card');
+    const history: CharacterCardRevision[] = [
+      { ...first, card_id: first.id, note: 'first revision' },
+    ];
+    const listRevisions = vi.spyOn(characterApi, 'listRevisions').mockResolvedValue(history);
+    vi.spyOn(characterApi, 'list').mockResolvedValue([first]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([]);
+
+    await useCharacterStore.getState().loadCards('project');
+    await vi.waitFor(() => expect(useCharacterStore.getState().revisions).toEqual(history));
+
+    expect(useCharacterStore.getState().selectedCardId).toBe(first.id);
+    expect(useCharacterStore.getState().revisions).toEqual(history);
+    expect(listRevisions).toHaveBeenCalledWith(first.id, expect.any(Object));
+  });
+
+  it('serializes a status patch before a rapid assignee patch', async () => {
+    const request: ReworkRequest = {
+      id: 'rework-patch-order-status-first', project_id: 'project', segment_id: 'segment',
+      card_id: 'card', card_revision: 1, status: 'pending', assignee: 'unassigned', note: null,
+      created_at: '2026-01-01T00:00:00Z', resolved_at: null,
+    };
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const update = vi.spyOn(characterApi, 'updateReworkRequest').mockImplementation(
+      (_requestId, patch) => patch.status === 'in_progress' ? first.promise : second.promise
+    );
+    useCharacterStore.setState({
+      activeProjectId: 'project', projectGeneration: 1, reworkRequests: [request],
+    });
+    const updatePatch = useCharacterStore.getState().updateReworkRequest as unknown as (
+      requestId: string,
+      patch: Partial<Pick<ReworkRequest, 'status' | 'assignee'>>
+    ) => Promise<void>;
+
+    const statusUpdate = updatePatch(request.id, { status: 'in_progress' });
+    const assigneeUpdate = updatePatch(request.id, { assignee: 'human' });
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenCalledWith(request.id, { status: 'in_progress' });
+    expect(update).toHaveBeenCalledTimes(1);
+
+    first.resolve();
+    await statusUpdate;
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update).toHaveBeenCalledWith(request.id, { assignee: 'human' });
+
+    second.resolve();
+    await assigneeUpdate;
+    expect(useCharacterStore.getState().reworkRequests[0]).toMatchObject({
+      status: 'in_progress', assignee: 'human',
+    });
+  });
+
+  it('serializes an assignee patch before a rapid status patch', async () => {
+    const request: ReworkRequest = {
+      id: 'rework-patch-order-assignee-first', project_id: 'project', segment_id: 'segment',
+      card_id: 'card', card_revision: 1, status: 'pending', assignee: 'unassigned', note: null,
+      created_at: '2026-01-01T00:00:00Z', resolved_at: null,
+    };
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const update = vi.spyOn(characterApi, 'updateReworkRequest').mockImplementation(
+      (_requestId, patch) => patch.assignee === 'human' ? first.promise : second.promise
+    );
+    useCharacterStore.setState({
+      activeProjectId: 'project', projectGeneration: 1, reworkRequests: [request],
+    });
+    const updatePatch = useCharacterStore.getState().updateReworkRequest as unknown as (
+      requestId: string,
+      patch: Partial<Pick<ReworkRequest, 'status' | 'assignee'>>
+    ) => Promise<void>;
+
+    const assigneeUpdate = updatePatch(request.id, { assignee: 'human' });
+    const statusUpdate = updatePatch(request.id, { status: 'in_progress' });
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenCalledWith(request.id, { assignee: 'human' });
+    expect(update).toHaveBeenCalledTimes(1);
+
+    first.resolve();
+    await assigneeUpdate;
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update).toHaveBeenCalledWith(request.id, { status: 'in_progress' });
+
+    second.resolve();
+    await statusUpdate;
+    expect(useCharacterStore.getState().reworkRequests[0]).toMatchObject({
+      status: 'in_progress', assignee: 'human',
+    });
+  });
+
   it('does not republish deleted-card rework requests after a global deletion', async () => {
     const projectId = 'project-rework-global-delete';
     const cardId = 'rework-global-delete-card';
