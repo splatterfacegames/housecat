@@ -871,6 +871,133 @@ describe('characterStore import safety', () => {
     expect(state.selectedCardId).toBe(unrelated.id);
   });
 
+  it('filters a deleted card from a split card and speaker snapshot', async () => {
+    const ownerProject = 'project-a';
+    const linkedProject = 'project-b';
+    const shared = { ...card('split-snapshot-card'), project_id: ownerProject };
+    const unrelated = { ...card('split-snapshot-unrelated'), project_id: linkedProject };
+    const delayedSpeakers = deferred<SpeakerMapping[]>();
+    const deleteRequest = deferred<void>();
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === ownerProject
+        ? Promise.resolve([shared])
+        : Promise.resolve([unrelated])
+    );
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation((projectId) =>
+      projectId === ownerProject
+        ? Promise.resolve([
+            { project_id: ownerProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+          ])
+        : delayedSpeakers.promise
+    );
+    vi.spyOn(characterApi, 'deleteGlobally').mockReturnValue(deleteRequest.promise);
+
+    await useCharacterStore.getState().loadCards(ownerProject);
+    const loading = useCharacterStore.getState().loadCards(linkedProject);
+    await Promise.resolve();
+    const deleting = useCharacterStore.getState().deleteCard(shared.id, ownerProject, 'global');
+
+    deleteRequest.resolve();
+    await deleting;
+    expect(useCharacterStore.getState().deletionBarriers[shared.id]).toBeDefined();
+
+    delayedSpeakers.resolve([
+      { project_id: linkedProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    await loading;
+
+    const state = useCharacterStore.getState();
+    expect(state.cards).toEqual([unrelated]);
+    expect(state.speakers).toEqual([
+      { project_id: linkedProject, speaker: 'INES', card_id: null, segment_count: 1 },
+      { project_id: linkedProject, speaker: 'MARA', card_id: unrelated.id, segment_count: 1 },
+    ]);
+    expect(state.deletionBarriers).toEqual({});
+  });
+
+  it('does not retain a delete barrier when no card load is active', async () => {
+    const projectId = 'project-no-active-load';
+    const shared = { ...card('no-active-load-card'), project_id: projectId };
+    vi.spyOn(characterApi, 'list').mockResolvedValue([shared]);
+    vi.spyOn(characterApi, 'listSpeakers').mockResolvedValue([
+      { project_id: projectId, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+    ]);
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(projectId);
+    await useCharacterStore.getState().deleteCard(shared.id, projectId, 'global');
+
+    expect(useCharacterStore.getState().deletionBarriers).toEqual({});
+  });
+
+  it('retires a captured delete barrier when its load fails', async () => {
+    const ownerProject = 'project-a';
+    const linkedProject = 'project-b';
+    const shared = { ...card('failed-load-barrier-card'), project_id: ownerProject };
+    const delayedCards = deferred<CharacterCard[]>();
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) =>
+      projectId === ownerProject ? Promise.resolve([shared]) : delayedCards.promise
+    );
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation((projectId) =>
+      projectId === ownerProject
+        ? Promise.resolve([
+            { project_id: ownerProject, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+          ])
+        : Promise.resolve([])
+    );
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(ownerProject);
+    const loading = useCharacterStore.getState().loadCards(linkedProject);
+    await Promise.resolve();
+    await useCharacterStore.getState().deleteCard(shared.id, ownerProject, 'global');
+    expect(useCharacterStore.getState().deletionBarriers[shared.id]).toBeDefined();
+
+    delayedCards.reject(new Error('load failed'));
+    await loading;
+
+    expect(useCharacterStore.getState().deletionBarriers).toEqual({});
+  });
+
+  it('retires a captured delete barrier when its stale load settles', async () => {
+    const projectA = 'project-a';
+    const projectB = 'project-b';
+    const shared = { ...card('stale-load-barrier-card'), project_id: projectA };
+    const delayedCards = deferred<CharacterCard[]>();
+    const delayedSpeakers = deferred<SpeakerMapping[]>();
+    let projectACall = 0;
+    vi.spyOn(characterApi, 'list').mockImplementation((projectId) => {
+      if (projectId === projectB) return delayedCards.promise;
+      projectACall += 1;
+      return projectACall === 1
+        ? Promise.resolve([shared])
+        : Promise.reject(new Error('replacement load failed'));
+    });
+    vi.spyOn(characterApi, 'listSpeakers').mockImplementation((projectId) => {
+      if (projectId === projectB) return delayedSpeakers.promise;
+      return Promise.resolve([
+        { project_id: projectA, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+      ]);
+    });
+    vi.spyOn(characterApi, 'deleteGlobally').mockResolvedValue(undefined);
+
+    await useCharacterStore.getState().loadCards(projectA);
+    const loading = useCharacterStore.getState().loadCards(projectB);
+    await Promise.resolve();
+    await useCharacterStore.getState().deleteCard(shared.id, projectA, 'global');
+    expect(useCharacterStore.getState().deletionBarriers[shared.id]).toBeDefined();
+
+    await useCharacterStore.getState().loadCards(projectA);
+    delayedCards.resolve([shared]);
+    delayedSpeakers.resolve([
+      { project_id: projectB, speaker: 'INES', card_id: shared.id, segment_count: 1 },
+    ]);
+    await loading;
+
+    expect(useCharacterStore.getState().deletionBarriers).toEqual({});
+  });
+
   it('accepts same-ID backend truth from a fresh load after global deletion', async () => {
     const projectId = 'project-a';
     const shared = { ...card('restored-card'), project_id: projectId };

@@ -26,6 +26,12 @@ import { characterApi } from '../lib/api';
 
 export type CharacterCardRemovalScope = 'unlink' | 'global';
 
+type CharacterCardLoadToken = symbol;
+
+interface CharacterCardDeletionBarrier {
+  pendingLoads: ReadonlySet<CharacterCardLoadToken>;
+}
+
 interface CharacterState {
   cards: CharacterCard[];
   speakers: SpeakerMapping[];
@@ -39,11 +45,11 @@ interface CharacterState {
   /** Monotonic token for latest card-selection/rework request. */
   requestGeneration: number;
   /**
-   * Last deletion epoch for each card. A load started before the barrier
-   * filters that card; loads started in the barrier epoch or later trust the
-   * backend and can therefore observe a restored card with the same ID.
+   * Loads captured by each successful global deletion. Only those responses
+   * are filtered; a load that starts after deletion trusts backend truth and
+   * can therefore observe a restored card with the same ID.
    */
-  deletionBarriers: Record<string, number>;
+  deletionBarriers: Record<string, CharacterCardDeletionBarrier>;
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
   queuedReworkCount: number | null;
@@ -95,12 +101,9 @@ export const useCharacterStore = create<CharacterState>()(
     (set, get) => {
       let saveGeneration = 0;
       let cardMutationGeneration = 0;
-      let cardDeletionEpoch = 0;
-      let cardLoadToken = 0;
       const committedCardRevisions = new Map<string, number>();
       const pendingSaveProjects = new Map<number, string | undefined>();
-      const activeCardLoads = new Map<number, number>();
-      const pendingBarrierRetirements = new Map<string, number>();
+      const activeCardLoads = new Set<CharacterCardLoadToken>();
 
       const mutationGenerationFor = () => cardMutationGeneration;
 
@@ -174,51 +177,29 @@ export const useCharacterStore = create<CharacterState>()(
       };
 
       const beginCardLoad = () => {
-        const token = ++cardLoadToken;
-        const deletionEpoch = cardDeletionEpoch;
-        activeCardLoads.set(token, deletionEpoch);
-        return { token, deletionEpoch };
+        const token = Symbol('character-card-load');
+        activeCardLoads.add(token);
+        return token;
       };
 
-      const finishCardLoad = (
-        token: number,
-        deletionEpoch: number,
-        mayRetireBarriers: boolean
-      ) => {
+      const finishCardLoad = (token: CharacterCardLoadToken) => {
         activeCardLoads.delete(token);
-        const currentBarriers = get().deletionBarriers;
-        if (mayRetireBarriers) {
-          for (const [cardId, barrierEpoch] of Object.entries(currentBarriers)) {
-            if (deletionEpoch >= barrierEpoch) {
-              pendingBarrierRetirements.set(cardId, barrierEpoch);
-            }
-          }
-        }
-
-        const retiredBarriers: Array<[string, number]> = [];
-        for (const [cardId, barrierEpoch] of pendingBarrierRetirements) {
-          if (currentBarriers[cardId] !== barrierEpoch) {
-            pendingBarrierRetirements.delete(cardId);
-            continue;
-          }
-          const hasOlderLoad = Array.from(activeCardLoads.values()).some(
-            (loadDeletionEpoch) => loadDeletionEpoch < barrierEpoch
-          );
-          if (!hasOlderLoad) {
-            retiredBarriers.push([cardId, barrierEpoch]);
-            pendingBarrierRetirements.delete(cardId);
-          }
-        }
-        if (retiredBarriers.length === 0) return;
-
         set((state) => {
-          const deletionBarriers = { ...state.deletionBarriers };
-          for (const [cardId, barrierEpoch] of retiredBarriers) {
-            if (deletionBarriers[cardId] === barrierEpoch) {
-              delete deletionBarriers[cardId];
+          let changed = false;
+          const deletionBarriers: Record<string, CharacterCardDeletionBarrier> = {};
+          for (const [cardId, barrier] of Object.entries(state.deletionBarriers)) {
+            if (!barrier.pendingLoads.has(token)) {
+              deletionBarriers[cardId] = barrier;
+              continue;
+            }
+            changed = true;
+            const pendingLoads = new Set(barrier.pendingLoads);
+            pendingLoads.delete(token);
+            if (pendingLoads.size > 0) {
+              deletionBarriers[cardId] = { pendingLoads };
             }
           }
-          return { deletionBarriers };
+          return changed ? { deletionBarriers } : {};
         });
       };
 
@@ -243,7 +224,6 @@ export const useCharacterStore = create<CharacterState>()(
           const cardLoad = beginCardLoad();
           const projectGeneration = get().projectGeneration + 1;
           const loadMutationGeneration = mutationGenerationFor();
-          let mayRetireBarriers = false;
           const projectChanged = get().activeProjectId !== projectId;
           if (projectChanged) {
             set({
@@ -284,19 +264,11 @@ export const useCharacterStore = create<CharacterState>()(
               return;
             }
             const { selectedCardId, deletionBarriers } = get();
-            const blockedCardIds = new Set(
-              cards
-                .filter((card) => {
-                  const barrierEpoch = deletionBarriers[card.id];
-                  return (
-                    barrierEpoch !== undefined && cardLoad.deletionEpoch < barrierEpoch
-                  );
-                })
-                .map((card) => card.id)
-            );
-            const visibleCards = cards.filter((card) => !blockedCardIds.has(card.id));
+            const barrierBlocksCard = (cardId: string) =>
+              deletionBarriers[cardId]?.pendingLoads.has(cardLoad) ?? false;
+            const visibleCards = cards.filter((card) => !barrierBlocksCard(card.id));
             const visibleSpeakers = speakers.map((speaker) =>
-              speaker.card_id && blockedCardIds.has(speaker.card_id)
+              speaker.card_id && barrierBlocksCard(speaker.card_id)
                 ? { ...speaker, card_id: null }
                 : speaker
             );
@@ -309,7 +281,6 @@ export const useCharacterStore = create<CharacterState>()(
                   ? selectedCardId
                   : (visibleCards[0]?.id ?? null),
             });
-            mayRetireBarriers = true;
           } catch (error) {
             if (!canPublishLoad()) {
               if (isCurrentProject(projectId, projectGeneration)) set({ isLoading: false });
@@ -317,7 +288,7 @@ export const useCharacterStore = create<CharacterState>()(
             }
             set({ error: String(error), isLoading: false });
           } finally {
-            finishCardLoad(cardLoad.token, cardLoad.deletionEpoch, mayRetireBarriers);
+            finishCardLoad(cardLoad);
           }
         },
 
@@ -488,19 +459,18 @@ export const useCharacterStore = create<CharacterState>()(
             await characterApi.deleteGlobally(projectId, cardId);
           }
           if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
-          if (scope === 'global') cardDeletionEpoch += 1;
           set((state) => {
             const cards = state.cards.filter((c) => c.id !== cardId);
-            const deletionBarriers =
-              scope === 'global'
-                ? {
-                    ...state.deletionBarriers,
-                    [cardId]: Math.max(
-                      state.deletionBarriers[cardId] ?? 0,
-                      cardDeletionEpoch
-                    ),
-                  }
-                : state.deletionBarriers;
+            const deletionBarriers = { ...state.deletionBarriers };
+            if (scope === 'global') {
+              if (activeCardLoads.size === 0) {
+                delete deletionBarriers[cardId];
+              } else {
+                deletionBarriers[cardId] = {
+                  pendingLoads: new Set(activeCardLoads),
+                };
+              }
+            }
             return {
               cards,
               deletionBarriers,
