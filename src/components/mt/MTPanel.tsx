@@ -43,7 +43,7 @@ import { errorMessage } from '../../lib/errorMessage';
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
   { id: 'deepl', name: 'DeepL', icon: '', description: 'High-quality neural MT' },
   { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
-  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
+  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local or self-hosted LLM (configured endpoint)' },
 ];
 
 // Keep the model that the backend supplies when the UI has no model selector

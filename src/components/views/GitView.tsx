@@ -138,13 +138,22 @@ export function GitView() {
   const mountedRef = useRef(true);
   const requestTokenRef = useRef(0);
   const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
-  useEffect(() => () => { mountedRef.current = false; requestTokenRef.current += 1; }, []);
+  useEffect(() => {
+    // React StrictMode replays effect setup/cleanup on mount. Re-establish
+    // ownership in every setup so the replayed instance can publish loads.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestTokenRef.current += 1;
+    };
+  }, []);
 
   // A project/session boundary invalidates commit selection immediately; a
   // late graph response must never leave details for the previous project
   // visible in the new one.
   useEffect(() => {
     setSelectedCommit(null);
+    setIsRollingBack(false);
   }, [currentProject?.id, projectSessionToken]);
 
   const checkAndLoadRepo = useCallback(async () => {
@@ -250,15 +259,22 @@ export function GitView() {
 
     const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
     const owns = () => { const latest = currentProjectOwnership(currentProject, owner.sessionToken); return mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken; };
+    let completionRequestToken = owner.requestToken;
     setIsRollingBack(true);
     try {
       await gitApi.rollbackTo(currentProject.path, commitId);
-      if (owns()) await loadCommitGraph();
+      if (owns()) {
+        await loadCommitGraph();
+        // The graph refresh is part of this rollback transaction and admits
+        // its own request token. Keep ownership until that child request
+        // settles, while still rejecting any newer independent request.
+        completionRequestToken = requestTokenRef.current;
+      }
     } catch (err) {
       if (owns()) setError(err instanceof Error ? err.message : 'Failed to rollback');
     } finally {
       const latest = currentProjectOwnership(currentProject, owner.sessionToken);
-      if (mountedRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) setIsRollingBack(false);
+      if (mountedRef.current && completionRequestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) setIsRollingBack(false);
     }
   };
 

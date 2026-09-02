@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChangesPanel } from './ChangesPanel';
 
@@ -66,6 +67,18 @@ it('does not let an older project change response overwrite the active project',
   resolveA(summary('old-project.po'));
   await Promise.resolve();
   expect(screen.queryByText('old-project.po')).toBeNull();
+});
+
+it('restores mounted ownership when StrictMode replays the effects', async () => {
+  mocks.getUncommittedChanges.mockResolvedValue(summary('strict-mode.po'));
+
+  render(
+    <StrictMode>
+      <ChangesPanel />
+    </StrictMode>,
+  );
+
+  await waitFor(() => expect(screen.getByText('strict-mode.po')).toBeTruthy());
 });
 
 it('admits the commit owner before staging and suppresses commit after project replacement', async () => {

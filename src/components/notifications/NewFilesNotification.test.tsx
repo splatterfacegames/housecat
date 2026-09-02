@@ -66,3 +66,56 @@ it('does not create a stale checkpoint after switching projects', async () => {
   await act(async () => { vi.advanceTimersByTime(15000); await Promise.resolve(); });
   expect(createCheckpoint).not.toHaveBeenCalled();
 });
+
+it('checkpoints every durable concurrent import while suppressing superseded UI', async () => {
+  let resolveFirst!: (result: unknown) => void;
+  let resolveSecond!: (result: unknown) => void;
+  getUntrackedFiles.mockResolvedValueOnce([
+    { path: '/project-a/first.po', filename: 'first.po' },
+    { path: '/project-a/second.po', filename: 'second.po' },
+  ]);
+  importFile
+    .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
+
+  render(<NewFilesNotification />);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  await act(async () => {
+    resolveSecond({ file_id: 'file-second', filename: 'second.po', segment_count: 1, owned: true, operationToken: '1:2' });
+    await Promise.resolve();
+    resolveFirst({ file_id: 'file-first', filename: 'first.po', segment_count: 1, owned: false, operationToken: '1:1' });
+    await Promise.resolve();
+  });
+
+  await act(async () => { vi.advanceTimersByTime(15000); await Promise.resolve(); });
+
+  expect(createCheckpoint).toHaveBeenCalledOnce();
+  expect(createCheckpoint.mock.calls[0]?.[1]).toBe('Import 2 files');
+});
+
+it('keeps a durable checkpoint when a concurrent import fails', async () => {
+  let rejectFailed!: (error: Error) => void;
+  let resolveDurable!: (result: unknown) => void;
+  getUntrackedFiles.mockResolvedValueOnce([
+    { path: '/project-a/failing.po', filename: 'failing.po' },
+    { path: '/project-a/durable.po', filename: 'durable.po' },
+  ]);
+  importFile
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectFailed = reject; }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveDurable = resolve; }));
+
+  render(<NewFilesNotification />);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  await act(async () => {
+    resolveDurable({ file_id: 'file-durable', filename: 'durable.po', segment_count: 1, owned: false, operationToken: '1:2' });
+    await Promise.resolve();
+    rejectFailed(new Error('parse failed'));
+    await Promise.resolve();
+  });
+  await act(async () => { vi.advanceTimersByTime(15000); await Promise.resolve(); });
+
+  expect(createCheckpoint).toHaveBeenCalledOnce();
+  expect(createCheckpoint.mock.calls[0]?.[1]).toBe('Import durable.po');
+});
