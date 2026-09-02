@@ -374,6 +374,8 @@ describe('editor store', () => {
     expect(useEditorStore.getState().currentSegment?.target).toBe('v2');
     expect(useEditorStore.getState().editingTarget).toBe('v2');
     expect(useEditorStore.getState().isDirty).toBe(false);
+    expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
+    expect(useEditorStore.getState().filteredSegments[0]?.target).toBe('v1');
   });
 
   it('returns false for a superseded A to B to A selection invocation', async () => {
@@ -409,6 +411,40 @@ describe('editor store', () => {
     expect(segmentApi.updateTarget).toHaveBeenNthCalledWith(2, 's1', 'v1', 'reviewed');
     expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
     expect(useEditorStore.getState().currentSegment?.status).toBe('reviewed');
+  });
+
+  it('reconciles a dirty status target into the canonical and current baseline', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().setSegmentStatus('s1', 'reviewed', { projectId: 'p', fileId: 'f' });
+
+    const state = useEditorStore.getState();
+    expect(state.segments[0]).toMatchObject({ target: 'v1', status: 'reviewed' });
+    expect(state.filteredSegments[0]).toMatchObject({ target: 'v1', status: 'reviewed' });
+    expect(state.currentSegment).toMatchObject({ target: 'v1', status: 'reviewed' });
+    expect(state.editingTarget).toBe('v1');
+    expect(state.isDirty).toBe(false);
+  });
+
+  it('does not surface a failed status update after the dirty target changes', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    let rejectStatus!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectStatus = reject; }));
+
+    const updating = useEditorStore.getState().setSegmentStatus('s1', 'reviewed', { projectId: 'p', fileId: 'f' });
+    useEditorStore.getState().setEditingTarget('v2');
+    await Promise.resolve();
+    rejectStatus(new Error('old status failure'));
+    await updating;
+
+    expect(useEditorStore.getState().error).toBeNull();
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().segments[0]?.status).toBe('translated');
   });
 
   it('serializes clear before a later save intent', async () => {

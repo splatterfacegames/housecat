@@ -743,23 +743,18 @@ export const useEditorStore = create<EditorState>()(
             sameSegment(latestSegment, savedSegment) &&
             ownsLineage;
           const ownsEditor = ownsSelection && latest.editingTarget === savedTarget;
-          // A detached save still reconciles canonical rows while the editor
-          // is elsewhere. If the same composite segment was re-acquired via a
-          // new selection operation, do not let an old completion roll its
-          // newer baseline back (the A→B→A ABA case).
-          const canReconcileCanonical = !sameSegment(latestSegment, savedSegment) || ownsLineage;
-
           // Always reconcile the durable response into canonical segment data,
-          // even when navigation/filtering moved the editor elsewhere. Only an
-          // exact, unchanged editor operation may reclaim its clean state.
+          // even when navigation/filtering moved the editor elsewhere. The
+          // current editor baseline is separate and is reclaimed only by the
+          // exact unchanged logical selection lineage above.
           set((state) => ({
             isDirty: ownsEditor ? false : state.isDirty,
-            segments: canReconcileCanonical ? state.segments.map((s) =>
+            segments: state.segments.map((s) =>
               sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
-            ) : state.segments,
-            filteredSegments: canReconcileCanonical ? state.filteredSegments.map((s) =>
+            ),
+            filteredSegments: state.filteredSegments.map((s) =>
               sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
-            ) : state.filteredSegments,
+            ),
             currentSegment: ownsSelection && state.currentSegment
               ? { ...state.currentSegment, target: savedTarget, status: newStatus }
               : state.currentSegment,
@@ -982,6 +977,7 @@ export const useEditorStore = create<EditorState>()(
         const ownedSegment = currentSegment && sameSegment(currentSegment, segment) ? currentSegment : null;
         const statusTarget = ownedSegment ? get().editingTarget : segment.target;
         const statusSelectionToken = selectionRequestToken;
+        const statusOwnerToken = get().selectionOwnerToken;
 
         try {
           await enqueueMutation(compositeKey(segment), () => {
@@ -990,20 +986,22 @@ export const useEditorStore = create<EditorState>()(
           const latest = get();
           const ownsCurrent = Boolean(ownedSegment) && latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, ownedSegment);
           const ownsEditor = ownsCurrent && latest.editingTarget === statusTarget && statusSelectionToken === selectionRequestToken;
-          const canReconcileStatus = !sameSegment(latest.currentSegment, segment) || ownsEditor;
           set((state) => ({
-            segments: canReconcileStatus ? state.segments.map((s) =>
-              sameSegment(s, segment) ? { ...s, status } : s
-            ) : state.segments,
-            filteredSegments: canReconcileStatus ? state.filteredSegments.map((s) =>
-              sameSegment(s, segment) ? { ...s, status } : s
-            ) : state.filteredSegments,
+            isDirty: ownsEditor ? false : state.isDirty,
+            segments: state.segments.map((s) =>
+              sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
+            ),
+            filteredSegments: state.filteredSegments.map((s) =>
+              sameSegment(s, segment) ? { ...s, target: statusTarget, status } : s
+            ),
             currentSegment: ownsEditor && state.currentSegment
-              ? { ...state.currentSegment, status }
+              ? { ...state.currentSegment, target: statusTarget, status }
               : state.currentSegment,
           }));
         } catch (error) {
-          if (statusSelectionToken !== selectionRequestToken || (ownedSegment && !sameSegment(get().currentSegment, ownedSegment))) return;
+          if (statusSelectionToken !== selectionRequestToken ||
+            get().selectionOwnerToken !== statusOwnerToken ||
+            (ownedSegment && (!sameSegment(get().currentSegment, ownedSegment) || get().editingTarget !== statusTarget))) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to update segment status',
           });
