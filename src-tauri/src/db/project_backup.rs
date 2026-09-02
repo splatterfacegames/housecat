@@ -1226,10 +1226,7 @@ pub fn restore_project_to(
         cleanup.owner_token.as_deref(),
         cleanup.reservation.as_deref(),
     ) {
-        match conn.execute(
-            "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
-            [id],
-        ) {
+        match mark_restore_published(&mut conn, id) {
             Ok(1) => {
                 if retire_published_restore(
                     &mut conn,
@@ -1370,6 +1367,42 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         }
         return Ok(());
     }
+    if state == "publishing" && exists && destination_owned_by(&destination, &token) {
+        // A no-replace promotion has already created the final destination.
+        // The staging path may be gone (normal publication) or may remain
+        // because the process stopped before optional staging cleanup. The
+        // authenticated final directory is complete; never enter the
+        // publishing rollback branch for it.
+        finalize_promoted_destination(
+            &destination,
+            &staging,
+            publish_path.as_deref(),
+            &token,
+        )?;
+        match mark_restore_published(&mut conn, &pending.restore_id) {
+            Ok(1) => {
+                if retire_published_restore(
+                    &mut conn,
+                    &pending.restore_id,
+                    marker,
+                    &destination,
+                    &token,
+                    &reservation,
+                ) {
+                    if let Ok(lock) = destination_lock_path(db, &destination) {
+                        remove_owned_reservation(&lock, &token);
+                    }
+                }
+            }
+            Ok(_) | Err(_) => {
+                // The destination and parent are already durable. Leave the
+                // publishing record and owner sentinel for an idempotent
+                // retry instead of reporting a misleading failure.
+                log::warn!("restore publication state update deferred");
+            }
+        }
+        return Ok(());
+    }
     if !exists && state != "rolling_back" {
         let _ = std::fs::remove_dir_all(&staging);
         remove_owned_reservation(&reservation, &token);
@@ -1454,10 +1487,7 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         )?;
     }
     publish_staged(&staging, &destination, publish_path.as_deref())?;
-    match conn.execute(
-        "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
-        [&pending.restore_id],
-    ) {
+    match mark_restore_published(&mut conn, &pending.restore_id) {
         Ok(1) => {
             if retire_published_restore(
                 &mut conn,
@@ -1595,6 +1625,51 @@ fn destination_owned_by(destination: &Path, token: &str) -> bool {
         .is_some_and(|contents| contents.trim() == token)
 }
 
+fn mark_restore_published(conn: &mut Connection, restore_id: &str) -> ProjectBackupResult<usize> {
+    Ok(conn.execute(
+        "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
+        [restore_id],
+    )?)
+}
+
+fn finalize_promoted_destination(
+    destination: &Path,
+    staging: &Path,
+    publish_path: Option<&Path>,
+    token: &str,
+) -> ProjectBackupResult<()> {
+    // Re-sync the authenticated final tree before changing any recovery
+    // metadata. A sibling or incomplete workspace never reaches this path:
+    // only the no-replace destination with our owner token qualifies.
+    sync_tree(destination)?;
+    durability_checkpoint(DurabilityPoint::PublishedDirectory)?;
+    sync_parent(destination)?;
+    durability_checkpoint(DurabilityPoint::DestinationParent)?;
+
+    // These are optional leftovers after a completed promotion. Keep the
+    // committed destination authoritative even if their cleanup is deferred.
+    if staging.exists() {
+        if std::fs::remove_dir_all(staging).is_ok() {
+            let _ = sync_parent(staging);
+        } else {
+            log::warn!("restore staging cleanup deferred");
+        }
+    }
+    if let Some(path) = publish_path {
+        let owned = std::fs::read_to_string(path.join(".housecat-restore-owner"))
+            .ok()
+            .is_some_and(|contents| contents.trim() == token);
+        if owned {
+            if std::fs::remove_dir_all(path).is_ok() {
+                let _ = sync_parent(path);
+            } else {
+                log::warn!("restore publish sibling cleanup deferred");
+            }
+        }
+    }
+    Ok(())
+}
+
 // Once publication is durable, all remaining operations are retirement of
 // recovery metadata.  Cleanup must be retryable and must never make the
 // already-committed restore look like a failed call. Returning false leaves
@@ -1685,6 +1760,7 @@ fn publish_staged(
             publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
             sync_parent(destination)?;
             durability_checkpoint(DurabilityPoint::DestinationParent)?;
+            publish_checkpoint(6)?;
             if let Some(path) = persisted_publish_path {
                 if let Ok(owner) =
                     std::fs::read_to_string(destination.join(".housecat-restore-owner"))
@@ -1831,6 +1907,7 @@ fn publish_staged(
             sync_parent(destination)?;
             durability_checkpoint(DurabilityPoint::DestinationParent)?;
             publish_checkpoint(5)?;
+            publish_checkpoint(6)?;
             if std::fs::remove_dir_all(staging).is_ok() {
                 let _ = sync_parent(staging);
             } else {
@@ -3435,6 +3512,28 @@ mod tests {
     }
 
     #[test]
+    fn same_device_publication_has_a_checkpoint_after_final_parent_durability() {
+        let dir = tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let destination = dir.path().join("published");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"payload").unwrap();
+
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(6));
+        let result = publish_staged(&staging, &destination, None);
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(usize::MAX));
+
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(destination.join("payload").is_file());
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert!(!staging.exists());
+    }
+
+    #[test]
     fn cross_device_publication_does_not_promote_before_copied_file_sync() {
         let dir = tempdir().unwrap();
         let staging = dir.path().join("staging");
@@ -3482,6 +3581,31 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted
         ));
         assert!(destination.join("payload").is_file());
+    }
+
+    #[test]
+    fn cross_device_publication_has_a_checkpoint_after_final_parent_durability() {
+        let dir = tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let destination = dir.path().join("published");
+        let sibling = dir.path().join(".housecat-restore-publish-r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"payload").unwrap();
+
+        set_force_cross_device(true);
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(6));
+        let result = publish_staged(&staging, &destination, Some(&sibling));
+        PUBLISH_INTERRUPT_AT.with(|value| value.set(usize::MAX));
+        set_force_cross_device(false);
+
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(destination.join("payload").is_file());
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert!(staging.exists());
     }
 
     #[test]
@@ -3598,7 +3722,18 @@ mod tests {
             "publishing"
         );
         recover_pending_restores(&restored).unwrap();
-        assert!(!portable.exists());
+        assert!(portable.join("source.txt").is_file());
+        assert!(!portable.join(".housecat-restore-owner").exists());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
         assert_eq!(
             restored
                 .get()
@@ -3607,7 +3742,7 @@ mod tests {
                     row.get::<_, i64>(0)
                 })
                 .unwrap(),
-            0
+            1
         );
     }
 
@@ -3655,6 +3790,237 @@ mod tests {
             ).unwrap(),
             "published"
         );
+    }
+
+    fn restore_transition_archive(dir: &Path) -> (PathBuf, Uuid) {
+        let source_root = dir.join("source");
+        std::fs::create_dir(&source_root).unwrap();
+        std::fs::write(source_root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Transition','en','ja',?2,'{}')",
+                params![project_id.to_string(), source_root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file_id.to_string(), project_id.to_string()],
+            )
+            .unwrap();
+        let archive = dir.join("transition.housecat");
+        backup_project(&source, project_id, &archive).unwrap();
+        (archive, project_id)
+    }
+
+    fn install_publish_transition_trigger(db: &Database, trigger: &str, action: &str) {
+        db.get()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER {trigger} BEFORE UPDATE OF state ON restore_journal WHEN NEW.state='published' BEGIN SELECT RAISE({action}); END;"
+            ))
+            .unwrap();
+    }
+
+    fn remove_publish_transition_trigger(db: &Database, trigger: &str) {
+        db.get()
+            .unwrap()
+            .execute_batch(&format!("DROP TRIGGER {trigger};"))
+            .unwrap();
+    }
+
+    fn assert_normal_publication_transition_is_recoverable(action: &str) {
+        let dir = tempdir().unwrap();
+        let (archive, project_id) = restore_transition_archive(dir.path());
+        let restored = Database::new(dir.path().join("normal.sqlite")).unwrap();
+        install_publish_transition_trigger(&restored, "block_normal_publish", action);
+        let portable = dir.path().join("portable");
+
+        assert_eq!(
+            restore_project_to(&restored, &archive, Some(&portable)).unwrap(),
+            project_id
+        );
+        assert!(portable.join("source.txt").is_file());
+        assert!(portable.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT state FROM restore_journal", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "publishing"
+        );
+        remove_publish_transition_trigger(&restored, "block_normal_publish");
+
+        set_durability_failure(Some(DurabilityPoint::DestinationParent));
+        recover_pending_restores(&restored).unwrap();
+        set_durability_failure(None);
+        assert!(portable.join("source.txt").is_file());
+        assert!(portable.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT state FROM restore_journal", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "publishing"
+        );
+
+        recover_pending_restores(&restored).unwrap();
+        assert!(portable.join("source.txt").is_file());
+        assert!(!portable.join(".housecat-restore-owner").exists());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [project_id.to_string()], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn normal_publication_transition_failure_keeps_promoted_destination() {
+        assert_normal_publication_transition_is_recoverable("FAIL, 'injected transition failure'");
+    }
+
+    #[test]
+    fn normal_publication_zero_row_transition_keeps_promoted_destination() {
+        assert_normal_publication_transition_is_recoverable("IGNORE");
+    }
+
+    fn assert_recovery_publication_transition_is_recoverable(action: &str) {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        let staging = root.join("r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"t").unwrap();
+        std::fs::write(staging.join("payload"), b"complete").unwrap();
+        let sibling = dir.path().join(".housecat-restore-publish-r");
+        let project_id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("recovery.sqlite")).unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja','/tmp','{}')",
+                [project_id.to_string()],
+            )
+            .unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,state,publish_path) VALUES ('r','t',?1,?2,?3,'publishing',?4)",
+                params![
+                    project_id.to_string(),
+                    destination.to_string_lossy().to_string(),
+                    serde_json::to_string(&vec![("projects", project_id.to_string())]).unwrap(),
+                    sibling.to_string_lossy().to_string(),
+                ],
+            )
+            .unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: Some(sibling.to_string_lossy().to_string()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        install_publish_transition_trigger(&db, "block_recovery_publish", action);
+        set_force_cross_device(true);
+        let first = recover_pending_restore(&db, &marker);
+        set_force_cross_device(false);
+        assert!(first.is_ok());
+        assert!(destination.join("payload").is_file());
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .query_row("SELECT state FROM restore_journal", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "publishing"
+        );
+        remove_publish_transition_trigger(&db, "block_recovery_publish");
+
+        set_durability_failure(Some(DurabilityPoint::DestinationParent));
+        recover_pending_restores(&db).unwrap();
+        set_durability_failure(None);
+        assert!(destination.join("payload").is_file());
+        assert!(destination.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .query_row("SELECT state FROM restore_journal", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "publishing"
+        );
+
+        recover_pending_restores(&db).unwrap();
+        assert!(destination.join("payload").is_file());
+        assert!(!destination.join(".housecat-restore-owner").exists());
+        assert!(!sibling.exists());
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [project_id.to_string()], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn recovery_publication_transition_failure_keeps_promoted_destination() {
+        assert_recovery_publication_transition_is_recoverable("FAIL, 'injected transition failure'");
+    }
+
+    #[test]
+    fn recovery_publication_zero_row_transition_keeps_promoted_destination() {
+        assert_recovery_publication_transition_is_recoverable("IGNORE");
     }
 
     #[test]
