@@ -2,15 +2,18 @@
 //!
 //! Extracts translatable text from Markdown files while preserving
 //! structure and formatting. Segments by paragraph/heading.
-use std::path::Path;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::collections::HashMap;
+use std::path::Path;
 
 use regex::Regex;
 
+use super::{
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult,
+};
 use crate::models::FileFormat;
-use super::{source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// Markdown parser
 pub struct MarkdownParser {
@@ -53,10 +56,10 @@ impl BilingualParser for MarkdownParser {
         let content = String::from_utf8_lossy(data);
         let mut segments = Vec::new();
         let mut segment_index = 0u32;
-        
+
         let lines: Vec<&str> = content.lines().collect();
         let mut i = 0;
-        
+
         // Check for YAML front matter
         if !lines.is_empty() && lines[0] == "---" {
             let mut fm_lines = Vec::new();
@@ -68,12 +71,14 @@ impl BilingualParser for MarkdownParser {
             if i < lines.len() {
                 i += 1; // Skip closing ---
             }
-            
+
             if self.translate_frontmatter && !fm_lines.is_empty() {
                 segment_index += 1;
                 let mut properties = HashMap::new();
                 properties.insert("type".to_string(), "frontmatter".to_string());
-                
+                properties.insert("start_line".to_string(), "2".to_string());
+                properties.insert("end_line".to_string(), i.to_string());
+
                 segments.push(ParsedSegment {
                     id: Some(segment_index.to_string()),
                     source: fm_lines.join("\n"),
@@ -86,22 +91,22 @@ impl BilingualParser for MarkdownParser {
                 });
             }
         }
-        
+
         let heading_re = Regex::new(r"^(#{1,6})\s+(.+)$").unwrap();
         let list_re = Regex::new(r"^(\s*)([-*+]|\d+\.)\s+(.+)$").unwrap();
         let blockquote_re = Regex::new(r"^>\s*(.*)$").unwrap();
         let code_fence_re = Regex::new(r"^```").unwrap();
         let table_row_re = Regex::new(r"^\|(.+)\|$").unwrap();
-        
+
         while i < lines.len() {
             let line = lines[i];
-            
+
             // Skip empty lines
             if line.trim().is_empty() {
                 i += 1;
                 continue;
             }
-            
+
             // Code blocks
             if code_fence_re.is_match(line) {
                 let lang = line.trim_start_matches('`').trim();
@@ -114,7 +119,7 @@ impl BilingualParser for MarkdownParser {
                 if i < lines.len() {
                     i += 1; // Skip closing ```
                 }
-                
+
                 if self.translate_code && !code_lines.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
@@ -122,32 +127,35 @@ impl BilingualParser for MarkdownParser {
                     if !lang.is_empty() {
                         properties.insert("language".to_string(), lang.to_string());
                     }
-                    
+
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
                         source: code_lines.join("\n"),
                         target: String::new(),
                         state: None,
                         notes: Vec::new(),
-                        context: Some(format!("Code block ({})", if lang.is_empty() { "plain" } else { lang })),
+                        context: Some(format!(
+                            "Code block ({})",
+                            if lang.is_empty() { "plain" } else { lang }
+                        )),
                         max_length: None,
                         properties,
                     });
                 }
                 continue;
             }
-            
+
             // Headings
             if let Some(caps) = heading_re.captures(line) {
                 let level = caps.get(1).unwrap().as_str().len() as u8;
                 let text = caps.get(2).unwrap().as_str().trim();
-                
+
                 if !text.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), format!("h{}", level));
                     properties.insert("original_line".to_string(), (i + 1).to_string());
-                    
+
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
@@ -162,13 +170,13 @@ impl BilingualParser for MarkdownParser {
                 i += 1;
                 continue;
             }
-            
+
             // List items
             if let Some(caps) = list_re.captures(line) {
                 let indent = caps.get(1).unwrap().as_str();
                 let marker = caps.get(2).unwrap().as_str();
                 let text = caps.get(3).unwrap().as_str().trim();
-                
+
                 if !text.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
@@ -176,7 +184,7 @@ impl BilingualParser for MarkdownParser {
                     properties.insert("indent".to_string(), indent.to_string());
                     properties.insert("marker".to_string(), marker.to_string());
                     properties.insert("original_line".to_string(), (i + 1).to_string());
-                    
+
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
                         source: text.to_string(),
@@ -191,7 +199,7 @@ impl BilingualParser for MarkdownParser {
                 i += 1;
                 continue;
             }
-            
+
             // Block quotes - can span multiple lines
             if blockquote_re.is_match(line) {
                 let mut quote_lines = Vec::new();
@@ -203,13 +211,17 @@ impl BilingualParser for MarkdownParser {
                         break;
                     }
                 }
-                
+
                 let text = quote_lines.join("\n").trim().to_string();
                 if !text.is_empty() {
                     segment_index += 1;
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), "blockquote".to_string());
-                    
+                    properties.insert(
+                        "original_line".to_string(),
+                        (i - quote_lines.len() + 1).to_string(),
+                    );
+
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
                         source: text,
@@ -223,7 +235,7 @@ impl BilingualParser for MarkdownParser {
                 }
                 continue;
             }
-            
+
             // Table rows
             if table_row_re.is_match(line) {
                 // Skip separator rows (|---|---|)
@@ -231,7 +243,7 @@ impl BilingualParser for MarkdownParser {
                     i += 1;
                     continue;
                 }
-                
+
                 let cells: Vec<&str> = line
                     .trim_start_matches('|')
                     .trim_end_matches('|')
@@ -239,7 +251,7 @@ impl BilingualParser for MarkdownParser {
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                     .collect();
-                
+
                 for (cell_idx, cell) in cells.iter().enumerate() {
                     if !cell.is_empty() {
                         segment_index += 1;
@@ -247,14 +259,18 @@ impl BilingualParser for MarkdownParser {
                         properties.insert("type".to_string(), "table-cell".to_string());
                         properties.insert("row".to_string(), (i + 1).to_string());
                         properties.insert("column".to_string(), (cell_idx + 1).to_string());
-                        
+
                         segments.push(ParsedSegment {
                             id: Some(segment_index.to_string()),
                             source: cell.to_string(),
                             target: String::new(),
                             state: None,
                             notes: Vec::new(),
-                            context: Some(format!("Table cell (row {}, col {})", i + 1, cell_idx + 1)),
+                            context: Some(format!(
+                                "Table cell (row {}, col {})",
+                                i + 1,
+                                cell_idx + 1
+                            )),
                             max_length: None,
                             properties,
                         });
@@ -263,13 +279,13 @@ impl BilingualParser for MarkdownParser {
                 i += 1;
                 continue;
             }
-            
+
             // Regular paragraphs - collect consecutive non-empty, non-special lines
             let mut para_lines = Vec::new();
             let start_line = i;
             while i < lines.len() {
                 let current = lines[i];
-                if current.trim().is_empty() 
+                if current.trim().is_empty()
                     || heading_re.is_match(current)
                     || list_re.is_match(current)
                     || blockquote_re.is_match(current)
@@ -281,7 +297,7 @@ impl BilingualParser for MarkdownParser {
                 para_lines.push(current);
                 i += 1;
             }
-            
+
             if !para_lines.is_empty() {
                 let text = para_lines.join(" ").trim().to_string();
                 if !text.is_empty() {
@@ -289,7 +305,7 @@ impl BilingualParser for MarkdownParser {
                     let mut properties = HashMap::new();
                     properties.insert("type".to_string(), "paragraph".to_string());
                     properties.insert("original_line".to_string(), (start_line + 1).to_string());
-                    
+
                     segments.push(ParsedSegment {
                         id: Some(segment_index.to_string()),
                         source: text,
@@ -314,61 +330,80 @@ impl BilingualParser for MarkdownParser {
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
-        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
-            return Err(ParserError::InvalidFormat("Markdown export requires the imported source template".to_string()));
+        if !file
+            .metadata
+            .properties
+            .contains_key(super::SOURCE_TEMPLATE_KEY)
+        {
+            return Err(ParserError::InvalidFormat(
+                "Markdown export requires the imported source template".to_string(),
+            ));
         }
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
             let mut output = template.clone();
-            let mut cursor = 0usize;
-            let crlf = file.metadata.properties.get(super::SOURCE_NEWLINE_KEY).map(String::as_str) == Some("crlf");
-            for segment in &file.segments {
-                let value = if segment.target.is_empty() { &segment.source } else { &segment.target };
-                if value == &segment.source { continue; }
-                let source_value = if crlf { segment.source.replace('\n', "\r\n") } else { segment.source.clone() };
-                let replacement = if crlf { value.replace('\n', "\r\n") } else { value.clone() };
-                let source = &source_value;
-                let exact = output[cursor..].find(source);
-                let range = if let Some(relative) = exact {
-                    let start = cursor + relative;
-                    start..start + source.len()
+            let crlf = template.contains("\r\n");
+            // Work from the end of the document so line addresses remain stable.
+            let mut addressed: Vec<&ParsedSegment> = file.segments.iter().collect();
+            addressed.sort_by_key(|segment| {
+                std::cmp::Reverse(
+                    segment
+                        .properties
+                        .get("original_line")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX),
+                )
+            });
+            for segment in addressed {
+                let value = if segment.target.is_empty() {
+                    &segment.source
                 } else {
-                    let pattern = source
-                        .split_whitespace()
-                        .map(regex::escape)
-                        .collect::<Vec<_>>().join(r"\s+");
-                    let re = Regex::new(&pattern).map_err(|_| ParserError::InvalidFormat("Invalid Markdown source segment".to_string()))?;
-                    let found = re.find(&output[cursor..]).ok_or_else(|| ParserError::InvalidFormat("Markdown export could not locate a source segment in the imported template".to_string()))?;
-                    let start = cursor + found.start();
-                    start..cursor + found.end()
+                    &segment.target
                 };
-                output.replace_range(range.clone(), &replacement);
-                cursor = range.start + replacement.len();
+                if value == &segment.source {
+                    continue;
+                }
+                let replacement = if crlf {
+                    value.replace('\n', "\r\n")
+                } else {
+                    value.clone()
+                };
+                let (start, end) = locate_markdown_segment(&output, segment)
+                    .ok_or_else(|| ParserError::InvalidFormat("Markdown export could not locate the addressed source segment in the imported template".to_string()))?;
+                output.replace_range(start..end, &replacement);
             }
             std::fs::write(path, output)?;
             return Ok(());
         }
         let mut output = File::create(path)?;
-        
+
         // Group segments by type for reconstruction
         // Note: This is a simplified export - for true roundtrip,
         // we'd need to preserve the original structure more carefully
-        
+
         // Write front matter if present
         for seg in &file.segments {
             if seg.properties.get("type").map(|s| s.as_str()) == Some("frontmatter") {
                 writeln!(output, "---")?;
-                let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                let text = if seg.target.is_empty() {
+                    &seg.source
+                } else {
+                    &seg.target
+                };
                 writeln!(output, "{}", text)?;
                 writeln!(output, "---")?;
                 writeln!(output)?;
             }
         }
-        
+
         // Write other segments in order
         for seg in &file.segments {
             let seg_type = seg.properties.get("type").map(|s| s.as_str());
-            let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
-            
+            let text = if seg.target.is_empty() {
+                &seg.source
+            } else {
+                &seg.target
+            };
+
             match seg_type {
                 Some("frontmatter") => continue, // Already handled
                 Some("h1") => writeln!(output, "# {}\n", text)?,
@@ -378,8 +413,16 @@ impl BilingualParser for MarkdownParser {
                 Some("h5") => writeln!(output, "##### {}\n", text)?,
                 Some("h6") => writeln!(output, "###### {}\n", text)?,
                 Some("list-item") => {
-                    let indent = seg.properties.get("indent").map(|s| s.as_str()).unwrap_or("");
-                    let marker = seg.properties.get("marker").map(|s| s.as_str()).unwrap_or("-");
+                    let indent = seg
+                        .properties
+                        .get("indent")
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    let marker = seg
+                        .properties
+                        .get("marker")
+                        .map(|s| s.as_str())
+                        .unwrap_or("-");
                     writeln!(output, "{}{} {}", indent, marker, text)?;
                 }
                 Some("blockquote") => {
@@ -389,7 +432,11 @@ impl BilingualParser for MarkdownParser {
                     writeln!(output)?;
                 }
                 Some("code") => {
-                    let lang = seg.properties.get("language").map(|s| s.as_str()).unwrap_or("");
+                    let lang = seg
+                        .properties
+                        .get("language")
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
                     writeln!(output, "```{}", lang)?;
                     writeln!(output, "{}", text)?;
                     writeln!(output, "```\n")?;
@@ -414,6 +461,65 @@ impl BilingualParser for MarkdownParser {
     fn extensions(&self) -> &[&str] {
         &["md", "markdown"]
     }
+}
+
+fn locate_markdown_segment(text: &str, segment: &ParsedSegment) -> Option<(usize, usize)> {
+    let kind = segment
+        .properties
+        .get("type")
+        .map(String::as_str)
+        .unwrap_or("");
+    if kind == "frontmatter" {
+        let start_line: usize = segment.properties.get("start_line")?.parse().ok()?;
+        let end_line: usize = segment.properties.get("end_line")?.parse().ok()?;
+        let ranges = markdown_lines(text);
+        let start = ranges.get(start_line - 1)?.0;
+        let end = ranges.get(end_line - 1)?.1;
+        return Some((start, end));
+    }
+    let line_no: usize = segment.properties.get("original_line")?.parse().ok()?;
+    let ranges = markdown_lines(text);
+    let (line_start, line_end) = *ranges.get(line_no - 1)?;
+    let line = &text[line_start..line_end];
+    let source = &segment.source;
+    if kind == "table-cell" {
+        let wanted: usize = segment.properties.get("column")?.parse().ok()?;
+        let mut cell = 0usize;
+        let mut cursor = 0usize;
+        for part in line.split('|') {
+            if !part.trim().is_empty() {
+                cell += 1;
+            }
+            if cell == wanted {
+                let leading = part.len() - part.trim_start().len();
+                let content = part.trim();
+                let local = content.find(source)?;
+                return Some((
+                    line_start + cursor + leading + local,
+                    line_start + cursor + leading + local + source.len(),
+                ));
+            }
+            cursor += part.len() + 1;
+        }
+        None
+    } else {
+        let local = line.find(source)?;
+        Some((line_start + local, line_start + local + source.len()))
+    }
+}
+
+fn markdown_lines(text: &str) -> Vec<(usize, usize)> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.trim_end_matches(['\r', '\n']).len();
+        result.push((start, end));
+        start += line.len();
+    }
+    if start < text.len() {
+        result.push((start, text.len()));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -456,12 +562,18 @@ Final paragraph.
     fn test_parse_markdown() {
         let parser = MarkdownParser::new();
         let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
-        
+
         // Should have: 2 headings, 1 paragraph, 3 list items, 1 blockquote, table cells, final para
         assert!(result.segments.len() >= 8);
-        
+
         // Check first segment is h1
-        assert_eq!(result.segments[0].properties.get("type").map(|s| s.as_str()), Some("h1"));
+        assert_eq!(
+            result.segments[0]
+                .properties
+                .get("type")
+                .map(|s| s.as_str()),
+            Some("h1")
+        );
         assert_eq!(result.segments[0].source, "Main Heading");
     }
 
@@ -472,9 +584,15 @@ Final paragraph.
             translate_frontmatter: true,
         };
         let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
-        
+
         // First segment should be frontmatter
-        assert_eq!(result.segments[0].properties.get("type").map(|s| s.as_str()), Some("frontmatter"));
+        assert_eq!(
+            result.segments[0]
+                .properties
+                .get("type")
+                .map(|s| s.as_str()),
+            Some("frontmatter")
+        );
     }
 
     #[test]
@@ -493,17 +611,38 @@ Final paragraph.
     }
 
     #[test]
+    fn template_export_addresses_heading_after_frontmatter_duplicate() {
+        let parser = MarkdownParser::extract_all();
+        let input = "---\ntitle: Hello\n---\n\n# Hello\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed
+            .segments
+            .iter_mut()
+            .find(|s| s.properties.get("type").map(String::as_str) == Some("h1"))
+            .unwrap()
+            .target = "Bonjour".into();
+        let path =
+            std::env::temp_dir().join(format!("housecat-md-address-{}.md", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("title: Hello"));
+        assert!(output.contains("# Bonjour"));
+    }
+
+    #[test]
     fn test_parse_markdown_with_code() {
         let parser = MarkdownParser {
             translate_code: true,
             translate_frontmatter: false,
         };
         let result = parser.parse_bytes(MD_SAMPLE.as_bytes()).unwrap();
-        
+
         // Should have a code segment
-        let has_code = result.segments.iter().any(|s| 
-            s.properties.get("type").map(|t| t.as_str()) == Some("code")
-        );
+        let has_code = result
+            .segments
+            .iter()
+            .any(|s| s.properties.get("type").map(|t| t.as_str()) == Some("code"));
         assert!(has_code);
     }
 
@@ -516,7 +655,7 @@ World
     fn test_parse_simple_markdown() {
         let parser = MarkdownParser::new();
         let result = parser.parse_bytes(MD_SIMPLE.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 2);
         assert_eq!(result.segments[0].source, "Hello");
         assert_eq!(result.segments[1].source, "World");

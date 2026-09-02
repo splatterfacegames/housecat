@@ -1,5 +1,5 @@
 //! SDL XLIFF (SDLXLIFF) parser
-//! 
+//!
 //! Parses SDL Trados Studio XLIFF files with SDL-specific extensions.
 //! SDLXLIFF extends XLIFF 1.2 with SDL namespace elements for:
 //! - Segment confirmation status (sdl:conf)
@@ -7,19 +7,20 @@
 //! - Match percentage and metadata
 //! - Revision tracking
 
-use std::path::Path;
 use std::fs::File;
+use std::path::Path;
 
 use std::collections::HashMap;
 
-use quick_xml::events::{Event, BytesStart, BytesEnd, BytesText};
+use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
-use crate::models::FileFormat;
 use super::{
-    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult,
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult,
 };
+use crate::models::FileFormat;
 
 /// SDL Namespace URI
 const SDL_NS: &str = "http://sdl.com/FileTypes/SdlXliff/1.0";
@@ -72,40 +73,45 @@ impl SdlXliffParser {
         let mut source_lang = None;
         let mut target_lang = None;
         let mut metadata = FileMetadata::default();
-        
+
         let mut buf = Vec::new();
         let mut current_segment: Option<ParsedSegment> = None;
+        let mut pending_segments: Vec<ParsedSegment> = Vec::new();
         let mut sdl_info = SdlSegmentInfo::default();
-        
+
         let mut in_source = false;
         let mut in_target = false;
-        let mut in_seg_source = false;  // SDL uses seg-source for source segments
+        let mut in_seg_source = false; // SDL uses seg-source for source segments
         let mut in_mrk = false;
         let mut in_note = false;
         let mut current_text = String::new();
         let mut mrk_mid: Option<String> = None;
-        
+
         // Track trans-unit ID for segment grouping
         let mut current_tu_id: Option<String> = None;
 
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(ref e)) => {
+                    validate_attributes(e)?;
                     let local_name = e.local_name();
-                    
+
                     match local_name.as_ref() {
                         b"file" => {
                             for attr in e.attributes().flatten() {
                                 let key = attr.key.local_name();
                                 match key.as_ref() {
                                     b"source-language" => {
-                                        source_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        source_lang =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"target-language" => {
-                                        target_lang = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        target_lang =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"original" => {
-                                        metadata.original_file = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        metadata.original_file =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     _ => {}
                                 }
@@ -114,11 +120,13 @@ impl SdlXliffParser {
                         b"trans-unit" => {
                             // Reset SDL info for new trans-unit
                             sdl_info = SdlSegmentInfo::default();
-                            
+                            pending_segments.clear();
+
                             for attr in e.attributes().flatten() {
                                 let key = attr.key.local_name();
                                 if key.as_ref() == b"id" {
-                                    current_tu_id = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                    current_tu_id =
+                                        Some(String::from_utf8_lossy(&attr.value).to_string());
                                 }
                             }
                         }
@@ -132,16 +140,20 @@ impl SdlXliffParser {
                                 let key = attr.key.local_name();
                                 match key.as_ref() {
                                     b"conf" => {
-                                        sdl_info.confirmation = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        sdl_info.confirmation =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"origin" => {
-                                        sdl_info.origin = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        sdl_info.origin =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     b"percent" => {
-                                        sdl_info.match_percent = String::from_utf8_lossy(&attr.value).parse().ok();
+                                        sdl_info.match_percent =
+                                            String::from_utf8_lossy(&attr.value).parse().ok();
                                     }
                                     b"origin-system" => {
-                                        sdl_info.origin_system = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        sdl_info.origin_system =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                     _ => {}
                                 }
@@ -164,10 +176,11 @@ impl SdlXliffParser {
                                 for attr in e.attributes().flatten() {
                                     let key = attr.key.local_name();
                                     if key.as_ref() == b"mid" {
-                                        mrk_mid = Some(String::from_utf8_lossy(&attr.value).to_string());
+                                        mrk_mid =
+                                            Some(String::from_utf8_lossy(&attr.value).to_string());
                                     }
                                 }
-                                
+
                                 // Start new segment content
                                 if in_target && !in_mrk {
                                     // This is a segment marker, not inline
@@ -182,7 +195,7 @@ impl SdlXliffParser {
                                         }
                                     }
                                 }
-                                
+
                                 // Also check for seg marker in source
                                 if in_source && !in_mrk {
                                     for attr in e.attributes().flatten() {
@@ -203,9 +216,11 @@ impl SdlXliffParser {
                                     current_text.push_str("mrk");
                                     for attr in e.attributes().flatten() {
                                         current_text.push(' ');
-                                        current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+                                        current_text
+                                            .push_str(&String::from_utf8_lossy(attr.key.as_ref()));
                                         current_text.push_str("=\"");
-                                        current_text.push_str(&String::from_utf8_lossy(&attr.value));
+                                        current_text
+                                            .push_str(&String::from_utf8_lossy(&attr.value));
                                         current_text.push('"');
                                     }
                                     current_text.push('>');
@@ -218,24 +233,25 @@ impl SdlXliffParser {
                         }
                         // Inline tags
                         b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it"
-                            if self.preserve_tags && (in_source || in_target) => {
-                                current_text.push('<');
-                                current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
-                                for attr in e.attributes().flatten() {
-                                    current_text.push(' ');
-                                    current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
-                                    current_text.push_str("=\"");
-                                    current_text.push_str(&String::from_utf8_lossy(&attr.value));
-                                    current_text.push('"');
-                                }
-                                current_text.push('>');
+                            if self.preserve_tags && (in_source || in_target) =>
+                        {
+                            current_text.push('<');
+                            current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
+                            for attr in e.attributes().flatten() {
+                                current_text.push(' ');
+                                current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+                                current_text.push_str("=\"");
+                                current_text.push_str(&String::from_utf8_lossy(&attr.value));
+                                current_text.push('"');
                             }
+                            current_text.push('>');
+                        }
                         _ => {}
                     }
                 }
                 Ok(Event::End(ref e)) => {
                     let local_name = e.local_name();
-                    
+
                     match local_name.as_ref() {
                         b"trans-unit" => {
                             // Finalize any pending segment
@@ -244,6 +260,7 @@ impl SdlXliffParser {
                                     segments.push(seg);
                                 }
                             }
+                            segments.append(&mut pending_segments);
                             current_tu_id = None;
                         }
                         b"seg-source" => {
@@ -251,7 +268,7 @@ impl SdlXliffParser {
                         }
                         b"source" => {
                             // For non-mrk segments, capture the full source
-                            if !in_mrk && current_segment.is_none() {
+                            if !in_mrk && current_segment.is_none() && pending_segments.is_empty() {
                                 let source_text = current_text.trim().to_string();
                                 if !source_text.is_empty() {
                                     let mut seg = ParsedSegment {
@@ -264,18 +281,21 @@ impl SdlXliffParser {
                                         max_length: None,
                                         properties: HashMap::new(),
                                     };
-                                    
+
                                     // Add SDL metadata as properties
                                     if let Some(ref origin) = sdl_info.origin {
-                                        seg.properties.insert("sdl:origin".to_string(), origin.clone());
+                                        seg.properties
+                                            .insert("sdl:origin".to_string(), origin.clone());
                                     }
                                     if let Some(pct) = sdl_info.match_percent {
-                                        seg.properties.insert("sdl:percent".to_string(), pct.to_string());
+                                        seg.properties
+                                            .insert("sdl:percent".to_string(), pct.to_string());
                                     }
                                     if let Some(ref sys) = sdl_info.origin_system {
-                                        seg.properties.insert("sdl:origin-system".to_string(), sys.clone());
+                                        seg.properties
+                                            .insert("sdl:origin-system".to_string(), sys.clone());
                                     }
-                                    
+
                                     current_segment = Some(seg);
                                 }
                             }
@@ -294,7 +314,7 @@ impl SdlXliffParser {
                             if in_mrk {
                                 // End of segment marker
                                 let text = current_text.trim().to_string();
-                                
+
                                 if in_source || in_seg_source {
                                     // Create segment from source mrk
                                     let mut seg = ParsedSegment {
@@ -307,23 +327,31 @@ impl SdlXliffParser {
                                         max_length: None,
                                         properties: HashMap::new(),
                                     };
-                                    
+
                                     // Add SDL metadata
                                     if let Some(ref origin) = sdl_info.origin {
-                                        seg.properties.insert("sdl:origin".to_string(), origin.clone());
+                                        seg.properties
+                                            .insert("sdl:origin".to_string(), origin.clone());
                                     }
                                     if let Some(pct) = sdl_info.match_percent {
-                                        seg.properties.insert("sdl:percent".to_string(), pct.to_string());
+                                        seg.properties
+                                            .insert("sdl:percent".to_string(), pct.to_string());
                                     }
-                                    
-                                    current_segment = Some(seg);
+
+                                    pending_segments.push(seg);
                                 } else if in_target {
                                     // Update target for matching segment
-                                    if let Some(ref mut seg) = current_segment {
+                                    let mid = mrk_mid.as_deref();
+                                    if let Some(seg) = pending_segments
+                                        .iter_mut()
+                                        .find(|seg| seg.id.as_deref() == mid)
+                                    {
+                                        seg.target = text;
+                                    } else if let Some(seg) = pending_segments.last_mut() {
                                         seg.target = text;
                                     }
                                 }
-                                
+
                                 in_mrk = false;
                                 mrk_mid = None;
                             } else if self.preserve_tags && (in_source || in_target) {
@@ -339,11 +367,12 @@ impl SdlXliffParser {
                             in_note = false;
                         }
                         b"g" | b"x" | b"bx" | b"ex" | b"bpt" | b"ept" | b"ph" | b"it"
-                            if self.preserve_tags && (in_source || in_target) => {
-                                current_text.push_str("</");
-                                current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
-                                current_text.push('>');
-                            }
+                            if self.preserve_tags && (in_source || in_target) =>
+                        {
+                            current_text.push_str("</");
+                            current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
+                            current_text.push('>');
+                        }
                         _ => {}
                     }
                 }
@@ -356,17 +385,73 @@ impl SdlXliffParser {
                     }
                 }
                 Ok(Event::Empty(ref e)) => {
+                    validate_attributes(e)?;
                     let local_name = e.local_name();
-                    
+
+                    if local_name.as_ref() == b"seg" {
+                        for attr in e.attributes() {
+                            let attr = attr.map_err(|error| {
+                                ParserError::Xml(format!("SDLXLIFF attribute error: {}", error))
+                            })?;
+                            let key = attr.key.local_name();
+                            let value = attr
+                                .unescape_value()
+                                .map_err(|error| {
+                                    ParserError::Xml(format!(
+                                        "SDLXLIFF attribute decode error: {}",
+                                        error
+                                    ))
+                                })?
+                                .into_owned();
+                            match key.as_ref() {
+                                b"conf" => sdl_info.confirmation = Some(value),
+                                b"origin" => sdl_info.origin = Some(value),
+                                b"percent" => {
+                                    sdl_info.match_percent = Some(value.parse().map_err(|_| {
+                                        ParserError::InvalidFormat(
+                                            "Invalid SDLXLIFF match percentage".to_string(),
+                                        )
+                                    })?)
+                                }
+                                b"origin-system" => sdl_info.origin_system = Some(value),
+                                _ => {}
+                            }
+                        }
+                        for segment in pending_segments
+                            .iter_mut()
+                            .chain(current_segment.iter_mut())
+                        {
+                            segment.state = sdl_info.confirmation.clone();
+                            if let Some(origin) = &sdl_info.origin {
+                                segment
+                                    .properties
+                                    .insert("sdl:origin".into(), origin.clone());
+                            }
+                            if let Some(percent) = sdl_info.match_percent {
+                                segment
+                                    .properties
+                                    .insert("sdl:percent".into(), percent.to_string());
+                            }
+                            if let Some(system) = &sdl_info.origin_system {
+                                segment
+                                    .properties
+                                    .insert("sdl:origin-system".into(), system.clone());
+                            }
+                        }
+                        continue;
+                    }
+
                     // Self-closing inline tags
                     if self.preserve_tags && (in_source || in_target) {
                         match local_name.as_ref() {
                             b"x" | b"bx" | b"ex" | b"ph" => {
                                 current_text.push('<');
-                                current_text.push_str(&String::from_utf8_lossy(local_name.as_ref()));
+                                current_text
+                                    .push_str(&String::from_utf8_lossy(local_name.as_ref()));
                                 for attr in e.attributes().flatten() {
                                     current_text.push(' ');
-                                    current_text.push_str(&String::from_utf8_lossy(attr.key.as_ref()));
+                                    current_text
+                                        .push_str(&String::from_utf8_lossy(attr.key.as_ref()));
                                     current_text.push_str("=\"");
                                     current_text.push_str(&String::from_utf8_lossy(&attr.value));
                                     current_text.push('"');
@@ -378,7 +463,13 @@ impl SdlXliffParser {
                     }
                 }
                 Ok(Event::Eof) => break,
-                Err(e) => return Err(ParserError::Xml(format!("Error at position {}: {:?}", reader.buffer_position(), e))),
+                Err(e) => {
+                    return Err(ParserError::Xml(format!(
+                        "Error at position {}: {:?}",
+                        reader.buffer_position(),
+                        e
+                    )))
+                }
                 _ => {}
             }
             buf.clear();
@@ -401,6 +492,25 @@ impl SdlXliffParser {
     }
 }
 
+fn validate_attributes(element: &BytesStart<'_>) -> ParserResult<()> {
+    let mut seen = std::collections::HashSet::new();
+    for attr in element.attributes() {
+        let attr =
+            attr.map_err(|error| ParserError::Xml(format!("SDLXLIFF attribute error: {}", error)))?;
+        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
+        if !seen.insert(key.clone()) {
+            return Err(ParserError::InvalidFormat(format!(
+                "Duplicate SDLXLIFF attribute: {}",
+                key
+            )));
+        }
+        attr.unescape_value().map_err(|error| {
+            ParserError::Xml(format!("SDLXLIFF attribute decode error: {}", error))
+        })?;
+    }
+    Ok(())
+}
+
 impl BilingualParser for SdlXliffParser {
     fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
         let data = std::fs::read(path)?;
@@ -409,55 +519,136 @@ impl BilingualParser for SdlXliffParser {
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8_lossy(data);
-        
+
         // Verify it's an SDLXLIFF file
         if !content.contains(SDL_NS) && !content.contains("sdlxliff") {
             return Err(ParserError::InvalidFormat(
-                "File does not appear to be an SDLXLIFF file (missing SDL namespace)".to_string()
+                "File does not appear to be an SDLXLIFF file (missing SDL namespace)".to_string(),
             ));
         }
-        
+
         let mut parsed = self.parse_sdlxliff(&content)?;
         parsed.metadata = source_metadata(&content, parsed.metadata);
         Ok(parsed)
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
-        if !file.metadata.properties.contains_key(super::SOURCE_TEMPLATE_KEY) {
-            return Err(ParserError::InvalidFormat("SDLXLIFF export requires the imported source template".to_string()));
+        if !file
+            .metadata
+            .properties
+            .contains_key(super::SOURCE_TEMPLATE_KEY)
+        {
+            return Err(ParserError::InvalidFormat(
+                "SDLXLIFF export requires the imported source template".to_string(),
+            ));
         }
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
             let mut output = template.clone();
-            let mut cursor = 0usize;
+            let mrk_re = regex::Regex::new(
+                r#"(?s)<mrk\b[^>]*\bmtype\s*=\s*["']seg["'][^>]*>(.*?)</mrk\s*>"#,
+            )
+            .unwrap();
+            let source_re = regex::Regex::new(r#"(?s)<source\b[^>]*>(.*?)</source\s*>"#).unwrap();
+            let target_re = regex::Regex::new(r#"(?s)<target\b[^>]*>(.*?)</target\s*>"#).unwrap();
+            let mut source_spans = Vec::new();
+            let mut target_spans = Vec::new();
+            for capture in mrk_re.captures_iter(template) {
+                let whole = capture.get(0).unwrap();
+                let inner = capture.get(1).unwrap();
+                let before = &template[..whole.start()];
+                let source_open = before.rfind("<source");
+                let target_open = before.rfind("<target");
+                let source_close = before.rfind("</source");
+                let target_close = before.rfind("</target");
+                if source_open > source_close && source_open > target_open {
+                    source_spans.push((inner.start(), inner.end()));
+                } else if target_open > target_close {
+                    target_spans.push((inner.start(), inner.end()));
+                }
+            }
+            if source_spans.len() == file.segments.len()
+                && target_spans.len() == file.segments.len()
+            {
+                for (segment, (source, target)) in file
+                    .segments
+                    .iter()
+                    .zip(source_spans.iter().zip(target_spans.iter()))
+                    .rev()
+                {
+                    let target_text = escape_xml_fragment(if segment.target.is_empty() {
+                        &segment.source
+                    } else {
+                        &segment.target
+                    });
+                    output.replace_range(target.0..target.1, &target_text);
+                    let source_text = escape_xml_fragment(&segment.source);
+                    output.replace_range(source.0..source.1, &source_text);
+                }
+            } else {
+                let sources: Vec<_> = source_re
+                    .captures_iter(template)
+                    .filter_map(|c| c.get(1))
+                    .collect();
+                let targets: Vec<_> = target_re
+                    .captures_iter(template)
+                    .filter_map(|c| c.get(1))
+                    .collect();
+                if sources.len() != file.segments.len() || targets.len() != file.segments.len() {
+                    return Err(ParserError::InvalidFormat(
+                        "SDLXLIFF template segment structure does not match imported segments"
+                            .to_string(),
+                    ));
+                }
+                let mut spans = Vec::new();
+                for (segment, (source, target)) in file
+                    .segments
+                    .iter()
+                    .zip(sources.iter().zip(targets.iter()))
+                    .rev()
+                {
+                    spans.push((
+                        source.start(),
+                        source.end(),
+                        escape_xml_fragment(&segment.source),
+                    ));
+                    spans.push((
+                        target.start(),
+                        target.end(),
+                        escape_xml_fragment(if segment.target.is_empty() {
+                            &segment.source
+                        } else {
+                            &segment.target
+                        }),
+                    ));
+                }
+                spans.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+                for (start, end, replacement) in spans {
+                    output.replace_range(start..end, &replacement);
+                }
+            }
             let mut attribute_cursor = 0usize;
             for segment in &file.segments {
-                for (attribute, key) in [("origin", "sdl:origin"), ("percent", "sdl:percent"), ("conf", "sdl:confirmation")] {
-                    let state_value = if key == "sdl:confirmation" { segment.state.as_ref() } else { None };
+                for (attribute, key) in [
+                    ("origin", "sdl:origin"),
+                    ("percent", "sdl:percent"),
+                    ("conf", "sdl:confirmation"),
+                ] {
+                    let state_value = if key == "sdl:confirmation" {
+                        segment.state.as_ref()
+                    } else {
+                        None
+                    };
                     if let Some(value) = segment.properties.get(key).or(state_value) {
                         let marker = format!("{}=\"", attribute);
                         if let Some(relative) = output[attribute_cursor..].find(&marker) {
                             let start = attribute_cursor + relative + marker.len();
                             if let Some(end_rel) = output[start..].find('"') {
-                                output.replace_range(start..start + end_rel, value);
-                                attribute_cursor = start + value.len();
+                                let escaped = escape_xml_text(value);
+                                output.replace_range(start..start + end_rel, &escaped);
+                                attribute_cursor = start + escaped.len();
                             }
                         }
                     }
-                }
-                for element in ["source", "target"] {
-                    let Some(open_rel) = output[cursor..].find(&format!("<{}", element)) else { continue };
-                    let open = cursor + open_rel;
-                    let Some(open_end_rel) = output[open..].find('>') else {
-                        return Err(ParserError::InvalidFormat("Malformed SDLXLIFF source template".to_string()));
-                    };
-                    let content_start = open + open_end_rel + 1;
-                    let Some(close_rel) = output[content_start..].find(&format!("</{}>", element)) else {
-                        return Err(ParserError::InvalidFormat("Malformed SDLXLIFF source template".to_string()));
-                    };
-                    let close = content_start + close_rel;
-                    let value = if element == "source" { &segment.source } else { &segment.target };
-                    output.replace_range(content_start..close, value);
-                    cursor = content_start + value.len() + element.len() + 3;
                 }
             }
             std::fs::write(path, output)?;
@@ -467,7 +658,12 @@ impl BilingualParser for SdlXliffParser {
         let mut writer = Writer::new_with_indent(&mut output, b' ', 2);
 
         // Write XML declaration
-        writer.write_event(Event::Decl(quick_xml::events::BytesDecl::new("1.0", Some("UTF-8"), None)))
+        writer
+            .write_event(Event::Decl(quick_xml::events::BytesDecl::new(
+                "1.0",
+                Some("UTF-8"),
+                None,
+            )))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
 
         // Start xliff element with SDL namespace
@@ -476,7 +672,8 @@ impl BilingualParser for SdlXliffParser {
         xliff_start.push_attribute(("xmlns", "urn:oasis:names:tc:xliff:document:1.2"));
         xliff_start.push_attribute(("xmlns:sdl", SDL_NS));
         xliff_start.push_attribute(("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"));
-        writer.write_event(Event::Start(xliff_start))
+        writer
+            .write_event(Event::Start(xliff_start))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
 
         // File element
@@ -488,12 +685,17 @@ impl BilingualParser for SdlXliffParser {
             file_start.push_attribute(("target-language", lang.as_str()));
         }
         file_start.push_attribute(("datatype", "x-application/x-tmx+xml"));
-        file_start.push_attribute(("original", file.metadata.original_file.as_deref().unwrap_or("unknown")));
-        writer.write_event(Event::Start(file_start))
+        file_start.push_attribute((
+            "original",
+            file.metadata.original_file.as_deref().unwrap_or("unknown"),
+        ));
+        writer
+            .write_event(Event::Start(file_start))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
 
         // Body
-        writer.write_event(Event::Start(BytesStart::new("body")))
+        writer
+            .write_event(Event::Start(BytesStart::new("body")))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
 
         // Trans-units
@@ -501,18 +703,20 @@ impl BilingualParser for SdlXliffParser {
             let mut tu_start = BytesStart::new("trans-unit");
             let id = seg.id.clone().unwrap_or_else(|| format!("{}", i + 1));
             tu_start.push_attribute(("id", id.as_str()));
-            writer.write_event(Event::Start(tu_start))
+            writer
+                .write_event(Event::Start(tu_start))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
 
             // SDL segment definitions (if we have SDL properties)
             if seg.properties.iter().any(|(k, _)| k.starts_with("sdl:")) {
                 let seg_defs_start = BytesStart::new("sdl:seg-defs");
-                writer.write_event(Event::Start(seg_defs_start))
+                writer
+                    .write_event(Event::Start(seg_defs_start))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
-                
+
                 let mut seg_elem = BytesStart::new("sdl:seg");
                 seg_elem.push_attribute(("id", id.as_str()));
-                
+
                 if let Some(conf) = &seg.state {
                     seg_elem.push_attribute(("conf", conf.as_str()));
                 }
@@ -522,51 +726,66 @@ impl BilingualParser for SdlXliffParser {
                 if let Some(pct) = seg.properties.get("sdl:percent") {
                     seg_elem.push_attribute(("percent", pct.as_str()));
                 }
-                
-                writer.write_event(Event::Empty(seg_elem))
+
+                writer
+                    .write_event(Event::Empty(seg_elem))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
-                
-                writer.write_event(Event::End(BytesEnd::new("sdl:seg-defs")))
+
+                writer
+                    .write_event(Event::End(BytesEnd::new("sdl:seg-defs")))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
             }
 
             // Source
-            writer.write_event(Event::Start(BytesStart::new("source")))
+            writer
+                .write_event(Event::Start(BytesStart::new("source")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::Text(BytesText::new(&seg.source)))
+            writer
+                .write_event(Event::Text(BytesText::new(&seg.source)))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::End(BytesEnd::new("source")))
+            writer
+                .write_event(Event::End(BytesEnd::new("source")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
 
             // Target
             let target_start = BytesStart::new("target");
-            writer.write_event(Event::Start(target_start))
+            writer
+                .write_event(Event::Start(target_start))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::Text(BytesText::new(&seg.target)))
+            writer
+                .write_event(Event::Text(BytesText::new(&seg.target)))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
-            writer.write_event(Event::End(BytesEnd::new("target")))
+            writer
+                .write_event(Event::End(BytesEnd::new("target")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
 
             // Notes
             for note in &seg.notes {
-                writer.write_event(Event::Start(BytesStart::new("note")))
+                writer
+                    .write_event(Event::Start(BytesStart::new("note")))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
-                writer.write_event(Event::Text(BytesText::new(note)))
+                writer
+                    .write_event(Event::Text(BytesText::new(note)))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
-                writer.write_event(Event::End(BytesEnd::new("note")))
+                writer
+                    .write_event(Event::End(BytesEnd::new("note")))
                     .map_err(|e| ParserError::Xml(e.to_string()))?;
             }
 
-            writer.write_event(Event::End(BytesEnd::new("trans-unit")))
+            writer
+                .write_event(Event::End(BytesEnd::new("trans-unit")))
                 .map_err(|e| ParserError::Xml(e.to_string()))?;
         }
 
         // Close elements
-        writer.write_event(Event::End(BytesEnd::new("body")))
+        writer
+            .write_event(Event::End(BytesEnd::new("body")))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
-        writer.write_event(Event::End(BytesEnd::new("file")))
+        writer
+            .write_event(Event::End(BytesEnd::new("file")))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
-        writer.write_event(Event::End(BytesEnd::new("xliff")))
+        writer
+            .write_event(Event::End(BytesEnd::new("xliff")))
             .map_err(|e| ParserError::Xml(e.to_string()))?;
 
         Ok(())
@@ -575,6 +794,32 @@ impl BilingualParser for SdlXliffParser {
     fn extensions(&self) -> &[&str] {
         &["sdlxliff"]
     }
+}
+
+fn escape_xml_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn escape_xml_fragment(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(open) = rest.find('<') {
+        output.push_str(&escape_xml_text(&rest[..open]));
+        let Some(close) = rest[open..].find('>') else {
+            output.push_str(&escape_xml_text(&rest[open..]));
+            return output;
+        };
+        let close = open + close + 1;
+        output.push_str(&rest[open..close]);
+        rest = &rest[close..];
+    }
+    output.push_str(&escape_xml_text(rest));
+    output
 }
 
 #[cfg(test)]
@@ -608,7 +853,7 @@ mod tests {
     fn test_parse_sdlxliff() {
         let parser = SdlXliffParser::new();
         let result = parser.parse_bytes(SDLXLIFF_SAMPLE.as_bytes()).unwrap();
-        
+
         assert_eq!(result.source_lang, Some("en-US".to_string()));
         assert_eq!(result.target_lang, Some("ja-JP".to_string()));
         assert_eq!(result.format, FileFormat::SdlXliff);
@@ -632,11 +877,14 @@ mod tests {
     fn test_parse_sdlxliff_with_mrk() {
         let parser = SdlXliffParser::new();
         let result = parser.parse_bytes(SDLXLIFF_WITH_MRK.as_bytes()).unwrap();
-        
+
         assert_eq!(result.source_lang, Some("en".to_string()));
         assert_eq!(result.target_lang, Some("de".to_string()));
         // Should extract segments from mrk elements
-        assert!(!result.segments.is_empty());
+        assert_eq!(result.segments.len(), 2);
+        assert_eq!(result.segments[0].source, "First sentence.");
+        assert_eq!(result.segments[0].target, "Erster Satz.");
+        assert_eq!(result.segments[1].source, "Second sentence.");
     }
 
     #[test]
@@ -646,7 +894,8 @@ mod tests {
         parsed.segments[0]
             .properties
             .insert("sdl:origin".to_string(), "manual".to_string());
-        let path = std::env::temp_dir().join(format!("housecat-sdlxliff-{}.xlf", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("housecat-sdlxliff-{}.xlf", uuid::Uuid::new_v4()));
         parser.write_file(&path, &parsed).unwrap();
         let output = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(path).unwrap();
