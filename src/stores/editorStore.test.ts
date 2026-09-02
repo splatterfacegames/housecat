@@ -281,6 +281,7 @@ describe('editor store', () => {
 
     expect(useEditorStore.getState().segments).toEqual([]);
     expect(useEditorStore.getState().filteredSegments).toEqual([]);
+    expect(useEditorStore.getState().isLoading).toBe(false);
   });
 
   it('reconciles a durable save into canonical segments after leaving the selection', async () => {
@@ -339,6 +340,7 @@ describe('editor store', () => {
     vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
 
     const saving = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setSearchQuery('Source s1');
     useEditorStore.getState().setEditingTarget('v2');
     resolveSave();
     await saving;
@@ -348,6 +350,24 @@ describe('editor store', () => {
 
     useEditorStore.getState().setEditingTarget('v0');
     expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
+  it('returns false for a superseded A to B to A selection invocation', async () => {
+    const first = seg('s1');
+    const second = seg('s2');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [first, second], filteredSegments: [first, second], currentSegment: first, currentSegmentIndex: 0 });
+    const resolves: Array<(value: { current: Segment }) => void> = [];
+    vi.spyOn(segmentApi, 'getWithContext').mockImplementation(() => new Promise(resolve => { resolves.push(resolve); }));
+    const a = useEditorStore.getState().selectSegmentById('s1', { projectId: 'p', fileId: 'f' });
+    const b = useEditorStore.getState().selectSegmentById('s2', { projectId: 'p', fileId: 'f' });
+    const aAgain = useEditorStore.getState().selectSegmentById('s1', { projectId: 'p', fileId: 'f' });
+    resolves[2]!({ current: first });
+    resolves[1]!({ current: second });
+    resolves[0]!({ current: first });
+    await expect(a).resolves.toBe(false);
+    await expect(b).resolves.toBe(false);
+    await expect(aAgain).resolves.toBe(true);
   });
 
   it('serializes status after a save without reverting the newer target', async () => {

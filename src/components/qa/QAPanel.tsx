@@ -92,7 +92,8 @@ export function QAPanel() {
       const result = await qaApi.runCheck(owner.id, undefined, options);
       const latest = useEditorStore.getState();
       const activeProject = useProjectStore.getState().currentProject;
-      if (requestId === qaRequestRef.current && activeProject?.id === owner.project_id && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
+      const activeFile = useProjectStore.getState().currentFile;
+      if (requestId === qaRequestRef.current && activeProject?.id === owner.project_id && (!activeFile || (activeFile.project_id === owner.project_id && activeFile.id === owner.file_id)) && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
     } catch (error) {
       console.error('QA check failed:', error);
     } finally {

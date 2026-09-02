@@ -56,7 +56,8 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
       });
       const latest = useEditorStore.getState();
       const activeProject = useProjectStore.getState().currentProject;
-      if (requestId === requestRef.current && activeProject?.id === owner.project_id && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
+      const activeFile = useProjectStore.getState().currentFile;
+      if (requestId === requestRef.current && activeProject?.id === owner.project_id && (!activeFile || (activeFile.project_id === owner.project_id && activeFile.id === owner.file_id)) && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
     } catch (err) {
       if (requestId === requestRef.current) {
         setError(err instanceof Error ? err.message : 'QA check failed');

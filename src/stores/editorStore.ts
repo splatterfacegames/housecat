@@ -321,14 +321,18 @@ export const useEditorStore = create<EditorState>()(
         set({ isLoading: true, error: null, selectionGeneration, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
         try {
           const segments = await segmentApi.listByFile(fileId);
+          const ownsLoad = loadToken === selectionRequestToken &&
+            get().selectionGeneration === selectionGeneration &&
+            useProjectStore.getState().currentProject?.id === activeProjectId &&
+            useProjectStore.getState().currentFile?.id === activeFileId &&
+            useProjectStore.getState().currentFile?.project_id === activeProjectId;
+          if (!ownsLoad) return;
           if (
-            loadToken !== selectionRequestToken ||
-            get().selectionGeneration !== selectionGeneration ||
-            useProjectStore.getState().currentProject?.id !== activeProjectId ||
-            useProjectStore.getState().currentFile?.id !== activeFileId ||
-            useProjectStore.getState().currentFile?.project_id !== activeProjectId ||
             segments.some(s => s.project_id !== activeProjectId || s.file_id !== fileId)
-          ) return;
+          ) {
+            set({ isLoading: false });
+            return;
+          }
           const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
           set({
             segments,
@@ -571,7 +575,7 @@ export const useEditorStore = create<EditorState>()(
         const { filteredSegments } = get();
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
-        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId)) return false;
+        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId) || (useProjectStore.getState().currentFile?.project_id !== activeProjectId)) return false;
         const index = filteredSegments.findIndex((s) =>
           s.id === id &&
           (!owner || (s.project_id === owner.projectId && s.file_id === owner.fileId)) &&
@@ -579,9 +583,14 @@ export const useEditorStore = create<EditorState>()(
           (!activeFileId || s.file_id === activeFileId)
         );
         if (index === -1) return false;
-        await get().selectSegment(index);
+        const selection = get().selectSegment(index);
+        const invocationToken = selectionRequestToken;
+        const invocationGeneration = get().selectionGeneration;
+        await selection;
         const selected = get().currentSegment;
-        return Boolean(selected && selected.id === id && selected.project_id === filteredSegments[index]?.project_id && selected.file_id === filteredSegments[index]?.file_id);
+        return invocationToken === selectionRequestToken &&
+          invocationGeneration === get().selectionGeneration &&
+          Boolean(selected && selected.id === id && selected.project_id === owner.projectId && selected.file_id === owner.fileId);
       },
 
       // Navigate to next segment
@@ -701,7 +710,7 @@ export const useEditorStore = create<EditorState>()(
         const { currentSegment, editingTarget, isDirty, selectionGeneration } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
-        if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && activeFile.id !== currentSegment.file_id)) return Promise.resolve();
+        if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== currentSegment.file_id))) return Promise.resolve();
         const savedSegment = currentSegment;
         const savedTarget = editingTarget;
         const savedGeneration = selectionGeneration;
@@ -721,7 +730,10 @@ export const useEditorStore = create<EditorState>()(
           // the new selection; the durable result remains successful.
           const latest = get();
           const latestSegment = latest.currentSegment;
-          const ownsSelection = latest.selectionGeneration === savedGeneration &&
+          // A filter/search replacement may advance generation while retaining
+          // the exact editor segment. That segment still owns its persisted
+          // baseline; only the live target decides whether dirty state clears.
+          const ownsSelection = isActiveSegment(latestSegment) &&
             sameSegment(latestSegment, savedSegment);
           const ownsEditor = ownsSelection && latest.editingTarget === savedTarget;
 
@@ -1863,10 +1875,11 @@ function resolveHistoryIndex(entry: SegmentIdentity | number | undefined, filter
   );
 }
 
-function isActiveSegment(segment: Segment): boolean {
+function isActiveSegment(segment: Segment | null): boolean {
   const activeProject = useProjectStore.getState().currentProject;
   const activeFile = useProjectStore.getState().currentFile;
   return Boolean(
+    segment &&
     activeProject &&
     activeProject.id === segment.project_id &&
     (!activeFile || (activeFile.project_id === activeProject.id && activeFile.id === segment.file_id))

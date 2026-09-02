@@ -377,6 +377,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
       setState('results');
       setSelectedMatch(0);
     } catch (err) {
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setError(err instanceof Error ? err.message : 'Search failed');
       setState('idle');
     }
@@ -395,6 +396,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
       setResult(result);
       setState('done');
     } catch (err) {
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setError(err instanceof Error ? err.message : 'Replace failed');
       setState('results');
     }
@@ -417,6 +419,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   }, [result, selectedMatch, goToMatch]);
 
   const handleClose = useCallback(() => {
+    requestRef.current += 1;
     setState('idle');
     setResult(null);
     setError(null);

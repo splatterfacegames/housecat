@@ -169,7 +169,7 @@ export const AutoComplete = memo(function AutoComplete({
       latestSegment.project_id !== ownership.projectId ||
       latestSegment.file_id !== ownership.fileId ||
       latestSegment.id !== ownership.segmentId ||
-      (activeFile && activeFile.id !== latestSegment.file_id) ||
+      (activeFile && (activeFile.project_id !== latestProject.id || activeFile.id !== latestSegment.file_id)) ||
       latestEditor.selectionGeneration !== ownership.selectionGeneration
     ) return;
     let selectedText = suggestion.text;

@@ -64,7 +64,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     ) return [];
     if (!activeProject || activeProject.id !== latestSegment.project_id) return [];
     const activeFile = useProjectStore.getState().currentFile;
-    if (activeFile && activeFile.id !== latestSegment.file_id) return [];
+    if (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== latestSegment.file_id)) return [];
     const owner = {
       projectId: latestSegment.project_id,
       fileId: latestSegment.file_id,
