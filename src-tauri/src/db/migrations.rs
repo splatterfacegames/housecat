@@ -70,7 +70,9 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
     let missing_publish_columns = !table_exists(conn, "restore_journal")?
         || !column_exists(conn, "restore_journal", "publish_path")?
         || !column_exists(conn, "restore_journal", "publish_state")?;
-    Ok(requires_legacy_character_card_repair(conn)? || missing_publish_columns)
+    Ok(requires_legacy_character_card_repair(conn)?
+        || missing_publish_columns
+        || requires_parser_metadata_column(conn)?)
 }
 
 fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
@@ -2135,6 +2137,48 @@ mod tests {
                     .to_string_lossy()
                     .starts_with("canonical-v3.db.bak-v3-")
             }));
+    }
+
+    #[test]
+    fn parser_metadata_repair_is_backed_up_before_startup_mutation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("parser-metadata.db");
+        let db = Database::new(path.clone()).unwrap();
+        {
+            let conn = db.get().unwrap();
+            conn.execute_batch("ALTER TABLE project_files DROP COLUMN metadata;")
+                .unwrap();
+            conn.execute_batch(
+                "DELETE FROM schema_version; INSERT INTO schema_version(version) VALUES (3);",
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let raw = Connection::open(&path).unwrap();
+        assert!(requires_parser_metadata_column(&raw).unwrap());
+        assert!(requires_compatibility_mutation(&raw).unwrap());
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert!(column_exists(&conn, "project_files", "metadata").unwrap());
+        drop(conn);
+        drop(db);
+
+        let snapshots: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("parser-metadata.db.bak-v3-")
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 1);
     }
 
     #[test]
