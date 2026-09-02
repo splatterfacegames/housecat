@@ -365,12 +365,17 @@ export const useTmStore = create<TmState>()(
         const match = currentMatches[selectedMatchIndex];
         if (!match || !matchRequest || matchRequest.status !== 'ready') return null;
         
-        // Check if the TU has a segment_id in its metadata properties (internal project TM)
-        const segmentId = match.tu.metadata?.properties?.segment_id;
-        if (segmentId) {
+        // Internal project-TM rows may carry their complete source owner in
+        // metadata. Do not infer file/project from the lookup request: a
+        // result can refer to another source row (or an external TM).
+        const properties = match.tu.metadata?.properties ?? {};
+        const segmentId = properties.segment_id;
+        const projectId = properties.project_id ?? properties.source_project_id;
+        const fileId = properties.file_id ?? properties.source_file_id;
+        if (segmentId && projectId && fileId) {
           return {
-            projectId: matchRequest.projectId,
-            fileId: matchRequest.fileId,
+            projectId,
+            fileId,
             segmentId,
           };
         }

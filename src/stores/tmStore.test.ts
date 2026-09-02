@@ -127,4 +127,24 @@ describe('TM request ownership', () => {
     expect(isTmMatchOwnedBy(request, { ...ownerA, selectionToken: 'selection-old' })).toBe(false);
     expect(isTmMatchOwnedBy(request, { ...ownerA, selectionToken: 'selection-new' })).toBe(true);
   });
+
+  it('fails closed when a match has no complete source owner', () => {
+    useTmStore.setState({
+      currentMatches: [{ ...match('source'), tu: { ...match('source').tu, metadata: { properties: { segment_id: 'segment-source' } } } }],
+      selectedMatchIndex: 0,
+      matchRequest: { ...ownerA, token: 'request-a', requestToken: 'request-a', status: 'ready' },
+    });
+
+    expect(useTmStore.getState().goToMatchSource()).toBeNull();
+  });
+
+  it('uses only complete source owner metadata for TM source navigation', () => {
+    useTmStore.setState({
+      currentMatches: [{ ...match('source'), tu: { ...match('source').tu, metadata: { properties: { segment_id: 'segment-source', project_id: 'project-b', file_id: 'file-b' } } } }],
+      selectedMatchIndex: 0,
+      matchRequest: { ...ownerA, token: 'request-a', requestToken: 'request-a', status: 'ready' },
+    });
+
+    expect(useTmStore.getState().goToMatchSource()).toEqual({ projectId: 'project-b', fileId: 'file-b', segmentId: 'segment-source' });
+  });
 });

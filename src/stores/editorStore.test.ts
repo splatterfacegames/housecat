@@ -371,9 +371,9 @@ describe('editor store', () => {
     resolveSave();
     await saving;
 
-    expect(useEditorStore.getState().currentSegment?.target).toBe('v2');
+    expect(useEditorStore.getState().currentSegment?.target).toBe('v1');
     expect(useEditorStore.getState().editingTarget).toBe('v2');
-    expect(useEditorStore.getState().isDirty).toBe(false);
+    expect(useEditorStore.getState().isDirty).toBe(true);
     expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
     expect(useEditorStore.getState().filteredSegments[0]?.target).toBe('v1');
   });
@@ -419,7 +419,9 @@ describe('editor store', () => {
     useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
     vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
 
-    await useEditorStore.getState().setSegmentStatus('s1', 'reviewed', { projectId: 'p', fileId: 'f' });
+    const updating = useEditorStore.getState().setSegmentStatus('s1', 'reviewed', { projectId: 'p', fileId: 'f' });
+    useEditorStore.getState().setSearchQuery('Source s1');
+    await updating;
 
     const state = useEditorStore.getState();
     expect(state.segments[0]).toMatchObject({ target: 'v1', status: 'reviewed' });
@@ -437,6 +439,7 @@ describe('editor store', () => {
     vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectStatus = reject; }));
 
     const updating = useEditorStore.getState().setSegmentStatus('s1', 'reviewed', { projectId: 'p', fileId: 'f' });
+    useEditorStore.getState().setSearchQuery('Source s1');
     useEditorStore.getState().setEditingTarget('v2');
     await Promise.resolve();
     rejectStatus(new Error('old status failure'));
@@ -445,6 +448,125 @@ describe('editor store', () => {
     expect(useEditorStore.getState().error).toBeNull();
     expect(useEditorStore.getState().editingTarget).toBe('v2');
     expect(useEditorStore.getState().segments[0]?.status).toBe('translated');
+  });
+
+  it('reconciles propagation into a clean current target baseline', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target, editingTarget: '', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.id === 's2')).toMatchObject({ target: 'shared translation', status: 'draft' });
+    expect(state.currentSegment).toMatchObject({ id: 's2', target: 'shared translation', status: 'draft' });
+    expect(state.editingTarget).toBe('shared translation');
+    expect(state.isDirty).toBe(false);
+  });
+
+  it('preserves a newer current draft while propagation advances its canonical baseline', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target, editingTarget: 'new draft', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.id === 's2')?.target).toBe('shared translation');
+    expect(state.currentSegment?.target).toBe('shared translation');
+    expect(state.editingTarget).toBe('new draft');
+    expect(state.isDirty).toBe(true);
+  });
+
+  it('reconciles propagation undo into canonical and current state', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [source, target], filteredSegments: [source, target], currentSegment: target,
+      editingTarget: 'shared translation', isDirty: false,
+      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'shared translation', count: 1, operationToken: 'propagation-undo-test' },
+    });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().undoLastPropagation();
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.id === 's2')).toMatchObject({ target: '', status: 'draft' });
+    expect(state.currentSegment).toMatchObject({ id: 's2', target: '', status: 'draft' });
+    expect(state.editingTarget).toBe('');
+    expect(state.isDirty).toBe(false);
+    expect(state.lastPropagation).toBeNull();
+  });
+
+  it('suppresses late propagation errors after a selection replacement', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    let rejectPropagation!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectPropagation = reject; }));
+
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    useEditorStore.getState().setSearchQuery('Source s2');
+    await Promise.resolve();
+    rejectPropagation(new Error('late propagation failure'));
+    await propagation;
+
+    expect(useEditorStore.getState().error).toBeNull();
+  });
+
+  it('reconciles batch propagation into a clean current target', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target, editingTarget: '', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().batchPropagate();
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.id === 's2')).toMatchObject({ target: 'shared translation', status: 'draft' });
+    expect(state.currentSegment).toMatchObject({ id: 's2', target: 'shared translation', status: 'draft' });
+    expect(state.editingTarget).toBe('shared translation');
+    expect(state.isDirty).toBe(false);
+  });
+
+  it('preserves a newer current draft during batch propagation', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target, editingTarget: 'new draft', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().batchPropagate();
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.id === 's2')?.target).toBe('shared translation');
+    expect(state.currentSegment?.target).toBe('shared translation');
+    expect(state.editingTarget).toBe('new draft');
+    expect(state.isDirty).toBe(true);
+  });
+
+  it('suppresses batch propagation errors after a selection replacement', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    let rejectBatch!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectBatch = reject; }));
+
+    const batch = useEditorStore.getState().batchPropagate();
+    useEditorStore.getState().setSearchQuery('Source s2');
+    await Promise.resolve();
+    rejectBatch(new Error('late batch failure'));
+    await batch;
+
+    expect(useEditorStore.getState().error).toBeNull();
   });
 
   it('serializes clear before a later save intent', async () => {
