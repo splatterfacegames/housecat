@@ -6,6 +6,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
+import { useProjectStore } from '../stores/projectStore';
 import { qaApi } from '../lib/api';
 import type { QaResult } from '../types';
 
@@ -25,15 +26,18 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
   
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastCheckedRef = useRef<string>('');
+  const requestRef = useRef(0);
 
   const runCheck = useCallback(async () => {
+    const requestId = ++requestRef.current;
     if (!currentSegment) {
       setQaResult(null);
       return;
     }
 
     // Create a key for what we're checking
-    const checkKey = `${currentSegment.id}:${editingTarget}`;
+    const owner = { ...currentSegment, generation: useEditorStore.getState().selectionGeneration };
+    const checkKey = `${owner.project_id}\u0000${owner.file_id}\u0000${owner.id}:${editingTarget}`;
     
     // Skip if we just checked this
     if (checkKey === lastCheckedRef.current) {
@@ -45,17 +49,21 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
     setError(null);
 
     try {
-      const result = await qaApi.runCheck(currentSegment.id, undefined, {
+      const result = await qaApi.runCheck(owner.id, undefined, {
         notification: 'silent',
         operation: 'qa-auto-check',
         context: { segmentId: currentSegment.id },
       });
-      setQaResult(result);
+      const latest = useEditorStore.getState();
+      const activeProject = useProjectStore.getState().currentProject;
+      if (requestId === requestRef.current && activeProject?.id === owner.project_id && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'QA check failed');
-      setQaResult(null);
+      if (requestId === requestRef.current) {
+        setError(err instanceof Error ? err.message : 'QA check failed');
+        setQaResult(null);
+      }
     } finally {
-      setIsChecking(false);
+      if (requestId === requestRef.current) setIsChecking(false);
     }
   }, [currentSegment, editingTarget]);
 
@@ -77,6 +85,7 @@ export function useQaCheck(options: UseQaCheckOptions = {}) {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }
+      requestRef.current += 1;
     };
   }, [enabled, currentSegment?.id, editingTarget, debounceMs, runCheck]);
 

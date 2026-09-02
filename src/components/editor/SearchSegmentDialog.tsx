@@ -14,6 +14,7 @@
 import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 
 // MUI Icons
@@ -274,6 +275,7 @@ const highlightStyle: CSSProperties = {
 
 export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProps) {
   const { segments, selectSegmentById } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
   const { setLastSearch, lastSearch } = useUIStore();
 
   // Search options - initialize from last search if available
@@ -287,6 +289,17 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
   const [matches, setMatches] = useState<SearchMatch[]>([]);
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [regexError, setRegexError] = useState<string | null>(null);
+
+  const ownerForSegment = useCallback((segmentId: string) => {
+    const candidates = segments.filter(segment =>
+      segment.id === segmentId &&
+      (!currentProject || segment.project_id === currentProject.id) &&
+      (!currentFile || segment.file_id === currentFile.id)
+    );
+    return candidates.length === 1
+      ? { projectId: candidates[0]!.project_id, fileId: candidates[0]!.file_id }
+      : null;
+  }, [segments, currentProject, currentFile]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -372,13 +385,14 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
       // Auto-jump to first result
       if (results.length > 0 && results[0]) {
-        void selectSegmentById(results[0].segmentId);
+        const owner = ownerForSegment(results[0].segmentId);
+        if (owner) void selectSegmentById(results[0].segmentId, owner);
       }
     } catch (e) {
       setRegexError(e instanceof Error ? e.message : 'Search error');
       setMatches([]);
     }
-  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById]);
+  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById, ownerForSegment]);
 
   // Debounced search on text/option change
   useEffect(() => {
@@ -391,8 +405,9 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
   // Jump to a specific match
   const jumpToMatch = useCallback((match: SearchMatch) => {
-    void selectSegmentById(match.segmentId);
-  }, [selectSegmentById]);
+    const owner = ownerForSegment(match.segmentId);
+    if (owner) void selectSegmentById(match.segmentId, owner);
+  }, [ownerForSegment, selectSegmentById]);
 
   // Navigate to next match
   const nextMatch = useCallback(() => {

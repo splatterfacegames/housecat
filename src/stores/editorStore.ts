@@ -21,9 +21,21 @@ let contextRequestToken = 0;
 let selectionRequestToken = 0;
 let nextSelectionGeneration = 0;
 let nextSelectionOperationToken = 0;
-let saveTail: Promise<void> | null = null;
-let saveInFlight = false;
 let qaRequestToken = 0;
+const mutationTails = new Map<string, Promise<unknown>>();
+
+function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = mutationTails.get(key);
+  // Preserve the existing action timing for the first mutation while still
+  // queueing every later mutation behind it.
+  const next = previous ? previous.then(task, task) : task();
+  mutationTails.set(key, next);
+  const cleanup = () => {
+    if (mutationTails.get(key) === next) mutationTails.delete(key);
+  };
+  void next.then(cleanup, cleanup);
+  return next;
+}
 const allocateSelectionGeneration = (): number => {
   const currentGeneration = useEditorStore.getState().selectionGeneration ?? 0;
   nextSelectionGeneration = Math.max(nextSelectionGeneration, currentGeneration) + 1;
@@ -164,7 +176,7 @@ interface EditorState {
   insertAllMissingTags: () => void;
   
   // Propagation actions
-  getIdenticalSegments: (segmentId: string) => Segment[];
+  getIdenticalSegments: (segmentId: string, owner: Omit<SegmentIdentity, 'segmentId'>) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
   undoLastPropagation: () => Promise<void>;
   batchPropagate: () => Promise<{ propagated: number; skipped: number; failed: number }>;
@@ -559,7 +571,7 @@ export const useEditorStore = create<EditorState>()(
         const { filteredSegments } = get();
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
-        if (owner && (owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId))) return false;
+        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId)) return false;
         const index = filteredSegments.findIndex((s) =>
           s.id === id &&
           (!owner || (s.project_id === owner.projectId && s.file_id === owner.fileId)) &&
@@ -741,21 +753,15 @@ export const useEditorStore = create<EditorState>()(
             latest.selectionGeneration !== savedGeneration ||
             latestSegment?.id !== savedSegment.id ||
             latestSegment?.file_id !== savedSegment.file_id ||
-            latestSegment?.project_id !== savedSegment.project_id
+            latestSegment?.project_id !== savedSegment.project_id ||
+            latest.editingTarget !== savedTarget
           ) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to save segment',
           });
           }
         };
-        const queuedSave = saveInFlight && saveTail ? saveTail.then(runSave, runSave) : runSave();
-        saveInFlight = true;
-        saveTail = queuedSave;
-        void queuedSave.then(
-          () => { if (saveTail === queuedSave) { saveTail = null; saveInFlight = false; } },
-          () => { if (saveTail === queuedSave) { saveTail = null; saveInFlight = false; } },
-        );
-        return queuedSave;
+        return enqueueMutation(compositeKey(savedSegment), runSave);
       },
 
       // Confirm segment (mark as reviewed)
@@ -775,7 +781,7 @@ export const useEditorStore = create<EditorState>()(
           if (get().selectionGeneration !== selectionGeneration || !sameSegment(get().currentSegment, ownedSegment)) return;
           const confirmedTarget = get().editingTarget;
           // Then confirm
-          await segmentApi.confirm(ownedSegment.id);
+          await enqueueMutation(compositeKey(ownedSegment), () => segmentApi.confirm(ownedSegment.id));
           const latest = get();
           const ownsCurrent = latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, ownedSegment);
           const ownsEditor = ownsCurrent && latest.editingTarget === confirmedTarget;
@@ -904,7 +910,7 @@ export const useEditorStore = create<EditorState>()(
         const ownedSegment = currentSegment;
 
         try {
-          await segmentApi.lock(currentSegment.id, locked);
+          await enqueueMutation(compositeKey(ownedSegment), () => segmentApi.lock(ownedSegment.id, locked));
           const latest = get();
           const ownsCurrent = latest.selectionGeneration === selectionGeneration &&
             sameSegment(latest.currentSegment, ownedSegment);
@@ -932,7 +938,7 @@ export const useEditorStore = create<EditorState>()(
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
         const activeFile = useProjectStore.getState().currentFile;
-        if (owner && (owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId))) return;
+        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId)) return;
         if (!activeProjectId || (activeFile && activeFile.project_id !== activeProjectId)) return;
         const segment = currentSegment?.id === segmentId &&
           (!owner || (currentSegment.project_id === owner.projectId && currentSegment.file_id === owner.fileId))
@@ -948,7 +954,14 @@ export const useEditorStore = create<EditorState>()(
         const statusSelectionToken = selectionRequestToken;
 
         try {
-          await segmentApi.updateTarget(segmentId, segment.target, status);
+          await enqueueMutation(compositeKey(segment), () => {
+            const latest = get();
+            const canonical = latest.segments.find(candidate => sameSegment(candidate, segment));
+            const target = latest.currentSegment && sameSegment(latest.currentSegment, segment)
+              ? latest.editingTarget
+              : canonical?.target ?? segment.target;
+            return segmentApi.updateTarget(segment.id, target, status);
+          });
           const latest = get();
           const ownsCurrent = Boolean(ownedSegment) && latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, ownedSegment);
           const ownsEditor = ownsCurrent && latest.editingTarget === segment.target && statusSelectionToken === selectionRequestToken;
@@ -1063,13 +1076,14 @@ export const useEditorStore = create<EditorState>()(
       },
 
       // Get identical segments (same source text)
-      getIdenticalSegments: (segmentId) => {
+      getIdenticalSegments: (segmentId, owner) => {
         const { segments, currentSegment } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
+        if (!owner || owner.projectId !== activeProject?.id || (activeFile && (activeFile.project_id !== activeProject.id || owner.fileId !== activeFile.id))) return [];
         const sourceSegment = currentSegment?.id === segmentId && isActiveSegment(currentSegment)
           ? currentSegment
-          : segments.find(s => s.id === segmentId && isActiveSegment(s));
+          : segments.find(s => s.id === segmentId && s.project_id === owner.projectId && s.file_id === owner.fileId);
         if (!sourceSegment) return [];
         if (!activeProject || sourceSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || sourceSegment.file_id !== activeFile.id))) return [];
         
@@ -1118,11 +1132,11 @@ export const useEditorStore = create<EditorState>()(
         const successfulTargetKeys = new Set<string>();
         for (const targetId of targetIds) {
           try {
-            await segmentApi.updateTarget(targetId, translatedText, targetStatus, {
+            await enqueueMutation(compositeKey(segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id)!), () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
               notification: 'silent',
               operation: 'segment-propagation',
               context: { segmentId: targetId },
-            });
+            }));
             successfulTargetIds.push(targetId);
             const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && s.file_id === sourceSegment.file_id);
             if (target) successfulTargetKeys.add(compositeKey(target));
@@ -1194,14 +1208,16 @@ export const useEditorStore = create<EditorState>()(
         const successfulUndoKeys = new Set<string>();
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
-            await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
+            const target = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
+            if (!target) continue;
+            await enqueueMutation(compositeKey(target), () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',
               operation: 'segment-propagation-undo',
               context: { segmentId: targetId },
-            });
+            }));
             successfulUndoIds.push(targetId);
-            const target = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
-            if (target) successfulUndoKeys.add(compositeKey(target));
+            const targetAfter = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
+            if (targetAfter) successfulUndoKeys.add(compositeKey(targetAfter));
           } catch (err) {
             errors.push(`Failed to undo propagation on segment ${targetId}: ${errorText(err)}`);
           }
@@ -1283,11 +1299,11 @@ export const useEditorStore = create<EditorState>()(
             }
             
             try {
-              await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
+              await enqueueMutation(compositeKey(targetSegment), () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
                 notification: 'silent',
                 operation: 'segment-batch-propagation',
                 context: { segmentId: targetSegment.id },
-              });
+              }));
               updatedSegmentKeys.add(compositeKey(targetSegment));
               propagated++;
             } catch (err) {
@@ -1353,11 +1369,11 @@ export const useEditorStore = create<EditorState>()(
         
         for (const segment of segmentsToConfirm) {
           try {
-            await segmentApi.confirm(segment.id, {
+            await enqueueMutation(compositeKey(segment), () => segmentApi.confirm(segment.id, {
               notification: 'silent',
               operation: 'segment-batch-confirm',
               context: { segmentId: segment.id },
-            });
+            }));
             confirmedKeys.add(compositeKey(segment));
             confirmed++;
           } catch (err) {
@@ -1414,11 +1430,11 @@ export const useEditorStore = create<EditorState>()(
         
         for (const segment of segmentsToClear) {
           try {
-            await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
+            await enqueueMutation(compositeKey(segment), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
               notification: 'silent',
               operation: 'segment-batch-clear',
               context: { segmentId: segment.id },
-            });
+            }));
             clearedKeys.add(compositeKey(segment));
             cleared++;
           } catch (err) {

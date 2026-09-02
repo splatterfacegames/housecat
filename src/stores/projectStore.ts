@@ -16,6 +16,8 @@ import { useEditorStore } from './editorStore';
 
 export interface ProjectProgress { segment: number; word: number; }
 
+let projectOpenRequestToken = 0;
+
 export const deriveProjectProgress = (stats: ProjectStats): ProjectProgress => ({
   segment: stats.total_segments === 0 ? 0 : stats.translated_segments / stats.total_segments * 100,
   word: stats.total_words === 0 ? 0 : stats.translated_words / stats.total_words * 100,
@@ -80,6 +82,7 @@ export const useProjectStore = create<ProjectState>()(
 
       // Create a new project
       createProject: async (name, sourceLang, targetLang, path) => {
+        const requestToken = ++projectOpenRequestToken;
         // Invalidate the editor before the new project becomes visible. This
         // keeps a late segment/context completion from authorizing the old
         // project's rows during the transition.
@@ -88,6 +91,7 @@ export const useProjectStore = create<ProjectState>()(
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.create(name, sourceLang, targetLang, path);
+          if (requestToken !== projectOpenRequestToken) throw new Error('Project creation superseded');
           set((state) => ({
             projects: [...state.projects, project],
             currentProject: project,
@@ -97,6 +101,7 @@ export const useProjectStore = create<ProjectState>()(
           }));
           return project;
         } catch (error) {
+          if (requestToken !== projectOpenRequestToken) throw error;
           set({
             error: error instanceof Error ? error.message : 'Failed to create project',
             isLoading: false,
@@ -107,6 +112,7 @@ export const useProjectStore = create<ProjectState>()(
 
       // Open an existing project
       openProject: async (id) => {
+        const requestToken = ++projectOpenRequestToken;
         // Opening a project is a synchronous ownership boundary even though
         // fetching the project/files is asynchronous.
         useEditorStore.getState().clearSelectionOwnership();
@@ -115,8 +121,10 @@ export const useProjectStore = create<ProjectState>()(
         try {
           const project = await projectApi.get(id);
           if (project) {
+            if (requestToken !== projectOpenRequestToken) return;
             // Load project files
             const files = await fileApi.list(id);
+            if (requestToken !== projectOpenRequestToken) return;
             set({
               currentProject: project,
               currentFile: null,
@@ -124,12 +132,14 @@ export const useProjectStore = create<ProjectState>()(
               isLoading: false,
             });
           } else {
+            if (requestToken !== projectOpenRequestToken) return;
             set({
               error: 'Project not found',
               isLoading: false,
             });
           }
         } catch (error) {
+          if (requestToken !== projectOpenRequestToken) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to open project',
             isLoading: false,
@@ -139,6 +149,7 @@ export const useProjectStore = create<ProjectState>()(
 
       // Close current project
       closeProject: () => {
+        projectOpenRequestToken += 1;
         // Teardown invalidates any pending TM result before the editor view is
         // unmounted; stale buttons/shortcuts must not remain actionable.
         useTmStore.getState().clearMatches();

@@ -5,8 +5,9 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { qaApi } from '../../lib/api';
 import type { ApiInvokeOptions } from '../../lib/api';
 import type { QaResult, QaIssue } from '../../types';
@@ -29,8 +30,13 @@ function getIssueKey(segmentId: string, issue: QaIssue): string {
   return `${segmentId}:${issue.rule_id}:${issue.message}`;
 }
 
+function getSegmentKey(segment: { project_id: string; file_id: string; id: string }): string {
+  return `${segment.project_id}\u0000${segment.file_id}\u0000${segment.id}`;
+}
+
 export function QAPanel() {
   const { currentSegment } = useEditorStore();
+  const qaRequestRef = useRef(0);
   const [qaResult, setQaResult] = useState<QaResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [ignoredIssues, setIgnoredIssues] = useState<Set<string>>(new Set());
@@ -39,7 +45,7 @@ export function QAPanel() {
   // Load ignored issues for current segment
   useEffect(() => {
     if (currentSegment) {
-      const segmentIgnored = ignoredIssuesStore.get(currentSegment.id) || new Set();
+      const segmentIgnored = ignoredIssuesStore.get(getSegmentKey(currentSegment)) || new Set();
       setIgnoredIssues(segmentIgnored);
       runQaCheck({
         notification: 'silent',
@@ -50,13 +56,15 @@ export function QAPanel() {
       setQaResult(null);
       setIgnoredIssues(new Set());
     }
+    return () => { qaRequestRef.current += 1; };
   }, [currentSegment?.id, currentSegment?.target]);
 
   const toggleIgnoreIssue = (issue: QaIssue) => {
     if (!currentSegment) return;
 
-    const issueKey = getIssueKey(currentSegment.id, issue);
-    const segmentIgnored = ignoredIssuesStore.get(currentSegment.id) || new Set();
+    const segmentKey = getSegmentKey(currentSegment);
+    const issueKey = getIssueKey(segmentKey, issue);
+    const segmentIgnored = ignoredIssuesStore.get(segmentKey) || new Set();
 
     if (segmentIgnored.has(issueKey)) {
       segmentIgnored.delete(issueKey);
@@ -64,27 +72,31 @@ export function QAPanel() {
       segmentIgnored.add(issueKey);
     }
 
-    ignoredIssuesStore.set(currentSegment.id, segmentIgnored);
+    ignoredIssuesStore.set(segmentKey, segmentIgnored);
     setIgnoredIssues(new Set(segmentIgnored));
   };
 
   const isIssueIgnored = (issue: QaIssue): boolean => {
     if (!currentSegment) return false;
-    const issueKey = getIssueKey(currentSegment.id, issue);
+    const issueKey = getIssueKey(getSegmentKey(currentSegment), issue);
     return ignoredIssues.has(issueKey);
   };
 
   const runQaCheck = async (options: ApiInvokeOptions) => {
     if (!currentSegment) return;
 
+    const owner = { ...currentSegment, generation: useEditorStore.getState().selectionGeneration };
+    const requestId = ++qaRequestRef.current;
     setIsLoading(true);
     try {
-      const result = await qaApi.runCheck(currentSegment.id, undefined, options);
-      setQaResult(result);
+      const result = await qaApi.runCheck(owner.id, undefined, options);
+      const latest = useEditorStore.getState();
+      const activeProject = useProjectStore.getState().currentProject;
+      if (requestId === qaRequestRef.current && activeProject?.id === owner.project_id && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
     } catch (error) {
       console.error('QA check failed:', error);
     } finally {
-      setIsLoading(false);
+      if (requestId === qaRequestRef.current) setIsLoading(false);
     }
   };
 

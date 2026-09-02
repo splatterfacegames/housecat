@@ -9,7 +9,7 @@
  * - Match highlighting
  */
 
-import { useState, useCallback, useEffect, type CSSProperties } from 'react';
+import { useState, useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -324,7 +324,7 @@ const disabledStyle: CSSProperties = {
 
 export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const { currentProject, currentFile } = useProjectStore();
-  const { selectSegmentById } = useEditorStore();
+  const { segments, selectSegmentById } = useEditorStore();
 
   const [mode, setMode] = useState<DialogMode>('find');
   const [state, setState] = useState<DialogState>('idle');
@@ -332,16 +332,29 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const [result, setResult] = useState<FindReplaceResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<number>(0);
+  const requestRef = useRef(0);
+
+  const ownerForSegment = useCallback((segmentId: string) => {
+    const candidates = segments.filter(segment =>
+      segment.id === segmentId &&
+      (!currentProject || segment.project_id === currentProject.id) &&
+      (!currentFile || segment.file_id === currentFile.id)
+    );
+    return candidates.length === 1
+      ? { projectId: candidates[0]!.project_id, fileId: candidates[0]!.file_id }
+      : null;
+  }, [segments, currentProject, currentFile]);
 
   // Reset on open
   useEffect(() => {
+    requestRef.current += 1;
     if (isOpen) {
       setState('idle');
       setResult(null);
       setError(null);
       setSelectedMatch(0);
     }
-  }, [isOpen]);
+  }, [isOpen, currentProject?.id]);
 
   const updateSetting = useCallback(<K extends keyof FindReplaceSettings>(
     key: K,
@@ -353,12 +366,13 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const handleFind = useCallback(async () => {
     if (!currentProject || !settings.find_text.trim()) return;
 
+    const requestId = ++requestRef.current;
     setState('searching');
     setError(null);
 
     try {
       const result = await segmentApi.findInProject(currentProject.id, settings);
-      if (useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setResult(result);
       setState('results');
       setSelectedMatch(0);
@@ -371,12 +385,13 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const handleReplace = useCallback(async () => {
     if (!currentProject || !settings.find_text.trim()) return;
 
+    const requestId = ++requestRef.current;
     setState('replacing');
     setError(null);
 
     try {
       const result = await segmentApi.replaceInProject(currentProject.id, settings);
-      if (useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+      if (requestId !== requestRef.current || useProjectStore.getState().currentProject?.id !== currentProject.id) return;
       setResult(result);
       setState('done');
     } catch (err) {
@@ -386,10 +401,9 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   }, [currentProject, settings]);
 
   const goToMatch = useCallback((match: FindMatch) => {
-    void selectSegmentById(match.segment_id, currentProject && currentFile
-      ? { projectId: currentProject.id, fileId: currentFile.id }
-      : undefined);
-  }, [currentProject, currentFile, selectSegmentById]);
+    const owner = ownerForSegment(match.segment_id);
+    if (owner) void selectSegmentById(match.segment_id, owner);
+  }, [ownerForSegment, selectSegmentById]);
 
   const nextMatch = useCallback(() => {
     if (result && result.matches.length > 0) {

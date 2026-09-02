@@ -76,7 +76,7 @@ export const SegmentRow = memo(function SegmentRow({
   const [isHovered, setIsHovered] = useState(false);
 
   // Get identical segments count for this segment
-  const identicalSegments = getIdenticalSegments(segment.id);
+  const identicalSegments = getIdenticalSegments(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
 
   // Check if this segment has QA issues
   const hasQaIssues = segmentsWithQaIssues.has(`${segment.project_id}\u0000${segment.file_id}\u0000${segment.id}`);

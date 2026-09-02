@@ -196,11 +196,31 @@ export const AutoComplete = memo(function AutoComplete({
       return;
     }
 
+    const requestedOwner = selectionOwnership;
     glossaryApi.findMatchingTerms(
       currentSegmentSource,
       currentProject.settings.glossary_ids
-    ).then(setGlossaryTerms).catch(() => setGlossaryTerms([]));
-  }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids]);
+    ).then(terms => {
+      const latestEditor = useEditorStore.getState();
+      const latestProject = useProjectStore.getState().currentProject;
+      const latestFile = useProjectStore.getState().currentFile;
+      if (
+        requestedOwner && latestProject?.id === requestedOwner.projectId &&
+        latestEditor.selectionGeneration === requestedOwner.selectionGeneration &&
+        latestEditor.selectionToken === requestedOwner.selectionToken &&
+        latestEditor.currentSegment?.project_id === requestedOwner.projectId &&
+        latestEditor.currentSegment.file_id === requestedOwner.fileId &&
+        latestEditor.currentSegment.id === requestedOwner.segmentId &&
+        latestFile?.project_id === requestedOwner.projectId &&
+        latestFile.id === requestedOwner.fileId
+      ) setGlossaryTerms(terms);
+    }).catch(() => {
+      // A failed/stale glossary request must not clear suggestions for a newer
+      // selection.
+      const latestEditor = useEditorStore.getState();
+      if (requestedOwner && latestEditor.selectionToken === requestedOwner.selectionToken) setGlossaryTerms([]);
+    });
+  }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids, selectionOwnership]);
 
   // Build translation history from TM
   useEffect(() => {

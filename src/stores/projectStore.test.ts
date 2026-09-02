@@ -38,4 +38,30 @@ describe('project store', () => {
     expect(deriveProjectProgress(project.stats)).toEqual({ segment: 20, word: 20 });
     expect(deriveProjectProgress({ ...project.stats, total_segments: 0, total_words: 0 })).toEqual({ segment: 0, word: 0 });
   });
+
+  it('does not reopen a project when close supersedes an in-flight open', async () => {
+    let resolveProject!: (value: typeof project) => void;
+    vi.spyOn(projectApi, 'get').mockImplementation(() => new Promise(resolve => { resolveProject = resolve; }));
+    const list = vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    const opening = useProjectStore.getState().openProject('p1');
+    useProjectStore.getState().closeProject();
+    resolveProject(project);
+    await opening;
+    expect(useProjectStore.getState().currentProject).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest project open when older project loading completes later', async () => {
+    const resolves = new Map<string, (value: typeof project) => void>();
+    vi.spyOn(projectApi, 'get').mockImplementation((id: string) => new Promise(resolve => { resolves.set(id, resolve); }));
+    vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    const openingP = useProjectStore.getState().openProject('p1');
+    const projectQ = { ...project, id: 'p2' };
+    const openingQ = useProjectStore.getState().openProject('p2');
+    resolves.get('p2')!(projectQ);
+    await openingQ;
+    resolves.get('p1')!(project);
+    await openingP;
+    expect(useProjectStore.getState().currentProject?.id).toBe('p2');
+  });
 });

@@ -266,7 +266,11 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         const segmentId = ownedMatchesAtEvent().length > 0 ? goToMatchSource() : null;
         if (segmentId) {
-          selectSegmentById(segmentId);
+          const latestSegment = useEditorStore.getState().currentSegment;
+          const activeProject = useProjectStore.getState().currentProject;
+          if (latestSegment && activeProject) {
+            void selectSegmentById(segmentId, { projectId: activeProject.id, fileId: latestSegment.file_id });
+          }
         }
         // If no segment ID, the match is from external TM - no navigation possible
         return;
