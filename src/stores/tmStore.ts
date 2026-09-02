@@ -222,7 +222,6 @@ export const useTmStore = create<TmState>()(
         set({ isLoading: true, error: null });
         try {
           await tmApi.delete(id);
-          if (requestToken !== tmManagementRequestToken) { finish(); return; }
           tmDurableCompletionToken += 1;
           set((state) => ({
             tms: state.tms.filter((tm) => tm.id !== id),

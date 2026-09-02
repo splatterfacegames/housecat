@@ -5,7 +5,7 @@
  * Shows a preview of which segments will receive the translation.
  */
 
-import { useState, useMemo, useRef, type CSSProperties } from 'react';
+import { useState, useMemo, useRef, useLayoutEffect, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import type { Segment } from '../../types';
@@ -238,7 +238,16 @@ export function PropagationDialog({
   const { getProjectSessionToken } = useProjectStore();
   const operationRef = useRef(0);
   const isOpenRef = useRef(isOpen);
+  const previousOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  useLayoutEffect(() => {
+    if (previousOpenRef.current && !isOpen) {
+      operationRef.current += 1;
+      setLoading(false);
+    }
+    previousOpenRef.current = isOpen;
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   const beginOperation = () => {
     const operationToken = ++operationRef.current;
@@ -246,6 +255,7 @@ export function PropagationDialog({
       operationToken,
       projectId: sourceSegment?.project_id ?? null,
       fileId: sourceSegment?.file_id ?? null,
+      scopeFileId: useProjectStore.getState().currentFile?.id ?? null,
       sessionToken: getProjectSessionToken(),
       selectionOwnerToken,
     };
@@ -258,7 +268,9 @@ export function PropagationDialog({
       owner.projectId !== null &&
       projectState.currentProject?.id === owner.projectId &&
       projectState.getProjectSessionToken() === owner.sessionToken &&
-      projectState.currentFile?.id === owner.fileId &&
+      (owner.scopeFileId === null
+        ? projectState.currentFile === null
+        : projectState.currentFile?.id === owner.scopeFileId && projectState.currentFile?.id === owner.fileId) &&
       editorState.selectionOwnerToken === owner.selectionOwnerToken;
   };
   const ownsUndo = (owner: ReturnType<typeof beginOperation>) => {
@@ -267,7 +279,7 @@ export function PropagationDialog({
       owner.projectId !== null &&
       projectState.currentProject?.id === owner.projectId &&
       projectState.getProjectSessionToken() === owner.sessionToken &&
-      projectState.currentFile?.id === owner.fileId;
+      (owner.scopeFileId === null ? projectState.currentFile === null : projectState.currentFile?.id === owner.scopeFileId);
   };
 
   // Track which segments are selected for propagation
@@ -335,10 +347,10 @@ export function PropagationDialog({
           duration: 8000,
         dedupeKey: 'segment-propagation',
         ...(result.count > 0 ? { action: {
-          label: 'Undo',
-          onClick: () => {
-            if (!ownsUndo(owner)) return;
-            undoLastPropagation().catch(err => {
+            label: 'Undo',
+            onClick: () => {
+              if (!ownsUndo(owner)) return;
+            undoLastPropagation(result).catch(err => {
               console.error('Undo failed:', err);
               if (!ownsUndo(owner)) return;
               toast.error('Failed to undo propagation', { dedupeKey: 'segment-propagation-undo' });
@@ -351,7 +363,7 @@ export function PropagationDialog({
       if (!ownsOperation(owner)) return;
       toast.error('Failed to propagate translation', { dedupeKey: 'segment-propagation' });
     } finally {
-      setLoading(false);
+      if (owner.operationToken === operationRef.current) setLoading(false);
     }
   };
 

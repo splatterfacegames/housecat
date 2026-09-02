@@ -118,6 +118,7 @@ export interface PropagationResult {
   /** Exact invocation token used to guard undo/publication. */
   operationToken?: string;
   selectionOwnerToken?: string;
+  projectSessionToken?: number;
 }
 
 /** Undo/redo history entry */
@@ -216,7 +217,7 @@ interface EditorState {
   // Propagation actions
   getIdenticalSegments: (segmentId: string, owner: Omit<SegmentIdentity, 'segmentId'>) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
-  undoLastPropagation: () => Promise<void>;
+  undoLastPropagation: (expected?: PropagationResult) => Promise<void>;
   batchPropagate: () => Promise<{ propagated: number; skipped: number; failed: number }>;
   
   // Batch operations
@@ -1257,6 +1258,7 @@ export const useEditorStore = create<EditorState>()(
         const translatedText = sourceSegment.target;
         const propagationSelectionToken = selectionRequestToken;
         const propagationOwnerToken = get().selectionOwnerToken;
+        const propagationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
         const propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
         latestPropagationOperationToken = propagationOperationToken;
         const targetStatus: SegmentStatus = 'draft'; // Propagated translations start as draft
@@ -1351,10 +1353,12 @@ export const useEditorStore = create<EditorState>()(
           failed: errors.length,
           operationToken: propagationOperationToken,
           selectionOwnerToken: propagationOwnerToken,
+          projectSessionToken: propagationProjectSessionToken,
         };
 
         const canPublishPropagationRecord = latestPropagationOperationToken === propagationOperationToken &&
-          useProjectStore.getState().currentProject?.id === sourceSegment.project_id;
+          useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
+          useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
@@ -1375,12 +1379,18 @@ export const useEditorStore = create<EditorState>()(
       },
 
       // Undo last propagation
-      undoLastPropagation: async () => {
+      undoLastPropagation: async (expectedPropagation) => {
         const { lastPropagation } = get();
         
         if (!lastPropagation) {
           throw new Error('No propagation to undo');
         }
+        // A toast may outlive a newer propagation. Bind the action to the
+        // exact completion record that created it instead of reading whatever
+        // happens to be global when the user clicks Undo.
+        if (expectedPropagation && lastPropagation !== expectedPropagation &&
+          (expectedPropagation.operationToken === undefined ||
+            lastPropagation.operationToken !== expectedPropagation.operationToken)) return;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (
@@ -1431,6 +1441,7 @@ export const useEditorStore = create<EditorState>()(
         }
 
         const ownsUndoPublisher = useProjectStore.getState().currentProject?.id === lastPropagation.projectId &&
+          (lastPropagation.projectSessionToken === undefined || useProjectStore.getState().getProjectSessionToken() === lastPropagation.projectSessionToken) &&
           (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === lastPropagation.projectId && useProjectStore.getState().currentFile?.id === lastPropagation.fileId)) &&
           ((!undoOperationToken && get().lastPropagation === lastPropagation) || get().lastPropagation?.operationToken === undoOperationToken);
         if (publisherErrors.length > 0 && ownsUndoPublisher) {
@@ -1782,7 +1793,13 @@ export const useEditorStore = create<EditorState>()(
           if (!ownsMutation(mutationKey(segment, 'target'), targetVersion)) continue;
           try {
             const canonical = segments.find(candidate => sameSegment(candidate, segment));
-            if (canonical?.target.trim() !== '') {
+            // A dirty draft may already have a save queued on this key. In
+            // that case the canonical snapshot is still empty, but the clear
+            // must enqueue a real empty write behind the save rather than a
+            // no-op that leaves the just-persisted draft translated.
+            const clearAfterPendingSave = canonical?.target.trim() === '' &&
+              segment.target.trim() !== '' && mutationTails.has(mutationKey(segment, 'target'));
+            if (canonical?.target.trim() !== '' || clearAfterPendingSave) {
               await enqueueMutation(mutationKey(segment, 'target'), () => segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS, {
                 notification: 'silent',
                 operation: 'segment-batch-clear',

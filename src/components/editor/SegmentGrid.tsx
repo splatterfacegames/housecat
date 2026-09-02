@@ -114,11 +114,13 @@ export function SegmentGrid() {
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
-  const aggregateOperationRef = useRef(0);
+  const batchOperationRef = useRef(0);
+  const confirmOperationRef = useRef(0);
+  const clearOperationRef = useRef(0);
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
 
-  const beginAggregate = () => {
-    const operationToken = ++aggregateOperationRef.current;
+  const beginAggregate = (operationRef: { current: number }) => {
+    const operationToken = ++operationRef.current;
     return {
       operationToken,
       projectId: currentProject?.id ?? null,
@@ -127,10 +129,10 @@ export function SegmentGrid() {
       selectionOwnerToken,
     };
   };
-  const ownsAggregate = (owner: ReturnType<typeof beginAggregate>) => {
+  const ownsAggregate = (owner: ReturnType<typeof beginAggregate>, operationRef: { current: number }) => {
     const projectState = useProjectStore.getState();
     const editorState = useEditorStore.getState();
-    return owner.operationToken === aggregateOperationRef.current &&
+    return owner.operationToken === operationRef.current &&
       owner.projectId !== null &&
       projectState.currentProject?.id === owner.projectId &&
       projectState.getProjectSessionToken() === owner.sessionToken &&
@@ -140,11 +142,11 @@ export function SegmentGrid() {
 
   // Handle batch propagation
   const handleBatchPropagate = async () => {
-    const owner = beginAggregate();
+    const owner = beginAggregate(batchOperationRef);
     setIsPropagating(true);
     try {
       const result = await batchPropagate();
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, batchOperationRef)) return;
       if (result.failed > 0 && result.propagated > 0) {
         toast.warning(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Batch Propagation Partially Completed',
@@ -167,7 +169,7 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Batch propagation failed:', err);
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, batchOperationRef)) return;
       toast.error('Batch propagation failed', { dedupeKey: 'segment-batch-propagation' });
     } finally {
       setIsPropagating(false);
@@ -176,11 +178,11 @@ export function SegmentGrid() {
 
   // Handle confirm all
   const handleConfirmAll = async () => {
-    const owner = beginAggregate();
+    const owner = beginAggregate(confirmOperationRef);
     setIsConfirming(true);
     try {
       const result = await confirmAllSegments();
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, confirmOperationRef)) return;
       if (result.failed > 0 && result.confirmed > 0) {
         toast.warning(`Confirmed ${result.confirmed} segment${result.confirmed !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Batch Confirm Partially Completed',
@@ -203,7 +205,7 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Batch confirm failed:', err);
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, confirmOperationRef)) return;
       toast.error('Batch confirm failed', { dedupeKey: 'segment-batch-confirm' });
     } finally {
       setIsConfirming(false);
@@ -216,11 +218,11 @@ export function SegmentGrid() {
       return;
     }
 
-    const owner = beginAggregate();
+    const owner = beginAggregate(clearOperationRef);
     setIsClearing(true);
     try {
       const result = await clearAllTargets();
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, clearOperationRef)) return;
       if (result.failed > 0 && result.cleared > 0) {
         toast.warning(`Cleared ${result.cleared} segment${result.cleared !== 1 ? 's' : ''}; ${result.failed} failed`, {
           title: 'Clear Partially Completed',
@@ -243,7 +245,7 @@ export function SegmentGrid() {
       }
     } catch (err) {
       console.error('Clear all failed:', err);
-      if (!ownsAggregate(owner)) return;
+      if (!ownsAggregate(owner, clearOperationRef)) return;
       toast.error('Clear all failed', { dedupeKey: 'segment-batch-clear' });
     } finally {
       setIsClearing(false);

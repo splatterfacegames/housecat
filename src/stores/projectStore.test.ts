@@ -113,7 +113,7 @@ describe('project store', () => {
     resolveCreateB(projectB);
     await creatingB;
     resolveCreateA(projectA);
-    await expect(creatingA).rejects.toThrow('superseded');
+    await expect(creatingA).resolves.toMatchObject({ id: 'created-a' });
 
     expect(useProjectStore.getState().projects.map(item => item.id)).toEqual(['created-b', 'created-a']);
     expect(useProjectStore.getState().currentProject?.id).toBe('created-b');
@@ -321,6 +321,48 @@ describe('project store', () => {
     const result = await importing;
     expect(result.owned).toBe(true);
     expect(useProjectStore.getState().files).toEqual([fileB]);
+  });
+
+  it('keeps durable import success when the authoritative refresh fails', async () => {
+    const current = { ...project, id: 'p1' };
+    vi.spyOn(fileApi, 'import').mockResolvedValue({ file_id: 'file-a', filename: 'a.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list').mockRejectedValue(new Error('refresh unavailable'));
+    useProjectStore.setState({ currentProject: current });
+
+    const result = await useProjectStore.getState().importFile('/a.po');
+
+    expect(result).toMatchObject({ file_id: 'file-a', owned: false });
+    expect(useProjectStore.getState().error).toBeNull();
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('does not let a detached old-session completion invalidate a new A refresh', async () => {
+    const current = { ...project, id: 'p1' };
+    const oldFile = { id: 'file-old', project_id: 'p1', filename: 'old.po' } as unknown as ProjectFile;
+    const newFile = { id: 'file-new', project_id: 'p1', filename: 'new.po' } as unknown as ProjectFile;
+    let resolveOldImport!: (result: ImportResult) => void;
+    let resolveOldList!: (files: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'import')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOldImport = resolve; }))
+      .mockResolvedValueOnce({ file_id: 'file-new', filename: 'new.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOldList = resolve; }))
+      .mockResolvedValueOnce([newFile]);
+    useProjectStore.setState({ currentProject: current });
+
+    const oldImport = useProjectStore.getState().importFile('/old.po');
+    resolveOldImport({ file_id: oldFile.id, filename: oldFile.filename, segment_count: 1 });
+    await Promise.resolve();
+    useProjectStore.getState().closeProject();
+    useProjectStore.setState({ currentProject: current, files: [] });
+    const newImport = useProjectStore.getState().importFile('/new.po');
+    const newResult = await newImport;
+
+    expect(newResult.owned).toBe(true);
+    expect(useProjectStore.getState().files).toEqual([newFile]);
+    // The old A refresh settles after the new A session and must not poison it.
+    resolveOldList([oldFile]);
+    await oldImport;
   });
 
   it('does not publish a reimport file list after switching projects', async () => {
