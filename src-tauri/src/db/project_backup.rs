@@ -4,7 +4,10 @@
 
 use fs2::FileExt;
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{
+    de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    Deserialize, Serialize,
+};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
@@ -22,6 +25,9 @@ use super::{Database, DbError};
 // allocation or filesystem write.
 const MAX_ARCHIVE_MEMBERS: usize = 4096;
 const MAX_TABLE_ROWS: usize = 1_000_000;
+// Permit one large segment table plus its related rows, while preventing a
+// collection spread across many archive members from growing without bound.
+const MAX_TOTAL_TABLE_ROWS: usize = MAX_TABLE_ROWS * 2;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TABLE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
@@ -171,10 +177,159 @@ impl Drop for RestoreCleanup {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct ArchiveTable {
     name: String,
     rows: Vec<BTreeMap<String, serde_json::Value>>,
+}
+
+// Do not derive this implementation: serde's default sequence visitor asks
+// for a complete Vec and only then gives restore admission a chance to inspect
+// it.  An archive is attacker-controlled, so the row limit must be checked as
+// each sequence element is decoded.
+impl<'de> Deserialize<'de> for ArchiveTable {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserialize_archive_table_with_limit(
+            deserializer,
+            MAX_TABLE_ROWS,
+            "table exceeds the row limit",
+        )
+    }
+}
+
+struct ArchiveTableVisitor {
+    max_rows: usize,
+    row_limit_message: &'static str,
+}
+
+impl<'de> Visitor<'de> for ArchiveTableVisitor {
+    type Value = ArchiveTable;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an archive table object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut name = None;
+        let mut rows = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "name" => {
+                    if name.is_some() {
+                        return Err(de::Error::duplicate_field("name"));
+                    }
+                    name = Some(map.next_value::<String>()?);
+                }
+                "rows" => {
+                    if rows.is_some() {
+                        return Err(de::Error::duplicate_field("rows"));
+                    }
+                    rows = Some(map.next_value_seed(LimitedRowsSeed {
+                        max_rows: self.max_rows,
+                        row_limit_message: self.row_limit_message,
+                    })?);
+                }
+                _ => {
+                    let _: IgnoredAny = map.next_value()?;
+                }
+            }
+        }
+        let name = name.ok_or_else(|| de::Error::missing_field("name"))?;
+        let rows = rows.ok_or_else(|| de::Error::missing_field("rows"))?;
+        Ok(ArchiveTable { name, rows })
+    }
+}
+
+fn deserialize_archive_table_with_limit<'de, D>(
+    deserializer: D,
+    max_rows: usize,
+    row_limit_message: &'static str,
+) -> Result<ArchiveTable, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_map(ArchiveTableVisitor {
+        max_rows,
+        row_limit_message,
+    })
+}
+
+struct LimitedRowsSeed {
+    max_rows: usize,
+    row_limit_message: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for LimitedRowsSeed {
+    type Value = Vec<BTreeMap<String, serde_json::Value>>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LimitedRowsVisitor {
+            max_rows: usize,
+            row_limit_message: &'static str,
+        }
+
+        impl<'de> Visitor<'de> for LimitedRowsVisitor {
+            type Value = Vec<BTreeMap<String, serde_json::Value>>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an archive table row array")
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut rows = Vec::new();
+                let mut index = 0usize;
+                while let Some(row) = sequence.next_element_seed(LimitedRowSeed {
+                    index,
+                    max_rows: self.max_rows,
+                    row_limit_message: self.row_limit_message,
+                })? {
+                    rows.push(row);
+                    index += 1;
+                }
+                Ok(rows)
+            }
+        }
+
+        deserializer.deserialize_seq(LimitedRowsVisitor {
+            max_rows: self.max_rows,
+            row_limit_message: self.row_limit_message,
+        })
+    }
+}
+
+struct LimitedRowSeed {
+    index: usize,
+    max_rows: usize,
+    row_limit_message: &'static str,
+}
+
+impl<'de> DeserializeSeed<'de> for LimitedRowSeed {
+    type Value = BTreeMap<String, serde_json::Value>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if self.index >= self.max_rows {
+            return Err(de::Error::custom(format!(
+                "{} of {}",
+                self.row_limit_message, self.max_rows
+            )));
+        }
+        BTreeMap::deserialize(deserializer)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -202,10 +357,20 @@ pub fn backup_project(
     let read_tx = conn.transaction()?;
     let id = project_id.to_string();
     let mut tables = Vec::new();
+    let mut total_rows = 0usize;
     for (name, predicate) in TABLES {
+        let rows = dump_rows(&read_tx, name, predicate, &id)?;
+        total_rows = total_rows
+            .checked_add(rows.len())
+            .ok_or_else(|| ProjectBackupError::Invalid("archive row count overflow".into()))?;
+        if total_rows > MAX_TOTAL_TABLE_ROWS {
+            return Err(ProjectBackupError::Invalid(
+                "archive exceeds the aggregate row limit".into(),
+            ));
+        }
         tables.push(ArchiveTable {
             name: (*name).into(),
-            rows: dump_rows(&read_tx, name, predicate, &id)?,
+            rows,
         });
     }
     if tables
@@ -645,19 +810,18 @@ pub fn restore_project_to(
         return Err(ProjectBackupError::Invalid("project ID collision".into()));
     }
     let mut decoded = Vec::new();
+    let mut remaining_rows = MAX_TOTAL_TABLE_ROWS;
     for (name, _) in TABLES {
         let member = format!("{}.json", name);
-        let bytes = read_zip_entry_limited(
+        let table = read_zip_table_limited(
             &mut zip,
             &member,
             limits.max_table_bytes,
             &mut expanded_total,
             limits,
+            &mut remaining_rows,
         )?;
-        decoded.push((
-            (*name).to_string(),
-            serde_json::from_slice::<ArchiveTable>(&bytes)?,
-        ));
+        decoded.push(((*name).to_string(), table));
     }
     if expanded_total
         .checked_add(declared_asset_total)
@@ -695,7 +859,14 @@ pub fn restore_project_to(
         std::fs::create_dir_all(&root)?;
         let temp = root.join(restore_id.to_string());
         std::fs::create_dir(&temp)?;
-        std::fs::write(temp.join(".housecat-restore-owner"), &token)?;
+        let owner_path = temp.join(".housecat-restore-owner");
+        let mut owner_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&owner_path)?;
+        owner_file.write_all(token.as_bytes())?;
+        owner_file.sync_all()?;
+        drop(owner_file);
         let mut extracted_total = expanded_total;
         let result: ProjectBackupResult<()> = (|| {
             for declared in &archive_manifest.assets {
@@ -755,8 +926,13 @@ pub fn restore_project_to(
                     declared_size,
                 )?;
                 debug_assert_eq!(copied, declared_size);
+                output.sync_all()?;
+                durability_checkpoint(DurabilityPoint::ExtractedFile)?;
                 extracted_total = next_extracted_total;
             }
+            sync_tree(&temp)?;
+            durability_checkpoint(DurabilityPoint::ExtractedDirectory)?;
+            sync_parent(&temp)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -790,7 +966,11 @@ pub fn restore_project_to(
             .create_new(true)
             .open(&marker)?;
         serde_json::to_writer(&mut marker_file, &pending)?;
+        marker_file.sync_all()?;
+        drop(marker_file);
+        sync_parent(&marker)?;
         guard.marker = Some(marker);
+        sync_parent(&root)?;
         guard.owner_token = Some(token.clone());
         // Acquire the destination reservation before inserting the journal so
         // every failure is covered by RestoreCleanup and cannot leave stale
@@ -1002,35 +1182,85 @@ pub fn restore_project_to(
         }
         if let Err(error) = publish_staged(&temp, destination, publish_path.as_deref()) {
             if let Some(id) = &restore_id {
-                // Keep the journal state and the path rewrite in one transaction.  A
-                // failed publication must never leave a committed project pointing at
-                // the final destination while the journal says it is recoverable.
+                let owner = cleanup
+                    .owner_token
+                    .as_deref()
+                    .is_some_and(|token| destination_owned_by(destination, token));
+                // A failure after no-replace promotion can leave an owned
+                // destination even though its final directory/parent sync did
+                // not complete. Keep it in publishing state so recovery can
+                // roll it back. Only rewrite to the sibling staging path when
+                // promotion never created the destination.
                 let tx = conn.transaction()?;
-                tx.execute(
-                    "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
-                    [id],
-                )?;
-                tx.execute("UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)", params![temp.to_string_lossy().to_string(), id])?;
+                if owner {
+                    tx.execute(
+                        "UPDATE restore_journal SET state='publishing' WHERE restore_id=?1",
+                        [id],
+                    )?;
+                    tx.execute(
+                        "UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)",
+                        params![destination.to_string_lossy().to_string(), id],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE restore_journal SET state='conflict' WHERE restore_id=?1",
+                        [id],
+                    )?;
+                    tx.execute(
+                        "UPDATE projects SET path=?1 WHERE id=(SELECT project_id FROM restore_journal WHERE restore_id=?2)",
+                        params![temp.to_string_lossy().to_string(), id],
+                    )?;
+                }
                 tx.commit()?;
             }
             return Err(ProjectBackupError::Io(error));
         }
-        if let Some(token) = cleanup.owner_token.as_deref() {
-            remove_owned_reservation(&reservation, token);
-        }
         cleanup.destination = Some(destination.to_path_buf());
+        cleanup.reservation = Some(reservation);
     }
-    if let Some(marker) = cleanup.marker.take() {
-        std::fs::remove_file(marker)?;
-    }
-    if let Some(id) = restore_id {
-        conn.execute("DELETE FROM restore_journal WHERE restore_id=?1", [id])?;
-    }
-    if let Some(destination) = cleanup.destination.as_ref() {
-        std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
+    let mut published_retired = false;
+    if let (Some(id), Some(destination), Some(marker), Some(token), Some(reservation)) = (
+        restore_id.as_deref(),
+        cleanup.destination.as_deref(),
+        cleanup.marker.as_deref(),
+        cleanup.owner_token.as_deref(),
+        cleanup.reservation.as_deref(),
+    ) {
+        match conn.execute(
+            "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
+            [id],
+        ) {
+            Ok(1) => {
+                if retire_published_restore(
+                    &mut conn,
+                    id,
+                    marker,
+                    destination,
+                    token,
+                    reservation,
+                ) {
+                    cleanup.marker = None;
+                    cleanup.reservation = None;
+                    published_retired = true;
+                }
+            }
+            Ok(_) => {
+                log::warn!("restore publication state update deferred");
+            }
+            Err(_) => {
+                // Publication and its durability barriers have completed. A
+                // transient journal-state write must remain recoverable, but
+                // must not turn a committed restore into a reported failure.
+                log::warn!("restore publication state update deferred");
+            }
+        }
     }
     if let Some(lock) = cleanup.destination_lock.take() {
-        remove_owned_reservation(&lock, cleanup.owner_token.as_deref().unwrap_or_default());
+        if published_retired || cleanup.destination.is_none() {
+            remove_owned_reservation(&lock, cleanup.owner_token.as_deref().unwrap_or_default());
+        } else {
+            cleanup.destination_lock = Some(lock);
+        }
     }
     Ok(project_id)
 }
@@ -1118,6 +1348,28 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         [&project_id],
         |r| r.get(0),
     )?;
+    if state == "published" {
+        if !exists || !destination.exists() {
+            // The committed state is authoritative. Keep the record for a
+            // later operator/recovery pass rather than deleting rows or
+            // claiming that missing user-selected files were restored.
+            log::warn!("committed restore retirement deferred");
+            return Ok(());
+        }
+        if retire_published_restore(
+            &mut conn,
+            &pending.restore_id,
+            marker,
+            &destination,
+            &token,
+            &reservation,
+        ) {
+            if let Ok(lock) = destination_lock_path(db, &destination) {
+                remove_owned_reservation(&lock, &token);
+            }
+        }
+        return Ok(());
+    }
     if !exists && state != "rolling_back" {
         let _ = std::fs::remove_dir_all(&staging);
         remove_owned_reservation(&reservation, &token);
@@ -1141,16 +1393,13 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
             && !staging.exists()
             && !destination.join(".housecat-restore-owner").exists()
         {
-            remove_owned_reservation(&reservation, &token);
-            if let Ok(lock) = destination_lock_path(db, &destination) {
-                remove_owned_reservation(&lock, &token);
-            }
-            conn.execute(
-                "DELETE FROM restore_journal WHERE restore_id=?1",
-                [&pending.restore_id],
-            )?;
-            let _ = std::fs::remove_file(marker);
-            return Ok(());
+            // Do not retire a record merely because the ownership sentinel is
+            // absent: this could be a competitor, or a crash between a
+            // rename and its durable metadata barrier. The published state is
+            // the only state in which sentinel retirement is optional.
+            return Err(ProjectBackupError::Invalid(
+                "pending destination ownership is missing".into(),
+            ));
         }
         let owner = destination.join(".housecat-restore-owner");
         if state != "rolling_back"
@@ -1175,11 +1424,14 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         tx.commit()?;
         if destination.exists() {
             std::fs::remove_dir_all(&destination)?;
+            sync_parent(&destination)?;
         }
         if staging.exists() {
             std::fs::remove_dir_all(&staging)?;
+            sync_parent(&staging)?;
         }
         std::fs::remove_file(marker)?;
+        sync_parent(marker)?;
         remove_owned_reservation(&reservation, &token);
         if let Ok(lock) = destination_lock_path(db, &destination) {
             remove_owned_reservation(&lock, &token);
@@ -1202,17 +1454,189 @@ pub fn recover_pending_restore(db: &Database, marker: &Path) -> ProjectBackupRes
         )?;
     }
     publish_staged(&staging, &destination, publish_path.as_deref())?;
-    std::fs::remove_file(marker)?;
-    conn.execute(
-        "DELETE FROM restore_journal WHERE restore_id=?1",
+    match conn.execute(
+        "UPDATE restore_journal SET state='published', publish_state='published' WHERE restore_id=?1",
         [&pending.restore_id],
-    )?;
-    std::fs::remove_file(destination.join(".housecat-restore-owner"))?;
-    remove_owned_reservation(&reservation, &token);
-    if let Ok(lock) = destination_lock_path(db, &destination) {
-        remove_owned_reservation(&lock, &token);
+    ) {
+        Ok(1) => {
+            if retire_published_restore(
+                &mut conn,
+                &pending.restore_id,
+                marker,
+                &destination,
+                &token,
+                &reservation,
+            ) {
+                if let Ok(lock) = destination_lock_path(db, &destination) {
+                    remove_owned_reservation(&lock, &token);
+                }
+            }
+        }
+        Ok(_) | Err(_) => {
+            // The publication barriers above completed. Leave the journal in
+            // place for retry and keep the recovery call successful.
+            log::warn!("restore publication state update deferred");
+        }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+
+    extern "system" {
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn FlushFileBuffers(handle: *mut c_void) -> i32;
+    }
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let invalid_handle = -1isize as *mut c_void;
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == invalid_handle {
+        return Err(std::io::Error::last_os_error());
+    }
+    let flush_error = if unsafe { FlushFileBuffers(handle) } == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+    let close_error = if unsafe { CloseHandle(handle) } == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+    if let Some(error) = flush_error {
+        return Err(error);
+    }
+    if let Some(error) = close_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn sync_directory(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn sync_tree(path: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            sync_tree(&entry?.path())?;
+        }
+        sync_directory(path)?;
+    } else {
+        sync_file(path)?;
+    }
+    Ok(())
+}
+
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    // FlushFileBuffers on Windows rejects a read-only handle. Restore files
+    // are created by us and therefore opened read/write for a portable sync;
+    // Unix accepts the same handle mode for regular files.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
+fn retire_owner_sentinel(destination: &Path, token: &str) -> std::io::Result<()> {
+    durability_checkpoint(DurabilityPoint::OwnerSentinel)?;
+    let owner = destination.join(".housecat-restore-owner");
+    match std::fs::read_to_string(&owner) {
+        Ok(contents) if contents.trim() == token => std::fs::remove_file(owner),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "restore owner changed",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn destination_owned_by(destination: &Path, token: &str) -> bool {
+    std::fs::read_to_string(destination.join(".housecat-restore-owner"))
+        .ok()
+        .is_some_and(|contents| contents.trim() == token)
+}
+
+// Once publication is durable, all remaining operations are retirement of
+// recovery metadata.  Cleanup must be retryable and must never make the
+// already-committed restore look like a failed call. Returning false leaves
+// the journal (and, where possible, marker) in place for the next recovery
+// pass. Log messages intentionally contain no path, token, or user data.
+fn retire_published_restore(
+    conn: &mut Connection,
+    restore_id: &str,
+    marker: &Path,
+    destination: &Path,
+    token: &str,
+    reservation: &Path,
+) -> bool {
+    if retire_owner_sentinel(destination, token).is_err() {
+        log::warn!("restore owner cleanup deferred");
+        return false;
+    }
+    if sync_directory(destination).is_err() || sync_parent(destination).is_err() {
+        log::warn!("restore owner durability deferred");
+        return false;
+    }
+    match std::fs::remove_file(marker) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            log::warn!("restore marker cleanup deferred");
+            return false;
+        }
+    }
+    if sync_parent(marker).is_err() {
+        log::warn!("restore marker durability deferred");
+        return false;
+    }
+    if conn
+        .execute("DELETE FROM restore_journal WHERE restore_id=?1", [restore_id])
+        .is_err()
+    {
+        log::warn!("restore journal cleanup deferred");
+        return false;
+    }
+    remove_owned_reservation(reservation, token);
+    true
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -1222,8 +1646,13 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
             let entry = entry?;
             copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
         }
+        sync_directory(destination)?;
+        durability_checkpoint(DurabilityPoint::CopiedDirectory)?;
     } else {
         std::fs::copy(source, destination)?;
+        sync_file(destination)?;
+        durability_checkpoint(DurabilityPoint::CopiedFile)?;
+        publish_failure_checkpoint(PublishFailure::OutputSyncAfterCopy)?;
     }
     Ok(())
 }
@@ -1249,14 +1678,28 @@ fn publish_staged(
     };
     match initial_rename {
         Ok(()) => {
+            sync_directory(destination)?;
+            durability_checkpoint(DurabilityPoint::PublishedDirectory)?;
+            // Keep the legacy fault point so tests can model a crash after
+            // the directory itself is durable but before its parent entry is.
+            publish_failure_checkpoint(PublishFailure::ParentSyncAfterRename)?;
+            sync_parent(destination)?;
+            durability_checkpoint(DurabilityPoint::DestinationParent)?;
             if let Some(path) = persisted_publish_path {
-                let owner = std::fs::read_to_string(destination.join(".housecat-restore-owner"))?;
-                if std::fs::read_to_string(path.join(".housecat-restore-owner"))
-                    .ok()
-                    .as_deref()
-                    == Some(owner.trim())
+                if let Ok(owner) =
+                    std::fs::read_to_string(destination.join(".housecat-restore-owner"))
                 {
-                    let _ = std::fs::remove_dir_all(path);
+                    if std::fs::read_to_string(path.join(".housecat-restore-owner"))
+                        .ok()
+                        .as_deref()
+                        == Some(owner.trim())
+                    {
+                        if std::fs::remove_dir_all(path).is_ok() {
+                            let _ = sync_parent(path);
+                        } else {
+                            log::warn!("restore publish sibling cleanup deferred");
+                        }
+                    }
                 }
             }
             Ok(())
@@ -1300,6 +1743,9 @@ fn publish_staged(
                         copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
                     }
                 }
+                sync_directory(&temp)?;
+                durability_checkpoint(DurabilityPoint::CopiedDirectory)?;
+                sync_parent(&temp)?;
             }
             if !temp.exists() {
                 if incomplete.exists() {
@@ -1326,6 +1772,7 @@ fn publish_staged(
                     // The work directory is authenticated before it becomes
                     // the journaled sibling.
                     no_replace_rename(&incomplete, &temp)?;
+                    sync_parent(&temp)?;
                 }
                 publish_checkpoint(1)?;
                 let result = (|| {
@@ -1336,6 +1783,9 @@ fn publish_staged(
                                 copy_tree(&entry.path(), &temp.join(entry.file_name()))?;
                             }
                         }
+                        sync_directory(&temp)?;
+                        durability_checkpoint(DurabilityPoint::CopiedDirectory)?;
+                        sync_parent(&temp)?;
                         publish_checkpoint(3)?;
                         return Ok(());
                     }
@@ -1343,6 +1793,9 @@ fn publish_staged(
                         staging.join(".housecat-restore-owner"),
                         incomplete.join(".housecat-restore-owner"),
                     )?;
+                    sync_file(&incomplete.join(".housecat-restore-owner"))?;
+                    durability_checkpoint(DurabilityPoint::CopiedFile)?;
+                    publish_failure_checkpoint(PublishFailure::OutputSyncAfterCopy)?;
                     publish_checkpoint(2)?;
                     for entry in std::fs::read_dir(staging)? {
                         let entry = entry?;
@@ -1351,8 +1804,12 @@ fn publish_staged(
                         }
                         copy_tree(&entry.path(), &incomplete.join(entry.file_name()))?;
                     }
+                    sync_directory(&incomplete)?;
+                    durability_checkpoint(DurabilityPoint::CopiedDirectory)?;
+                    sync_parent(&incomplete)?;
                     publish_checkpoint(3)?;
-                    no_replace_rename(&incomplete, &temp)
+                    no_replace_rename(&incomplete, &temp)?;
+                    sync_parent(&temp)
                 })();
                 if let Err(error) = result {
                     // An injected interruption models a process death: retain
@@ -1368,8 +1825,18 @@ fn publish_staged(
                 no_replace_rename(&temp, destination)
             })();
             result?;
+            sync_directory(destination)?;
+            durability_checkpoint(DurabilityPoint::PublishedDirectory)?;
+            publish_failure_checkpoint(PublishFailure::ParentSyncAfterCopy)?;
+            sync_parent(destination)?;
+            durability_checkpoint(DurabilityPoint::DestinationParent)?;
             publish_checkpoint(5)?;
-            std::fs::remove_dir_all(staging)
+            if std::fs::remove_dir_all(staging).is_ok() {
+                let _ = sync_parent(staging);
+            } else {
+                log::warn!("restore staging cleanup deferred");
+            }
+            Ok(())
         }
         Err(error) => Err(error),
     }
@@ -1401,6 +1868,17 @@ enum PublishFailure {
     ParentSyncAfterCopy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DurabilityPoint {
+    ExtractedFile,
+    ExtractedDirectory,
+    CopiedFile,
+    CopiedDirectory,
+    PublishedDirectory,
+    DestinationParent,
+    OwnerSentinel,
+}
+
 #[cfg(test)]
 fn publish_failure_checkpoint(failure: PublishFailure) -> std::io::Result<()> {
     if PUBLISH_FAILURE.with(|value| value.get()) == Some(failure) {
@@ -1429,12 +1907,33 @@ thread_local! { static PUBLISH_FAILURE: Cell<Option<PublishFailure>> = const { C
 #[cfg(test)]
 thread_local! { static PUBLISH_CLEANUP_FAILURE: Cell<bool> = const { Cell::new(false) }; }
 #[cfg(test)]
+thread_local! { static DURABILITY_FAILURE: Cell<Option<DurabilityPoint>> = const { Cell::new(None) }; }
+#[cfg(test)]
 fn set_publish_failure(failure: Option<PublishFailure>) {
     PUBLISH_FAILURE.with(|value| value.set(failure));
 }
 #[cfg(test)]
 fn set_publish_cleanup_failure(failure: bool) {
     PUBLISH_CLEANUP_FAILURE.with(|value| value.set(failure));
+}
+#[cfg(test)]
+fn set_durability_failure(point: Option<DurabilityPoint>) {
+    DURABILITY_FAILURE.with(|value| value.set(point));
+}
+#[cfg(test)]
+fn durability_checkpoint(point: DurabilityPoint) -> std::io::Result<()> {
+    if DURABILITY_FAILURE.with(|value| value.get()) == Some(point) {
+        DURABILITY_FAILURE.with(|value| value.set(None));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            format!("injected durability failure: {point:?}"),
+        ));
+    }
+    Ok(())
+}
+#[cfg(not(test))]
+fn durability_checkpoint(_point: DurabilityPoint) -> std::io::Result<()> {
+    Ok(())
 }
 #[cfg(test)]
 fn set_force_cross_device(force: bool) {
@@ -1655,6 +2154,8 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
         .join(".housecat-restores");
     if !parent.exists() {
         std::fs::create_dir_all(&parent)?;
+        sync_directory(&parent)?;
+        sync_parent(&parent)?;
     }
     // The journal is authoritative.  Recreate a missing marker in the
     // controlled root so a crash between journal commit and marker creation
@@ -1692,6 +2193,8 @@ pub fn recover_pending_restores(db: &Database) -> ProjectBackupResult<()> {
                 Ok(mut file) => {
                     use std::io::Write;
                     file.write_all(&pending)?;
+                    file.sync_all()?;
+                    sync_parent(&marker)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(ProjectBackupError::Io(error)),
@@ -2237,12 +2740,24 @@ fn copy_limited<R: Read, W: Write>(
 
 #[cfg(unix)]
 fn sync_parent(path: &Path) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     File::open(parent)?.sync_all()?;
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    sync_directory(parent)
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn sync_parent(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
@@ -2383,6 +2898,123 @@ fn check_zip_entry_limits(
         )));
     }
     Ok(())
+}
+
+struct BoundedZipReader<'a> {
+    entry: zip::read::ZipFile<'a>,
+    name: String,
+    max_size: u64,
+    declared_size: u64,
+    actual_size: u64,
+}
+
+impl Read for BoundedZipReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.entry.read(buffer)?;
+        if read == 0 {
+            return Ok(0);
+        }
+        let next = self
+            .actual_size
+            .checked_add(read as u64)
+            .ok_or_else(|| std::io::Error::other("expanded size overflow"))?;
+        if next > self.max_size {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("archive entry {} exceeds the size limit", self.name),
+            ));
+        }
+        if next > self.declared_size {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("archive entry {} exceeds its declared size", self.name),
+            ));
+        }
+        self.actual_size = next;
+        Ok(read)
+    }
+}
+
+impl BoundedZipReader<'_> {
+    fn finish(self) -> ProjectBackupResult<u64> {
+        if self.actual_size != self.declared_size {
+            return Err(ProjectBackupError::Invalid(format!(
+                "archive entry {} has an invalid declared size",
+                self.name
+            )));
+        }
+        Ok(self.actual_size)
+    }
+}
+
+fn map_streaming_table_error(error: serde_json::Error) -> ProjectBackupError {
+    let message = error.to_string();
+    if error.is_io() || message.contains("row limit") {
+        ProjectBackupError::Invalid(message)
+    } else {
+        ProjectBackupError::Json(error)
+    }
+}
+
+fn read_zip_table_limited(
+    zip: &mut ZipArchive<File>,
+    name: &str,
+    max_size: u64,
+    expanded_total: &mut u64,
+    limits: ArchiveLimits,
+    remaining_rows: &mut usize,
+) -> ProjectBackupResult<ArchiveTable> {
+    let entry = zip.by_name(name)?;
+    let declared_size = entry.size();
+    check_zip_entry_limits(name, declared_size, entry.compressed_size(), max_size)?;
+    if expanded_total
+        .checked_add(declared_size)
+        .map_or(true, |total| total > limits.max_total_expanded_bytes)
+    {
+        return Err(ProjectBackupError::Invalid(
+            "archive exceeds the total expanded size limit".into(),
+        ));
+    }
+
+    let (table, actual_size) = {
+        let reader = BoundedZipReader {
+            entry,
+            name: name.to_owned(),
+            max_size,
+            declared_size,
+            actual_size: 0,
+        };
+        let mut reader = reader;
+        let mut decoder = serde_json::Deserializer::from_reader(&mut reader);
+        let row_limit = (*remaining_rows).min(MAX_TABLE_ROWS);
+        let row_limit_message = if *remaining_rows < MAX_TABLE_ROWS {
+            "archive exceeds the aggregate row limit"
+        } else {
+            "table exceeds the row limit"
+        };
+        let table = deserialize_archive_table_with_limit(
+            &mut decoder,
+            row_limit,
+            row_limit_message,
+        )
+        .map_err(map_streaming_table_error)?;
+        decoder.end().map_err(map_streaming_table_error)?;
+        drop(decoder);
+        let actual_size = reader.finish()?;
+        (table, actual_size)
+    };
+    *remaining_rows = remaining_rows
+        .checked_sub(table.rows.len())
+        .ok_or_else(|| ProjectBackupError::Invalid("archive row count overflow".into()))?;
+    *expanded_total = expanded_total
+        .checked_add(actual_size)
+        .ok_or_else(|| ProjectBackupError::Invalid("archive expanded size overflow".into()))?;
+    if *expanded_total > limits.max_total_expanded_bytes {
+        return Err(ProjectBackupError::Invalid(
+            "archive exceeds the total expanded size limit".into(),
+        ));
+    }
+    Ok(table)
 }
 
 fn read_zip_entry_limited(
@@ -2700,6 +3332,328 @@ mod tests {
         assert_eq!(
             std::fs::read(sibling.join("competitor")).unwrap(),
             b"do-not-delete"
+        );
+    }
+
+    #[test]
+    fn archive_table_rejects_more_than_max_rows_during_decode() {
+        let mut json = String::from(r#"{"name":"segments","rows":["#);
+        for index in 0..=MAX_TABLE_ROWS {
+            if index != 0 {
+                json.push(',');
+            }
+            json.push_str(r#"{"id":"x"}"#);
+        }
+        json.push_str("]}");
+
+        let error = serde_json::from_str::<ArchiveTable>(&json).unwrap_err();
+        assert!(error.to_string().contains("row limit"));
+    }
+
+    #[test]
+    fn hostile_archive_rejects_table_rows_while_streaming_before_vec_materialization() {
+        let dir = tempdir().unwrap();
+        let archive_path = dir.path().join("hostile.housecat");
+        let mut json = String::from(r#"{"name":"segments","rows":["#);
+        for index in 0..=MAX_TABLE_ROWS {
+            if index != 0 {
+                json.push(',');
+            }
+            json.push_str(r#"{"id":"x"}"#);
+        }
+        json.push_str("]}");
+        let mut writer = ZipWriter::new(File::create(&archive_path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file("segments.json", options)
+            .unwrap();
+        writer.write_all(json.as_bytes()).unwrap();
+        writer.finish().unwrap().sync_all().unwrap();
+
+        let mut zip = ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+        let mut expanded_total = 0;
+        let mut remaining_rows = MAX_TOTAL_TABLE_ROWS;
+        let error = read_zip_table_limited(
+            &mut zip,
+            "segments.json",
+            MAX_TABLE_BYTES,
+            &mut expanded_total,
+            ARCHIVE_LIMITS,
+            &mut remaining_rows,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("row limit"));
+        assert_eq!(expanded_total, 0);
+    }
+
+    #[test]
+    fn aggregate_table_row_limit_is_checked_by_the_streaming_decoder() {
+        let dir = tempdir().unwrap();
+        let archive_path = dir.path().join("aggregate.housecat");
+        let json = br#"{"name":"segments","rows":[{"id":"a"},{"id":"b"}]}"#;
+        let mut writer = ZipWriter::new(File::create(&archive_path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("segments.json", options).unwrap();
+        writer.write_all(json).unwrap();
+        writer.finish().unwrap().sync_all().unwrap();
+
+        let mut zip = ZipArchive::new(File::open(&archive_path).unwrap()).unwrap();
+        let mut expanded_total = 0;
+        let mut remaining_rows = 1;
+        let error = read_zip_table_limited(
+            &mut zip,
+            "segments.json",
+            MAX_TABLE_BYTES,
+            &mut expanded_total,
+            ARCHIVE_LIMITS,
+            &mut remaining_rows,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("aggregate row limit"));
+        assert_eq!(expanded_total, 0);
+    }
+
+    #[test]
+    fn same_device_publication_does_not_retire_before_destination_sync() {
+        let dir = tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let destination = dir.path().join("published");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"payload").unwrap();
+
+        set_durability_failure(Some(DurabilityPoint::PublishedDirectory));
+        let result = publish_staged(&staging, &destination, None);
+        set_durability_failure(None);
+
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(destination.join("payload").is_file());
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn cross_device_publication_does_not_promote_before_copied_file_sync() {
+        let dir = tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let destination = dir.path().join("published");
+        let sibling = dir.path().join(".housecat-restore-publish-r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"payload").unwrap();
+
+        set_force_cross_device(true);
+        set_durability_failure(Some(DurabilityPoint::CopiedFile));
+        let result = publish_staged(&staging, &destination, Some(&sibling));
+        set_durability_failure(None);
+        set_force_cross_device(false);
+
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(!destination.exists());
+        assert!(sibling.exists() || sibling.with_extension(format!(
+            "incomplete-{}",
+            blake3::hash(b"token").to_hex()
+        )).exists());
+    }
+
+    #[test]
+    fn cross_device_publication_reports_parent_sync_before_retirement() {
+        let dir = tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let destination = dir.path().join("published");
+        let sibling = dir.path().join(".housecat-restore-publish-r");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join(".housecat-restore-owner"), b"token").unwrap();
+        std::fs::write(staging.join("payload"), b"payload").unwrap();
+
+        set_force_cross_device(true);
+        set_durability_failure(Some(DurabilityPoint::DestinationParent));
+        let result = publish_staged(&staging, &destination, Some(&sibling));
+        set_durability_failure(None);
+        set_force_cross_device(false);
+
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(destination.join("payload").is_file());
+    }
+
+    #[test]
+    fn restore_extraction_requires_file_and_directory_sync_before_journal() {
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("source");
+        std::fs::create_dir(&source_root).unwrap();
+        std::fs::write(source_root.join("source.txt"), b"source").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Sync','en','ja',?2,'{}')",
+                params![project_id.to_string(), source_root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'source.txt','txt','source.txt')",
+                params![file_id.to_string(), project_id.to_string()],
+            )
+            .unwrap();
+        let archive = dir.path().join("sync.housecat");
+        backup_project(&source, project_id, &archive).unwrap();
+
+        for point in [
+            DurabilityPoint::ExtractedFile,
+            DurabilityPoint::ExtractedDirectory,
+        ] {
+            let restored = Database::new(dir.path().join(format!("restore-{point:?}.sqlite")))
+                .unwrap();
+            let portable = dir.path().join(format!("portable-{point:?}"));
+            set_durability_failure(Some(point));
+            let result = restore_project_to(&restored, &archive, Some(&portable));
+            set_durability_failure(None);
+            assert!(matches!(
+                result,
+                Err(ProjectBackupError::Io(error))
+                    if error.kind() == std::io::ErrorKind::Interrupted
+            ));
+            assert!(!portable.exists());
+            assert_eq!(
+                restored
+                    .get()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .unwrap(),
+                0
+            );
+        }
+
+        let restored = Database::new(dir.path().join("restore-owner.sqlite")).unwrap();
+        let portable = dir.path().join("portable-owner");
+        set_durability_failure(Some(DurabilityPoint::OwnerSentinel));
+        assert_eq!(
+            restore_project_to(&restored, &archive, Some(&portable)).unwrap(),
+            project_id
+        );
+        set_durability_failure(None);
+        assert!(portable.join("source.txt").is_file());
+        assert!(portable.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM restore_journal",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "published"
+        );
+        recover_pending_restores(&restored).unwrap();
+        assert!(!portable.join(".housecat-restore-owner").exists());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+
+        let restored = Database::new(dir.path().join("restore-parent.sqlite")).unwrap();
+        let portable = dir.path().join("portable-parent");
+        set_durability_failure(Some(DurabilityPoint::DestinationParent));
+        let result = restore_project_to(&restored, &archive, Some(&portable));
+        set_durability_failure(None);
+        assert!(matches!(
+            result,
+            Err(ProjectBackupError::Io(error))
+                if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert!(portable.join("source.txt").is_file());
+        assert!(portable.join(".housecat-restore-owner").is_file());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT state FROM restore_journal", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "publishing"
+        );
+        recover_pending_restores(&restored).unwrap();
+        assert!(!portable.exists());
+        assert_eq!(
+            restored
+                .get()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM projects", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn committed_restore_cleanup_failure_keeps_recovery_record_and_succeeds() {
+        let dir = tempdir().unwrap();
+        let destination = dir.path().join("published");
+        let root = dir.path().join(".housecat-restores");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::create_dir(destination.join(".housecat-restore-owner")).unwrap();
+
+        let id = Uuid::new_v4();
+        let db = Database::new(dir.path().join("db.sqlite")).unwrap();
+        db.get().unwrap().execute(
+            "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'Pending','en','ja',?2,'{}')",
+            params![id.to_string(), destination.to_string_lossy().to_string()],
+        ).unwrap();
+        db.get().unwrap().execute(
+            "INSERT INTO restore_journal (restore_id,token,project_id,destination,row_ids,state) VALUES ('r','t',?1,?2,?3,'published')",
+            params![
+                id.to_string(),
+                destination.to_string_lossy().to_string(),
+                serde_json::to_string(&vec![("projects", id.to_string())]).unwrap(),
+            ],
+        ).unwrap();
+        let marker = root.join("r.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&PendingRestore {
+                restore_id: "r".into(),
+                token: "t".into(),
+                destination: Some(destination.to_string_lossy().to_string()),
+                publish_path: None,
+            }).unwrap(),
+        ).unwrap();
+
+        assert!(recover_pending_restore(&db, &marker).is_ok());
+        assert!(marker.exists());
+        assert_eq!(
+            db.get().unwrap().query_row(
+                "SELECT state FROM restore_journal WHERE restore_id='r'",
+                [],
+                |row| row.get::<_, String>(0),
+            ).unwrap(),
+            "published"
         );
     }
 
