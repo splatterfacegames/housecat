@@ -56,7 +56,7 @@ const selectStyle: React.CSSProperties = {
 };
 
 export function NewProjectModal() {
-  const { createProject, importFile, getProjectSessionToken, isLoading, error } = useProjectStore();
+  const { createProject, importFile, getProjectSessionToken, isImportOperationOwned, isLoading, error } = useProjectStore();
   const { closeNewProjectModal, pendingImportPath, setPendingImportPath, addNotification } = useUIStore();
 
   const [name, setName] = useState('');
@@ -65,6 +65,7 @@ export function NewProjectModal() {
   const [path, setPath] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const operationRef = useRef(0);
+  const pickerRequestRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -74,6 +75,7 @@ export function NewProjectModal() {
     return () => {
       mountedRef.current = false;
       operationRef.current += 1;
+      pickerRequestRef.current += 1;
     };
   }, []);
 
@@ -82,18 +84,20 @@ export function NewProjectModal() {
   const handleClose = () => {
     if (isBusy) return;
     operationRef.current += 1;
+    pickerRequestRef.current += 1;
     setPendingImportPath(null);
     closeNewProjectModal();
   };
 
   const handleSelectPath = async () => {
     if (isBusy) return;
+    const request = ++pickerRequestRef.current;
     try {
       const selected = await openDialog({
         directory: true,
         title: 'Select project folder',
       });
-      if (selected) {
+      if (mountedRef.current && request === pickerRequestRef.current && selected) {
         setPath(selected as string);
       }
     } catch (error) {
@@ -137,11 +141,16 @@ export function NewProjectModal() {
             const currentAfterImport = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
               ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
               : null;
+            const importStillOwnsUi = typeof isImportOperationOwned === 'function'
+              ? isImportOperationOwned(imported.operationToken, createdProject?.id ?? '')
+              : true;
             const ownsImportContinuation = mountedRef.current && operation === operationRef.current &&
-              (!currentAfterImport || (createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken));
-            if (imported.reconciliationPending && ownsImportContinuation) {
+              importStillOwnsUi && Boolean(currentAfterImport && createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken);
+            if (ownsImportContinuation) {
               setPendingImportPath(null);
-              addNotification({ type: 'info', title: 'Project created', message: 'The project was created, but the imported file list needs a refresh.' });
+              addNotification({ type: 'info', title: 'File import completed', message: imported.reconciliationPending
+                ? 'The project was created, but the imported file list needs a refresh.'
+                : 'The file was imported by another request; the project file list is current.' });
               closeNewProjectModal();
             }
             return;
@@ -189,6 +198,9 @@ export function NewProjectModal() {
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-project-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -215,6 +227,7 @@ export function NewProjectModal() {
           }}
         >
           <h2
+            id="new-project-modal-title"
             style={{
               fontSize: '18px',
               fontWeight: 600,
@@ -348,6 +361,11 @@ export function NewProjectModal() {
                 <FolderOutlinedIcon sx={{ fontSize: 20 }} />
               </button>
             </div>
+            {pendingImportPath && (
+              <div data-testid="retained-import-path" style={{ marginTop: '8px', fontSize: '12px', color: 'var(--hc-text-subtle)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={pendingImportPath}>
+                File to import: {pendingImportPath}
+              </div>
+            )}
           </div>
         </div>
 

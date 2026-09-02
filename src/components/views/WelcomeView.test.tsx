@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { WelcomeView } from './WelcomeView';
 const { openDialog, openNewProjectModal, setPendingImportPath, openNewTmModal } = vi.hoisted(() => ({
   openDialog: vi.fn(), openNewProjectModal: vi.fn(), setPendingImportPath: vi.fn(), openNewTmModal: vi.fn(),
@@ -27,5 +28,15 @@ describe('WelcomeView empty state', () => {
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /Import a file/i }).at(-1)!); });
     await vi.waitFor(() => expect(setPendingImportPath).toHaveBeenCalledWith('C:/locjam/dialogue.lua'));
     expect(openNewProjectModal).toHaveBeenCalled();
+  });
+
+  it('keeps the picker owned after StrictMode effect replay', async () => {
+    let resolvePicker!: (path: string) => void;
+    openDialog.mockReturnValueOnce(new Promise<string>(resolve => { resolvePicker = resolve; }));
+    render(<StrictMode><WelcomeView /></StrictMode>);
+    fireEvent.click(screen.getAllByRole('button', { name: /Import a file/i }).at(-1)!);
+    resolvePicker('C:/strict/dialogue.lua');
+    await vi.waitFor(() => expect(setPendingImportPath).toHaveBeenCalledWith('C:/strict/dialogue.lua'));
+    expect(openNewProjectModal).toHaveBeenCalledTimes(1);
   });
 });

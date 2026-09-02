@@ -9,7 +9,7 @@
  * - Result summary
  */
 
-import { useEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
@@ -295,7 +295,7 @@ const errorItemStyle: CSSProperties = {
 };
 
 export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogProps) {
-  const { currentProject, currentFile, refreshStats } = useProjectStore();
+  const { currentProject, currentFile, refreshStats, getProjectSessionToken } = useProjectStore();
   const { tms, loadTms } = useTmStore();
   const { loadSegments, loadProjectSegments } = useEditorStore();
   const { addNotification } = useUIStore();
@@ -305,6 +305,17 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
   const [state, setState] = useState<DialogState>('settings');
   const [result, setResult] = useState<PreTranslationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const runTokenRef = useRef(0);
+  const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
+
+  useEffect(() => {
+    runTokenRef.current += 1;
+    // A project/file/session owner change invalidates any result that may
+    // still be awaiting segment reload or statistics reconciliation.
+    setResult(null);
+    setError(null);
+    if (isOpen) setState('settings');
+  }, [isOpen, currentProject?.id, currentFile?.id, projectSessionToken]);
 
   // Initialize selected TMs from project settings
   const projectTmIds = useMemo(
@@ -328,6 +339,18 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
 
   const handleRun = useCallback(async () => {
     if (!currentProject) return;
+    const runToken = ++runTokenRef.current;
+    const owner = {
+      projectId: currentProject.id,
+      fileId: currentFile?.id ?? null,
+      sessionToken: projectSessionToken,
+    };
+    const ownsRun = () => {
+      const latest = useProjectStore.getState();
+      return runToken === runTokenRef.current && latest.currentProject?.id === owner.projectId &&
+        (typeof latest.getProjectSessionToken !== 'function' || latest.getProjectSessionToken() === owner.sessionToken) &&
+        (owner.fileId === null ? latest.currentFile === null : latest.currentFile?.id === owner.fileId && latest.currentFile.project_id === owner.projectId);
+    };
 
     // Use project TMs if none selected
     const tmIds = selectedTmIds.length > 0 ? selectedTmIds : projectTmIds;
@@ -342,6 +365,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
 
     try {
       const result = await projectApi.pretranslate(currentProject.id, tmIds, settings);
+      if (!ownsRun()) return;
       setResult(result);
       setState('complete');
       if (currentFile) {
@@ -349,7 +373,9 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
       } else {
         await loadProjectSegments(currentProject.id);
       }
+      if (!ownsRun()) return;
       await refreshStats();
+      if (!ownsRun()) return;
       const processed = result.processed_segments;
       const total = result.total_segments;
       if (result.errors.length > 0) {
@@ -366,6 +392,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
         });
       }
     } catch (err) {
+      if (!ownsRun()) return;
       setError(err instanceof Error ? err.message : 'Pre-translation failed');
       setState('settings');
     }
@@ -379,6 +406,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
     loadProjectSegments,
     refreshStats,
     addNotification,
+    projectSessionToken,
   ]);
 
   const toggleTm = useCallback((tmId: string) => {

@@ -167,7 +167,7 @@ interface UIState {
   setPendingImportPath: (path: string | null) => void;
 }
 
-interface Notification {
+export interface Notification {
   id: string;
   type: 'success' | 'error' | 'warning' | 'info';
   title: string;

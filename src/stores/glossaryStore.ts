@@ -37,6 +37,9 @@ interface GlossaryState {
   importEntries: (entries: GlossaryEntry[]) => Promise<void>;
 }
 
+let glossaryListRequestToken = 0;
+let glossaryEntriesRequestToken = 0;
+
 function nextContentRevision(set: (updater: (state: GlossaryState) => Partial<GlossaryState>) => void) {
   set((state) => ({ contentRevision: state.contentRevision + 1 }));
 }
@@ -52,7 +55,7 @@ function mergeImportedEntries(
     const importedIds = new Set(importedById.keys());
     const nextEntries = [
       ...state.entries.filter((entry) => !importedIds.has(entry.id)),
-      ...importedById.values(),
+      ...Array.from(importedById.values()).filter((entry) => entry.glossary_id === state.selectedGlossaryId),
     ];
     const counts = new Map<string, number>();
     for (const entry of importedById.values()) {
@@ -95,11 +98,14 @@ export const useGlossaryStore = create<GlossaryState>()(
       error: null,
 
       loadGlossaries: async () => {
+        const requestToken = ++glossaryListRequestToken;
         set({ isLoading: true, error: null });
         try {
           const glossaries = await glossaryApi.list();
+          if (requestToken !== glossaryListRequestToken) return;
           set({ glossaries, isLoading: false });
         } catch (error) {
+          if (requestToken !== glossaryListRequestToken) return;
           set({ error: String(error), isLoading: false });
         }
       },
@@ -135,13 +141,14 @@ export const useGlossaryStore = create<GlossaryState>()(
       },
 
       selectGlossary: async (id) => {
+        const requestToken = ++glossaryEntriesRequestToken;
         set({ selectedGlossaryId: id, entries: [] });
         if (!id) return;
         try {
           const entries = await glossaryApi.listEntries(id);
-          set({ entries });
+          if (requestToken === glossaryEntriesRequestToken && get().selectedGlossaryId === id) set({ entries });
         } catch (error) {
-          set({ error: String(error) });
+          if (requestToken === glossaryEntriesRequestToken && get().selectedGlossaryId === id) set({ error: String(error) });
         }
       },
 
@@ -153,7 +160,12 @@ export const useGlossaryStore = create<GlossaryState>()(
             targetTerm
           );
           set((state) => ({
-            entries: [...state.entries, entry],
+            // A mutation may finish after the user selected another
+            // glossary. Only the selected glossary owns the visible entries;
+            // never leak a durable row into the wrong list.
+            entries: state.selectedGlossaryId === glossaryId && entry.glossary_id === glossaryId
+              ? [...state.entries, entry]
+              : state.entries,
             glossaries: state.glossaries.map((g) =>
               g.id === glossaryId
                 ? { ...g, entry_count: g.entry_count + 1 }

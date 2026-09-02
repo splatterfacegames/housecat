@@ -4,7 +4,7 @@
  * Clean Atlassian-style projects dashboard.
  */
 
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
@@ -272,11 +272,25 @@ export function WelcomeView() {
   const { openNewProjectModal, openNewTmModal, setPendingImportPath } = useUIStore();
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [starredProjects, setStarredProjects] = useState<Set<string>>(new Set());
+  const pickerRequestRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pickerRequestRef.current += 1;
+    };
+  }, []);
   const handleImportFirstFile = async () => {
-    const selected = await openDialog({ multiple: false, title: 'Select file to import', filters: [{ name: 'All Files', extensions: ['*'] }] });
-    if (typeof selected === 'string') {
+    const request = ++pickerRequestRef.current;
+    try {
+      const selected = await openDialog({ multiple: false, title: 'Select file to import', filters: [{ name: 'All Files', extensions: ['*'] }] });
+      if (mountedRef.current && request === pickerRequestRef.current && typeof selected === 'string') {
       setPendingImportPath(selected);
       openNewProjectModal();
+      }
+    } catch (error) {
+      console.debug('File picker cancelled or failed:', error);
     }
   };
 

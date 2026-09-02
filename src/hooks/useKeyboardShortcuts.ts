@@ -34,9 +34,7 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
@@ -93,8 +91,16 @@ export function useKeyboardShortcuts() {
     const isMod = e.ctrlKey || e.metaKey;
     
     // Ignore shortcuts when typing in input fields (except for specific ones)
-    const target = e.target as HTMLElement;
-    const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const target = e.target as HTMLElement | null;
+    const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+
+    // A rendered modal or completion popup owns its entire keyboard surface.
+    // Window listeners run after bubbling component handlers, so this guard
+    // prevents a modal action (for example Add Glossary Term) from also
+    // confirming the background segment or moving focus globally.
+    if (target?.closest('[role="dialog"]') || document.querySelector('[role="dialog"]') || document.querySelector('[data-autocomplete-open="true"]')) {
+      return;
+    }
 
     // Command palette: works everywhere, including while typing
     if (isMod && (e.key === 'k' || e.key === 'K')) {
@@ -107,7 +113,22 @@ export function useKeyboardShortcuts() {
     if (commandPaletteOpen) return;
 
     // Global shortcuts (work even in input fields)
-    if (isMod && e.key === 's') {
+    // More specific modifier chords must win over their generic letter
+    // shortcuts (Ctrl+Alt+S is Statistics, not Save; Ctrl+Alt+N is Notes,
+    // not New Project).
+    if (isMod && e.altKey && e.key === 's') {
+      e.preventDefault();
+      openStatisticsModal();
+      return;
+    }
+
+    if (isMod && e.altKey && e.key === 'n') {
+      e.preventDefault();
+      nextWithNote();
+      return;
+    }
+
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 's') {
       e.preventDefault();
       saveSegment();
       return;
@@ -119,6 +140,13 @@ export function useKeyboardShortcuts() {
       if (isMod && e.key === 'Enter') {
         e.preventDefault();
         confirmSegment();
+        return;
+      }
+
+      // Ctrl/Cmd + Alt + Up: Previous untranslated
+      if (isMod && e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        previousUntranslated();
         return;
       }
 
@@ -165,13 +193,6 @@ export function useKeyboardShortcuts() {
       if (isMod && e.shiftKey && e.key === 'U') {
         e.preventDefault();
         nextTranslated();
-        return;
-      }
-
-      // Ctrl/Cmd + Alt + Up: Previous untranslated
-      if (isMod && e.altKey && e.key === 'ArrowUp') {
-        e.preventDefault();
-        previousUntranslated();
         return;
       }
 
@@ -288,7 +309,7 @@ export function useKeyboardShortcuts() {
     // Shortcuts that only work outside input fields
     
     // Ctrl/Cmd + N: New project
-    if (isMod && e.key === 'n') {
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
       openNewProjectModal();
       return;
@@ -340,13 +361,6 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'V') {
       e.preventDefault();
       openBatchQaModal();
-      return;
-    }
-
-    // Ctrl/Cmd + Alt + S: Project statistics
-    if (isMod && e.altKey && e.key === 's') {
-      e.preventDefault();
-      openStatisticsModal();
       return;
     }
 
@@ -402,13 +416,6 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Ctrl/Cmd + Alt + N: Next segment with note
-    if (isMod && e.altKey && e.key === 'n') {
-      e.preventDefault();
-      nextWithNote();
-      return;
-    }
-
     // Ctrl/Cmd + Alt + P: Previous segment with note
     if (isMod && e.altKey && e.key === 'p') {
       e.preventDefault();
@@ -420,15 +427,6 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'K') {
       e.preventDefault();
       nextUniqueSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Shift + P: History back (previous visited segment)
-    if (isMod && e.shiftKey && e.key === 'P') {
-      e.preventDefault();
-      if (canHistoryBack()) {
-        historyBack();
-      }
       return;
     }
 
@@ -625,9 +623,7 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
@@ -700,7 +696,6 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + I', action: 'Insert source at cursor' },
   { keys: 'Ctrl/Cmd + I', action: 'Insert TM match at cursor' },
   { keys: 'Ctrl/Cmd + Shift + A', action: 'Select source text' },
-  { keys: 'Ctrl/Cmd + Shift + P', action: 'History back (previous visited)' },
   { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
   { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
   { keys: 'Ctrl/Cmd + Shift + M', action: 'Go to source of selected TM match' },

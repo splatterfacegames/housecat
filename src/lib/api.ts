@@ -178,6 +178,7 @@ const DIAGNOSTIC_OPERATION_CODES = new Set([
   'auto-import-checkpoint', 'auto-import-scan', 'file-export', 'open-logs-directory',
   'segment-batch-clear', 'segment-batch-confirm', 'segment-batch-propagation',
   'segment-propagation', 'segment-propagation-undo',
+  'startup-project-list', 'startup-settings-read',
 ]);
 
 function diagnosticCode(value: string, allowlist: Set<string>): string {
@@ -322,7 +323,7 @@ export const projectApi = {
 
   list: async (): Promise<Project[]> => {
     if (isTauri()) {
-      return invoke('list_projects', undefined, { notification: 'interactive' });
+      return invoke('list_projects', undefined, { notification: 'silent', operation: 'startup-project-list' });
     }
     await delay();
     return mockState.projects;
@@ -1571,7 +1572,7 @@ export const qaApi = {
 export const settingsApi = {
   get: async (): Promise<AppSettings> => {
     if (isTauri()) {
-      return invoke('get_settings', undefined, { notification: 'interactive' });
+      return invoke('get_settings', undefined, { notification: 'silent', operation: 'startup-settings-read' });
     }
     await delay();
     return mockSettings;

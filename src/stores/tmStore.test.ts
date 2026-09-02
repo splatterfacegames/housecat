@@ -250,6 +250,43 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
   });
 
+  it('reconciles a durable TMX import after a later management request takes the UI token', async () => {
+    let resolveImport!: (count: number) => void;
+    vi.mocked(fileApi.importTmx).mockReturnValueOnce(new Promise(resolve => { resolveImport = resolve; }));
+    vi.mocked(tmApi.list).mockResolvedValue([]);
+    vi.mocked(tmApi.create).mockResolvedValue({ id: 'tm-2' } as never);
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 2 } as never] });
+
+    const importing = useTmStore.getState().importTmx('tm-1', '/memory/import.tmx');
+    await useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    resolveImport(4);
+    await importing;
+
+    expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
+    expect(useTmStore.getState().tms.some(tm => tm.id === 'tm-2')).toBe(true);
+  });
+
+  it('keeps a TM created after the TMX import refresh began', async () => {
+    let resolveList!: (value: TranslationMemory[]) => void;
+    let resolveCreate!: (value: TranslationMemory) => void;
+    vi.mocked(fileApi.importTmx).mockResolvedValueOnce(4);
+    vi.mocked(tmApi.list).mockReturnValueOnce(new Promise(resolve => { resolveList = resolve; }));
+    vi.mocked(tmApi.create).mockReturnValueOnce(new Promise(resolve => { resolveCreate = resolve; }));
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 2 } as never] });
+
+    const importing = useTmStore.getState().importTmx('tm-1', '/memory/import.tmx');
+    await Promise.resolve();
+    const creating = useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    resolveList([]);
+    await importing;
+    resolveCreate({ id: 'tm-2' } as never);
+    await creating;
+
+    expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
+    expect(useTmStore.getState().tms.some(tm => tm.id === 'tm-2')).toBe(true);
+    expect(useTmStore.getState().error).toBeNull();
+  });
+
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(

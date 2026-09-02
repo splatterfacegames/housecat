@@ -76,6 +76,16 @@ it('rejects a stale translation-history item when the same segment starts a new 
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+it('does not consume modified Enter or Tab chords', () => {
+  const onSelect = vi.fn();
+  render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
+
+  fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+  fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
 it('keeps only the newest glossary request actionable when settings change on one segment', async () => {
   let resolveA!: (value: unknown[]) => void;
   let resolveB!: (value: unknown[]) => void;

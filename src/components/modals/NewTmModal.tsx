@@ -105,6 +105,9 @@ export function NewTmModal({ initialType = 'project' }: { initialType?: 'master'
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-tm-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -131,6 +134,7 @@ export function NewTmModal({ initialType = 'project' }: { initialType?: 'master'
           }}
         >
           <h2
+            id="new-tm-modal-title"
             style={{
               fontSize: '18px',
               fontWeight: 600,
