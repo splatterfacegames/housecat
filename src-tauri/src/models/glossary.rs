@@ -115,7 +115,7 @@ impl GlossaryEntry {
             subject: None,
             notes: None,
             case_sensitive: false,
-            exact_match: false,
+            exact_match: true,
             created_at: now,
             modified_at: now,
         }
@@ -136,19 +136,15 @@ impl GlossaryEntry {
         };
 
         if self.exact_match {
-            // Word boundary matching
-            let pattern = format!(r"\b{}\b", regex::escape(&search_term));
-            if let Ok(re) = regex::Regex::new(&pattern) {
-                if let Some(m) = re.find(&search_text) {
-                    return Some(TermMatch {
-                        entry_id: self.id,
-                        source_term: self.source_term.clone(),
-                        target_term: self.target_term.clone(),
-                        start: m.start(),
-                        end: m.end(),
-                        is_forbidden: false,
-                    });
-                }
+            if let Some(pos) = find_unicode_bounded_match(&search_text, &search_term) {
+                return Some(TermMatch {
+                    entry_id: self.id,
+                    source_term: self.source_term.clone(),
+                    target_term: self.target_term.clone(),
+                    start: pos,
+                    end: pos + search_term.len(),
+                    is_forbidden: false,
+                });
             }
         } else {
             // Simple substring matching
@@ -187,6 +183,17 @@ impl GlossaryEntry {
 
         None
     }
+}
+
+fn find_unicode_bounded_match(text: &str, term: &str) -> Option<usize> {
+    if term.is_empty() { return None; }
+    text.match_indices(term).find_map(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let end = start + term.len();
+        let after = text[end..].chars().next();
+        let is_word = |ch: Option<char>| ch.is_some_and(|value| value.is_alphanumeric() || value == '_');
+        (!is_word(before) && !is_word(after)).then_some(start)
+    })
 }
 
 /// Part of speech
@@ -329,6 +336,15 @@ mod tests {
 
         let result = entry.matches_in("The api is documented here.");
         assert!(result.is_some());
+    }
+
+    #[test]
+    fn exact_matching_uses_unicode_boundaries() {
+        let mut entry = GlossaryEntry::new(Uuid::new_v4(), "猫".to_string(), "cat".to_string());
+        entry.exact_match = true;
+        assert!(entry.matches_in("猫").is_some());
+        assert!(entry.matches_in("黒猫").is_none());
+        assert!(entry.matches_in("猫です").is_none());
     }
 
     #[test]

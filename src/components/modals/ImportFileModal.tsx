@@ -5,7 +5,7 @@
  * Supports Android XML (strings.xml), XLIFF, DOCX, JSON, and more.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -21,6 +21,7 @@ import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined
 import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { openDialog } from '../../lib/tauri';
+import { errorMessage } from '../../lib/errors';
 
 interface FileFormat {
   id: string;
@@ -109,7 +110,7 @@ const SUPPORTED_FORMATS: FileFormat[] = [
 const ALL_EXTENSIONS = SUPPORTED_FORMATS.flatMap(f => f.extensions);
 
 export function ImportFileModal() {
-  const { currentProject, importFile, selectFile, refreshStats, isLoading, error } =
+  const { currentProject, importFile, selectFile, refreshStats, isImportOperationOwned, getProjectSessionToken, isLoading, error } =
     useProjectStore();
   const { loadSegments } = useEditorStore();
   const { closeImportFileModal, addNotification } = useUIStore();
@@ -117,6 +118,12 @@ export function ImportFileModal() {
   const [selectedFile, setSelectedFile] = useState<string>('');
   const [detectedFormat, setDetectedFormat] = useState<FileFormat | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const operationRef = useRef(0);
+
+  const handleClose = () => {
+    operationRef.current += 1;
+    closeImportFileModal();
+  };
 
   const detectFormat = (filename: string): FileFormat | null => {
     const ext = filename.split('.').pop()?.toLowerCase() || '';
@@ -131,6 +138,7 @@ export function ImportFileModal() {
   };
 
   const handleSelectFile = async () => {
+    const operation = ++operationRef.current;
     try {
       const selected = await openDialog({
         multiple: false,
@@ -141,7 +149,7 @@ export function ImportFileModal() {
           { name: 'All Files', extensions: ['*'] },
         ],
       });
-      if (selected) {
+      if (selected && operation === operationRef.current) {
         setSelectedFile(selected as string);
         const filename = (selected as string).split(/[/\\]/).pop() || '';
         setDetectedFormat(detectFormat(filename));
@@ -153,28 +161,48 @@ export function ImportFileModal() {
 
   const handleImport = async () => {
     if (!selectedFile || !currentProject) return;
+    const operation = ++operationRef.current;
+    const projectId = currentProject.id;
+    const sessionToken = getProjectSessionToken();
+    const ownsOperation = () => operation === operationRef.current &&
+      useProjectStore.getState().currentProject?.id === projectId &&
+      useProjectStore.getState().getProjectSessionToken() === sessionToken;
 
     try {
-      const result = await importFile(selectedFile);
+      const result = await importFile(selectedFile, { projectId, sessionToken });
+      if (!ownsOperation()) return;
+      // A durable import may outlive its authoritative refresh.  Keep the
+      // successful outcome visible to the user, but do not run the selection
+      // continuation until the file-list owner is proven.
+      if (result.owned === false) {
+        if (result.reconciliationPending) {
+          addNotification({ type: 'info', title: 'File imported', message: 'The file was imported; refresh the project files to select it.' });
+          handleClose();
+        }
+        return;
+      }
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
       const imported = useProjectStore
         .getState()
-        .files.find((f) => f.filename === result.filename);
-      if (imported) {
-        selectFile(imported);
-        await loadSegments(imported.id);
-      }
+        .files.find((f) => f.id === result.file_id && f.project_id === projectId);
+      if (!imported) return;
+      selectFile(imported, result.operationToken);
+      await loadSegments(imported.id);
+      if (!ownsOperation() || (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId, imported.id))) return;
       await refreshStats();
+      if (!ownsOperation() || (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId, imported.id))) return;
       addNotification({
         type: 'success',
         title: 'File imported successfully',
         message: `Imported ${result.segment_count} segments from ${result.filename}`,
       });
-      closeImportFileModal();
+      handleClose();
     } catch (err) {
+      if (!ownsOperation()) return;
       addNotification({
         type: 'error',
         title: 'Import failed',
-        message: err instanceof Error ? err.message : 'Unknown error occurred',
+        message: `${filename || selectedFile}: ${errorMessage(err, 'Unknown error occurred')}`,
       });
     }
   };
@@ -206,7 +234,7 @@ export function ImportFileModal() {
     <>
       {/* Backdrop */}
       <div
-        onClick={closeImportFileModal}
+        onClick={handleClose}
         style={{
           position: 'fixed',
           inset: 0,
@@ -217,6 +245,9 @@ export function ImportFileModal() {
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-file-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -255,6 +286,7 @@ export function ImportFileModal() {
             </div>
             <div>
               <h2
+                id="import-file-modal-title"
                 style={{
                   fontSize: '20px',
                   fontWeight: 500,
@@ -276,7 +308,7 @@ export function ImportFileModal() {
             </div>
           </div>
           <button
-            onClick={closeImportFileModal}
+            onClick={handleClose}
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
@@ -488,7 +520,7 @@ export function ImportFileModal() {
             backgroundColor: 'var(--hc-n10)',
           }}
         >
-          <button onClick={closeImportFileModal} className="btn btn-secondary">
+          <button onClick={handleClose} className="btn btn-secondary">
             Cancel
           </button>
           <button

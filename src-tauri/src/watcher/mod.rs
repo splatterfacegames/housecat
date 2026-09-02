@@ -68,14 +68,13 @@ impl ProjectWatcher {
         let canonical_path = project_path.canonicalize()
             .unwrap_or_else(|_| project_path.clone());
 
-        log::info!("[Watcher] Starting to watch: {} at {:?} (canonical: {:?})",
-            project_id, project_path, canonical_path);
+        log::info!("[Watcher] Starting project watcher");
 
         // Stop any existing watcher for this project
         self.stop_watching(&project_id)?;
 
         // Scan existing files first
-        let existing_files = self.scan_existing_files(&canonical_path);
+        let existing_files = Self::scan_existing_files(&canonical_path);
         log::info!("[Watcher] Found {} existing files", existing_files.len());
         {
             let mut known = self.known_files.lock().map_err(|e| e.to_string())?;
@@ -106,17 +105,15 @@ impl ProjectWatcher {
                         }
 
                         for path in event.paths {
-                            log::info!("[Watcher] Processing path: {:?}", path);
-
                             // Skip directories
                             if !path.is_file() {
-                                log::info!("[Watcher] Skipping (not a file): {:?}", path);
+                                log::info!("[Watcher] Skipping non-file event");
                                 continue;
                             }
 
                             // Check if importable
                             if !is_importable_file(&path) {
-                                log::info!("[Watcher] Skipping (not importable): {:?}", path);
+                                log::info!("[Watcher] Skipping non-importable file");
                                 continue;
                             }
 
@@ -126,7 +123,7 @@ impl ProjectWatcher {
                                 let mut pending = pending_files.lock().unwrap();
                                 if let Some(last_seen) = pending.get(&path) {
                                     if now.duration_since(*last_seen) < Duration::from_millis(1000) {
-                                        log::info!("[Watcher] Skipping (debounce): {:?}", path);
+                                        log::info!("[Watcher] Skipping debounced file event");
                                         pending.insert(path.clone(), now);
                                         continue;
                                     }
@@ -146,7 +143,7 @@ impl ProjectWatcher {
                                     .unwrap_or(true)
                             };
 
-                            log::info!("[Watcher] File is_new: {}", is_new);
+                            log::info!("[Watcher] File is_new: {is_new}");
 
                             if is_new {
                                 // Add to known files
@@ -160,15 +157,13 @@ impl ProjectWatcher {
                                 if let Ok(metadata) = std::fs::metadata(&path) {
                                     // Skip if file is still being written (size is 0)
                                     if metadata.len() == 0 {
-                                        log::info!("[Watcher] Skipping (empty file): {:?}", path);
+                                        log::info!("[Watcher] Skipping empty file");
                                         continue;
                                     }
 
                                     let format = FileFormat::from_path(&path);
                                     log::info!(
-                                        "[Watcher] Detected new file: {:?}, format: {:?}",
-                                        path,
-                                        format
+                                        "[Watcher] Detected new file format: {format:?}"
                                     );
 
                                     let detected = DetectedFile {
@@ -182,7 +177,7 @@ impl ProjectWatcher {
                                         size: metadata.len(),
                                     };
 
-                                    log::info!("[Watcher] Emitting event for: {}", detected.filename);
+                                    log::info!("[Watcher] Emitting new-file event");
                                     match app_handle.emit(
                                         "new-files-detected",
                                         NewFilesDetected {
@@ -191,27 +186,27 @@ impl ProjectWatcher {
                                         },
                                     ) {
                                         Ok(_) => log::info!("[Watcher] Event emitted successfully"),
-                                        Err(e) => log::error!("[Watcher] Failed to emit event: {:?}", e),
+                                        Err(_) => log::error!("[Watcher] Failed to emit new-file event"),
                                     }
                                 }
                             }
                         }
                     }
-                    Err(e) => {
-                        log::error!("[Watcher] Watch error: {:?}", e);
+                    Err(_e) => {
+                        log::error!("[Watcher] Watch callback failed");
                     }
                 }
             },
             Config::default(),
         )
-        .map_err(|e| format!("Failed to create watcher: {}", e))?;
+        .map_err(|_| "Failed to create watcher".to_string())?;
 
         // Start watching BEFORE storing
         watcher
             .watch(&watch_path, RecursiveMode::Recursive)
-            .map_err(|e| format!("Failed to watch directory: {}", e))?;
+            .map_err(|_| "Failed to watch project directory".to_string())?;
 
-        log::info!("[Watcher] Watcher.watch() succeeded for {:?}", watch_path);
+        log::info!("[Watcher] Watcher.watch() succeeded");
 
         // Now store the watcher to keep it alive
         {
@@ -219,7 +214,7 @@ impl ProjectWatcher {
             watchers.insert(project_id, WatcherHandle { _watcher: watcher });
         }
 
-        log::info!("[Watcher] Successfully started watching: {:?}", canonical_path);
+        log::info!("[Watcher] Successfully started watching project");
         Ok(())
     }
 
@@ -227,7 +222,7 @@ impl ProjectWatcher {
     pub fn stop_watching(&self, project_id: &str) -> Result<(), String> {
         let mut watchers = self.watchers.lock().map_err(|e| e.to_string())?;
         if watchers.remove(project_id).is_some() {
-            log::info!("[Watcher] Stopped watching project: {}", project_id);
+            log::info!("[Watcher] Stopped watching project");
         }
 
         // Also clean up known files
@@ -247,7 +242,7 @@ impl ProjectWatcher {
     }
 
     /// Scan existing files in a directory
-    fn scan_existing_files(&self, path: &Path) -> HashSet<PathBuf> {
+    fn scan_existing_files(path: &Path) -> HashSet<PathBuf> {
         let mut files = HashSet::new();
 
         if let Ok(entries) = std::fs::read_dir(path) {
@@ -257,7 +252,7 @@ impl ProjectWatcher {
                     files.insert(entry_path);
                 } else if entry_path.is_dir() {
                     // Recursively scan subdirectories
-                    files.extend(self.scan_existing_files(&entry_path));
+                    files.extend(Self::scan_existing_files(&entry_path));
                 }
             }
         }

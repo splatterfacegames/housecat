@@ -7,8 +7,10 @@
 import { useEffect, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
-import { useTmStore } from '../stores/tmStore';
-import { useMtStore } from '../stores/mtStore';
+import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
+import { useProjectStore } from '../stores/projectStore';
+import { hasOwnedMtResultAtEvent, opaqueMtRequestIdentity, useMtStore } from '../stores/mtStore';
+import { useGlossaryStore } from '../stores/glossaryStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -33,9 +35,7 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
@@ -60,20 +60,67 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
-    commandPaletteOpen,
     toggleCommandPalette,
   } = useUIStore();
   
   const { currentMatches, goToMatchSource } = useTmStore();
-  const { currentResult: mtResult } = useMtStore();
   const { selectSegmentById } = useEditorStore();
+
+  const ownedMatchesAtEvent = useCallback(() => {
+    const latestEditor = typeof useEditorStore.getState === 'function'
+      ? useEditorStore.getState()
+      : { currentSegment, selectionGeneration: 0, selectionToken: '' };
+    const latestTm = typeof useTmStore.getState === 'function'
+      ? useTmStore.getState()
+      : { currentMatches, matchRequest: null };
+    const activeProject = useProjectStore.getState().currentProject;
+    const activeFile = useProjectStore.getState().currentFile;
+    const segment = latestEditor.currentSegment;
+    if (!segment || !activeProject || activeProject.id !== segment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== segment.file_id)) || !isTmMatchOwnedBy(latestTm.matchRequest, {
+      projectId: segment.project_id,
+      fileId: segment.file_id,
+      segmentId: segment.id,
+      selectionGeneration: latestEditor.selectionGeneration,
+      selectionToken: latestEditor.selectionToken,
+      requestToken: latestTm.matchRequest?.token,
+    })) return [];
+    return latestTm.currentMatches;
+  }, [currentMatches, currentSegment]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const isMod = e.ctrlKey || e.metaKey;
+    // Read overlay state at event time. A stale listener from a replaced tree
+    // must not consume keystrokes belonging to a modal or command palette.
+    const latestUiState = useUIStore.getState();
+    const overlayOpen = latestUiState.commandPaletteOpen ||
+      latestUiState.settingsModalOpen ||
+      latestUiState.newProjectModalOpen ||
+      latestUiState.importFileModalOpen ||
+      latestUiState.exportFileModalOpen ||
+      latestUiState.newTmModalOpen ||
+      latestUiState.newGlossaryModalOpen ||
+      latestUiState.addGlossaryTermModalOpen ||
+      latestUiState.checkpointModalOpen ||
+      latestUiState.propagationModalOpen ||
+      latestUiState.jumpToSegmentModalOpen ||
+      latestUiState.searchSegmentModalOpen ||
+      latestUiState.batchQaModalOpen ||
+      latestUiState.statisticsModalOpen ||
+      latestUiState.pretranslateModalOpen ||
+      latestUiState.findReplaceModalOpen ||
+      latestUiState.keyboardShortcutsModalOpen;
     
     // Ignore shortcuts when typing in input fields (except for specific ones)
-    const target = e.target as HTMLElement;
-    const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const target = e.target as HTMLElement | null;
+    const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
+
+    // A rendered modal or completion popup owns its entire keyboard surface.
+    // Window listeners run after bubbling component handlers, so this guard
+    // prevents a modal action (for example Add Glossary Term) from also
+    // confirming the background segment or moving focus globally.
+    if ((typeof target?.closest === 'function' && target.closest('[role="dialog"]')) || document.querySelector('[role="dialog"]') || document.querySelector('[data-autocomplete-open="true"]')) {
+      return;
+    }
 
     // Command palette: works everywhere, including while typing
     if (isMod && (e.key === 'k' || e.key === 'K')) {
@@ -83,10 +130,25 @@ export function useKeyboardShortcuts() {
     }
 
     // The palette owns the keyboard while it is open
-    if (commandPaletteOpen) return;
+    if (latestUiState.commandPaletteOpen || (overlayOpen && !(isMod && e.key.toLowerCase() === 'k'))) return;
 
     // Global shortcuts (work even in input fields)
-    if (isMod && e.key === 's') {
+    // More specific modifier chords must win over their generic letter
+    // shortcuts (Ctrl+Alt+S is Statistics, not Save; Ctrl+Alt+N is Notes,
+    // not New Project).
+    if (isMod && e.altKey && e.key === 's') {
+      e.preventDefault();
+      openStatisticsModal();
+      return;
+    }
+
+    if (isMod && e.altKey && e.key === 'n') {
+      e.preventDefault();
+      nextWithNote();
+      return;
+    }
+
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 's') {
       e.preventDefault();
       saveSegment();
       return;
@@ -98,6 +160,13 @@ export function useKeyboardShortcuts() {
       if (isMod && e.key === 'Enter') {
         e.preventDefault();
         confirmSegment();
+        return;
+      }
+
+      // Ctrl/Cmd + Alt + Up: Previous untranslated
+      if (isMod && e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        previousUntranslated();
         return;
       }
 
@@ -147,19 +216,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // Ctrl/Cmd + Alt + Up: Previous untranslated
-      if (isMod && e.altKey && e.key === 'ArrowUp') {
-        e.preventDefault();
-        previousUntranslated();
-        return;
-      }
-
       // Ctrl/Cmd + 1-9: Insert TM match
       if (isMod && e.key >= '1' && e.key <= '9') {
         e.preventDefault();
         const matchIndex = parseInt(e.key) - 1;
-        if (currentMatches[matchIndex]) {
-          insertMatch(currentMatches[matchIndex].tu.target);
+        const matches = ownedMatchesAtEvent();
+        if (matches[matchIndex]) {
+          insertMatch(matches[matchIndex].tu.target);
         }
         return;
       }
@@ -214,8 +277,9 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + R: Replace with first TM match (insert + save)
       if (isMod && !e.shiftKey && e.key === 'r') {
         e.preventDefault();
-        if (currentMatches[0]) {
-          insertMatch(currentMatches[0].tu.target);
+        const matches = ownedMatchesAtEvent();
+        if (matches[0]) {
+          insertMatch(matches[0].tu.target);
           saveSegment();
         }
         return;
@@ -223,9 +287,46 @@ export function useKeyboardShortcuts() {
 
       // Ctrl/Cmd + M: Insert MT suggestion
       if (isMod && !e.shiftKey && e.key === 'm') {
-        e.preventDefault();
-        if (mtResult) {
-          insertMatch(mtResult.translated_text);
+        // API-key and other modal inputs own this key. Only the editor target
+        // textarea is eligible for the MT insertion command.
+        if (target.tagName !== 'TEXTAREA' && !(target as HTMLElement).isContentEditable) return;
+        // Read the store at event time. During a keyed replacement React may
+        // run layout cleanup before the hook's passive listener cleanup, so a
+        // closure from the old panel must not retain its ownership decision.
+        const latestMtState = useMtStore.getState();
+        const latestEditorState = useEditorStore.getState();
+        const latestProjectState = useProjectStore.getState();
+        const latestSegment = latestEditorState.currentSegment;
+        const latestProject = latestProjectState.currentProject;
+        const latestFile = latestProjectState.currentFile;
+        const currentOwner = latestSegment && latestProject && latestFile &&
+          latestFile.project_id === latestProject.id && latestFile.id === latestSegment.file_id
+          ? {
+              requestIdentity: latestMtState.resultIdentity ? opaqueMtRequestIdentity(latestMtState.resultIdentity) : '',
+              projectId: latestProject.id,
+              projectSourceLang: latestProject.source_lang,
+              projectTargetLang: latestProject.target_lang,
+              fileId: latestSegment.file_id,
+              segmentId: latestSegment.id,
+              segmentSource: latestSegment.source,
+              segmentTarget: latestSegment.target,
+              selectionGeneration: latestEditorState.selectionGeneration,
+              selectionToken: latestEditorState.selectionToken,
+              provider: latestMtState.provider,
+              configurationRevision: latestMtState.configurationRevision,
+              glossaryIds: [...(latestProject.settings.glossary_ids ?? [])],
+              glossaryRevision: useGlossaryStore.getState().contentRevision,
+            }
+          : null;
+        if (hasOwnedMtResultAtEvent(
+          latestMtState.currentResult,
+          latestMtState.resultIdentity,
+          latestMtState.resultOwned,
+          latestMtState.resultOwner,
+          currentOwner,
+        )) {
+          e.preventDefault();
+          insertMatch(latestMtState.currentResult.translated_text);
         }
         return;
       }
@@ -233,9 +334,19 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + Shift + M: Go to source of selected TM match
       if (isMod && e.shiftKey && e.key === 'M') {
         e.preventDefault();
-        const segmentId = goToMatchSource();
-        if (segmentId) {
-          selectSegmentById(segmentId);
+        const sourceOwner = ownedMatchesAtEvent().length > 0 ? goToMatchSource() : null;
+        if (sourceOwner) {
+          const latestSegment = useEditorStore.getState().currentSegment;
+          const activeProject = useProjectStore.getState().currentProject;
+          const activeFile = useProjectStore.getState().currentFile;
+          if (
+            latestSegment &&
+            activeProject &&
+            sourceOwner.projectId === activeProject.id &&
+            (!activeFile || (activeFile.project_id === activeProject.id && sourceOwner.fileId === activeFile.id))
+          ) {
+            void selectSegmentById(sourceOwner.segmentId, sourceOwner);
+          }
         }
         // If no segment ID, the match is from external TM - no navigation possible
         return;
@@ -247,7 +358,7 @@ export function useKeyboardShortcuts() {
     // Shortcuts that only work outside input fields
     
     // Ctrl/Cmd + N: New project
-    if (isMod && e.key === 'n') {
+    if (isMod && !e.shiftKey && !e.altKey && e.key === 'n') {
       e.preventDefault();
       openNewProjectModal();
       return;
@@ -299,13 +410,6 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'V') {
       e.preventDefault();
       openBatchQaModal();
-      return;
-    }
-
-    // Ctrl/Cmd + Alt + S: Project statistics
-    if (isMod && e.altKey && e.key === 's') {
-      e.preventDefault();
-      openStatisticsModal();
       return;
     }
 
@@ -361,13 +465,6 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Ctrl/Cmd + Alt + N: Next segment with note
-    if (isMod && e.altKey && e.key === 'n') {
-      e.preventDefault();
-      nextWithNote();
-      return;
-    }
-
     // Ctrl/Cmd + Alt + P: Previous segment with note
     if (isMod && e.altKey && e.key === 'p') {
       e.preventDefault();
@@ -379,15 +476,6 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'K') {
       e.preventDefault();
       nextUniqueSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Shift + P: History back (previous visited segment)
-    if (isMod && e.shiftKey && e.key === 'P') {
-      e.preventDefault();
-      if (canHistoryBack()) {
-        historyBack();
-      }
       return;
     }
 
@@ -566,7 +654,7 @@ export function useKeyboardShortcuts() {
     setEditingTarget,
     cycleCase,
     insertAllMissingTags,
-    currentMatches,
+    ownedMatchesAtEvent,
     openSettingsModal,
     openNewProjectModal,
     openImportFileModal,
@@ -584,17 +672,13 @@ export function useKeyboardShortcuts() {
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
-    historyBack,
     historyForward,
-    canHistoryBack,
     canHistoryForward,
     toggleBookmark,
     nextBookmark,
     previousBookmark,
-    mtResult,
     goToMatchSource,
     selectSegmentById,
-    commandPaletteOpen,
     toggleCommandPalette,
   ]);
 
@@ -660,7 +744,6 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + I', action: 'Insert source at cursor' },
   { keys: 'Ctrl/Cmd + I', action: 'Insert TM match at cursor' },
   { keys: 'Ctrl/Cmd + Shift + A', action: 'Select source text' },
-  { keys: 'Ctrl/Cmd + Shift + P', action: 'History back (previous visited)' },
   { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
   { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
   { keys: 'Ctrl/Cmd + Shift + M', action: 'Go to source of selected TM match' },

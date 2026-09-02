@@ -5,7 +5,7 @@
  * Uses a singleton store pattern for easy access from anywhere.
  */
 
-import { useEffect, useState, useCallback, createContext, useContext, type ReactNode, type CSSProperties } from 'react';
+import { useEffect, useState, useCallback, useRef, createContext, useContext, type ReactNode, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 // Toast type colors using CSS custom properties
@@ -93,12 +93,16 @@ export interface ToastAction {
 
 export interface Toast {
   id: string;
+  /** Changes whenever a deduped toast is replaced, without changing its DOM identity. */
+  lifecycle: number;
   type: ToastType;
   title?: string | undefined;
   message: string;
   duration?: number | undefined;
   dismissible?: boolean | undefined;
   action?: ToastAction | undefined;
+  /** Stable operation key used to collapse repeated refresh/background errors. */
+  dedupeKey?: string | undefined;
 }
 
 export interface ToastOptions {
@@ -107,6 +111,37 @@ export interface ToastOptions {
   duration?: number;
   dismissible?: boolean;
   action?: ToastAction;
+  /** Optional stable key; only one visible toast is kept for a key. */
+  dedupeKey?: string;
+  /** Alias accepted by callers that use the shorter name. */
+  key?: string;
+}
+
+const MAX_VISIBLE_TOASTS = 5;
+let nextToastLifecycle = 0;
+
+/**
+ * Add a toast while treating only an explicit, non-empty key as a request to
+ * replace an existing toast. Missing keys intentionally remain unique; API
+ * failures provide correlation IDs unless a caller deliberately supplies a
+ * stable operation key.
+ */
+function enqueueToast(previous: Toast[], nextToast: Toast): Toast[] {
+  const key = nextToast.dedupeKey;
+  if (key) {
+    const existingIndex = previous.findIndex((toast) => toast.dedupeKey === key);
+    if (existingIndex >= 0) {
+      const next = [...previous];
+      const replacement = { ...nextToast, id: previous[existingIndex]!.id };
+      // Replacement is a fresh notification: keep its DOM identity for
+      // accessibility, but move it to the end so recency is visible when the
+      // cap is full and restart its lifecycle through the new counter.
+      next.splice(existingIndex, 1);
+      next.push(replacement);
+      return next.slice(-MAX_VISIBLE_TOASTS);
+    }
+  }
+  return [...previous, nextToast].slice(-MAX_VISIBLE_TOASTS);
 }
 
 // Toast Context for provider pattern
@@ -152,28 +187,53 @@ export const toast = {
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const toastsRef = useRef<Toast[]>([]);
+  const toastIdsByKeyRef = useRef(new Map<string, string>());
 
   const addToast = useCallback((message: string, options: ToastOptions = {}) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const key = options.dedupeKey ?? options.key;
+    const existing = key ? toastsRef.current.find((toast) => toast.dedupeKey === key) : undefined;
+    const id = existing?.id ?? (key ? toastIdsByKeyRef.current.get(key) : undefined) ?? `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    if (key) toastIdsByKeyRef.current.set(key, id);
     const newToast: Toast = {
       id,
+      lifecycle: ++nextToastLifecycle,
       type: options.type ?? 'info',
       title: options.title,
       message,
       duration: options.duration ?? 5000,
       dismissible: options.dismissible ?? true,
       action: options.action,
+      dedupeKey: key,
     };
 
-    setToasts((prev) => [...prev, newToast]);
+    setToasts((prev) => {
+      const next = enqueueToast(prev, newToast);
+      toastsRef.current = next;
+      // A capped list can evict a keyed toast. Do not retain its old ID in
+      // the key index: a later operation should receive a new visible ID.
+      for (const [knownKey, knownId] of toastIdsByKeyRef.current) {
+        if (!next.some(toast => toast.dedupeKey === knownKey && toast.id === knownId)) {
+          toastIdsByKeyRef.current.delete(knownKey);
+        }
+      }
+      return next;
+    });
     return id;
   }, []);
 
   const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      toastsRef.current = next;
+      for (const [key, toastId] of toastIdsByKeyRef.current) if (toastId === id) toastIdsByKeyRef.current.delete(key);
+      return next;
+    });
   }, []);
 
   const clearToasts = useCallback(() => {
+    toastsRef.current = [];
+    toastIdsByKeyRef.current.clear();
     setToasts([]);
   }, []);
 
@@ -274,6 +334,7 @@ function ToastItem({
 
   // Auto-dismiss timer
   useEffect(() => {
+    setIsExiting(false);
     if (toastData.duration && toastData.duration > 0) {
       const timer = setTimeout(() => {
         setIsExiting(true);
@@ -281,7 +342,7 @@ function ToastItem({
 
       return () => clearTimeout(timer);
     }
-  }, [toastData.duration]);
+  }, [toastData.duration, toastData.lifecycle]);
 
   // Handle exit animation
   useEffect(() => {
@@ -291,7 +352,7 @@ function ToastItem({
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [isExiting, onDismiss, toastData.id]);
+  }, [isExiting, onDismiss, toastData.id, toastData.lifecycle]);
 
   const handleDismiss = () => {
     setIsExiting(true);

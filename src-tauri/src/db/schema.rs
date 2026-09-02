@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS project_files (
     imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     stats TEXT NOT NULL DEFAULT '{}', -- JSON
+    metadata TEXT NOT NULL DEFAULT '{}', -- parser metadata JSON
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
@@ -248,6 +249,17 @@ CREATE TABLE IF NOT EXISTS character_cards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_project ON character_cards(project_id);
+
+CREATE TABLE IF NOT EXISTS project_character_cards (
+    project_id TEXT NOT NULL,
+    character_card_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, character_card_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
+    ON project_character_cards(character_card_id);
 
 CREATE TABLE IF NOT EXISTS character_card_revisions (
     card_id TEXT NOT NULL,
@@ -367,6 +379,17 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 
 INSERT OR IGNORE INTO schema_version (version) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS restore_journal (
+    restore_id TEXT PRIMARY KEY,
+    token TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    row_ids TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    publish_path TEXT,
+    publish_state TEXT NOT NULL DEFAULT 'not_started'
+);
 "#;
 
 /// Current schema version

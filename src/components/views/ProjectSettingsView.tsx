@@ -4,12 +4,35 @@
  * Configure project-specific settings.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
+import { openDialog, pathExists, saveDialog } from '../../lib/tauri';
+
+/** Derive a safe child directory name from an archive filename. */
+export function restoreChildName(archive: string): string {
+  const leaf = archive.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'restored-project';
+  // A dotfile named exactly `.housecat` is a valid basename, not an archive
+  // with an empty stem. Only remove the suffix when a stem precedes it.
+  const withoutExtension = leaf.replace(/^(.+)\.housecat$/i, '$1');
+  const safe = [...withoutExtension]
+    .map((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 0x1f || '<>:"/\\|?*'.includes(character) ? '-' : character;
+    })
+    .join('')
+    .replace(/[. ]+$/g, '')
+    .trim();
+  return `${safe || 'restored-project'}-restored`;
+}
+
+function childPath(parent: string, child: string): string {
+  const separator = parent.includes('\\') ? '\\' : '/';
+  return `${parent.replace(/[\\/]+$/, '')}${separator}${child}`;
+}
 
 export function ProjectSettingsView() {
-  const { currentProject, updateProject } = useProjectStore();
+  const { currentProject, updateProject, backupProject, restoreProject } = useProjectStore();
   const { tms } = useTmStore();
 
   const [name, setName] = useState(currentProject?.name || '');
@@ -22,6 +45,9 @@ export function ProjectSettingsView() {
   const [autoPropagate, setAutoPropagate] = useState(
     currentProject?.settings.auto_propagate || false
   );
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveGeneration = useRef(0);
+  const archiveBusyRef = useRef(false);
 
   if (!currentProject) {
     return (
@@ -60,6 +86,68 @@ export function ProjectSettingsView() {
         ? prev.filter((id) => id !== tmId)
         : [...prev, tmId]
     );
+  };
+
+  const handleBackup = async () => {
+    const project = currentProject;
+    if (!project || archiveBusyRef.current) return;
+    const generation = ++archiveGeneration.current;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    try {
+      const selected = await saveDialog({
+        title: 'Back up project',
+        defaultPath: `${project.name}.housecat`,
+        filters: [{ name: 'HouseCat backup', extensions: ['housecat'] }],
+      });
+      if (generation !== archiveGeneration.current || !selected || useProjectStore.getState().currentProject?.id !== project.id) return;
+      await backupProject(project.id, selected);
+    } finally {
+      archiveBusyRef.current = false;
+      setArchiveBusy(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (archiveBusyRef.current) return;
+    const ownerProjectId = currentProject?.id;
+    if (!ownerProjectId) return;
+    const generation = ++archiveGeneration.current;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    try {
+      const archive = await openDialog({
+        multiple: false,
+        title: 'Restore HouseCat project backup',
+        filters: [{ name: 'HouseCat backup', extensions: ['housecat'] }],
+      });
+      if (
+        generation !== archiveGeneration.current ||
+        typeof archive !== 'string' ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
+      const parent = await openDialog({ directory: true, title: 'Choose a parent folder for the restored project' });
+      if (
+        generation !== archiveGeneration.current ||
+        typeof parent !== 'string' ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
+      const baseName = restoreChildName(archive);
+      let destination = childPath(parent, baseName);
+      let suffix = 2;
+      while (await pathExists(destination)) {
+        if (suffix > 1000) throw new Error('Could not find an unused restore destination');
+        destination = childPath(parent, `${baseName}-${suffix++}`);
+      }
+      if (
+        generation !== archiveGeneration.current ||
+        useProjectStore.getState().currentProject?.id !== ownerProjectId
+      ) return;
+      await restoreProject(archive, destination);
+    } finally {
+      archiveBusyRef.current = false;
+      setArchiveBusy(false);
+    }
   };
 
   return (
@@ -197,6 +285,19 @@ export function ProjectSettingsView() {
                 />
               </div>
             </div>
+          </div>
+        </section>
+
+        <section>
+          <h2 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--hc-text)', marginBottom: '8px' }}>
+            Backup and restore
+          </h2>
+          <p style={{ color: 'var(--hc-text-subtle)', fontSize: '13px', marginBottom: '12px' }}>
+            Backups include project data while keeping proprietary Master TMs out of the archive.
+          </p>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="button" disabled={archiveBusy} onClick={() => { void handleBackup(); }}>Back up project</button>
+            <button type="button" disabled={archiveBusy} onClick={() => { void handleRestore(); }}>Restore project</button>
           </div>
         </section>
 

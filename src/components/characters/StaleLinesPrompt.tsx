@@ -8,16 +8,32 @@
  * decided when the queue is worked, not here.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CharacterCard } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
 
 interface Props {
   card: CharacterCard;
   count: number;
+  projectId: string;
 }
 
-export function StaleLinesPrompt({ card, count }: Props) {
+/** Keeps selected line IDs scoped to the prompt's card revision and project. */
+export function useStalePromptSelection(
+  cardId: string,
+  revision: number,
+  projectId: string
+) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [cardId, revision, projectId]);
+
+  return [selected, setSelected] as const;
+}
+
+export function StaleLinesPrompt({ card, count, projectId }: Props) {
   const {
     staleSegments,
     loadStaleSegments,
@@ -25,19 +41,23 @@ export function StaleLinesPrompt({ card, count }: Props) {
     dismissStalePrompt,
   } = useCharacterStore();
   const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useStalePromptSelection(card.id, card.revision, projectId);
   const [queued, setQueued] = useState<number | null>(null);
   const [note, setNote] = useState('');
+  const interactionGeneration = useRef(0);
 
   useEffect(() => {
+    interactionGeneration.current += 1;
     setExpanded(false);
-    setSelected(new Set());
     setQueued(null);
-  }, [card.id, card.revision]);
+    setNote('');
+  }, [card.id, card.revision, projectId]);
 
   const handleReview = async () => {
-    await loadStaleSegments(card.id);
-    const segments = useCharacterStore.getState().staleSegments;
+    const generation = ++interactionGeneration.current;
+    const segments = await loadStaleSegments(card.id, projectId);
+    if (interactionGeneration.current !== generation) return;
+    if (segments === null) return;
     setSelected(new Set(segments.map((s) => s.segment_id)));
     setExpanded(true);
   };
@@ -52,8 +72,20 @@ export function StaleLinesPrompt({ card, count }: Props) {
   };
 
   const handleQueue = async () => {
-    const result = await requestRework(card.id, [...selected], note.trim() || undefined);
+    const generation = ++interactionGeneration.current;
+    const result = await requestRework(
+      card.id,
+      [...selected],
+      note.trim() || undefined,
+      projectId
+    );
+    if (interactionGeneration.current !== generation) return;
     if (result !== null) setQueued(result);
+  };
+
+  const handleDismiss = () => {
+    interactionGeneration.current += 1;
+    dismissStalePrompt();
   };
 
   if (queued !== null) {
@@ -101,7 +133,7 @@ export function StaleLinesPrompt({ card, count }: Props) {
           <button onClick={handleReview} className="btn btn-primary">
             Review affected lines
           </button>
-          <button onClick={dismissStalePrompt} className="btn btn-secondary">
+          <button onClick={handleDismiss} className="btn btn-secondary">
             Leave them alone
           </button>
         </div>
@@ -188,7 +220,7 @@ export function StaleLinesPrompt({ card, count }: Props) {
             >
               Request rework for {selected.size} line{selected.size === 1 ? '' : 's'}
             </button>
-            <button onClick={dismissStalePrompt} className="btn btn-secondary">
+            <button onClick={handleDismiss} className="btn btn-secondary">
               Cancel
             </button>
           </div>

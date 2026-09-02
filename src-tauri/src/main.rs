@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use housecat_lib::{
     commands::{AppState, WatcherState},
-    db::{Database, run_migrations},
+    db::{run_migrations, Database},
 };
 
 fn main() {
@@ -19,7 +19,8 @@ fn main() {
     let db = match initialize_database() {
         Ok(db) => db,
         Err(e) => {
-            eprintln!("Failed to initialize database: {}", e);
+            let _ = e;
+            eprintln!("Failed to initialize database");
             std::process::exit(1);
         }
     };
@@ -40,6 +41,9 @@ fn main() {
             housecat_lib::commands::list_projects,
             housecat_lib::commands::update_project,
             housecat_lib::commands::delete_project,
+            housecat_lib::commands::backup_project,
+            housecat_lib::commands::restore_project,
+            housecat_lib::commands::restore_project_portable,
             housecat_lib::commands::list_project_files,
             housecat_lib::commands::get_project_stats,
             housecat_lib::commands::calculate_project_stats,
@@ -79,7 +83,8 @@ fn main() {
             housecat_lib::commands::get_character_card,
             housecat_lib::commands::create_character_card,
             housecat_lib::commands::save_character_card,
-            housecat_lib::commands::delete_character_card,
+            housecat_lib::commands::unlink_character_card,
+            housecat_lib::commands::delete_character_card_globally,
             housecat_lib::commands::list_character_card_revisions,
             housecat_lib::commands::import_character_card,
             housecat_lib::commands::export_character_card,
@@ -143,6 +148,8 @@ fn main() {
             housecat_lib::commands::get_settings,
             housecat_lib::commands::save_settings,
             housecat_lib::commands::get_data_directory,
+            housecat_lib::commands::open_logs_directory,
+            housecat_lib::commands::record_backend_failure,
             // File watcher commands
             housecat_lib::commands::start_watching_project,
             housecat_lib::commands::stop_watching_project,
@@ -157,19 +164,24 @@ fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
     // Get the application data directory
     let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
         .ok_or("Could not determine application data directory")?;
-    
+
     let data_dir = dirs.data_dir();
     std::fs::create_dir_all(data_dir)?;
-    
+    if let Err(error) = housecat_lib::resilience::init_logging(data_dir) {
+        let _ = error;
+        eprintln!("Failed to initialize file logging");
+        housecat_lib::resilience::install_fallback_panic_hook();
+    }
+
     let db_path = data_dir.join("housecat.db");
-    
+
     // Create database connection pool
     let db = Database::new(db_path.clone())?;
-    
+
     // Run migrations
     run_migrations(&db)?;
-    
-    println!("Database initialized at: {:?}", db_path);
-    
+
+    log::info!("Database initialized");
+
     Ok(db)
 }

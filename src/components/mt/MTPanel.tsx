@@ -8,10 +8,15 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useMtStore } from '../../stores/mtStore';
+import { useGlossaryStore } from '../../stores/glossaryStore';
+import { hasOwnedMtResult, opaqueMtRequestIdentity, useMtStore, type MtResultOwner } from '../../stores/mtStore';
+import {
+  setMtApiConfiguration,
+  useMtApiConfiguration,
+} from '../../stores/mtConfigStore';
 import { mtApi, glossaryApi, characterApi } from '../../lib/api';
 import type {
   TranslationResponse,
@@ -19,6 +24,8 @@ import type {
   MtProvider,
   VoiceContext,
   VoiceConsistencyResult,
+  Segment,
+  Project,
 } from '../../types';
 
 // MUI Icons
@@ -30,18 +37,337 @@ import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
+import { errorMessage } from '../../lib/errorMessage';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
   { id: 'deepl', name: 'DeepL', icon: '', description: 'High-quality neural MT' },
   { id: 'openai', name: 'OpenAI', icon: '', description: 'GPT-powered translation' },
-  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local LLM (offline)' },
+  { id: 'ollama', name: 'Ollama', icon: '', description: 'Local or self-hosted LLM (configured endpoint)' },
 ];
+
+// Keep the model that the backend supplies when the UI has no model selector
+// in the request identity. A later selector can replace this with its chosen
+// model without changing the identity contract.
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+
+type MtRequestSettings = {
+  deepl: string;
+  openai: string;
+  ollamaEndpoint: string;
+  ollamaModel: string;
+  configurationRevision: number;
+};
+
+type MtRequestIdentityPayload = {
+  version: 'mt-request-v3';
+  segment: unknown[];
+  project: [string, string, string];
+  configuration: {
+    provider: MtProvider;
+    openAiModel: string;
+    ollamaEndpoint: string;
+    ollamaModel: string;
+    revision: number;
+  };
+  glossaryIds: string[];
+  glossaryRevision: number;
+  includeVoice: boolean;
+  context: unknown[] | null;
+  glossaryHints: unknown[][];
+};
+
+function segmentIdentity(segment: Segment): unknown[] {
+  const properties = Object.entries(segment.metadata?.properties ?? {})
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => [key, value]);
+  const notes = (segment.notes ?? []).map((note) => [
+    note.id,
+    note.content,
+    note.author,
+    note.note_type,
+  ]);
+
+  return [
+    segment.id,
+    segment.project_id,
+    segment.file_id,
+    segment.segment_number,
+    segment.source,
+    segment.target,
+    segment.metadata?.context_group ?? null,
+    segment.metadata?.resname ?? null,
+    properties,
+    notes,
+  ];
+}
+
+function contextIdentity(context: VoiceContext | null): unknown[] | null {
+  return context
+    ? [context.card_id, context.card_revision, context.character_name, context.brief]
+    : null;
+}
+
+function segmentContextIdentity(segment: Segment): unknown[] {
+  const properties = Object.entries(segment.metadata?.properties ?? {})
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, value]) => [key, value]);
+  const notes = (segment.notes ?? []).map((note) => [
+    note.id,
+    note.content,
+    note.author,
+    note.note_type,
+  ]);
+
+  return [
+    segment.id,
+    segment.project_id,
+    segment.file_id,
+    segment.segment_number,
+    segment.source,
+    segment.metadata?.context_group ?? null,
+    segment.metadata?.resname ?? null,
+    properties,
+    notes,
+  ];
+}
+
+function compareGlossaryHintText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/**
+ * Match responses are not required to preserve backend row order. Keep one
+ * canonical order at the MT boundary so provider payloads, refresh checks,
+ * and result identities all describe the same snapshot. Notes presence is
+ * ordered before its value so an omitted note and an explicitly empty note
+ * cannot be confused. The original index is the final tie-breaker, preserving
+ * duplicate multiplicity and making the sort deterministic even on runtimes
+ * without a stable Array#sort.
+ */
+function canonicalizeGlossaryHints(glossaryHints: GlossaryHint[]): GlossaryHint[] {
+  return glossaryHints
+    .map((hint, index) => ({ hint, index }))
+    .sort((left, right) => {
+      const sourceOrder = compareGlossaryHintText(left.hint.source, right.hint.source);
+      if (sourceOrder !== 0) return sourceOrder;
+      const targetOrder = compareGlossaryHintText(left.hint.target, right.hint.target);
+      if (targetOrder !== 0) return targetOrder;
+      const leftHasNotes = left.hint.notes !== undefined;
+      const rightHasNotes = right.hint.notes !== undefined;
+      if (leftHasNotes !== rightHasNotes) return leftHasNotes ? 1 : -1;
+      const leftNotes = left.hint.notes ?? '';
+      const rightNotes = right.hint.notes ?? '';
+      const notesOrder = compareGlossaryHintText(leftNotes, rightNotes);
+      if (notesOrder !== 0) return notesOrder;
+      return left.index - right.index;
+    })
+    .map(({ hint }) => ({ ...hint }));
+}
+
+function glossaryHintIdentity(glossaryHints: GlossaryHint[]): unknown[][] {
+  return canonicalizeGlossaryHints(glossaryHints).map((hint) => [
+    hint.source,
+    hint.target,
+    hint.notes === undefined ? null : hint.notes,
+  ]);
+}
+
+function glossaryHintsFromEntries(entries: Array<{
+  source_term: string;
+  target_term: string;
+  notes?: string;
+}>): GlossaryHint[] {
+  return canonicalizeGlossaryHints(entries.map((entry) => ({
+    source: entry.source_term,
+    target: entry.target_term,
+    ...(entry.notes === undefined ? {} : { notes: entry.notes }),
+  })));
+}
+
+function sameGlossaryHints(left: GlossaryHint[], right: GlossaryHint[]): boolean {
+  return JSON.stringify(glossaryHintIdentity(left)) === JSON.stringify(glossaryHintIdentity(right));
+}
+
+function mtRequestIdentity(
+  segment: Segment,
+  project: Project,
+  selectedProvider: MtProvider,
+  settings: MtRequestSettings,
+  context: VoiceContext | null,
+  includeVoice: boolean,
+  glossaryIds: string[],
+  glossaryRevision: number,
+  glossaryHints: GlossaryHint[] = []
+): string {
+  const payload: MtRequestIdentityPayload = {
+    version: 'mt-request-v3',
+    segment: segmentIdentity(segment),
+    project: [project.id, project.source_lang, project.target_lang],
+    configuration: {
+      provider: selectedProvider,
+      openAiModel: DEFAULT_OPENAI_MODEL,
+      ollamaEndpoint: settings.ollamaEndpoint,
+      ollamaModel: settings.ollamaModel,
+      revision: settings.configurationRevision,
+    },
+    glossaryIds: [...glossaryIds],
+    glossaryRevision,
+    includeVoice,
+    context: includeVoice ? contextIdentity(context) : null,
+    glossaryHints: glossaryHintIdentity(glossaryHints),
+  };
+
+  // Keep the serialized object explicit and deterministic. Credentials are
+  // intentionally represented only by the monotonic revision above.
+  return JSON.stringify(payload);
+}
+
+function mtRequestBaseIdentity(
+  segment: Segment,
+  project: Project,
+  selectedProvider: MtProvider,
+  settings: MtRequestSettings,
+  context: VoiceContext | null,
+  includeVoice: boolean,
+  glossaryIds: string[],
+  glossaryRevision: number
+): string {
+  return mtRequestIdentity(
+    segment,
+    project,
+    selectedProvider,
+    settings,
+    context,
+    includeVoice,
+    glossaryIds,
+    glossaryRevision,
+    []
+  );
+}
+
+function voiceRequestIdentity(
+  segment: Segment,
+  project: Project,
+  context: VoiceContext | null,
+  endpoint: string,
+  model: string
+): string {
+  return JSON.stringify({
+    version: 'voice-request-v3',
+    segment: segmentIdentity(segment),
+    project: [project.id, project.source_lang, project.target_lang],
+    configuration: { endpoint, model },
+    context: contextIdentity(context),
+  });
+}
+
+function voiceContextLookupIdentity(segment: Segment, project: Project): string {
+  return JSON.stringify({
+    version: 'voice-context-v3',
+    project: project.id,
+    segment: segmentContextIdentity(segment),
+  });
+}
+
+function parseAcceptedMtIdentity(identity: string): {
+  baseIdentity: string;
+  glossaryHints: GlossaryHint[];
+} | null {
+  try {
+    const parsed = JSON.parse(identity) as Partial<MtRequestIdentityPayload>;
+    if (
+      parsed.version !== 'mt-request-v3' ||
+      !Array.isArray(parsed.glossaryHints) ||
+      !Array.isArray(parsed.segment) ||
+      !Array.isArray(parsed.project) ||
+      !parsed.configuration ||
+      typeof parsed.configuration !== 'object'
+    ) {
+      return null;
+    }
+
+    const glossaryHints: GlossaryHint[] = [];
+    for (const hint of parsed.glossaryHints) {
+      if (!Array.isArray(hint) || typeof hint[0] !== 'string' || typeof hint[1] !== 'string') {
+        return null;
+      }
+      glossaryHints.push(
+        hint[2] === null || hint[2] === undefined
+          ? { source: hint[0], target: hint[1] }
+          : { source: hint[0], target: hint[1], notes: String(hint[2]) }
+      );
+    }
+
+    return {
+      baseIdentity: JSON.stringify({ ...parsed, glossaryHints: [] }),
+      glossaryHints: canonicalizeGlossaryHints(glossaryHints),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Request ownership lives at module scope so an async callback from an
+// unmounted panel cannot become current merely because a new panel instance
+// has its own local token counters.
+let nextPanelOwnerId = 0;
+let translationRequestGeneration = 0;
+let translationRequestOwner: string | null = null;
+let voiceRequestGeneration = 0;
+let voiceRequestOwner: string | null = null;
+
+function beginTranslationRequest(ownerToken: string): number {
+  translationRequestGeneration += 1;
+  translationRequestOwner = ownerToken;
+  return translationRequestGeneration;
+}
+
+function invalidateTranslationRequest(ownerToken: string): boolean {
+  if (translationRequestOwner === ownerToken) {
+    translationRequestGeneration += 1;
+    translationRequestOwner = null;
+    return true;
+  }
+  return false;
+}
+
+function ownsTranslationRequest(ownerToken: string): boolean {
+  return translationRequestOwner === ownerToken;
+}
+
+function isCurrentTranslationRequest(generation: number, ownerToken: string): boolean {
+  return translationRequestGeneration === generation && translationRequestOwner === ownerToken;
+}
+
+function beginVoiceRequest(ownerToken: string): number {
+  voiceRequestGeneration += 1;
+  voiceRequestOwner = ownerToken;
+  return voiceRequestGeneration;
+}
+
+function invalidateVoiceRequest(ownerToken: string): boolean {
+  if (voiceRequestOwner === ownerToken) {
+    voiceRequestGeneration += 1;
+    voiceRequestOwner = null;
+    return true;
+  }
+  return false;
+}
+
+function ownsVoiceRequest(ownerToken: string): boolean {
+  return voiceRequestOwner === ownerToken;
+}
+
+function isCurrentVoiceRequest(generation: number, ownerToken: string): boolean {
+  return voiceRequestGeneration === generation && voiceRequestOwner === ownerToken;
+}
 
 export function MTPanel() {
   const {
     currentResult,
-    lastTranslatedSource,
+    resultIdentity,
+    resultOwned,
     isTranslating,
     error: mtError,
     provider,
@@ -49,127 +375,629 @@ export function MTPanel() {
     setTranslating,
     setError,
     setProvider,
+    configurationRevision,
+    bumpConfigurationRevision,
+    setResultOwnership,
   } = useMtStore();
 
   const [showSettings, setShowSettings] = useState(false);
 
-  // API keys stored locally (in real app, would be from settings store)
-  const [apiKeys, setApiKeys] = useState({
-    deepl: '',
-    openai: '',
-    ollamaEndpoint: 'http://localhost:11434',
-    ollamaModel: 'llama3.2',
-  });
+  // API configuration is process-local and shared across panel mounts. It is
+  // intentionally kept outside Zustand/devtools persistence so credentials
+  // never leave memory, while the MT store's revision remains aligned with it.
+  const apiKeys = useMtApiConfiguration();
+  const updateApiSetting = useCallback(
+    (key: keyof typeof apiKeys, value: string) => {
+      if (setMtApiConfiguration(key, value)) {
+        bumpConfigurationRevision();
+      }
+    },
+    [bumpConfigurationRevision]
+  );
 
-  const { currentSegment, insertMatch } = useEditorStore();
-  const { currentProject } = useProjectStore();
+  const { currentSegment, editingTarget, insertMatch, selectionGeneration, selectionToken } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
+  const glossaryContentRevision = useGlossaryStore((state) => state.contentRevision);
 
   // Character voice context: opt-in, and only offered when the line's speaker
   // is mapped to a card that actually describes a voice.
   const [voiceContext, setVoiceContext] = useState<VoiceContext | null>(null);
-  const [useVoiceContext, setUseVoiceContext] = useState(true);
+  const [useVoiceContext, setUseVoiceContext] = useState(false);
   const [voiceResult, setVoiceResult] = useState<VoiceConsistencyResult | null>(null);
+  const [voiceResultIdentity, setVoiceResultIdentity] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceErrorIdentity, setVoiceErrorIdentity] = useState<string | null>(null);
   const [isCheckingVoice, setIsCheckingVoice] = useState(false);
 
   const segmentId = currentSegment?.id;
+  const panelOwnerTokenRef = useRef<string | null>(null);
+  if (!panelOwnerTokenRef.current) {
+    nextPanelOwnerId += 1;
+    panelOwnerTokenRef.current = `mt-panel-${nextPanelOwnerId}`;
+  }
+  const panelOwnerToken = panelOwnerTokenRef.current as string;
+  const liveTarget = currentSegment ? (editingTarget ?? currentSegment.target) : '';
+  const liveSegment = useMemo(
+    () => currentSegment ? { ...currentSegment, target: liveTarget } : null,
+    [currentSegment, liveTarget]
+  );
+  const requestSettings: MtRequestSettings = {
+    ...apiKeys,
+    configurationRevision,
+  };
+  const translationToken = useRef(0);
+  const voiceToken = useRef(0);
+  const voiceContextToken = useRef(0);
+  const translationGenerationRef = useRef(0);
+  const voiceGenerationRef = useRef(0);
+  const previousTranslationIdentityRef = useRef<string | null>(null);
+  const previousVoiceIdentityRef = useRef<string | null>(null);
+  const activeTranslationIdentityRef = useRef<string | null>(null);
+  const activeVoiceIdentityRef = useRef<string | null>(null);
+  const latestVoiceContextIdentityRef = useRef('');
+  const latestVoiceIdentityRef = useRef('');
+  const latestTranslationBaseIdentityRef = useRef('');
+  const acceptedTranslationIdentityRef = useRef<string | null>(null);
+  const acceptedTranslationBaseIdentityRef = useRef<string | null>(null);
+  const acceptedTranslationGenerationRef = useRef<number | null>(null);
+  const acceptedGlossaryHintsRef = useRef<GlossaryHint[]>([]);
+  const acceptedGlossaryRevisionRef = useRef<number | null>(null);
+  const acceptedGlossarySnapshotVerifiedRef = useRef(false);
+  const glossaryVerificationKeyRef = useRef<string | null>(null);
+  const glossaryVerificationInFlightRef = useRef<string | null>(null);
+  const [, setGlossaryVerificationVersion] = useState(0);
+  const translationErrorIdentityRef = useRef<string | null>(null);
+  const translationErrorGenerationRef = useRef<number | null>(null);
+  const voiceResultGenerationRef = useRef<number | null>(null);
+  const voiceErrorGenerationRef = useRef<number | null>(null);
+  const allowPersistedResultHydrationRef = useRef(true);
+  const latestResultIdentityRef = useRef<string | null>(resultIdentity);
+  latestResultIdentityRef.current = resultIdentity;
 
-  useEffect(() => {
-    setVoiceResult(null);
-    setVoiceError(null);
-    if (!segmentId) {
-      setVoiceContext(null);
-      return;
-    }
-    let cancelled = false;
-    characterApi
-      .getVoiceContext(segmentId)
-      .then((context) => {
-        if (!cancelled) setVoiceContext(context);
-      })
-      .catch(() => {
-        if (!cancelled) setVoiceContext(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [segmentId]);
-
-  const checkVoice = useCallback(async () => {
-    if (!currentSegment || !voiceContext) return;
-    setIsCheckingVoice(true);
-    setVoiceError(null);
-    try {
-      const result = await characterApi.checkVoiceConsistency(
-        currentSegment.id,
-        currentSegment.source,
-        currentSegment.target,
+  const latestVoiceContextIdentity = currentSegment && currentProject
+    ? voiceContextLookupIdentity(currentSegment, currentProject)
+    : '';
+  const latestVoiceIdentity = liveSegment && currentProject
+    ? voiceRequestIdentity(
+        liveSegment,
+        currentProject,
+        voiceContext,
         apiKeys.ollamaEndpoint,
         apiKeys.ollamaModel
-      );
-      setVoiceResult(result);
-    } catch (error) {
-      setVoiceError(error instanceof Error ? error.message : 'Voice check failed');
-    } finally {
+      )
+    : '';
+  const latestTranslationBaseIdentity = liveSegment && currentProject
+    ? mtRequestBaseIdentity(
+        liveSegment,
+        currentProject,
+        provider,
+        requestSettings,
+        voiceContext,
+        useVoiceContext,
+        currentProject.settings.glossary_ids ?? [],
+        glossaryContentRevision
+      )
+    : '';
+
+  // Identity changes invalidate an in-flight operation during render.  The
+  // token bump prevents a deferred callback from winning before effects run.
+  const translationIdentityIsInitiallyUnavailable =
+    previousTranslationIdentityRef.current === null && latestTranslationBaseIdentity === '';
+  if (
+    !translationIdentityIsInitiallyUnavailable &&
+    previousTranslationIdentityRef.current !== latestTranslationBaseIdentity
+  ) {
+    if (
+      previousTranslationIdentityRef.current !== null &&
+      previousTranslationIdentityRef.current !== latestTranslationBaseIdentity
+    ) {
+      allowPersistedResultHydrationRef.current = false;
+    }
+    previousTranslationIdentityRef.current = latestTranslationBaseIdentity;
+    translationGenerationRef.current += 1;
+    if (activeTranslationIdentityRef.current) {
+      translationToken.current += 1;
+    }
+    acceptedTranslationIdentityRef.current = null;
+    acceptedTranslationBaseIdentityRef.current = null;
+    acceptedTranslationGenerationRef.current = null;
+    acceptedGlossaryHintsRef.current = [];
+    acceptedGlossaryRevisionRef.current = null;
+    acceptedGlossarySnapshotVerifiedRef.current = false;
+    glossaryVerificationKeyRef.current = null;
+    translationErrorIdentityRef.current = null;
+    translationErrorGenerationRef.current = null;
+  }
+
+  // The accepted identity is persisted in the MT store, so an equivalent
+  // panel remount can validate the immutable result without trusting a stale
+  // component ref. Hydration is limited to the instance's first identity.
+  if (
+    allowPersistedResultHydrationRef.current &&
+    translationGenerationRef.current === 1 &&
+    currentResult &&
+    resultIdentity &&
+    acceptedTranslationIdentityRef.current === null
+  ) {
+    const persistedIdentity = parseAcceptedMtIdentity(resultIdentity);
+    if (persistedIdentity && persistedIdentity.baseIdentity === latestTranslationBaseIdentity) {
+      acceptedTranslationIdentityRef.current = resultIdentity;
+      acceptedTranslationBaseIdentityRef.current = persistedIdentity.baseIdentity;
+      acceptedTranslationGenerationRef.current = translationGenerationRef.current;
+      acceptedGlossaryHintsRef.current = canonicalizeGlossaryHints(persistedIdentity.glossaryHints);
+      acceptedGlossaryRevisionRef.current = glossaryContentRevision;
+      const persistedGlossaryIds = currentProject?.settings.glossary_ids ?? [];
+      acceptedGlossarySnapshotVerifiedRef.current = persistedGlossaryIds.length === 0;
+      glossaryVerificationKeyRef.current = persistedGlossaryIds.length ? resultIdentity : null;
+    }
+  }
+
+  if (previousVoiceIdentityRef.current !== latestVoiceIdentity) {
+    previousVoiceIdentityRef.current = latestVoiceIdentity;
+    voiceGenerationRef.current += 1;
+    if (activeVoiceIdentityRef.current) {
+      voiceToken.current += 1;
+    }
+    voiceResultGenerationRef.current = null;
+    voiceErrorGenerationRef.current = null;
+  }
+
+  latestVoiceContextIdentityRef.current = latestVoiceContextIdentity;
+  latestVoiceIdentityRef.current = latestVoiceIdentity;
+  latestTranslationBaseIdentityRef.current = latestTranslationBaseIdentity;
+
+  const currentResultIsOwned = Boolean(
+    currentResult &&
+      resultIdentity &&
+      acceptedTranslationIdentityRef.current === resultIdentity &&
+      acceptedTranslationBaseIdentityRef.current === latestTranslationBaseIdentity &&
+      acceptedTranslationGenerationRef.current === translationGenerationRef.current &&
+      acceptedGlossaryRevisionRef.current === glossaryContentRevision &&
+      (acceptedGlossarySnapshotVerifiedRef.current ||
+        (currentProject?.settings.glossary_ids ?? []).length === 0) &&
+      liveSegment &&
+      currentProject &&
+      resultIdentity === mtRequestIdentity(
+        liveSegment,
+        currentProject,
+        provider,
+        requestSettings,
+        voiceContext,
+        useVoiceContext,
+        currentProject.settings.glossary_ids ?? [],
+        glossaryContentRevision,
+        acceptedGlossaryHintsRef.current
+      )
+  );
+  const currentResultOwner: MtResultOwner | null = useMemo(() => {
+    if (!liveSegment || !currentProject || !currentFile ||
+      currentFile.project_id !== currentProject.id || currentFile.id !== liveSegment.file_id) return null;
+    return {
+      requestIdentity: resultIdentity ? opaqueMtRequestIdentity(resultIdentity) : '',
+      projectId: currentProject.id,
+      projectSourceLang: currentProject.source_lang,
+      projectTargetLang: currentProject.target_lang,
+      fileId: liveSegment.file_id,
+      segmentId: liveSegment.id,
+      segmentSource: liveSegment.source,
+      segmentTarget: liveSegment.target,
+      selectionGeneration: selectionGeneration ?? 0,
+      selectionToken: selectionToken ?? '',
+      provider,
+      configurationRevision,
+      glossaryIds: [...(currentProject.settings.glossary_ids ?? [])],
+      glossaryRevision: glossaryContentRevision,
+    };
+  }, [liveSegment, currentProject, currentFile, resultIdentity, selectionGeneration, selectionToken, provider, configurationRevision, glossaryContentRevision]);
+  const resultCanBeInserted = currentResultIsOwned &&
+    hasOwnedMtResult(currentResult, resultIdentity, resultOwned);
+  const currentTranslationLoading =
+    isTranslating && activeTranslationIdentityRef.current === latestTranslationBaseIdentity;
+  const currentMtError =
+    mtError &&
+    translationErrorIdentityRef.current === latestTranslationBaseIdentity &&
+    translationErrorGenerationRef.current === translationGenerationRef.current
+      ? mtError
+      : null;
+  const currentVoiceResult = voiceResult &&
+    voiceResultIdentity === latestVoiceIdentity &&
+    voiceResultGenerationRef.current === voiceGenerationRef.current
+    ? voiceResult
+    : null;
+  const currentVoiceError = voiceError &&
+    voiceErrorIdentity === latestVoiceIdentity &&
+    voiceErrorGenerationRef.current === voiceGenerationRef.current
+    ? voiceError
+    : null;
+  const currentVoiceLoading =
+    isCheckingVoice && activeVoiceIdentityRef.current === latestVoiceIdentity;
+
+  // Publish the same ownership decision used by the panel's insert buttons so
+  // global shortcuts cannot bypass identity validation. Layout timing keeps a
+  // segment/configuration edit from exposing a stale result between renders.
+  useLayoutEffect(() => {
+    if (currentResult && resultIdentity) {
+      setResultOwnership(resultIdentity, currentResultIsOwned, panelOwnerToken, currentResultOwner ?? undefined);
+    }
+  }, [
+    currentResult,
+    resultIdentity,
+    currentResultIsOwned,
+    currentResultOwner,
+    panelOwnerToken,
+    setResultOwnership,
+  ]);
+
+  // A persisted glossary-bearing result is safe to display only after the
+  // replacement panel has checked the live matches. Hydration supplies the
+  // expected identity; this effect performs the current lookup and then
+  // causes one bounded render to reclaim ownership when the snapshot agrees.
+  // Clearing the key before that render prevents a verification/refetch loop.
+  useEffect(() => {
+    const verificationKey = glossaryVerificationKeyRef.current;
+    const glossaryIds = currentProject?.settings.glossary_ids ?? [];
+    const requestedSource = liveSegment?.source;
+    if (
+      !verificationKey ||
+      !currentResult ||
+      !resultIdentity ||
+      !requestedSource ||
+      glossaryIds.length === 0
+    ) {
+      return;
+    }
+    if (glossaryVerificationInFlightRef.current === verificationKey) {
+      return;
+    }
+
+    const requestedResultIdentity = resultIdentity;
+    const requestedBaseIdentity = latestTranslationBaseIdentity;
+    const requestedGlossaryRevision = glossaryContentRevision;
+    const expectedHints = canonicalizeGlossaryHints(acceptedGlossaryHintsRef.current);
+    glossaryVerificationInFlightRef.current = verificationKey;
+    let cancelled = false;
+
+    glossaryApi
+      .findMatchingTerms(requestedSource, [...glossaryIds])
+      .then((entries) => {
+        if (cancelled) return;
+        const currentHints = glossaryHintsFromEntries(entries);
+        const stillCurrent =
+          latestResultIdentityRef.current === requestedResultIdentity &&
+          latestTranslationBaseIdentityRef.current === requestedBaseIdentity &&
+          acceptedTranslationIdentityRef.current === requestedResultIdentity &&
+          acceptedGlossaryRevisionRef.current === requestedGlossaryRevision &&
+          glossaryVerificationKeyRef.current === verificationKey;
+        if (stillCurrent && sameGlossaryHints(expectedHints, currentHints)) {
+          acceptedGlossarySnapshotVerifiedRef.current = true;
+          setResultOwnership(requestedResultIdentity, true, panelOwnerToken, currentResultOwner ?? undefined);
+        }
+        if (glossaryVerificationKeyRef.current === verificationKey) {
+          glossaryVerificationKeyRef.current = null;
+        }
+        if (glossaryVerificationInFlightRef.current === verificationKey) {
+          glossaryVerificationInFlightRef.current = null;
+        }
+        setGlossaryVerificationVersion((version) => version + 1);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        if (glossaryVerificationKeyRef.current === verificationKey) {
+          glossaryVerificationKeyRef.current = null;
+        }
+        if (glossaryVerificationInFlightRef.current === verificationKey) {
+          glossaryVerificationInFlightRef.current = null;
+        }
+        setGlossaryVerificationVersion((version) => version + 1);
+      });
+
+    return () => {
+      cancelled = true;
+      if (glossaryVerificationInFlightRef.current === verificationKey) {
+        glossaryVerificationInFlightRef.current = null;
+      }
+    };
+  }, [
+    currentProject,
+    currentResult,
+    glossaryContentRevision,
+    selectionGeneration,
+    selectionToken,
+    latestTranslationBaseIdentity,
+    liveSegment,
+    panelOwnerToken,
+    currentResultOwner,
+    resultIdentity,
+    setResultOwnership,
+  ]);
+
+  const releasePanelLifecycle = useCallback(() => {
+    const ownedTranslationRequest = invalidateTranslationRequest(panelOwnerToken);
+    const ownedVoiceRequest = invalidateVoiceRequest(panelOwnerToken);
+    if (ownedTranslationRequest) {
+      setTranslating(false);
+    }
+    if (ownedVoiceRequest) {
       setIsCheckingVoice(false);
     }
-  }, [currentSegment, voiceContext, apiKeys.ollamaEndpoint, apiKeys.ollamaModel]);
+    if (latestResultIdentityRef.current) {
+      setResultOwnership(latestResultIdentityRef.current, false, panelOwnerToken);
+    }
+  }, [
+    panelOwnerToken,
+    setResultOwnership,
+    setTranslating,
+    setIsCheckingVoice,
+  ]);
+
+  // Layout cleanup runs before the replacement tree's layout effects. This
+  // closes the handoff window in which an old panel could still own a result
+  // while a global shortcut observes the new panel.
+  useLayoutEffect(() => () => {
+    releasePanelLifecycle();
+  }, [releasePanelLifecycle]);
+
+  useEffect(() => {
+    return () => {
+      // Keep passive cleanup as a backstop for non-layout teardown paths. The
+      // layout cleanup above performs the ownership transition synchronously.
+      releasePanelLifecycle();
+    };
+  }, [releasePanelLifecycle]);
+
+  // A selection/configuration change invalidates an in-flight operation and
+  // releases only that operation's loading indicator.  A newer operation owns
+  // its own identity, so an older finally block cannot clear it.
+  useEffect(() => {
+    if (
+      activeTranslationIdentityRef.current &&
+      activeTranslationIdentityRef.current !== latestTranslationBaseIdentityRef.current
+    ) {
+      activeTranslationIdentityRef.current = null;
+      if (ownsTranslationRequest(panelOwnerToken)) {
+        invalidateTranslationRequest(panelOwnerToken);
+        setTranslating(false);
+      }
+    }
+  }, [latestTranslationBaseIdentity, panelOwnerToken, setTranslating]);
+
+  useEffect(() => {
+    if (
+      activeVoiceIdentityRef.current &&
+      activeVoiceIdentityRef.current !== latestVoiceIdentityRef.current
+    ) {
+      activeVoiceIdentityRef.current = null;
+      if (ownsVoiceRequest(panelOwnerToken)) {
+        invalidateVoiceRequest(panelOwnerToken);
+        setIsCheckingVoice(false);
+      }
+    }
+  }, [latestVoiceIdentity, panelOwnerToken]);
+
+  useEffect(() => {
+    const requestToken = ++voiceContextToken.current;
+    const requestedIdentity = latestVoiceContextIdentity;
+    setVoiceResult(null);
+    setVoiceResultIdentity(null);
+    setVoiceError(null);
+    setVoiceErrorIdentity(null);
+    setVoiceContext(null);
+    if (!segmentId || !latestVoiceContextIdentity) {
+      return;
+    }
+    characterApi
+      .getVoiceContext(segmentId, {
+        notification: 'silent',
+        operation: 'voice-context-lookup',
+        context: { segmentId },
+      })
+      .then((context) => {
+        if (
+          requestToken === voiceContextToken.current &&
+          requestedIdentity === latestVoiceContextIdentityRef.current
+        ) {
+          setVoiceContext(context);
+        }
+      })
+      .catch(() => {
+        if (
+          requestToken === voiceContextToken.current &&
+          requestedIdentity === latestVoiceContextIdentityRef.current
+        ) {
+          setVoiceContext(null);
+        }
+      });
+    return () => {
+      // Incrementing the token in cleanup makes the invalidation synchronous
+      // with selection changes, before a deferred promise can settle.
+      voiceContextToken.current += 1;
+    };
+  }, [latestVoiceContextIdentity, segmentId]);
+
+  const checkVoice = useCallback(async () => {
+    if (!liveSegment || !currentProject || !voiceContext) return;
+    const requestToken = ++voiceToken.current;
+    const requestedGeneration = voiceGenerationRef.current;
+    const requestedSegmentId = liveSegment.id;
+    const requestedSource = liveSegment.source;
+    const requestedTarget = liveSegment.target;
+    const requestedEndpoint = apiKeys.ollamaEndpoint;
+    const requestedModel = apiKeys.ollamaModel;
+    const requestedVoiceContext = { ...voiceContext };
+    const requestedIdentity = voiceRequestIdentity(
+      liveSegment,
+      currentProject,
+      requestedVoiceContext,
+      requestedEndpoint,
+      requestedModel
+    );
+    const lifecycleGeneration = beginVoiceRequest(panelOwnerToken);
+    activeVoiceIdentityRef.current = requestedIdentity;
+    setIsCheckingVoice(true);
+    setVoiceResult(null);
+    setVoiceResultIdentity(null);
+    setVoiceError(null);
+    setVoiceErrorIdentity(null);
+    voiceResultGenerationRef.current = null;
+    voiceErrorGenerationRef.current = null;
+    const isCurrentRequest = () =>
+      requestToken === voiceToken.current &&
+      requestedGeneration === voiceGenerationRef.current &&
+      requestedIdentity === latestVoiceIdentityRef.current &&
+      isCurrentVoiceRequest(lifecycleGeneration, panelOwnerToken);
+    try {
+      const result = await characterApi.checkVoiceConsistency(
+        requestedSegmentId,
+        requestedSource,
+        requestedTarget,
+        requestedEndpoint,
+        requestedModel
+      );
+      if (isCurrentRequest()) {
+        voiceResultGenerationRef.current = requestedGeneration;
+        setVoiceResult(result);
+        setVoiceResultIdentity(requestedIdentity);
+      }
+    } catch (error) {
+      if (isCurrentRequest()) {
+        voiceErrorGenerationRef.current = requestedGeneration;
+        setVoiceError(errorMessage(error, 'Voice check failed'));
+        setVoiceErrorIdentity(requestedIdentity);
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        setIsCheckingVoice(false);
+        activeVoiceIdentityRef.current = null;
+      }
+    }
+  }, [
+    liveSegment,
+    currentProject,
+    voiceContext,
+    apiKeys.ollamaEndpoint,
+    apiKeys.ollamaModel,
+    panelOwnerToken,
+  ]);
 
   const translate = useCallback(async () => {
-    if (!currentSegment || !currentProject) return;
+    if (!liveSegment || !currentProject) return;
+
+    const requestToken = ++translationToken.current;
+    const requestedGeneration = translationGenerationRef.current;
+    const requestedSelection = useEditorStore.getState();
+    const requestedSelectionToken = requestedSelection.selectionToken;
+    const requestedSegment = {
+      ...liveSegment,
+      metadata: liveSegment.metadata
+        ? {
+            ...liveSegment.metadata,
+            properties: { ...liveSegment.metadata.properties },
+          }
+        : liveSegment.metadata,
+      notes: liveSegment.notes?.map((note) => ({ ...note })),
+    };
+    const requestedProject = {
+      ...currentProject,
+      settings: {
+        ...currentProject.settings,
+        glossary_ids: [...(currentProject.settings.glossary_ids ?? [])],
+      },
+    };
+    const requestedProvider = provider;
+    const requestedApiKeys = { ...apiKeys };
+    const requestedSettings = { ...requestedApiKeys, configurationRevision };
+    const requestedVoiceContext = voiceContext ? { ...voiceContext } : null;
+    const requestedUseVoiceContext = useVoiceContext;
+    const requestedGlossaryIds = [...(currentProject.settings.glossary_ids ?? [])];
+    const requestedGlossaryRevision = glossaryContentRevision;
+    const requestedBaseIdentity = mtRequestBaseIdentity(
+      requestedSegment,
+      requestedProject,
+      requestedProvider,
+      requestedSettings,
+      requestedVoiceContext,
+      requestedUseVoiceContext,
+      requestedGlossaryIds,
+      requestedGlossaryRevision
+    );
+    // Starting a new translation invalidates the previous completed result
+    // until this request has passed the live glossary snapshot check. This is
+    // especially important when a refresh fails or observes a changed match:
+    // the old result must not remain insertable while the new request settles.
+    const previousResultIdentity = latestResultIdentityRef.current;
+    acceptedTranslationIdentityRef.current = null;
+    acceptedTranslationBaseIdentityRef.current = null;
+    acceptedTranslationGenerationRef.current = null;
+    acceptedGlossaryHintsRef.current = [];
+    acceptedGlossaryRevisionRef.current = null;
+    acceptedGlossarySnapshotVerifiedRef.current = false;
+    glossaryVerificationKeyRef.current = null;
+    if (previousResultIdentity) {
+      setResultOwnership(previousResultIdentity, false, panelOwnerToken);
+    }
+    const lifecycleGeneration = beginTranslationRequest(panelOwnerToken);
+    activeTranslationIdentityRef.current = requestedBaseIdentity;
+    const isCurrentRequest = () =>
+      requestToken === translationToken.current &&
+      requestedGeneration === translationGenerationRef.current &&
+      requestedBaseIdentity === latestTranslationBaseIdentityRef.current &&
+      isCurrentTranslationRequest(lifecycleGeneration, panelOwnerToken);
 
     setTranslating(true);
     setError(null);
+    translationErrorIdentityRef.current = null;
+    translationErrorGenerationRef.current = null;
 
     try {
       // Get glossary hints for better translation
       let glossaryHints: GlossaryHint[] = [];
-      const glossaryIds = currentProject.settings.glossary_ids;
+      const glossaryIds = requestedGlossaryIds;
 
       if (glossaryIds?.length) {
         try {
           const entries = await glossaryApi.findMatchingTerms(
-            currentSegment.source,
+            requestedSegment.source,
             glossaryIds
           );
-          glossaryHints = entries.map(e => ({
-            source: e.source_term,
-            target: e.target_term,
-          }));
+          glossaryHints = glossaryHintsFromEntries(entries);
         } catch {
           // Glossary hints are optional, continue without them
         }
       }
 
+      if (!isCurrentRequest()) return;
+
       const characterContext =
-        useVoiceContext && voiceContext
-          ? `${voiceContext.character_name} is speaking.\n${voiceContext.brief}`
+        requestedUseVoiceContext && requestedVoiceContext
+          ? `${requestedVoiceContext.character_name} is speaking.\n${requestedVoiceContext.brief}`
           : undefined;
 
       let response: TranslationResponse;
 
-      switch (provider) {
+      switch (requestedProvider) {
         case 'deepl':
-          if (!apiKeys.deepl) {
+          if (!requestedApiKeys.deepl) {
             throw new Error('DeepL API key not configured');
           }
           response = await mtApi.translateWithDeepL(
-            apiKeys.deepl,
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang
+            requestedApiKeys.deepl,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
+            undefined,
+            characterContext
           );
           break;
 
         case 'openai':
-          if (!apiKeys.openai) {
+          if (!requestedApiKeys.openai) {
             throw new Error('OpenAI API key not configured');
           }
           response = await mtApi.translateWithOpenAI(
-            apiKeys.openai,
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang,
+            requestedApiKeys.openai,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
             undefined, // default model
             glossaryHints,
             characterContext
@@ -178,44 +1006,112 @@ export function MTPanel() {
 
         case 'ollama':
           response = await mtApi.translateWithOllama(
-            currentSegment.source,
-            currentProject.source_lang,
-            currentProject.target_lang,
-            apiKeys.ollamaEndpoint,
-            apiKeys.ollamaModel,
+            requestedSegment.source,
+            requestedProject.source_lang,
+            requestedProject.target_lang,
+            requestedApiKeys.ollamaEndpoint,
+            requestedApiKeys.ollamaModel,
+            glossaryHints,
             characterContext
           );
           break;
 
         default:
-          throw new Error(`Unknown provider: ${provider}`);
+          throw new Error(`Unknown provider: ${requestedProvider}`);
       }
 
-      setResult(response, currentSegment.source);
-      setTranslating(false);
+      // A provider response is only eligible for insertion after a second,
+      // current glossary lookup. This closes the window where a glossary can
+      // change while the provider is running and prevents request-time hints
+      // from authorizing a stale result. Lookup failures remain silent and
+      // leave the result unowned.
+      if (requestedGlossaryIds.length) {
+        let currentGlossaryHints: GlossaryHint[];
+        try {
+          const currentEntries = await glossaryApi.findMatchingTerms(
+            requestedSegment.source,
+            requestedGlossaryIds
+          );
+          currentGlossaryHints = glossaryHintsFromEntries(currentEntries);
+        } catch {
+          return;
+        }
+        if (!sameGlossaryHints(glossaryHints, currentGlossaryHints)) {
+          return;
+        }
+        glossaryHints = currentGlossaryHints;
+      }
+
+      if (isCurrentRequest()) {
+        const requestedResultIdentity = mtRequestIdentity(
+          requestedSegment,
+          requestedProject,
+          requestedProvider,
+          requestedSettings,
+          requestedVoiceContext,
+          requestedUseVoiceContext,
+          requestedGlossaryIds,
+          requestedGlossaryRevision,
+          glossaryHints
+        );
+        acceptedTranslationIdentityRef.current = requestedResultIdentity;
+        acceptedTranslationBaseIdentityRef.current = requestedBaseIdentity;
+        acceptedTranslationGenerationRef.current = requestedGeneration;
+        acceptedGlossaryHintsRef.current = glossaryHints.map((hint) => ({ ...hint }));
+        acceptedGlossaryRevisionRef.current = requestedGlossaryRevision;
+        acceptedGlossarySnapshotVerifiedRef.current = true;
+        setResult(response, requestedSegment.source, requestedResultIdentity, {
+          requestIdentity: opaqueMtRequestIdentity(requestedResultIdentity),
+          projectId: requestedProject.id,
+          projectSourceLang: requestedProject.source_lang,
+          projectTargetLang: requestedProject.target_lang,
+          fileId: requestedSegment.file_id,
+          segmentId: requestedSegment.id,
+          segmentSource: requestedSegment.source,
+          segmentTarget: requestedSegment.target,
+          selectionGeneration: requestedSelection.selectionGeneration,
+          selectionToken: requestedSelectionToken,
+          provider: requestedProvider,
+          configurationRevision: requestedSettings.configurationRevision,
+          glossaryIds: [...requestedGlossaryIds],
+          glossaryRevision: requestedGlossaryRevision,
+        });
+      }
     } catch (error) {
-      setTranslating(false);
-      setError(error instanceof Error ? error.message : 'Translation failed');
+      if (isCurrentRequest()) {
+        translationErrorIdentityRef.current = requestedBaseIdentity;
+        translationErrorGenerationRef.current = requestedGeneration;
+        setError(errorMessage(error, 'Translation failed'));
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        setTranslating(false);
+        activeTranslationIdentityRef.current = null;
+      }
     }
   }, [
-    currentSegment,
+    liveSegment,
     currentProject,
     provider,
     apiKeys,
+    configurationRevision,
+    glossaryContentRevision,
     voiceContext,
     useVoiceContext,
+    panelOwnerToken,
     setResult,
     setTranslating,
     setError,
+    setResultOwnership,
   ]);
 
   const handleInsert = useCallback(() => {
-    if (currentResult) {
+    if (hasOwnedMtResult(currentResult, resultIdentity, resultOwned) && currentResultIsOwned) {
       insertMatch(currentResult.translated_text);
     }
-  }, [currentResult, insertMatch]);
+  }, [currentResult, resultIdentity, resultOwned, currentResultIsOwned, insertMatch]);
 
-  const isStale = currentSegment?.source !== lastTranslatedSource;
+  const isStale = Boolean(currentResult) && !resultCanBeInserted;
   const [resultHovered, setResultHovered] = useState(false);
 
   return (
@@ -293,7 +1189,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.deepl}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, deepl: e.target.value }))}
+              onChange={(e) => updateApiSetting('deepl', e.target.value)}
               placeholder="Enter DeepL API key..."
               style={{
                 width: '100%',
@@ -316,7 +1212,7 @@ export function MTPanel() {
             <input
               type="password"
               value={apiKeys.openai}
-              onChange={(e) => setApiKeys(prev => ({ ...prev, openai: e.target.value }))}
+              onChange={(e) => updateApiSetting('openai', e.target.value)}
               placeholder="Enter OpenAI API key..."
               style={{
                 width: '100%',
@@ -340,7 +1236,7 @@ export function MTPanel() {
               <input
                 type="text"
                 value={apiKeys.ollamaEndpoint}
-                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaEndpoint: e.target.value }))}
+                onChange={(e) => updateApiSetting('ollamaEndpoint', e.target.value)}
                 placeholder="http://localhost:11434"
                 style={{
                   width: '100%',
@@ -361,8 +1257,8 @@ export function MTPanel() {
               <input
                 type="text"
                 value={apiKeys.ollamaModel}
-                onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
-                placeholder="llama3.2"
+                onChange={(e) => updateApiSetting('ollamaModel', e.target.value)}
+                placeholder="translategemma:12b"
                 style={{
                   width: '100%',
                   padding: '8px 12px',
@@ -434,15 +1330,15 @@ export function MTPanel() {
             />
             <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
             <span>
-              Use {voiceContext.character_name}&apos;s card (rev {voiceContext.card_revision}) as context
+              {`Use ${voiceContext.character_name}'s card (rev ${voiceContext.card_revision}) as context`}
             </span>
           </label>
 
           <button
             onClick={checkVoice}
-            disabled={isCheckingVoice || !currentSegment?.target?.trim()}
+            disabled={currentVoiceLoading || !liveTarget.trim()}
             title={
-              currentSegment?.target?.trim()
+              liveTarget.trim()
                 ? `Ask ${apiKeys.ollamaModel} whether this line sounds like ${voiceContext.character_name}`
                 : 'Translate the line first'
             }
@@ -455,17 +1351,17 @@ export function MTPanel() {
               border: '1px solid var(--hc-border)',
               backgroundColor: 'var(--hc-bg-subtle)',
               color: 'var(--hc-text-subtle)',
-              cursor: isCheckingVoice || !currentSegment?.target?.trim() ? 'not-allowed' : 'pointer',
+              cursor: currentVoiceLoading || !liveTarget.trim() ? 'not-allowed' : 'pointer',
             }}
           >
-            {isCheckingVoice ? 'Checking voice…' : 'Check voice consistency'}
+            {currentVoiceLoading ? 'Checking voice…' : 'Check voice consistency'}
           </button>
 
-          {voiceError && (
-            <div style={{ fontSize: '12px', color: 'var(--hc-error)' }}>{voiceError}</div>
+          {currentVoiceError && (
+            <div style={{ fontSize: '12px', color: 'var(--hc-error)' }}>{currentVoiceError}</div>
           )}
 
-          {voiceResult && (
+          {currentVoiceResult && (
             <div style={{
               padding: '10px 12px',
               borderRadius: '12px',
@@ -477,16 +1373,16 @@ export function MTPanel() {
               <div style={{
                 fontWeight: 600,
                 color:
-                  voiceResult.verdict === 'in_voice'
+                  currentVoiceResult.verdict === 'in_voice'
                     ? 'var(--hc-success)'
-                    : voiceResult.verdict === 'off_voice'
+                    : currentVoiceResult.verdict === 'off_voice'
                       ? 'var(--hc-error)'
                       : 'var(--hc-text-subtle)',
               }}>
-                {voiceResult.verdict === 'in_voice'
-                  ? `Sounds like ${voiceResult.character_name}`
-                  : voiceResult.verdict === 'off_voice'
-                    ? `Does not sound like ${voiceResult.character_name}`
+                {currentVoiceResult.verdict === 'in_voice'
+                  ? `Sounds like ${currentVoiceResult.character_name}`
+                  : currentVoiceResult.verdict === 'off_voice'
+                    ? `Does not sound like ${currentVoiceResult.character_name}`
                     : 'No clear verdict'}
               </div>
               <div style={{
@@ -495,10 +1391,10 @@ export function MTPanel() {
                 overflowWrap: 'anywhere',
                 color: 'var(--hc-text-subtle)',
               }}>
-                {voiceResult.rationale}
+                {currentVoiceResult.rationale}
               </div>
               <div style={{ marginTop: '6px', fontSize: '10px', color: 'var(--hc-text-subtle)' }}>
-                {voiceResult.checked_by} · card rev {voiceResult.card_revision} · advisory only, nothing was changed
+                {currentVoiceResult.checked_by} · card rev {currentVoiceResult.card_revision} · advisory only, nothing was changed
               </div>
             </div>
           )}
@@ -509,7 +1405,7 @@ export function MTPanel() {
       <div style={{ padding: '16px' }}>
         <button
           onClick={translate}
-          disabled={!currentSegment || isTranslating}
+          disabled={!currentSegment || currentTranslationLoading}
           style={{
             width: '100%',
             display: 'flex',
@@ -521,14 +1417,14 @@ export function MTPanel() {
             fontWeight: 500,
             fontSize: '14px',
             transition: 'all 0.15s ease',
-            backgroundColor: (!currentSegment || isTranslating) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
-            color: (!currentSegment || isTranslating) ? 'var(--hc-text-subtle)' : 'white',
+            backgroundColor: (!currentSegment || currentTranslationLoading) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
+            color: (!currentSegment || currentTranslationLoading) ? 'var(--hc-text-subtle)' : 'white',
             border: 'none',
-            cursor: (!currentSegment || isTranslating) ? 'not-allowed' : 'pointer',
-            boxShadow: (!currentSegment || isTranslating) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
+            cursor: (!currentSegment || currentTranslationLoading) ? 'not-allowed' : 'pointer',
+            boxShadow: (!currentSegment || currentTranslationLoading) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
           }}
         >
-          {isTranslating ? (
+          {currentTranslationLoading ? (
             <>
               <RefreshOutlinedIcon sx={{ fontSize: 18 }} style={{ animation: 'spin 1s linear infinite' }} />
               Translating...
@@ -544,7 +1440,7 @@ export function MTPanel() {
 
       {/* Result / Error Display */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 16px' }}>
-        {mtError && (
+        {currentMtError && (
           <div style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -558,10 +1454,10 @@ export function MTPanel() {
             <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ marginTop: '2px', flexShrink: 0 }} />
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 500, fontSize: '14px' }}>Translation failed</div>
-              <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{mtError}</div>
+              <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{currentMtError}</div>
               <button
                 onClick={translate}
-                disabled={isTranslating}
+                disabled={currentTranslationLoading}
                 style={{
                   marginTop: '8px',
                   display: 'flex',
@@ -573,12 +1469,12 @@ export function MTPanel() {
                   backgroundColor: 'rgba(255,255,255,0.2)',
                   border: 'none',
                   borderRadius: '9999px',
-                  cursor: isTranslating ? 'not-allowed' : 'pointer',
+                  cursor: currentTranslationLoading ? 'not-allowed' : 'pointer',
                   color: 'inherit',
                   transition: 'background-color 0.15s ease',
                 }}
               >
-                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
+                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                 Retry
               </button>
             </div>
@@ -648,7 +1544,7 @@ export function MTPanel() {
                       borderRadius: '50%',
                       backgroundColor: 'transparent',
                       border: 'none',
-                      cursor: isTranslating ? 'not-allowed' : 'pointer',
+                      cursor: currentTranslationLoading ? 'not-allowed' : 'pointer',
                       transition: 'background-color 0.15s ease',
                     }}
                     title="Re-translate current segment"
@@ -656,12 +1552,13 @@ export function MTPanel() {
                       e.stopPropagation();
                       translate();
                     }}
-                    disabled={isTranslating}
+                    disabled={currentTranslationLoading}
                   >
-                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
+                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                   </button>
                 )}
                 <button
+                  aria-label="Insert translation"
                   style={{
                     color: 'var(--hc-text-subtle)',
                     opacity: resultHovered ? 1 : 0,
@@ -670,8 +1567,9 @@ export function MTPanel() {
                     borderRadius: '50%',
                     backgroundColor: 'transparent',
                     border: 'none',
-                    cursor: 'pointer',
+                    cursor: resultCanBeInserted ? 'pointer' : 'not-allowed',
                   }}
+                  disabled={!resultCanBeInserted}
                   title="Insert (Ctrl+M)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -737,8 +1635,11 @@ export function MTPanel() {
                         key={idx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          insertMatch(alt);
+                          if (resultCanBeInserted) {
+                            insertMatch(alt);
+                          }
                         }}
+                        disabled={!resultCanBeInserted}
                         style={{
                           display: 'block',
                           width: '100%',
@@ -749,7 +1650,7 @@ export function MTPanel() {
                           borderRadius: '8px',
                           backgroundColor: 'transparent',
                           border: 'none',
-                          cursor: 'pointer',
+                          cursor: resultCanBeInserted ? 'pointer' : 'not-allowed',
                           transition: 'all 0.15s ease',
                         }}
                       >
@@ -764,7 +1665,7 @@ export function MTPanel() {
         )}
 
         {/* Empty state */}
-        {!currentResult && !mtError && !isTranslating && (
+        {!currentResult && !currentMtError && !currentTranslationLoading && (
           <div style={{
             display: 'flex',
             flexDirection: 'column',

@@ -151,7 +151,7 @@ impl XlsxParser {
                     .get(index)
                     .map(|h| h.trim().to_string())
                     .unwrap_or_else(|| format!("column {}", index + 1));
-                notes.push(format!("{}: {}", label, value));
+                notes.push(format!("{label}: {value}"));
                 properties.insert(label.to_lowercase(), value);
             }
 
@@ -336,7 +336,7 @@ impl XlsxParser {
                         let path = if target.starts_with("xl/") {
                             target
                         } else {
-                            format!("xl/{}", target)
+                            format!("xl/{target}")
                         };
                         targets.insert(id, path);
                     }
@@ -442,7 +442,7 @@ impl BilingualParser for XlsxParser {
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
                 .cloned()
-                .ok_or_else(|| ParserError::InvalidFormat(format!("Sheet '{}' not found", wanted)))?,
+                .ok_or_else(|| ParserError::InvalidFormat(format!("Sheet '{wanted}' not found")))?,
             None => sheets[0].clone(),
         };
 
@@ -467,7 +467,7 @@ impl BilingualParser for XlsxParser {
         );
 
         let push_row = |sheet: &mut String, index: usize, cells: [&str; 4]| {
-            sheet.push_str(&format!("<row r=\"{}\">", index));
+            sheet.push_str(&format!("<row r=\"{index}\">"));
             for (column, value) in cells.iter().enumerate() {
                 let reference = format!("{}{}", (b'A' + column as u8) as char, index);
                 sheet.push_str(&format!(

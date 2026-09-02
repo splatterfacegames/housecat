@@ -5,7 +5,7 @@
  * staging checkboxes, and commit functionality.
  */
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
@@ -24,8 +24,18 @@ interface ChangesPanelProps {
   onCommitComplete?: () => void;
 }
 
+function projectOwnership(fallbackProject: { id: string } | null, fallbackSession: number) {
+  const store = useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null; getProjectSessionToken?: () => number } };
+  const snapshot = store.getState?.();
+  return snapshot
+    ? { projectId: snapshot.currentProject?.id, sessionToken: snapshot.getProjectSessionToken?.() ?? fallbackSession }
+    : { projectId: fallbackProject?.id, sessionToken: fallbackSession };
+}
+
 export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
-  const { currentProject } = useProjectStore();
+  const { currentProject, getProjectSessionToken } = useProjectStore();
+  const mountedRef = useRef(true);
+  const requestTokenRef = useRef(0);
   const [changeSummary, setChangeSummary] = useState<ChangeSummary | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,12 +46,26 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const [isGeneratingMessage, setIsGeneratingMessage] = useState(false);
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [ollamaModel, setOllamaModel] = useState<string>('');
+  const projectSessionToken = typeof getProjectSessionToken === 'function' ? getProjectSessionToken() : 0;
+
+  useEffect(() => {
+    // React StrictMode replays effect setup/cleanup on mount. Re-establish
+    // ownership in every setup so the replayed instance can publish loads.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestTokenRef.current += 1;
+    };
+  }, []);
 
   // Check if Ollama is available for commit message generation
   useEffect(() => {
     const checkOllama = async () => {
       try {
-        const result = await mtApi.detectOllama();
+        const result = await mtApi.detectOllama({
+          notification: 'silent',
+          operation: 'ollama-detection',
+        });
         setOllamaAvailable(result.running);
         if (result.models.length > 0) {
           // Check localStorage for saved preference, otherwise use defaults
@@ -64,31 +88,49 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     checkOllama();
   }, []);
 
-  useEffect(() => {
-    if (currentProject) {
-      loadChanges();
-    }
-  }, [currentProject?.id]);
-
-  const loadChanges = async () => {
-    if (!currentProject) return;
+  const loadChanges = useCallback(async (expected?: { projectId: string; sessionToken: number; requestToken: number }): Promise<boolean> => {
+    if (!currentProject) return false;
+    const owner = expected ?? { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
 
     setIsLoading(true);
     setError(null);
     try {
       const summary = await gitApi.getUncommittedChanges(currentProject.id);
+      const latest = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return false;
       setChangeSummary(summary);
       // Pre-select any already staged segments
       const staged = new Set(
         summary.changes.filter(c => c.staged).map(c => c.segment_id)
       );
       setSelectedIds(staged);
+      return true;
     } catch (err) {
+      const latest = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return false;
       setError(errorMessage(err, 'Failed to load changes'));
+      return false;
     } finally {
-      setIsLoading(false);
+      if (owner.requestToken === requestTokenRef.current) setIsLoading(false);
     }
-  };
+  }, [currentProject, projectSessionToken]);
+
+  useEffect(() => {
+    if (currentProject) {
+      requestTokenRef.current += 1;
+      setChangeSummary(null);
+      setSelectedIds(new Set());
+      setIsCommitting(false);
+      setShowCommitDialog(false);
+      void loadChanges({ projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: requestTokenRef.current });
+    } else {
+      requestTokenRef.current += 1;
+      setChangeSummary(null);
+      setSelectedIds(new Set());
+      setIsCommitting(false);
+      setShowCommitDialog(false);
+    }
+  }, [currentProject, projectSessionToken, loadChanges]);
 
   // Group changes by file
   const changesByFile = useMemo(() => {
@@ -163,6 +205,9 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
   const handleCommit = async () => {
     if (!currentProject || !commitMessage.trim() || isCommitting) return;
 
+    const owner = { projectId: currentProject.id, sessionToken: projectSessionToken, requestToken: ++requestTokenRef.current };
+    setIsCommitting(true);
+
     setError(null);
 
     // Stage the selected segments, falling back to every listed change
@@ -174,24 +219,36 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
     if (toStage.length > 0) {
       try {
         await gitApi.stageSegments(toStage);
+        const latest = projectOwnership(currentProject, owner.sessionToken);
+        if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
       } catch (err) {
-        setError(errorMessage(err, 'Failed to stage changes'));
+        if (owner.requestToken === requestTokenRef.current) {
+          setError(errorMessage(err, 'Failed to stage changes'));
+          setIsCommitting(false);
+        }
         return;
       }
     }
 
-    setIsCommitting(true);
     try {
-      await gitApi.commitTranslationChanges(currentProject.id, commitMessage.trim());
+      await gitApi.commitTranslationChanges(owner.projectId, commitMessage.trim());
+      const latest = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || latest.projectId !== owner.projectId || latest.sessionToken !== owner.sessionToken) return;
       setCommitMessage('');
       setShowCommitDialog(false);
       setSelectedIds(new Set());
-      await loadChanges();
+      const refreshed = await loadChanges(owner);
+      if (!refreshed) return;
+      const refreshedOwner = projectOwnership(currentProject, owner.sessionToken);
+      if (!mountedRef.current || owner.requestToken !== requestTokenRef.current || refreshedOwner.projectId !== owner.projectId || refreshedOwner.sessionToken !== owner.sessionToken) return;
       onCommitComplete?.();
     } catch (err) {
-      setError(errorMessage(err, 'Failed to commit changes'));
+      if (owner.requestToken === requestTokenRef.current) setError(errorMessage(err, 'Failed to commit changes'));
     } finally {
-      setIsCommitting(false);
+      const latest = projectOwnership(currentProject, owner.sessionToken);
+      if (mountedRef.current && owner.requestToken === requestTokenRef.current && latest.projectId === owner.projectId && latest.sessionToken === owner.sessionToken) {
+        setIsCommitting(false);
+      }
     }
   };
 
@@ -246,7 +303,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           )}
         </div>
         <button
-          onClick={loadChanges}
+          onClick={() => void loadChanges()}
           disabled={isLoading}
           style={{
             padding: '8px',
@@ -358,7 +415,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           }}>
             <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
             <button
-              onClick={loadChanges}
+              onClick={() => void loadChanges()}
               style={{
                 marginTop: '8px',
                 color: 'var(--hc-primary)',
@@ -421,6 +478,8 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           onClick={() => !isCommitting && setShowCommitDialog(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: 'var(--hc-bg-card)',
               borderRadius: '12px',

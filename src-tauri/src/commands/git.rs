@@ -1,7 +1,7 @@
 //! Git/version control commands
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -487,21 +487,21 @@ fn resolve_project_file(
 }
 
 /// Parse file segments based on format
-fn parse_file_segments(path: &PathBuf, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
+fn parse_file_segments(path: &Path, format: &FileFormat) -> Result<Vec<ParsedSegment>, String> {
     let parsed = super::file::parse_file_by_format(path, *format)?;
     Ok(parsed.segments)
 }
 
 /// Export segments to file (update targets in place)
 fn export_segments_to_file(
-    path: &PathBuf,
+    path: &Path,
     format: &FileFormat,
     segments: &[crate::models::Segment],
 ) -> Result<(), String> {
 
     // Read current file
     let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read file: {}", e))?;
+        .map_err(|e| format!("Failed to read file: {e}"))?;
 
     // Build a map of segment updates by original_id
     let mut updates: HashMap<String, &str> = HashMap::new();
@@ -523,7 +523,7 @@ fn export_segments_to_file(
 
     // Write back
     std::fs::write(path, updated_content)
-        .map_err(|e| format!("Failed to write file: {}", e))?;
+        .map_err(|e| format!("Failed to write file: {e}"))?;
 
     Ok(())
 }
@@ -531,7 +531,7 @@ fn export_segments_to_file(
 /// Rewrite a non-XLIFF file by re-parsing it, applying the new targets and
 /// serializing it with the writer for its format.
 fn rewrite_via_parser(
-    path: &PathBuf,
+    path: &Path,
     format: &FileFormat,
     content: &str,
     updates: &HashMap<String, &str>,
@@ -663,7 +663,7 @@ fn update_xliff_targets(content: &str, updates: &HashMap<String, &str>) -> Resul
                     .map_err(|e| e.to_string())?;
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("XML error: {:?}", e)),
+            Err(e) => return Err(format!("XML error: {e:?}")),
         }
         buf.clear();
     }

@@ -14,6 +14,7 @@ export type Formality = 'default' | 'formal' | 'informal';
 export interface GlossaryHint {
   source: string;
   target: string;
+  notes?: string;
 }
 
 export interface TranslationResponse {

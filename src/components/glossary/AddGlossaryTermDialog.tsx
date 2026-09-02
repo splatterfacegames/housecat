@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
+import { useGlossaryStore } from '../../stores/glossaryStore';
 import { glossaryApi } from '../../lib/api';
 import type { Glossary } from '../../types';
 
@@ -105,6 +106,7 @@ const disabledStyle: CSSProperties = {
 
 export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialogProps) {
   const { currentProject } = useProjectStore();
+  const addEntryToGlossary = useGlossaryStore((state) => state.addEntryToGlossary);
 
   const [sourceTerm, setSourceTerm] = useState('');
   const [targetTerm, setTargetTerm] = useState('');
@@ -163,7 +165,7 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
     setError(null);
 
     try {
-      await glossaryApi.addEntry(selectedGlossaryId, sourceTerm.trim(), targetTerm.trim());
+      await addEntryToGlossary(selectedGlossaryId, sourceTerm.trim(), targetTerm.trim());
       setSuccess(true);
       // Clear form for next entry
       setSourceTerm('');

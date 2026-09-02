@@ -5,11 +5,12 @@
  * Shows a preview of which segments will receive the translation.
  */
 
-import { useState, useMemo, type CSSProperties } from 'react';
+import { useState, useMemo, useRef, useLayoutEffect, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import type { Segment } from '../../types';
 import { useEditorStore } from '../../stores/editorStore';
+import { useProjectStore } from '../../stores/projectStore';
 
 interface PropagationDialogProps {
   /** Whether the dialog is open */
@@ -233,7 +234,59 @@ export function PropagationDialog({
   sourceSegment,
   identicalSegments,
 }: PropagationDialogProps) {
-  const { propagateTranslation, undoLastPropagation } = useEditorStore();
+  const { propagateTranslation, undoLastPropagation, selectionOwnerToken } = useEditorStore();
+  const { getProjectSessionToken } = useProjectStore();
+  const operationRef = useRef(0);
+  // Toast actions outlive the dialog.  Keep their validity separate from the
+  // dialog-open epoch, while replacing it whenever a new propagation starts.
+  const undoRecordRef = useRef<number | null>(null);
+  const isOpenRef = useRef(isOpen);
+  const previousOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  useLayoutEffect(() => {
+    if (previousOpenRef.current && !isOpen) {
+      operationRef.current += 1;
+      setLoading(false);
+    }
+    previousOpenRef.current = isOpen;
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  const beginOperation = () => {
+    const operationToken = ++operationRef.current;
+    undoRecordRef.current = null;
+    return {
+      operationToken,
+      projectId: sourceSegment?.project_id ?? null,
+      fileId: sourceSegment?.file_id ?? null,
+      scopeFileId: useProjectStore.getState().currentFile?.id ?? null,
+      sessionToken: getProjectSessionToken(),
+      selectionOwnerToken,
+    };
+  };
+  const ownsOperation = (owner: ReturnType<typeof beginOperation>) => {
+    const projectState = useProjectStore.getState();
+    const editorState = useEditorStore.getState();
+    return isOpenRef.current &&
+      owner.operationToken === operationRef.current &&
+      owner.projectId !== null &&
+      projectState.currentProject?.id === owner.projectId &&
+      projectState.getProjectSessionToken() === owner.sessionToken &&
+      (owner.scopeFileId === null
+        ? projectState.currentFile === null
+        : projectState.currentFile?.id === owner.scopeFileId && projectState.currentFile?.id === owner.fileId) &&
+      editorState.selectionOwnerToken === owner.selectionOwnerToken;
+  };
+  const ownsUndo = (owner: ReturnType<typeof beginOperation>) => {
+    const projectState = useProjectStore.getState();
+    return undoRecordRef.current === owner.operationToken &&
+      owner.projectId !== null &&
+      projectState.currentProject?.id === owner.projectId &&
+      projectState.getProjectSessionToken() === owner.sessionToken &&
+      // Project-wide propagation remains undoable after navigating into one
+      // of its files; file-scoped propagation stays pinned to that file.
+      (owner.scopeFileId === null ? true : projectState.currentFile?.id === owner.scopeFileId);
+  };
 
   // Track which segments are selected for propagation
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -277,30 +330,47 @@ export function PropagationDialog({
   const handlePropagate = async () => {
     if (!sourceSegment || selectedIds.size === 0) return;
 
+    const owner = beginOperation();
     setLoading(true);
     try {
       const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
+      if (!ownsOperation(owner)) return;
+      undoRecordRef.current = owner.operationToken;
       onClose();
 
-      // Show success toast with undo action
-      toast.success(`Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`, {
-        title: 'Translation Propagated',
-        duration: 8000,
-        action: {
-          label: 'Undo',
-          onClick: () => {
-            undoLastPropagation().catch(err => {
+      // Show one aggregate result with an undo action only for successful targets.
+      const failed = result.failed ?? 0;
+      const notify = failed > 0
+        ? result.count > 0 ? toast.warning : toast.error
+        : toast.success;
+      notify(
+        failed > 0
+          ? `${result.count} propagated; ${failed} failed`
+          : `Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`,
+        {
+        title: failed > 0
+          ? result.count > 0 ? 'Translation Partially Propagated' : 'Propagation Failed'
+          : 'Translation Propagated',
+          duration: 8000,
+        dedupeKey: 'segment-propagation',
+        ...(result.count > 0 ? { action: {
+            label: 'Undo',
+            onClick: () => {
+              if (!ownsUndo(owner)) return;
+            undoLastPropagation(result).catch(err => {
               console.error('Undo failed:', err);
-              toast.error('Failed to undo propagation');
+              if (!ownsUndo(owner)) return;
+              toast.error('Failed to undo propagation', { dedupeKey: 'segment-propagation-undo' });
             });
           },
-        },
+        } } : {}),
       });
     } catch (err) {
       console.error('Propagation failed:', err);
-      toast.error('Failed to propagate translation');
+      if (!ownsOperation(owner)) return;
+      toast.error('Failed to propagate translation', { dedupeKey: 'segment-propagation' });
     } finally {
-      setLoading(false);
+      if (owner.operationToken === operationRef.current) setLoading(false);
     }
   };
 

@@ -14,13 +14,16 @@ use super::schema::SCHEMA_SQL;
 pub enum DbError {
     #[error("Database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    
+
     #[error("Connection pool error: {0}")]
     Pool(#[from] r2d2::Error),
-    
+
     #[error("Database not initialized")]
     NotInitialized,
-    
+
+    #[error("Validation error: {0}")]
+    Validation(String),
+
     #[error("Migration error: {0}")]
     Migration(String),
 }
@@ -36,6 +39,48 @@ pub struct Database {
 impl Database {
     /// Create a new database connection pool
     pub fn new(path: PathBuf) -> DbResult<Self> {
+        // A legacy database may be changed by SCHEMA_SQL below (CREATE TABLE
+        // IF NOT EXISTS can add modern tables), so snapshot it first.
+        if path.as_os_str() != ":memory:"
+            && path.exists()
+            && std::fs::metadata(&path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
+            let needs_backup = match rusqlite::Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) {
+                Ok(conn) => {
+                    let version = super::migrations::get_version(&conn)
+                        .map_err(|e| DbError::Migration(e.to_string()))?;
+                    if version > 5 {
+                        // Never let SCHEMA_SQL run against a database newer than
+                        // this build; it may destroy data needed by that schema.
+                        return Err(DbError::Migration(format!(
+                            "database schema version {} is newer than supported version {}",
+                            version,
+                            super::schema::SCHEMA_VERSION
+                        )));
+                    }
+                    let requires_compatibility_repair = if version == super::schema::SCHEMA_VERSION {
+                        super::migrations::requires_compatibility_mutation(&conn)
+                            .map_err(|e| DbError::Migration(e.to_string()))?
+                    } else {
+                        false
+                    };
+                    // Preserve snapshots for every historical v1/v2/v4/v5
+                    // lineage; the shape predicate additionally catches a
+                    // legacy repair whose database records the current v3.
+                    version != super::schema::SCHEMA_VERSION || requires_compatibility_repair
+                }
+                Err(_) => true,
+            };
+            if needs_backup {
+                super::migrations::backup_before_schema_initialization(&path)
+                    .map_err(|e| DbError::Migration(e.to_string()))?;
+            }
+        }
         let manager = SqliteConnectionManager::file(&path)
             .with_flags(
                 OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -61,17 +106,20 @@ impl Database {
 
         let db = Self { pool, path };
         db.initialize()?;
+        if db.path.as_os_str() != ":memory:" {
+            super::project_backup::recover_pending_restores(&db)
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+        }
 
         Ok(db)
     }
 
     /// Create an in-memory database (for testing)
     pub fn in_memory() -> DbResult<Self> {
-        let manager = SqliteConnectionManager::memory()
-            .with_init(|conn| {
-                conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-                Ok(())
-            });
+        let manager = SqliteConnectionManager::memory().with_init(|conn| {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            Ok(())
+        });
 
         let pool = Pool::builder().max_size(1).build(manager)?;
 
@@ -86,8 +134,23 @@ impl Database {
 
     /// Initialize the database schema
     fn initialize(&self) -> DbResult<()> {
-        let conn = self.get()?;
+        let mut conn = self.get()?;
+        // Repair legacy card tables before the current schema's project index
+        // is created; this also covers databases whose version was recorded as
+        // current by an earlier build.
+        super::migrations::repair_legacy_character_cards(&mut conn)
+            .map_err(|e| DbError::Migration(e.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)?;
+        super::migrations::ensure_parser_metadata_column(&conn)
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        // Compatibility migrations must complete before startup recovery
+        // inspects restore_journal's publication columns.  File-backed
+        // databases were snapshotted in `new` before schema initialization;
+        // the in-memory path has no external mutation boundary.
+        if self.path.as_os_str() != ":memory:" {
+            super::migrations::migrate(&mut conn)
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -117,10 +180,10 @@ impl Database {
     pub fn backup(&self, dest_path: &PathBuf) -> DbResult<()> {
         let src = self.get()?;
         let mut dest = rusqlite::Connection::open(dest_path)?;
-        
+
         let backup = rusqlite::backup::Backup::new(&src, &mut dest)?;
         backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
-        
+
         Ok(())
     }
 
@@ -134,24 +197,12 @@ impl Database {
     /// Get database statistics
     pub fn stats(&self) -> DbResult<DbStats> {
         let conn = self.get()?;
-        
-        let page_count: i64 = conn.query_row(
-            "PRAGMA page_count;",
-            [],
-            |row| row.get(0),
-        )?;
-        
-        let page_size: i64 = conn.query_row(
-            "PRAGMA page_size;",
-            [],
-            |row| row.get(0),
-        )?;
-        
-        let freelist_count: i64 = conn.query_row(
-            "PRAGMA freelist_count;",
-            [],
-            |row| row.get(0),
-        )?;
+
+        let page_count: i64 = conn.query_row("PRAGMA page_count;", [], |row| row.get(0))?;
+
+        let page_size: i64 = conn.query_row("PRAGMA page_size;", [], |row| row.get(0))?;
+
+        let freelist_count: i64 = conn.query_row("PRAGMA freelist_count;", [], |row| row.get(0))?;
 
         Ok(DbStats {
             size_bytes: page_count * page_size,
@@ -206,24 +257,65 @@ mod tests {
     #[test]
     fn test_transaction() {
         let db = Database::in_memory().unwrap();
-        
-        let result = db.transaction(|conn| {
-            conn.execute(
-                "INSERT INTO app_settings (key, value) VALUES ('test', 'value')",
-                [],
-            )?;
-            Ok(42)
-        }).unwrap();
-        
+
+        let result = db
+            .transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES ('test', 'value')",
+                    [],
+                )?;
+                Ok(42)
+            })
+            .unwrap();
+
         assert_eq!(result, 42);
-        
+
         let conn = db.get().unwrap();
-        let value: String = conn.query_row(
-            "SELECT value FROM app_settings WHERE key = 'test'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        
+        let value: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
         assert_eq!(value, "value");
+    }
+
+    #[test]
+    fn startup_migrates_restore_journal_before_recovery_reads_publication_columns() {
+        let path = std::env::temp_dir().join(format!(
+            "housecat-restore-migration-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (1);
+                 CREATE TABLE restore_journal(
+                    restore_id TEXT PRIMARY KEY, token TEXT NOT NULL,
+                    project_id TEXT NOT NULL, destination TEXT NOT NULL,
+                    row_ids TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
+                 );",
+            )
+            .unwrap();
+        }
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        let columns = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(restore_journal)")
+                .unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert!(columns.iter().any(|column| column == "publish_path"));
+        assert!(columns.iter().any(|column| column == "publish_state"));
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 }

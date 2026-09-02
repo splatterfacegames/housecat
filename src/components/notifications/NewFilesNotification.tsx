@@ -30,13 +30,20 @@ interface ImportToast {
   isCommit?: boolean;
 }
 
+interface PendingCheckpointFile {
+  filename: string;
+  owner: { projectId: string; sessionToken: number; path: string };
+}
+
 export function NewFilesNotification() {
-  const { currentProject, files, importFile } = useProjectStore();
+  const { currentProject, files, importFile, isImportOperationOwned, getProjectSessionToken } = useProjectStore();
   const [toasts, setToasts] = useState<ImportToast[]>([]);
   const importingRef = useRef<Set<string>>(new Set());
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const importedFilesRef = useRef<string[]>([]);
+  const pendingCheckpointFilesRef = useRef<PendingCheckpointFile[]>([]);
+  const checkpointInFlightRef = useRef(false);
+  const projectSessionToken = getProjectSessionToken();
 
   // Show a toast notification
   const showToast = useCallback((filename: string, success: boolean, message?: string, isCommit?: boolean) => {
@@ -54,24 +61,48 @@ export function NewFilesNotification() {
 
   // Create a checkpoint commit for imported files
   const createCheckpoint = useCallback(async () => {
-    if (!currentProject?.path || importedFilesRef.current.length === 0) return;
+    if (checkpointInFlightRef.current) return;
+    const pending = pendingCheckpointFilesRef.current;
+    const owner = pending[0]?.owner;
+    if (!owner) return;
+    if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) {
+      // A pending result belongs to a detached session. It must not leak into
+      // a later project/session, even if that project has the same ID.
+      pendingCheckpointFilesRef.current = [];
+      return;
+    }
 
-    const files = importedFilesRef.current;
-    importedFilesRef.current = [];
+    const files = pendingCheckpointFilesRef.current
+      .filter(file => file.owner.projectId === owner.projectId && file.owner.sessionToken === owner.sessionToken);
+    pendingCheckpointFilesRef.current = pendingCheckpointFilesRef.current.slice(files.length);
+    checkpointInFlightRef.current = true;
 
     try {
       const message = files.length === 1
-        ? `Import ${files[0]}`
+        ? `Import ${files[0]?.filename ?? 'file'}`
         : `Import ${files.length} files`;
 
-      console.log('[AutoImport] Creating checkpoint:', message);
-      await gitApi.createCheckpoint(currentProject.path, message);
+      await gitApi.createCheckpoint(owner.path, message, {
+        notification: 'silent',
+        operation: 'auto-import-checkpoint',
+      });
+      if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) return;
       showToast(`${files.length} file${files.length > 1 ? 's' : ''}`, true, 'Checkpoint created', true);
-    } catch (error) {
-      console.error('[AutoImport] Failed to create checkpoint:', error);
+    } catch {
+      console.error('[AutoImport] checkpoint failed');
       // Don't show error toast for this - it's a background operation
+    } finally {
+      checkpointInFlightRef.current = false;
+      // Results that settle while the checkpoint is in flight need their own
+      // grace-period timer; never let an in-flight request consume them.
+      if (pendingCheckpointFilesRef.current.length > 0 && !commitTimeoutRef.current) {
+        commitTimeoutRef.current = setTimeout(() => {
+          commitTimeoutRef.current = null;
+          void createCheckpoint();
+        }, COMMIT_GRACE_PERIOD);
+      }
     }
-  }, [currentProject?.path, showToast]);
+  }, [getProjectSessionToken, showToast]);
 
   // Schedule a commit after grace period
   const scheduleCommit = useCallback(() => {
@@ -82,39 +113,70 @@ export function NewFilesNotification() {
 
     // Schedule new commit
     commitTimeoutRef.current = setTimeout(() => {
-      createCheckpoint();
+      commitTimeoutRef.current = null;
+      void createCheckpoint();
     }, COMMIT_GRACE_PERIOD);
   }, [createCheckpoint]);
 
+  // Discard pending checkpoint work only when the project/session changes or
+  // the component unmounts. Polling dependencies can change after a durable
+  // import and must not cancel that import's checkpoint promise.
+  useEffect(() => () => {
+    if (commitTimeoutRef.current) {
+      clearTimeout(commitTimeoutRef.current);
+      commitTimeoutRef.current = null;
+    }
+    pendingCheckpointFilesRef.current = [];
+  }, [currentProject?.id, projectSessionToken]);
+
   // Auto-import a file
-  const autoImport = useCallback(async (file: UntrackedFile) => {
+  const autoImport = useCallback(async (file: UntrackedFile, expectedProjectId: string, expectedSessionToken: number) => {
     // Skip if already importing this file
     if (importingRef.current.has(file.path)) return;
 
     importingRef.current.add(file.path);
+    const projectId = expectedProjectId;
 
     try {
-      console.log('[AutoImport] Importing:', file.filename);
-      await importFile(file.path);
-      showToast(file.filename, true);
+      const result = await importFile(file.path, { projectId, sessionToken: expectedSessionToken });
+      const activeProject = useProjectStore.getState().currentProject;
+      if (!result.file_id || activeProject?.id !== projectId || getProjectSessionToken() !== expectedSessionToken) return;
 
-      // Track this file for batched commit
-      importedFilesRef.current.push(file.filename);
+      // UI ownership is intentionally separate from durable success. A newer
+      // import may own selection/toasts while this result still needs its
+      // checkpoint promise fulfilled.
+      if (result.owned && isImportOperationOwned(result.operationToken, projectId)) {
+        showToast(file.filename, true);
+      }
+
+      pendingCheckpointFilesRef.current.push({
+        filename: file.filename,
+        owner: { projectId, sessionToken: expectedSessionToken, path: activeProject.path },
+      });
       scheduleCommit();
     } catch (error) {
-      console.error('[AutoImport] Failed to import:', file.filename, error);
+      if (useProjectStore.getState().currentProject?.id !== projectId || getProjectSessionToken() !== expectedSessionToken) return;
+      console.error('[AutoImport] import failed');
       showToast(file.filename, false, error instanceof Error ? error.message : 'Import failed');
     } finally {
       importingRef.current.delete(file.path);
     }
-  }, [importFile, showToast, scheduleCommit]);
+  }, [getProjectSessionToken, importFile, isImportOperationOwned, showToast, scheduleCommit]);
 
   // Check for untracked files and auto-import them
   const checkAndImport = useCallback(async () => {
     if (!currentProject?.path) return;
 
+    const projectId = currentProject.id;
+    const sessionToken = getProjectSessionToken();
+    const projectPath = currentProject.path;
+
     try {
-      const untracked = await gitApi.getUntrackedFiles(currentProject.path);
+      const untracked = await gitApi.getUntrackedFiles(projectPath, {
+        notification: 'silent',
+        operation: 'auto-import-scan',
+      });
+      if (useProjectStore.getState().currentProject?.id !== projectId || getProjectSessionToken() !== sessionToken) return;
       const known = new Set(
         files.map((f) => f.relative_path.split(/[/\\]/).pop() || f.filename)
       );
@@ -122,21 +184,19 @@ export function NewFilesNotification() {
       // Auto-import each file the project doesn't already track
       for (const file of untracked) {
         if (known.has(file.filename)) continue;
-        autoImport(file);
+        void autoImport(file, projectId, sessionToken);
       }
-    } catch (error) {
+    } catch {
       // Silently fail - project may not be a git repo
-      console.debug('[AutoImport] Error checking untracked files:', error);
+      console.debug('[AutoImport] scan failed');
     }
-  }, [currentProject?.path, files, autoImport]);
+  }, [currentProject?.id, currentProject?.path, files, autoImport, getProjectSessionToken]);
 
   // Set up polling
   useEffect(() => {
     if (!currentProject?.path) {
       return;
     }
-
-    console.log('[AutoImport] Starting auto-import polling for project:', currentProject.id);
 
     // Initial check
     checkAndImport();
@@ -152,7 +212,6 @@ export function NewFilesNotification() {
 
     // Also check on window focus
     const handleFocus = () => {
-      console.log('[AutoImport] Window focused, checking for new files');
       checkAndImport();
     };
     window.addEventListener('focus', handleFocus);
@@ -160,9 +219,6 @@ export function NewFilesNotification() {
     return () => {
       if (pollTimeoutRef.current) {
         clearTimeout(pollTimeoutRef.current);
-      }
-      if (commitTimeoutRef.current) {
-        clearTimeout(commitTimeoutRef.current);
       }
       window.removeEventListener('focus', handleFocus);
     };

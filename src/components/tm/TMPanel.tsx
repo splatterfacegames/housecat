@@ -6,8 +6,8 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useMemo, useEffect, useRef } from 'react';
-import { useTmStore } from '../../stores/tmStore';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
+import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -29,10 +29,39 @@ export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
   const concordanceInputRef = useRef<HTMLInputElement>(null);
 
-  const { currentMatches, concordanceResults, isSearching, concordanceSearch } = useTmStore();
+  const { currentMatches, matchRequest, concordanceResults, isSearching, concordanceSearch, clearConcordance } = useTmStore();
   const { insertMatch } = useEditorStore();
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
+  const concordanceSettingsKey = currentProject
+    ? JSON.stringify({ tmIds: currentProject.settings.tm_ids || [], source: currentProject.source_lang, target: currentProject.target_lang, threshold: currentProject.settings.match_threshold })
+    : null;
+
+  // Revoke settled and pending concordance results before a settings/project
+  // replacement can render or act on the old source.
+  useLayoutEffect(() => {
+    clearConcordance();
+  }, [currentProject?.id, concordanceSettingsKey, clearConcordance]);
+
+  const insertOwnedMatch = (match: TmMatch, renderedRequestToken?: string) => {
+    const latestEditor = useEditorStore.getState();
+    const latestTm = useTmStore.getState();
+    const segment = latestEditor.currentSegment;
+    const activeProject = useProjectStore.getState().currentProject;
+    const activeFile = useProjectStore.getState().currentFile;
+    if (!segment || !activeProject || activeProject.id !== segment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== segment.file_id)) || !isTmMatchOwnedBy(latestTm.matchRequest, {
+      projectId: segment.project_id,
+      fileId: segment.file_id,
+      segmentId: segment.id,
+      selectionGeneration: latestEditor.selectionGeneration,
+      selectionToken: latestEditor.selectionToken,
+      matchThreshold: activeProject.settings.match_threshold,
+      requestToken: renderedRequestToken,
+    })) return;
+    const authorizedMatch = latestTm.currentMatches.find(candidate => candidate.tu.id === match.tu.id);
+    if (!authorizedMatch) return;
+    insertMatch(authorizedMatch.tu.target);
+  };
 
   // Focus concordance input when switching to concordance tab
   useEffect(() => {
@@ -49,7 +78,9 @@ export function TMPanel() {
       concordanceQuery,
       currentProject.source_lang,
       currentProject.target_lang,
-      tmIds
+      tmIds,
+      currentProject.id,
+      concordanceSettingsKey ?? undefined
     );
   };
 
@@ -106,7 +137,7 @@ export function TMPanel() {
       {/* Content */}
       <div style={{ flex: 1, overflow: 'hidden' }}>
         {tmPanelTab === 'matches' ? (
-          <MatchList matches={currentMatches} onInsert={insertMatch} />
+          <MatchList matches={currentMatches} requestToken={matchRequest?.token} onInsert={insertOwnedMatch} />
         ) : (
           <ConcordancePanel
             query={concordanceQuery}
@@ -124,10 +155,11 @@ export function TMPanel() {
 
 interface MatchListProps {
   matches: TmMatch[];
-  onInsert: (target: string) => void;
+  requestToken?: string | undefined;
+  onInsert: (match: TmMatch, requestToken?: string) => void;
 }
 
-function MatchList({ matches, onInsert }: MatchListProps) {
+function MatchList({ matches, requestToken, onInsert }: MatchListProps) {
   const { currentSegment } = useEditorStore();
   const currentSource = currentSegment?.source || '';
 
@@ -190,6 +222,7 @@ function MatchList({ matches, onInsert }: MatchListProps) {
           key={match.tu.id}
           match={match}
           index={index}
+          requestToken={requestToken}
           onInsert={onInsert}
         />
       ))}
@@ -200,10 +233,11 @@ function MatchList({ matches, onInsert }: MatchListProps) {
 interface MatchCardProps {
   match: TmMatch;
   index: number;
-  onInsert: (target: string) => void;
+  requestToken?: string | undefined;
+  onInsert: (match: TmMatch, requestToken?: string) => void;
 }
 
-function MatchCard({ match, index, onInsert }: MatchCardProps) {
+function MatchCard({ match, index, requestToken, onInsert }: MatchCardProps) {
   const [isHovered, setIsHovered] = useState(false);
 
   return (
@@ -217,7 +251,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
         overflow: 'hidden',
         cursor: 'pointer',
       }}
-      onClick={() => onInsert(match.tu.target)}
+      onClick={() => onInsert(match, requestToken)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -274,7 +308,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
           title="Insert (Ctrl+Num)"
           onClick={(e) => {
             e.stopPropagation();
-            onInsert(match.tu.target);
+            onInsert(match, requestToken);
           }}
         >
           <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />

@@ -22,11 +22,9 @@ pub mod git;
 // Machine Translation providers
 pub mod mt;
 
-// Encryption for secure sync
-pub mod crypto;
-
 // File system watcher
 pub mod watcher;
+pub mod resilience;
 
 // Tauri IPC commands
 pub mod commands;

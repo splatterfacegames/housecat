@@ -197,7 +197,7 @@ fn read_text_chunk(bytes: &[u8], keywords: &[&str]) -> CardResult<String> {
         if let Some(rank) = keywords.iter().position(|k| *k == keyword) {
             let value = chunk.data[keyword.len() + 1..].to_vec();
             let value = String::from_utf8_lossy(&value).to_string();
-            if found.as_ref().map_or(true, |(best, _)| rank < *best) {
+            if found.as_ref().is_none_or(|(best, _)| rank < *best) {
                 found = Some((rank, value));
             }
         }

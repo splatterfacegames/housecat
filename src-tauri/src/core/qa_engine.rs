@@ -123,7 +123,7 @@ impl QaEngine {
                         let preview = if t.len() > 30 {
                             format!("\"{}...\"", &t[..30])
                         } else {
-                            format!("\"{}\"", t)
+                            format!("\"{t}\"")
                         };
                         preview
                     })
@@ -297,10 +297,10 @@ impl QaEngine {
                         rule_name: rule.name.clone(),
                         category: rule.category,
                         severity: rule.severity,
-                        message: format!("Ending punctuation mismatch: source '{}', target '{}'", s, t),
+                        message: format!("Ending punctuation mismatch: source '{s}', target '{t}'"),
                         source_span: None,
                         target_span: None,
-                        suggestion: Some(format!("Consider ending with '{}'", s)),
+                        suggestion: Some(format!("Consider ending with '{s}'")),
                         auto_fixable: false,
                     })
                 } else {
@@ -337,8 +337,7 @@ impl QaEngine {
                     rule_name: rule.name.clone(),
                     category: rule.category,
                     severity: rule.severity,
-                    message: format!("Unbalanced brackets '{}{}': {} open, {} close", 
-                        open, close, target_open, target_close),
+                    message: format!("Unbalanced brackets '{open}{close}': {target_open} open, {target_close} close"),
                     source_span: None,
                     target_span: None,
                     suggestion: Some("Check bracket pairing".to_string()),
@@ -353,7 +352,7 @@ impl QaEngine {
                     rule_name: rule.name.clone(),
                     category: rule.category,
                     severity: QaSeverity::Warning, // Less severe than unbalanced
-                    message: format!("Bracket count mismatch for '{}{}'", open, close),
+                    message: format!("Bracket count mismatch for '{open}{close}'"),
                     source_span: None,
                     target_span: None,
                     suggestion: None,
@@ -607,8 +606,7 @@ impl QaEngine {
                 category: rule.category,
                 severity: rule.severity,
                 message: format!(
-                    "Placeholder mismatch. Source: {:?}, Target: {:?}",
-                    source_ph, target_ph
+                    "Placeholder mismatch. Source: {source_ph:?}, Target: {target_ph:?}"
                 ),
                 source_span: None,
                 target_span: None,
@@ -668,7 +666,7 @@ impl QaEngine {
                     rule_name: rule.name.clone(),
                     category: rule.category,
                     severity: rule.severity,
-                    message: format!("Translation exceeds maximum length ({}/{})", target_len, max_len),
+                    message: format!("Translation exceeds maximum length ({target_len}/{max_len})"),
                     source_span: None,
                     target_span: None,
                     suggestion: Some(format!("Shorten by {} characters", target_len - max_len)),
@@ -729,8 +727,7 @@ impl QaEngine {
                         category: rule.category,
                         severity: rule.severity,
                         message: format!(
-                            "Capitalization mismatch: source starts with '{}', target with '{}'",
-                            s, t
+                            "Capitalization mismatch: source starts with '{s}', target with '{t}'"
                         ),
                         source_span: None,
                         target_span: Some(TextSpan { start: 0, end: 1 }),
@@ -1024,7 +1021,7 @@ impl QaEngine {
                 rule_name: rule.name.clone(),
                 category: rule.category,
                 severity: rule.severity,
-                message: format!("Repeated punctuation: \"{}\"", repeated),
+                message: format!("Repeated punctuation: \"{repeated}\""),
                 source_span: None,
                 target_span: Some(TextSpan { 
                     start: m.start(), 

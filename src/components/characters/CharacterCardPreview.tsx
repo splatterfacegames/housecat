@@ -63,7 +63,11 @@ export function CharacterCardPreview({ card }: Props) {
       return;
     }
     characterApi
-      .readAvatar(card.id)
+      .readAvatar(card.id, {
+        notification: 'silent',
+        operation: 'character-avatar-lookup',
+        context: { cardId: card.id },
+      })
       .then((src) => {
         if (!cancelled) setAvatarSrc(src);
       })
@@ -221,6 +225,21 @@ export function CharacterCardPreview({ card }: Props) {
             />
           )}
           <Section title="Translator notes" body={data.creator_notes} />
+          {data.character_book?.entries?.length ? (
+            <div style={{ marginTop: SECTION_GAP }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--hc-text-subtle)', marginBottom: '8px' }}>
+                Lorebook ({data.character_book.entries.length})
+              </div>
+              {data.character_book.entries.map((entry, index) => (
+                <details key={index} style={{ marginBottom: '8px' }}>
+                  <summary style={{ cursor: 'pointer', fontSize: '13px', color: 'var(--hc-text)' }}>
+                    {entry.keys.join(', ') || `Entry ${index + 1}`} {entry.enabled ? '' : '(disabled)'}
+                  </summary>
+                  <div style={{ padding: '8px 0 4px', fontSize: '13px', lineHeight: 1.6, whiteSpace: 'pre-wrap', color: 'var(--hc-text)' }}>{entry.content}</div>
+                </details>
+              ))}
+            </div>
+          ) : null}
           {!data.description.trim() &&
             !data.personality.trim() &&
             !data.scenario.trim() &&

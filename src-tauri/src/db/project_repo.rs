@@ -149,8 +149,22 @@ impl<'a> ProjectRepository<'a> {
 
     /// Delete project
     pub fn delete_project(&self, id: &Uuid) -> DbResult<()> {
-        let conn = self.db.get()?;
-        conn.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        // Move shared cards' canonical owner before the project's cascading
+        // delete, so cards linked to another project remain usable there.
+        tx.execute(
+            "UPDATE character_cards SET project_id = (
+               SELECT pcc.project_id FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ? LIMIT 1
+             ) WHERE project_id = ? AND EXISTS (
+               SELECT 1 FROM project_character_cards pcc
+               WHERE pcc.character_card_id = character_cards.id AND pcc.project_id <> ?
+             )",
+            rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
+        )?;
+        tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -162,12 +176,13 @@ impl<'a> ProjectRepository<'a> {
     pub fn add_file(&self, file: &ProjectFile) -> DbResult<()> {
         let conn = self.db.get()?;
         let stats_json = serde_json::to_string(&file.stats).unwrap_or_default();
+        let metadata_json = serde_json::to_string(&file.metadata).unwrap_or_default();
         
         conn.execute(
             r#"
             INSERT INTO project_files 
-            (id, project_id, filename, format, relative_path, imported_at, modified_at, stats)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (id, project_id, filename, format, relative_path, imported_at, modified_at, stats, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 file.id.to_string(),
@@ -178,6 +193,7 @@ impl<'a> ProjectRepository<'a> {
                 file.imported_at.to_rfc3339(),
                 file.modified_at.to_rfc3339(),
                 stats_json,
+                metadata_json,
             ],
         )?;
         Ok(())
@@ -285,6 +301,7 @@ impl<'a> ProjectRepository<'a> {
                         total_words: 0,
                         translated_words: 0,
                     },
+                    metadata: std::collections::HashMap::new(),
                 };
 
                 // Save to database
@@ -313,6 +330,21 @@ impl<'a> ProjectRepository<'a> {
                 stats_json,
                 file.id.to_string(),
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Replace parser metadata captured during import/reimport.
+    pub fn update_file_metadata(
+        &self,
+        id: &Uuid,
+        metadata: &std::collections::HashMap<String, String>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        let metadata_json = serde_json::to_string(metadata).unwrap_or_default();
+        conn.execute(
+            "UPDATE project_files SET metadata = ?, modified_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+            params![metadata_json, id.to_string()],
         )?;
         Ok(())
     }
@@ -526,6 +558,12 @@ impl<'a> ProjectRepository<'a> {
             .get::<_, Option<String>>(7)?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let metadata: std::collections::HashMap<String, String> = row
+            .get::<_, Option<String>>(8)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
         Ok(ProjectFile {
             id: Uuid::parse_str(&row.get::<_, String>(0)?).unwrap(),
@@ -536,6 +574,7 @@ impl<'a> ProjectRepository<'a> {
             imported_at: crate::db::parse_datetime(&row.get::<_, String>(5)?),
             modified_at: crate::db::parse_datetime(&row.get::<_, String>(6)?),
             stats,
+            metadata,
         })
     }
 
@@ -593,5 +632,60 @@ mod tests {
         
         let loaded = repo.get_client(&client.id).unwrap().unwrap();
         assert_eq!(loaded.name, "Test Client");
+    }
+
+    #[test]
+    fn project_file_round_trip_preserves_parser_metadata() {
+        let db = Database::in_memory().unwrap();
+        let repo = ProjectRepository::new(&db);
+        let project = Project::new(
+            "Parser metadata".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            PathBuf::from("/tmp/parser-metadata"),
+        );
+        repo.create_project(&project).unwrap();
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("source_template".into(), "# heading\n".into());
+        metadata.insert("target_language".into(), "ja".into());
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id: project.id,
+            filename: "strings.md".into(),
+            format: FileFormat::Markdown,
+            relative_path: PathBuf::from("strings.md"),
+            imported_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            stats: FileStats::default(),
+            metadata: metadata.clone(),
+        };
+        repo.add_file(&file).unwrap();
+        assert_eq!(repo.get_file(&file.id).unwrap().unwrap().metadata, metadata);
+    }
+
+    #[test]
+    fn deleting_project_preserves_shared_cards_but_removes_private_cards() {
+        let db = Database::in_memory().unwrap();
+        let repo = ProjectRepository::new(&db);
+        let p1 = Project::new("One".into(), LanguageCode::new_unchecked("en"), LanguageCode::new_unchecked("ja"), PathBuf::from("/one"));
+        let p2 = Project::new("Two".into(), LanguageCode::new_unchecked("en"), LanguageCode::new_unchecked("ja"), PathBuf::from("/two"));
+        repo.create_project(&p1).unwrap();
+        repo.create_project(&p2).unwrap();
+        let shared = Uuid::new_v4();
+        let private = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        for (id, project) in [(shared, p1.id), (private, p1.id)] {
+            conn.execute("INSERT INTO character_cards (id,project_id,name,data) VALUES (?,?,?,?)", rusqlite::params![id.to_string(), project.to_string(), "Card", "{}"] ).unwrap();
+        }
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p1.id.to_string(), shared.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p2.id.to_string(), shared.to_string()]).unwrap();
+        conn.execute("INSERT INTO project_character_cards VALUES (?,?)", rusqlite::params![p1.id.to_string(), private.to_string()]).unwrap();
+        drop(conn);
+
+        repo.delete_project(&p1.id).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(conn.query_row("SELECT project_id FROM character_cards WHERE id=?", [shared.to_string()], |r| r.get::<_, String>(0)).unwrap(), p2.id.to_string());
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_character_cards WHERE project_id=? AND character_card_id=?", rusqlite::params![p2.id.to_string(), shared.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM character_cards WHERE id=?", [private.to_string()], |r| r.get::<_, i32>(0)).unwrap(), 0);
     }
 }

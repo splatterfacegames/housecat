@@ -1,6 +1,6 @@
 //! Text segmentation for splitting documents into translation units
-
 use regex::Regex;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Segmentation rules configuration
@@ -33,13 +33,11 @@ impl Default for SegmentationConfig {
 /// Text segmenter
 pub struct Segmenter {
     config: SegmentationConfig,
-    sentence_end_pattern: Regex,
     abbreviation_pattern: Option<Regex>,
 }
 
 impl Segmenter {
     pub fn new(config: SegmentationConfig) -> Self {
-        let sentence_end_pattern = Regex::new(r"[.!?。！？]+\s*").unwrap();
         
         let abbreviation_pattern = if !config.abbreviations.is_empty() {
             let pattern = config.abbreviations
@@ -48,14 +46,13 @@ impl Segmenter {
                 .collect::<Vec<_>>()
                 .join("|");
             // The abbreviation must be a whole word, otherwise "a test." matches "St".
-            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«\x22'])(?:{})\.\s*$", pattern)).ok()
+            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«\x22'])(?:{pattern})\.\s*$")).ok()
         } else {
             None
         };
 
         Self {
             config,
-            sentence_end_pattern,
             abbreviation_pattern,
         }
     }

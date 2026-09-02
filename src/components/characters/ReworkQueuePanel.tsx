@@ -7,7 +7,7 @@
  * translation.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReworkAssignee, ReworkStatus } from '../../types';
 import { useCharacterStore } from '../../stores/characterStore';
 
@@ -33,13 +33,32 @@ export function ReworkQueuePanel({ projectId }: Props) {
   const { reworkRequests, cards, loadReworkRequests, updateReworkRequest } =
     useCharacterStore();
   const [filter, setFilter] = useState<ReworkStatus | 'all'>('pending');
+  const ownerGeneration = useRef(0);
 
   useEffect(() => {
-    loadReworkRequests(projectId, filter === 'all' ? undefined : filter);
+    const generation = ++ownerGeneration.current;
+    void loadReworkRequests(projectId, filter === 'all' ? undefined : filter);
+    return () => {
+      if (ownerGeneration.current === generation) ownerGeneration.current += 1;
+    };
   }, [projectId, filter, loadReworkRequests]);
 
   const cardName = (cardId: string) =>
     cards.find((c) => c.id === cardId)?.data.name ?? 'Unknown character';
+
+  const visibleRequests = reworkRequests.filter(
+    (request) => filter === 'all' || request.status === filter
+  );
+
+  const updateAndRefresh = async (
+    requestId: string,
+    patch: Partial<{ status: ReworkStatus; assignee: ReworkAssignee }>
+  ) => {
+    const generation = ownerGeneration.current;
+    await updateReworkRequest(requestId, patch);
+    if (ownerGeneration.current !== generation) return;
+    await loadReworkRequests(projectId, filter === 'all' ? undefined : filter);
+  };
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '16px 24px' }}>
@@ -63,7 +82,7 @@ export function ReworkQueuePanel({ projectId }: Props) {
         ))}
       </div>
 
-      {reworkRequests.length === 0 ? (
+      {visibleRequests.length === 0 ? (
         <div
           style={{
             padding: '32px 0',
@@ -78,7 +97,7 @@ export function ReworkQueuePanel({ projectId }: Props) {
           here.
         </div>
       ) : (
-        reworkRequests.map((request) => (
+        visibleRequests.map((request) => (
           <div
             key={request.id}
             style={{
@@ -103,10 +122,9 @@ export function ReworkQueuePanel({ projectId }: Props) {
             <select
               value={request.assignee}
               onChange={(e) =>
-                updateReworkRequest(
+                updateAndRefresh(
                   request.id,
-                  request.status,
-                  e.target.value as ReworkAssignee
+                  { assignee: e.target.value as ReworkAssignee }
                 )
               }
               style={{
@@ -128,10 +146,9 @@ export function ReworkQueuePanel({ projectId }: Props) {
             <select
               value={request.status}
               onChange={(e) =>
-                updateReworkRequest(
+                updateAndRefresh(
                   request.id,
-                  e.target.value as ReworkStatus,
-                  request.assignee
+                  { status: e.target.value as ReworkStatus }
                 )
               }
               style={{

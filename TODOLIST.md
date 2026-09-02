@@ -609,7 +609,7 @@ This document tracks the development progress of HouseCat, a Computer-Assisted T
 - [ ] Per-segment MT on demand
 - [ ] Batch MT (pre-translate)
 - [ ] MT provider configuration UI
-- [ ] API key secure storage (encrypted in OS keychain)
+- [ ] API key secure storage (OS keychain; future, not implemented)
 - [ ] MT usage logging
 - [ ] MT confidence scores display
 - [ ] MT for selected text only
@@ -899,7 +899,7 @@ Create TM from source + existing translation pairs:
 
 ### 2.6 Sync & Backup
 
-- [ ] Device sync (E2E encrypted)
+- [ ] Device sync (future E2E encryption)
 - [ ] Key management UI (generate, backup, restore)
 - [ ] Self-host option (Docker deployment)
 - [ ] Local automated backups (configurable frequency)
@@ -1281,9 +1281,9 @@ Create TM from source + existing translation pairs:
 
 ### Security
 
-- [x] API key encryption (ChaCha20-Poly1305)
+- [ ] API key secure storage (OS keychain; not implemented)
 - [ ] Secure key storage (OS keychain integration via Tauri)
-- [ ] E2E encryption for sync
+- [ ] E2E encryption for future sync
 - [ ] No telemetry/data collection (verify)
 - [ ] Audit logging for sensitive operations
 - [ ] Secure IPC (Tauri permissions)

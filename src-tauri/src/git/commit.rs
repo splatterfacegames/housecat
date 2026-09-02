@@ -314,8 +314,8 @@ mod tests {
         let repo = GitRepo::init(dir.path()).unwrap();
         
         for i in 0..5 {
-            fs::write(dir.path().join(format!("file{}.txt", i)), format!("Content {}", i)).unwrap();
-            repo.create_checkpoint(&format!("Commit {}", i)).unwrap();
+            fs::write(dir.path().join(format!("file{i}.txt")), format!("Content {i}")).unwrap();
+            repo.create_checkpoint(&format!("Commit {i}")).unwrap();
         }
         
         let history = repo.get_history(Some(10)).unwrap();

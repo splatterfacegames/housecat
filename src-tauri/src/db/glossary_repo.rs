@@ -201,10 +201,9 @@ impl<'a> GlossaryRepository<'a> {
         let sql = format!(
             r#"
             SELECT * FROM glossary_entries 
-            WHERE glossary_id IN ({}) AND source_term LIKE ?
+            WHERE glossary_id IN ({placeholders}) AND source_term LIKE ?
             ORDER BY source_term
-            "#,
-            placeholders
+            "#
         );
 
         let mut stmt = conn.prepare(&sql)?;
@@ -213,7 +212,7 @@ impl<'a> GlossaryRepository<'a> {
             .iter()
             .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>)
             .collect();
-        params.push(Box::new(format!("%{}%", query)));
+        params.push(Box::new(format!("%{query}%")));
 
         let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
         
@@ -238,8 +237,7 @@ impl<'a> GlossaryRepository<'a> {
         let conn = self.db.get()?;
         let placeholders = glossary_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "SELECT * FROM glossary_entries WHERE glossary_id IN ({}) AND status = 'approved'",
-            placeholders
+            "SELECT * FROM glossary_entries WHERE glossary_id IN ({placeholders}) AND status = 'approved'"
         );
 
         let mut stmt = conn.prepare(&sql)?;
@@ -251,30 +249,9 @@ impl<'a> GlossaryRepository<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         
         // Filter to entries that match in text
-        let text_lower = text.to_lowercase();
         let matching: Vec<GlossaryEntry> = entries
             .into_iter()
-            .filter(|entry| {
-                let term = if entry.case_sensitive {
-                    entry.source_term.clone()
-                } else {
-                    entry.source_term.to_lowercase()
-                };
-                
-                if entry.exact_match {
-                    // Word boundary check
-                    let pattern = format!(r"\b{}\b", regex::escape(&term));
-                    regex::Regex::new(&pattern)
-                        .map(|re| re.is_match(if entry.case_sensitive { text } else { &text_lower }))
-                        .unwrap_or(false)
-                } else {
-                    if entry.case_sensitive {
-                        text.contains(&term)
-                    } else {
-                        text_lower.contains(&term)
-                    }
-                }
-            })
+            .filter(|entry| entry.matches_in(text).is_some())
             .collect();
         
         Ok(matching)

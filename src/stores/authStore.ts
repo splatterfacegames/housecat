@@ -8,6 +8,7 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { authApi, type AuthUser } from '../lib/authApi';
+import { resetMtApiConfiguration } from './mtConfigStore';
 
 interface AuthState {
   // State
@@ -76,6 +77,7 @@ export const useAuthStore = create<AuthState>()(
       // Logout action
       logout: () => {
         authApi.logout();
+        resetMtApiConfiguration();
         set({
           user: null,
           isAuthenticated: false,

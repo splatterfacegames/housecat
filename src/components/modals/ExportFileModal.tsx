@@ -39,7 +39,16 @@ const EXPORT_FORMATS: ExportFormat[] = [
     name: 'XLIFF',
     description: 'Industry standard bilingual format',
     extension: 'xliff',
-    sourceExtensions: ['xliff', 'xlf', 'sdlxliff'],
+    sourceExtensions: ['xliff', 'xlf'],
+    Icon: CodeOutlinedIcon,
+    color: 'var(--hc-primary)',
+  },
+  {
+    id: 'sdlxliff',
+    name: 'SDLXLIFF',
+    description: 'Trados SDLXLIFF with segment status metadata',
+    extension: 'sdlxliff',
+    sourceExtensions: ['sdlxliff'],
     Icon: CodeOutlinedIcon,
     color: 'var(--hc-primary)',
   },
@@ -206,7 +215,11 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
     setExportError(null);
     setIsExporting(true);
     try {
-      await fileApi.export(fileId, destination, selectedFormat.id);
+      await fileApi.export(fileId, destination, selectedFormat.id, {
+        notification: 'silent',
+        operation: 'file-export',
+        context: { fileId, format: selectedFormat.id },
+      });
       addNotification({
         type: 'success',
         title: 'Export successful',
@@ -241,6 +254,9 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
 
       {/* Modal */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-file-modal-title"
         style={{
           position: 'fixed',
           top: '50%',
@@ -279,6 +295,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
             </div>
             <div>
               <h2
+                id="export-file-modal-title"
                 style={{
                   fontSize: '20px',
                   fontWeight: 500,

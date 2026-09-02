@@ -17,6 +17,7 @@ import { StatusIndicator } from './StatusIndicator';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { useCharacterStore } from '../../stores/characterStore';
 import { isUntranslated } from '../../lib/segmentStatus';
 
 // MUI Icons
@@ -63,6 +64,10 @@ export const SegmentRow = memo(function SegmentRow({
     toggleBookmark,
   } = useEditorStore();
   const { openPropagationModal } = useUIStore();
+  const { speakers, cards } = useCharacterStore();
+  const speaker = ((segment.metadata?.properties?.speaker || segment.metadata?.properties?.character || segment.metadata?.resname || '').split(',')[0]?.trim() ?? '');
+  const speakerMapping = speaker ? speakers.find((item) => item.project_id === segment.project_id && item.speaker === speaker) : undefined;
+  const speakerCard = speakerMapping?.card_id ? cards.find((card) => card.id === speakerMapping.card_id) : undefined;
 
   // Context menu state
   const [contextMenuPosition, setContextMenuPosition] = useState<ContextMenuPosition | null>(null);
@@ -71,53 +76,63 @@ export const SegmentRow = memo(function SegmentRow({
   const [isHovered, setIsHovered] = useState(false);
 
   // Get identical segments count for this segment
-  const identicalSegments = getIdenticalSegments(segment.id);
+  const identicalSegments = getIdenticalSegments(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
 
   // Check if this segment has QA issues
-  const hasQaIssues = segmentsWithQaIssues.has(segment.id);
+  const hasQaIssues = segmentsWithQaIssues.has(`${segment.project_id}\u0000${segment.file_id}\u0000${segment.id}`);
 
   // Check if this segment is bookmarked
-  const segmentIsBookmarked = isBookmarked(segment.id);
+  const segmentIsBookmarked = isBookmarked(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
 
   // Handle bookmark toggle
   const handleToggleBookmark = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    toggleBookmark(segment.id);
-  }, [segment.id, toggleBookmark]);
+    toggleBookmark(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
+  }, [segment.id, segment.project_id, segment.file_id, toggleBookmark]);
 
   // Handle right-click
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     // First select this segment
-    selectSegmentById(segment.id);
-    // Then show context menu
-    setContextMenuPosition({ x: e.clientX, y: e.clientY });
-  }, [segment.id, selectSegmentById]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) setContextMenuPosition({ x: e.clientX, y: e.clientY });
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById]);
 
   // Context menu handlers
   const handleCopySource = useCallback(() => {
-    selectSegmentById(segment.id).then(() => copySourceToTarget());
-  }, [segment.id, selectSegmentById, copySourceToTarget]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) copySourceToTarget();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, copySourceToTarget]);
 
   const handlePropagate = useCallback(() => {
-    selectSegmentById(segment.id).then(() => openPropagationModal());
-  }, [segment.id, selectSegmentById, openPropagationModal]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) openPropagationModal();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, openPropagationModal]);
 
   const handleToggleLock = useCallback(() => {
-    selectSegmentById(segment.id).then(() => lockSegment(!segment.locked));
-  }, [segment.id, segment.locked, selectSegmentById, lockSegment]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) void lockSegment(!segment.locked);
+    });
+  }, [segment.id, segment.project_id, segment.file_id, segment.locked, selectSegmentById, lockSegment]);
 
   const handleConfirm = useCallback(() => {
-    selectSegmentById(segment.id).then(() => confirmSegment());
-  }, [segment.id, selectSegmentById, confirmSegment]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) void confirmSegment();
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, confirmSegment]);
 
   const handleClearTarget = useCallback(() => {
-    selectSegmentById(segment.id).then(() => setEditingTarget(''));
-  }, [segment.id, selectSegmentById, setEditingTarget]);
+    void selectSegmentById(segment.id, { projectId: segment.project_id, fileId: segment.file_id }).then(selected => {
+      if (selected) setEditingTarget('');
+    });
+  }, [segment.id, segment.project_id, segment.file_id, selectSegmentById, setEditingTarget]);
 
   // Handle status change
   const handleStatusChange = (newStatus: SegmentStatus) => {
-    setSegmentStatus(segment.id, newStatus);
+    setSegmentStatus(segment.id, newStatus, { projectId: segment.project_id, fileId: segment.file_id });
   };
 
   // Check if segment has notes
@@ -297,6 +312,15 @@ export const SegmentRow = memo(function SegmentRow({
           overflow: 'hidden',
         }}
       >
+        {speaker && (
+          <div
+            title={speakerCard ? `Character card: ${speakerCard.data.name}` : 'No character card linked'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginBottom: '8px', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'var(--hc-bg-hover)', color: 'var(--hc-text-subtle)', fontSize: '11px', fontWeight: 500 }}
+          >
+            <span style={{ width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '50%', backgroundColor: 'var(--hc-primary)', color: 'white', fontSize: '9px' }}>{(speakerCard?.data.name || speaker).slice(0, 1).toUpperCase()}</span>
+            {speakerCard?.data.name || speaker}
+          </div>
+        )}
         <div
           style={{
             color: 'var(--hc-text)',

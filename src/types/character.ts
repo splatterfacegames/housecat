@@ -15,7 +15,23 @@ export interface CharacterCardData {
   tags: string[];
   creator: string;
   character_version: string;
+  character_book?: CharacterBook;
   extensions?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface CharacterBookEntry {
+  keys: string[];
+  content: string;
+  insertion_order: number;
+  enabled: boolean;
+  [key: string]: unknown;
+}
+
+export interface CharacterBook {
+  name?: string;
+  description?: string;
+  entries: CharacterBookEntry[];
   [key: string]: unknown;
 }
 
@@ -73,13 +89,16 @@ export interface ReworkRequest {
   resolved_at?: string | null;
 }
 
+export type ReworkRequestPatch = Partial<Pick<ReworkRequest, 'status' | 'assignee'>>;
+
 /**
  * Result of saving a card. `stale_segment_count` is informational only —
- * queueing those lines is a separate, explicit action.
+ * queueing those lines is a separate, explicit action. `null` means the card
+ * was saved but the optional stale-line lookup was unavailable.
  */
 export interface SaveCardResult {
   card: CharacterCard;
-  stale_segment_count: number;
+  stale_segment_count: number | null;
 }
 
 export type CardSpec = 'v2' | 'v3';

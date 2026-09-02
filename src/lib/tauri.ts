@@ -105,3 +105,23 @@ export async function saveDialog(options?: SaveDialogOptions): Promise<string | 
   const { save } = await import('@tauri-apps/plugin-dialog');
   return save(options);
 }
+
+/** Check a native path before deriving a restore destination. */
+export async function pathExists(path: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  const { exists } = await import('@tauri-apps/plugin-fs');
+  return exists(path);
+}
+
+/** Open the desktop log directory so a user can attach diagnostics. */
+export async function openLogsDirectory(): Promise<void> {
+  if (!isTauri()) {
+    requireDevBuild('Opening application logs');
+    return;
+  }
+  const { invoke } = await import('./api');
+  await invoke<void>('open_logs_directory', undefined, {
+    notification: 'silent',
+    operation: 'open-logs-directory',
+  });
+}

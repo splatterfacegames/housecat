@@ -1,0 +1,313 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({
+  currentResult: { translated_text: 'MT suggestion', provider: 'deepl' } as { translated_text: string; provider: string } | null,
+  resultIdentity: 'request-a' as string | null,
+  resultOwned: true,
+  settingsModalOpen: false,
+  commandPaletteOpen: false,
+}));
+
+const tmState = vi.hoisted(() => ({
+  currentMatches: [{ tu: { id: 'tu-a', target: 'A target' } }],
+  matchRequest: {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
+    token: 'tm-match-a', status: 'ready' as const,
+  },
+}));
+
+const projectState = vi.hoisted(() => ({
+  currentFile: { id: 'file-a', project_id: 'project-a' } as { id: string; project_id: string } | null,
+}));
+
+const mocks = vi.hoisted(() => ({
+  insertMatch: vi.fn(),
+  selectSegmentById: vi.fn(),
+  goToMatchSource: vi.fn(),
+  openStatisticsModal: vi.fn(),
+  nextWithNote: vi.fn(),
+  previousUntranslated: vi.fn(),
+  saveSegment: vi.fn(),
+  openNewProjectModal: vi.fn(),
+  noop: vi.fn(),
+}));
+
+const editorState = vi.hoisted(() => ({
+  confirmSegment: mocks.noop,
+  copySourceToTarget: mocks.noop,
+  nextSegment: mocks.noop,
+  previousSegment: mocks.noop,
+  nextUntranslated: mocks.noop,
+  nextTranslated: mocks.noop,
+  previousUntranslated: mocks.previousUntranslated,
+  nextWithNote: mocks.nextWithNote,
+  previousWithNote: mocks.noop,
+  nextUniqueSegment: mocks.noop,
+  saveSegment: mocks.saveSegment,
+  insertMatch: mocks.insertMatch,
+  undo: mocks.noop,
+  redo: mocks.noop,
+  canUndo: () => false,
+  canRedo: () => false,
+  currentSegment: null as { id: string; project_id: string; file_id: string; source: string; target: string } | null,
+  selectionGeneration: 1,
+  selectionToken: '',
+  lockSegment: mocks.noop,
+  setEditingTarget: mocks.noop,
+  cycleCase: mocks.noop,
+  insertAllMissingTags: mocks.noop,
+  historyBack: mocks.noop,
+  historyForward: mocks.noop,
+  canHistoryBack: () => false,
+  canHistoryForward: () => false,
+  toggleBookmark: mocks.noop,
+  nextBookmark: mocks.noop,
+  previousBookmark: mocks.noop,
+  selectSegmentById: mocks.selectSegmentById,
+}));
+
+vi.mock('../stores/editorStore', () => ({
+  useEditorStore: Object.assign(() => editorState, { getState: () => editorState }),
+}));
+vi.mock('../stores/uiStore', () => ({
+  useUIStore: Object.assign(() => ({
+    openSettingsModal: mocks.noop,
+    openNewProjectModal: mocks.openNewProjectModal,
+    openImportFileModal: mocks.noop,
+    openCheckpointModal: mocks.noop,
+    openPropagationModal: mocks.noop,
+    openJumpToSegmentModal: mocks.noop,
+    openSearchSegmentModal: mocks.noop,
+    openBatchQaModal: mocks.noop,
+    openStatisticsModal: mocks.openStatisticsModal,
+    openPretranslateModal: mocks.noop,
+    openFindReplaceModal: mocks.noop,
+    openKeyboardShortcutsModal: mocks.noop,
+    toggleLeftPanel: mocks.noop,
+    toggleRightPanel: mocks.noop,
+    setActiveRightPanel: mocks.noop,
+    openConcordanceSearch: mocks.noop,
+    openAddGlossaryTermModal: mocks.noop,
+    commandPaletteOpen: false,
+    toggleCommandPalette: mocks.noop,
+  }), {
+    getState: () => ({ lastSearch: null, commandPaletteOpen: state.commandPaletteOpen, settingsModalOpen: state.settingsModalOpen }),
+  }),
+}));
+vi.mock('../stores/projectStore', () => ({
+  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a', source_lang: 'en', target_lang: 'ja', settings: { glossary_ids: [] } }, currentFile: projectState.currentFile }), {
+    getState: () => ({ currentProject: { id: 'project-a', source_lang: 'en', target_lang: 'ja', settings: { glossary_ids: [] } }, currentFile: projectState.currentFile }),
+  }),
+}));
+vi.mock('../stores/tmStore', () => ({
+  useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: mocks.goToMatchSource }), {
+    getState: () => tmState,
+  }),
+  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number; requestToken?: string | null }) =>
+    Boolean(request && request.status === 'ready' && typeof owner.requestToken === 'string' && request.token === owner.requestToken && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
+}));
+vi.mock('../stores/mtStore', () => ({
+  opaqueMtRequestIdentity: (identity: string) => `opaque-${identity}`,
+  hasOwnedMtResultAtEvent: (
+    result: { translated_text: string } | null,
+    identity: string | null,
+    owned: boolean,
+    owner: Record<string, unknown> | null,
+    current: Record<string, unknown> | null,
+  ) => Boolean(result && identity && owned && owner && current && owner.requestIdentity === `opaque-${identity}` &&
+    Object.keys(owner).every((key) => JSON.stringify(owner[key]) === JSON.stringify(current[key]))),
+  useMtStore: Object.assign(
+    () => ({
+      currentResult: state.currentResult,
+      resultIdentity: state.resultIdentity,
+      resultOwned: state.resultOwned,
+    }),
+    {
+      getState: () => ({
+        currentResult: state.currentResult,
+        resultIdentity: state.resultIdentity,
+        resultOwned: state.resultOwned,
+        provider: 'deepl',
+        configurationRevision: 0,
+        resultOwner: {
+          requestIdentity: 'opaque-request-a',
+          projectId: 'project-a', projectSourceLang: 'en', projectTargetLang: 'ja',
+          fileId: 'file-a', segmentId: 'segment-a', segmentSource: 'Source', segmentTarget: '',
+          selectionGeneration: 1, selectionToken: '', provider: 'deepl',
+          configurationRevision: 0, glossaryIds: [], glossaryRevision: 0,
+        },
+      }),
+    }
+  ),
+}));
+
+import { useKeyboardShortcuts } from './useKeyboardShortcuts';
+
+function Harness() {
+  useKeyboardShortcuts();
+  return <textarea aria-label="target" />;
+}
+
+function ModalHarness() {
+  useKeyboardShortcuts();
+  return <div role="dialog"><button type="button">Confirm</button></div>;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.currentResult = { translated_text: 'MT suggestion', provider: 'deepl' };
+  state.resultIdentity = 'request-a';
+  state.resultOwned = true;
+  state.settingsModalOpen = false;
+  state.commandPaletteOpen = false;
+  tmState.currentMatches = [{ tu: { id: 'tu-a', target: 'A target' } }];
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
+    token: 'tm-match-a', status: 'ready',
+  };
+  editorState.currentSegment = {
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'Source', target: '',
+  };
+  editorState.selectionGeneration = 1;
+  editorState.selectionToken = '';
+  projectState.currentFile = { id: 'file-a', project_id: 'project-a' };
+  mocks.goToMatchSource.mockReset();
+  mocks.goToMatchSource.mockReturnValue(null);
+  mocks.openStatisticsModal.mockReset();
+  mocks.nextWithNote.mockReset();
+  mocks.previousUntranslated.mockReset();
+  mocks.saveSegment.mockReset();
+  mocks.openNewProjectModal.mockReset();
+});
+
+afterEach(cleanup);
+
+it('does not let the global MT shortcut insert after result ownership changes', () => {
+  const { rerender } = render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+  expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
+
+  state.resultIdentity = 'request-b';
+  state.resultOwned = false;
+  rerender(<Harness />);
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+
+  expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
+});
+
+it('does not insert a result after the live selection changes synchronously', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  editorState.currentSegment = {
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-b', source: 'Other', target: '',
+  };
+  editorState.selectionGeneration = 2;
+
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+});
+
+it('does not swallow Ctrl+M in API-key inputs or while a modal is open', () => {
+  render(<Harness />);
+  const input = document.createElement('input');
+  input.type = 'password';
+  document.body.appendChild(input);
+
+  const inputEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(inputEvent);
+  expect(inputEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+
+  state.settingsModalOpen = true;
+  const modalEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  document.dispatchEvent(modalEvent);
+  expect(modalEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  state.settingsModalOpen = false;
+  state.commandPaletteOpen = true;
+  const paletteEvent = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true, cancelable: true });
+  document.dispatchEvent(paletteEvent);
+  expect(paletteEvent.defaultPrevented).toBe(false);
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  input.remove();
+});
+
+it('does not insert when the live target text differs from the accepted owner', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+  editorState.currentSegment = {
+    id: 'segment-a', project_id: 'project-a', file_id: 'file-a', source: 'Source', target: 'edited',
+  };
+
+  fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+});
+
+it('does not insert or save a TM result after the current segment ownership changes', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+  expect(mocks.insertMatch).toHaveBeenCalledWith('A target');
+  expect(editorState.saveSegment).toHaveBeenCalledTimes(1);
+
+  vi.clearAllMocks();
+  tmState.matchRequest = {
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2,
+    token: 'tm-match-b', status: 'ready',
+  };
+  tmState.currentMatches = [];
+  editorState.currentSegment = {
+    id: 'segment-b', project_id: 'project-a', file_id: 'file-a', source: 'Other', target: '',
+  };
+  editorState.selectionGeneration = 2;
+  fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
+
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  expect(editorState.saveSegment).not.toHaveBeenCalled();
+});
+
+it('navigates to a proven cross-file TM source in project-wide scope', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+  projectState.currentFile = null;
+  mocks.goToMatchSource.mockReturnValue({ projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b' });
+
+  fireEvent.keyDown(target, { key: 'M', ctrlKey: true, shiftKey: true });
+
+  expect(mocks.selectSegmentById).toHaveBeenCalledWith('segment-b', {
+    projectId: 'project-a', fileId: 'file-b', segmentId: 'segment-b',
+  });
+});
+
+it('defers global confirm and tab ownership while a modal is mounted', () => {
+  render(<ModalHarness />);
+  const dialog = screen.getByRole('dialog');
+
+  fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true });
+  fireEvent.keyDown(dialog, { key: 'Tab' });
+  fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+
+  expect(editorState.confirmSegment).not.toHaveBeenCalled();
+});
+
+it('dispatches specific modifier chords before generic shortcuts', () => {
+  render(<Harness />);
+  const target = document.querySelector('textarea')!;
+
+  fireEvent.keyDown(target, { key: 's', ctrlKey: true, altKey: true });
+  fireEvent.keyDown(target, { key: 'n', ctrlKey: true, altKey: true });
+  fireEvent.keyDown(target, { key: 'ArrowUp', ctrlKey: true, altKey: true });
+
+  expect(mocks.openStatisticsModal).toHaveBeenCalledTimes(1);
+  expect(mocks.nextWithNote).toHaveBeenCalledTimes(1);
+  expect(mocks.previousUntranslated).toHaveBeenCalledTimes(1);
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+  expect(mocks.openNewProjectModal).not.toHaveBeenCalled();
+});

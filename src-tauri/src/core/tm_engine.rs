@@ -9,7 +9,7 @@ use crate::models::{
 };
 
 use super::context::ContextMatcher;
-use super::fuzzy::{FuzzyConfig, FuzzyMatcher, DiffType};
+use super::fuzzy::{DiffType, FuzzyConfig, FuzzyMatcher};
 
 /// TM Engine configuration
 #[derive(Debug, Clone)]
@@ -53,22 +53,14 @@ pub struct TmContext {
 pub struct TmEngine {
     db: Arc<Database>,
     config: TmEngineConfig,
-    fuzzy_matcher: FuzzyMatcher,
     context_matcher: ContextMatcher,
 }
 
 impl TmEngine {
     pub fn new(db: Arc<Database>, config: TmEngineConfig) -> Self {
-        let fuzzy_config = FuzzyConfig {
-            threshold: config.fuzzy_threshold,
-            max_results: config.max_results,
-            ..Default::default()
-        };
-
         Self {
             db,
             config,
-            fuzzy_matcher: FuzzyMatcher::new(fuzzy_config),
             context_matcher: ContextMatcher::new(),
         }
     }

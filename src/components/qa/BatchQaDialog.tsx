@@ -12,7 +12,7 @@
  * Triggered by Ctrl+Shift+V keyboard shortcut.
  */
 
-import { useState, useEffect, useCallback, useMemo, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -40,6 +40,8 @@ type SeverityFilter = 'all' | QaSeverity;
 
 interface FlattenedIssue {
   segmentId: string;
+  projectId: string;
+  fileId: string;
   segmentNumber: number;
   issue: QaIssue;
 }
@@ -265,27 +267,39 @@ const footerStyle: CSSProperties = {
 };
 
 export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
-  const { currentProject } = useProjectStore();
-  const { segments, filteredSegments, selectSegment } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
+  const { segments, selectSegmentById } = useEditorStore();
 
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<BatchQaResult | null>(null);
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [sortField, setSortField] = useState<SortField>('severity');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  const requestRef = useRef(0);
+
+  // A file/project switch changes the identity of every rendered issue. Clear
+  // the old result synchronously so a same-id row cannot be relabelled before
+  // the next request settles.
+  useEffect(() => {
+    requestRef.current += 1;
+    setResult(null);
+    setIsLoading(false);
+  }, [currentProject?.id, currentFile?.project_id, currentFile?.id]);
 
   // Run batch QA check
   const runBatchQa = useCallback(async () => {
     if (!currentProject) return;
 
+    const projectId = currentProject.id;
+    const requestId = ++requestRef.current;
     setIsLoading(true);
     try {
-      const qaResult = await qaApi.runBatch(currentProject.id);
-      setResult(qaResult);
+      const qaResult = await qaApi.runBatch(projectId);
+      if (requestId === requestRef.current && useProjectStore.getState().currentProject?.id === projectId) setResult(qaResult);
     } catch (error) {
-      console.error('Batch QA check failed:', error);
+      if (requestId === requestRef.current && useProjectStore.getState().currentProject?.id === projectId) console.error('Batch QA check failed:', error);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestRef.current) setIsLoading(false);
     }
   }, [currentProject]);
 
@@ -306,12 +320,21 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
       if (!qaResult.issues || qaResult.issues.length === 0) return;
 
       // Find segment number from segments list
-      const segment = segments.find(s => s.id === qaResult.segment_id);
+      const candidates = segments.filter(s =>
+        s.id === qaResult.segment_id &&
+        (!currentProject || s.project_id === currentProject.id)
+      );
+      const segment = currentFile
+        ? candidates.find(candidate => candidate.file_id === currentFile.id)
+        : candidates.length === 1 ? candidates[0] : undefined;
+      if (!segment) return;
       const segmentNumber = segment?.segment_number ?? 0;
 
       qaResult.issues.forEach((issue: QaIssue) => {
         issues.push({
           segmentId: qaResult.segment_id,
+          projectId: segment.project_id,
+          fileId: segment.file_id,
           segmentNumber: segmentNumber + 1,
           issue,
         });
@@ -319,7 +342,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
     });
 
     return issues;
-  }, [result, segments]);
+  }, [result, segments, currentFile, currentProject]);
 
   const severityTotals = useMemo(() => {
     const totals = { error: 0, warning: 0, note: 0 };
@@ -373,13 +396,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   };
 
   // Jump to segment
-  const jumpToSegment = useCallback((segmentId: string) => {
-    const filteredIndex = filteredSegments.findIndex(s => s.id === segmentId);
-    if (filteredIndex !== -1) {
-      selectSegment(filteredIndex);
-      onClose();
-    }
-  }, [filteredSegments, selectSegment, onClose]);
+  const jumpToSegment = useCallback((issue: FlattenedIssue) => {
+    void selectSegmentById(issue.segmentId, { projectId: issue.projectId, fileId: issue.fileId }).then(selected => {
+      if (selected) onClose();
+    });
+  }, [selectSegmentById, onClose]);
 
   // Render severity icon
   const SeverityIcon = ({ severity }: { severity: QaSeverity }) => {
@@ -554,7 +575,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                 {displayedIssues.map((item, index) => (
                   <button
                     key={`${item.segmentId}-${index}`}
-                    onClick={() => jumpToSegment(item.segmentId)}
+                    onClick={() => jumpToSegment(item)}
                     style={tableRowStyle}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';

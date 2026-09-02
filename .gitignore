@@ -45,6 +45,8 @@ coverage/
 
 # TypeScript
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 
 # Debug
 debug/

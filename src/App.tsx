@@ -32,6 +32,7 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
+import { StoreNotifications } from './components/notifications/StoreNotifications';
 
 import { CommandPalette } from './components/command/CommandPalette';
 import { GlobalDialogs } from './components/layout/GlobalDialogs';
@@ -42,6 +43,7 @@ function App() {
     settingsModalOpen,
     newProjectModalOpen,
     newTmModalOpen,
+    newTmInitialType,
     newGlossaryModalOpen,
     importFileModalOpen,
     exportFileModalOpen,
@@ -179,7 +181,7 @@ function App() {
       {/* Modals */}
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
-      {newTmModalOpen && <NewTmModal />}
+      {newTmModalOpen && <NewTmModal initialType={newTmInitialType} />}
       {newGlossaryModalOpen && <NewGlossaryModal />}
       {importFileModalOpen && <ImportFileModal />}
       {exportFileModalOpen && exportFileContext && (
@@ -196,6 +198,7 @@ function App() {
 
       {/* File watcher notifications */}
       {currentProject && <NewFilesNotification />}
+      <StoreNotifications />
     </div>
   );
 }

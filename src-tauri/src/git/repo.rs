@@ -139,12 +139,12 @@ impl GitRepo {
             }
             Ok(result) => {
                 let stderr = String::from_utf8_lossy(&result.stderr);
-                log::warn!("Git LFS initialization returned non-zero: {}", stderr);
-                Err(format!("LFS init failed: {}", stderr))
+                log::warn!("Git LFS initialization returned non-zero: lfs_init_failed");
+                Err(format!("LFS init failed: {stderr}"))
             }
             Err(e) => {
-                log::warn!("Git LFS not available: {}", e);
-                Err(format!("LFS not available: {}", e))
+                log::warn!("Git LFS not available: lfs_unavailable");
+                Err(format!("LFS not available: {e}"))
             }
         }
     }
@@ -190,7 +190,7 @@ impl GitRepo {
         // Scan repository for files
         let mut extension_stats: HashMap<String, ExtensionStats> = HashMap::new();
 
-        Self::scan_directory(&self.path, &mut extension_stats, &self.path)?;
+        Self::scan_directory(&self.path, &mut extension_stats)?;
 
         // Convert to analysis results
         let mut results: Vec<ExtensionAnalysis> = extension_stats
@@ -238,7 +238,6 @@ impl GitRepo {
     fn scan_directory(
         dir: &Path,
         stats: &mut std::collections::HashMap<String, ExtensionStats>,
-        repo_root: &Path,
     ) -> GitResult<()> {
         use std::fs;
 
@@ -256,7 +255,7 @@ impl GitRepo {
             let path = entry.path();
 
             if path.is_dir() {
-                Self::scan_directory(&path, stats, repo_root)?;
+                Self::scan_directory(&path, stats)?;
             } else if path.is_file() {
                 if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                     let ext_lower = ext.to_lowercase();
@@ -328,7 +327,7 @@ impl GitRepo {
         } else if bytes >= 1024 {
             format!("{:.1} KB", bytes as f64 / 1024.0)
         } else {
-            format!("{} B", bytes)
+            format!("{bytes} B")
         }
     }
 

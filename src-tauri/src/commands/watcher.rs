@@ -32,12 +32,12 @@ pub async fn start_watching_project(
     project_id: String,
     project_path: String,
 ) -> Result<(), String> {
-    log::info!("[Watcher Command] start_watching_project called for: {} at {}", project_id, project_path);
+    log::info!("[Watcher Command] start_watching_project called");
     let path = PathBuf::from(&project_path);
 
     if !path.exists() {
-        log::error!("[Watcher Command] Path does not exist: {}", project_path);
-        return Err(format!("Project path does not exist: {}", project_path));
+        log::error!("[Watcher Command] Project path does not exist");
+        return Err(format!("Project path does not exist: {project_path}"));
     }
 
     let result = state.watcher.start_watching(app_handle, project_id, path);

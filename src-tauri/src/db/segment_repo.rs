@@ -12,6 +12,8 @@ pub struct SegmentRepository<'a> {
     db: &'a Database,
 }
 
+pub type SegmentContext = (Option<Segment>, Segment, Option<Segment>);
+
 impl<'a> SegmentRepository<'a> {
     pub fn new(db: &'a Database) -> Self {
         Self { db }
@@ -70,14 +72,14 @@ impl<'a> SegmentRepository<'a> {
             "SELECT * FROM segments WHERE file_id = ? ORDER BY idx",
         )?;
 
-        log::info!("Loading segments for file_id: {}", file_id);
+        log::info!("Loading segments for file");
 
         let segments = stmt
             .query_map([file_id.to_string()], |row| {
                 match Self::row_to_segment(row) {
                     Ok(seg) => Ok(seg),
                     Err(e) => {
-                        log::error!("Failed to parse segment row: {:?}", e);
+                        log::error!("Failed to parse segment row: invalid_segment_row");
                         Err(e)
                     }
                 }
@@ -113,7 +115,7 @@ impl<'a> SegmentRepository<'a> {
     }
 
     /// Get segment with context (preceding and following)
-    pub fn get_segment_with_context(&self, id: &Uuid) -> DbResult<Option<(Option<Segment>, Segment, Option<Segment>)>> {
+    pub fn get_segment_with_context(&self, id: &Uuid) -> DbResult<Option<SegmentContext>> {
         let segment = match self.get_segment(id)? {
             Some(s) => s,
             None => return Ok(None),
@@ -366,8 +368,7 @@ impl<'a> SegmentRepository<'a> {
         let conn = self.db.get()?;
         let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "UPDATE segments SET staged = 1 WHERE id IN ({})",
-            placeholders
+            "UPDATE segments SET staged = 1 WHERE id IN ({placeholders})"
         );
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
@@ -386,8 +387,7 @@ impl<'a> SegmentRepository<'a> {
         let conn = self.db.get()?;
         let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "UPDATE segments SET staged = 0 WHERE id IN ({})",
-            placeholders
+            "UPDATE segments SET staged = 0 WHERE id IN ({placeholders})"
         );
 
         let params: Vec<String> = segment_ids.iter().map(|id| id.to_string()).collect();
