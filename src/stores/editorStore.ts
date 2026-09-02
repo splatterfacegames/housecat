@@ -1618,7 +1618,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm all segments with translations
       confirmAllSegments: async () => {
-        const { segments, selectionOwnerToken } = get();
+        const initial = get();
         const confirmAllSelectionToken = selectionRequestToken;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
@@ -1627,6 +1627,16 @@ export const useEditorStore = create<EditorState>()(
         if (!activeProject || (activeFile && activeFile.project_id !== activeProject.id)) {
           return { confirmed: 0, skipped: 0, failed: 0 };
         }
+
+        // Confirming a dirty current row is a save-then-confirm operation. Do
+        // this before taking the batch snapshot so a canonical empty target is
+        // not mistaken for an untranslated row and skipped entirely.
+        if (initial.currentSegment && initial.isDirty) {
+          const saved = await get().saveSegment();
+          if (!saved) return { confirmed: 0, skipped: 0, failed: 1 };
+        }
+
+        const { segments, selectionOwnerToken } = get();
         
         // Find all segments that have translations and are not already reviewed/approved
         const segmentsToConfirm = segments.filter(s => isActiveSegment(s) &&
@@ -1686,7 +1696,6 @@ export const useEditorStore = create<EditorState>()(
         const currentConfirmKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
         const currentConfirmVersion = currentConfirmKey ? confirmMutationVersions.get(currentConfirmKey) : undefined;
         const currentWasConfirmed = Boolean(currentConfirmKey && currentConfirmVersion !== undefined && confirmedKeys.has(currentConfirmKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentConfirmVersion));
-        const ownsEditor = currentWasConfirmed && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
         const updatedSegments = latest.segments.map(s => {
           const key = compositeKey(s);
           const targetVersion = confirmMutationVersions.get(key);
@@ -1701,7 +1710,13 @@ export const useEditorStore = create<EditorState>()(
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          currentSegment: ownsEditor && latest.currentSegment
+          // A later draft save may have reserved this target mutation and then
+          // failed.  The completed confirm is still the durable baseline; keep
+          // it on the current row while preserving the newer live draft.
+          isDirty: currentWasConfirmed && latest.currentSegment
+            ? latest.editingTarget !== latest.currentSegment.target
+            : latest.isDirty,
+          currentSegment: currentWasConfirmed && latest.currentSegment
             ? { ...latest.currentSegment, status: 'reviewed' as SegmentStatus }
             : latest.currentSegment,
         });
@@ -1727,9 +1742,11 @@ export const useEditorStore = create<EditorState>()(
         // the previous persisted target: a save→clear sequence must clear the
         // value after the queued save completes.
         const segmentsToClear = segments
-          .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId))
-          .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s)
-          .filter(s => isActiveSegment(s) && s.target.trim() !== '' && !s.locked);
+          // Candidate selection is based on the persisted canonical target.
+          // A live empty draft must not hide a row that still needs clearing.
+          .filter(segment => segment.project_id === clearProjectId && (!clearFileId || segment.file_id === clearFileId) &&
+            isActiveSegment(segment) && segment.target.trim() !== '' && !segment.locked)
+          .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s);
         
         let cleared = 0;
         let failed = 0;
