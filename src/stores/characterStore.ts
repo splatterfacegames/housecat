@@ -32,6 +32,8 @@ type CharacterCardLoadProjection = Readonly<Record<CharacterCardLoadToken, true>
 interface CharacterCardDeletionBarrier {
   /** JSON-safe projection of the private active-load identity set. */
   pendingLoads: CharacterCardLoadProjection;
+  /** Saves captured before the deletion/unlink completed. */
+  pendingSaves?: CharacterCardLoadProjection;
 }
 
 interface CommittedCardMutation {
@@ -58,6 +60,19 @@ const pendingLoadProjectionFor = (barrier: unknown): CharacterCardLoadProjection
 const hasPendingLoad = (barrier: unknown, token: CharacterCardLoadToken) =>
   Object.prototype.hasOwnProperty.call(pendingLoadProjectionFor(barrier), token);
 
+const pendingSaveProjectionFor = (barrier: unknown): CharacterCardLoadProjection => {
+  if (!isRecord(barrier) || !isRecord(barrier.pendingSaves)) return {};
+  const pendingSaves: Record<CharacterCardLoadToken, true> = {};
+  for (const token of Object.keys(barrier.pendingSaves)) pendingSaves[token] = true;
+  return pendingSaves;
+};
+
+const hasPendingSave = (barrier: unknown, token: string) =>
+  Object.prototype.hasOwnProperty.call(pendingSaveProjectionFor(barrier), token);
+
+const relationBarrierKey = (projectId: string, cardId: string) =>
+  `${projectId}\u0000${cardId}`;
+
 interface CharacterState {
   cards: CharacterCard[];
   speakers: SpeakerMapping[];
@@ -76,6 +91,8 @@ interface CharacterState {
    * can therefore observe a restored card with the same ID.
    */
   deletionBarriers: Record<string, CharacterCardDeletionBarrier>;
+  /** Relation-scoped barriers for cards unlinked from a project. */
+  unlinkBarriers: Record<string, CharacterCardDeletionBarrier>;
   /** Stale count reported by the last save, shown as an opt-in prompt. */
   pendingStaleCount: number | null;
   queuedReworkCount: number | null;
@@ -131,6 +148,9 @@ export const useCharacterStore = create<CharacterState>()(
       const committedCardMutations = new Map<string, CommittedCardMutation>();
       const committedSpeakerMutations = new Map<string, CommittedSpeakerMutation>();
       const pendingSaveProjects = new Map<number, string | undefined>();
+      const pendingSaveCards = new Map<number, string>();
+      const speakerIntentGenerations = new Map<string, number>();
+      let speakerIntentGeneration = 0;
       const activeCardLoads = new Set<CharacterCardLoadToken>();
       // This identity is deliberately never reset with Zustand state. BigInt
       // keeps the string token collision-safe beyond Number.MAX_SAFE_INTEGER.
@@ -226,10 +246,45 @@ export const useCharacterStore = create<CharacterState>()(
         return saveGeneration;
       };
 
+      const beginSave = (cardId: string, projectId: string | undefined) => {
+        const generation = nextSaveGeneration(projectId);
+        pendingSaveCards.set(generation, cardId);
+        return generation;
+      };
+
+      const barrierWithOperationRemoved = (
+        barrier: unknown,
+        operation: 'load' | 'save',
+        token: string
+      ): CharacterCardDeletionBarrier | null => {
+        const pendingLoads = { ...pendingLoadProjectionFor(barrier) };
+        const pendingSaves = { ...pendingSaveProjectionFor(barrier) };
+        if (operation === 'load') delete pendingLoads[token];
+        else delete pendingSaves[token];
+        if (Object.keys(pendingLoads).length === 0 && Object.keys(pendingSaves).length === 0) return null;
+        return {
+          pendingLoads,
+          ...(Object.keys(pendingSaves).length > 0 ? { pendingSaves } : {}),
+        };
+      };
+
       const settleSaveGeneration = (generation: number) => {
         if (!pendingSaveProjects.delete(generation)) return;
+        pendingSaveCards.delete(generation);
         set((state) => ({
           isSaving: isSavePendingForProject(state.activeProjectId),
+          deletionBarriers: Object.fromEntries(
+            Object.entries(state.deletionBarriers ?? {}).flatMap(([cardId, barrier]) => {
+              const nextBarrier = barrierWithOperationRemoved(barrier, 'save', String(generation));
+              return nextBarrier ? [[cardId, nextBarrier]] : [];
+            })
+          ),
+          unlinkBarriers: Object.fromEntries(
+            Object.entries(state.unlinkBarriers ?? {}).flatMap(([key, barrier]) => {
+              const nextBarrier = barrierWithOperationRemoved(barrier, 'save', String(generation));
+              return nextBarrier ? [[key, nextBarrier]] : [];
+            })
+          ),
         }));
       };
 
@@ -243,28 +298,17 @@ export const useCharacterStore = create<CharacterState>()(
       const finishCardLoad = (token: CharacterCardLoadToken) => {
         activeCardLoads.delete(token);
         set((state) => {
-          if (!isRecord(state.deletionBarriers)) return {};
-          let changed = false;
-          const deletionBarriers: Record<string, CharacterCardDeletionBarrier> = {};
-          for (const [cardId, barrier] of Object.entries(state.deletionBarriers)) {
-            const pendingLoads = { ...pendingLoadProjectionFor(barrier) };
-            if (!Object.prototype.hasOwnProperty.call(pendingLoads, token)) {
-              if (Object.keys(pendingLoads).length > 0) {
-                deletionBarriers[cardId] = { pendingLoads };
-              } else {
-                // Empty/malformed barriers can come from a devtools state
-                // restored from an older Set-backed representation.
-                changed = true;
-              }
-              continue;
-            }
-            changed = true;
-            delete pendingLoads[token];
-            if (Object.keys(pendingLoads).length > 0) {
-              deletionBarriers[cardId] = { pendingLoads };
-            }
-          }
-          return changed ? { deletionBarriers } : {};
+          const removeFrom = (barriers: Record<string, CharacterCardDeletionBarrier> | undefined) =>
+            Object.fromEntries(
+              Object.entries(barriers ?? {}).flatMap(([key, barrier]) => {
+                const nextBarrier = barrierWithOperationRemoved(barrier, 'load', token);
+                return nextBarrier ? [[key, nextBarrier]] : [];
+              })
+            );
+          return {
+            deletionBarriers: removeFrom(state.deletionBarriers),
+            unlinkBarriers: removeFrom(state.unlinkBarriers),
+          };
         });
       };
 
@@ -279,6 +323,7 @@ export const useCharacterStore = create<CharacterState>()(
         projectGeneration: 0,
         requestGeneration: 0,
         deletionBarriers: {},
+        unlinkBarriers: {},
         pendingStaleCount: null,
         queuedReworkCount: null,
         isLoading: false,
@@ -342,8 +387,10 @@ export const useCharacterStore = create<CharacterState>()(
               return;
             }
             const { selectedCardId, deletionBarriers } = get();
+            const { unlinkBarriers = {} } = get();
             const barrierBlocksCard = (cardId: string) =>
-              hasPendingLoad(deletionBarriers[cardId], cardLoad);
+              hasPendingLoad(deletionBarriers[cardId], cardLoad) ||
+              hasPendingLoad(unlinkBarriers[relationBarrierKey(projectId, cardId)], cardLoad);
             const visibleCards = reconciledCardList.filter((card) => !barrierBlocksCard(card.id));
             const reconciledSpeakers = new Map(
               speakers.map((speaker) => [`${speaker.project_id}\u0000${speaker.speaker}`, speaker])
@@ -449,11 +496,19 @@ export const useCharacterStore = create<CharacterState>()(
           get().cards.find((card) => card.id === cardId)?.project_id;
         const saveProjectGenerationAtStart = get().projectGeneration;
         const requestGeneration = get().requestGeneration;
-        const currentSaveGeneration = nextSaveGeneration(saveProjectId);
+        const currentSaveGeneration = beginSave(cardId, saveProjectId);
         if (isActiveProject(saveProjectId)) set({ isSaving: true, error: null });
         try {
           const result = await characterApi.save(cardId, data, avatarPath, note, projectId);
+          const saveToken = String(currentSaveGeneration);
+          const stateAtCommit = get();
+          const blockedByBarrier =
+            hasPendingSave(stateAtCommit.deletionBarriers?.[cardId], saveToken) ||
+            Object.values(stateAtCommit.unlinkBarriers ?? {}).some((barrier) =>
+              hasPendingSave(barrier, saveToken)
+            );
           settleSaveGeneration(currentSaveGeneration);
+          if (blockedByBarrier) return result;
           // A successful API response means the durable transaction committed.
           // Invalidate every in-flight card-list snapshot before deciding
           // whether this view is still allowed to publish the result.
@@ -553,6 +608,7 @@ export const useCharacterStore = create<CharacterState>()(
             await characterApi.deleteGlobally(projectId, cardId);
           }
           if (scope === 'unlink' && !isCurrentProject(projectId, projectGeneration)) return;
+          cardMutationGeneration += 1;
           set((state) => {
             if (scope === 'global') {
               // A restored card may legitimately reuse the ID at a lower
@@ -583,20 +639,34 @@ export const useCharacterStore = create<CharacterState>()(
             const deletionBarriers = isRecord(state.deletionBarriers)
               ? { ...state.deletionBarriers }
               : {};
+            const unlinkBarriers = isRecord(state.unlinkBarriers)
+              ? { ...state.unlinkBarriers }
+              : {};
+            const pendingSaves: Record<string, true> = {};
+            for (const [generation, pendingCardId] of pendingSaveCards) {
+              if (pendingCardId === cardId) pendingSaves[String(generation)] = true;
+            }
+            const pendingLoads: Record<CharacterCardLoadToken, true> = {};
+            for (const token of activeCardLoads) pendingLoads[token] = true;
+            const barrier = {
+              pendingLoads,
+              ...(Object.keys(pendingSaves).length > 0 ? { pendingSaves } : {}),
+            };
             if (scope === 'global') {
-              if (activeCardLoads.size === 0) {
+              if (Object.keys(pendingLoads).length === 0 && Object.keys(pendingSaves).length === 0) {
                 delete deletionBarriers[cardId];
               } else {
-                const pendingLoads: Record<CharacterCardLoadToken, true> = {};
-                for (const token of activeCardLoads) pendingLoads[token] = true;
-                deletionBarriers[cardId] = {
-                  pendingLoads,
-                };
+                deletionBarriers[cardId] = barrier;
               }
+            } else if (Object.keys(pendingLoads).length > 0 || Object.keys(pendingSaves).length > 0) {
+              unlinkBarriers[relationBarrierKey(projectId, cardId)] = barrier;
+            } else {
+              delete unlinkBarriers[relationBarrierKey(projectId, cardId)];
             }
             return {
               cards,
               deletionBarriers,
+              unlinkBarriers,
               speakers: state.speakers.map((s) =>
                 (scope === 'global' && s.card_id === cardId) ||
                 (scope === 'unlink' && s.project_id === projectId && s.card_id === cardId)
@@ -705,8 +775,12 @@ export const useCharacterStore = create<CharacterState>()(
 
       setSpeakerCard: async (projectId, speaker, cardId) => {
         const projectGeneration = get().projectGeneration;
+        const intentKey = `${projectId}\u0000${speaker}`;
+        const intentGeneration = ++speakerIntentGeneration;
+        speakerIntentGenerations.set(intentKey, intentGeneration);
         try {
           await characterApi.setSpeakerCard(projectId, speaker, cardId);
+          if (speakerIntentGenerations.get(intentKey) !== intentGeneration) return;
           nextSpeakerMutationGeneration(projectId, speaker, cardId);
           if (!isActiveProject(projectId)) return;
           set((state) => ({
@@ -731,13 +805,21 @@ export const useCharacterStore = create<CharacterState>()(
 
       loadStaleSegments: async (cardId, projectId) => {
         const projectGeneration = get().projectGeneration;
+        const requestGeneration = nextRequestGeneration();
+        const loadMutationGeneration = mutationGenerationFor();
         try {
           const staleSegments = await characterApi.listStaleSegments(cardId, projectId);
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          if (
+            !isCurrentRequest(projectId, projectGeneration, requestGeneration) ||
+            mutationGenerationFor() !== loadMutationGeneration
+          ) return;
           if (get().selectedCardId && get().selectedCardId !== cardId) return;
           set({ staleSegments });
         } catch (error) {
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          if (
+            !isCurrentRequest(projectId, projectGeneration, requestGeneration) ||
+            mutationGenerationFor() !== loadMutationGeneration
+          ) return;
           set({ error: String(error) });
         }
       },
@@ -760,12 +842,20 @@ export const useCharacterStore = create<CharacterState>()(
 
       loadReworkRequests: async (projectId, status) => {
         const projectGeneration = get().projectGeneration;
+        const requestGeneration = nextRequestGeneration();
+        const loadMutationGeneration = mutationGenerationFor();
         try {
           const reworkRequests = await characterApi.listReworkRequests(projectId, status);
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          if (
+            !isCurrentRequest(projectId, projectGeneration, requestGeneration) ||
+            mutationGenerationFor() !== loadMutationGeneration
+          ) return;
           set({ reworkRequests });
         } catch (error) {
-          if (!isCurrentProject(projectId, projectGeneration)) return;
+          if (
+            !isCurrentRequest(projectId, projectGeneration, requestGeneration) ||
+            mutationGenerationFor() !== loadMutationGeneration
+          ) return;
           set({ error: String(error) });
         }
       },
