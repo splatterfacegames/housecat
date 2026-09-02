@@ -628,6 +628,31 @@ describe('editor store', () => {
     expect(state.lastPropagation).toBeNull();
   });
 
+  it('reconciles project-wide propagation undo to a cross-file target identity', async () => {
+    const source = { ...seg('s1', 'shared translation'), file_id: 'fa', source: 'Shared' };
+    const target = { ...seg('s2'), file_id: 'fb', source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null, files: [] });
+    useEditorStore.setState({
+      segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: 'shared translation', isDirty: false,
+    });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(useEditorStore.getState().lastPropagation?.targetIdentities).toEqual([
+      { projectId: 'p', fileId: 'fb', segmentId: 's2' },
+    ]);
+    useEditorStore.setState({ currentSegment: { ...target, target: 'shared translation', status: 'draft' }, editingTarget: 'shared translation', isDirty: false });
+    await useEditorStore.getState().undoLastPropagation();
+
+    const state = useEditorStore.getState();
+    expect(state.segments.find(s => s.file_id === 'fb' && s.id === 's2')).toMatchObject({ target: '', status: 'draft' });
+    expect(state.currentSegment).toMatchObject({ file_id: 'fb', id: 's2', target: '' });
+    expect(state.editingTarget).toBe('');
+    expect(state.isDirty).toBe(false);
+    expect(state.lastPropagation).toBeNull();
+  });
+
   it('suppresses late propagation errors after a selection replacement', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
     const target = { ...seg('s2'), source: 'Shared' };

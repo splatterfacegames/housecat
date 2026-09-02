@@ -1384,8 +1384,9 @@ export const useEditorStore = create<EditorState>()(
               context: { segmentId: targetId },
             }));
             successfulUndoIds.push(targetId);
-            const targetAfter = get().segments.find(s => s.id === targetId && s.project_id === lastPropagation.projectId && s.file_id === lastPropagation.fileId);
-            if (targetAfter && publishMutation(mutationKey(target, 'target'), targetVersion)) successfulUndoKeys.add(compositeKey(targetAfter));
+            // `target` is the exact composite row captured before the await;
+            // never re-resolve it through the propagation source file.
+            if (publishMutation(mutationKey(target, 'target'), targetVersion)) successfulUndoKeys.add(targetKey);
           } catch (err) {
             const message = `Failed to undo propagation on segment ${targetId}: ${errorText(err)}`;
             errors.push(message);
@@ -1426,16 +1427,25 @@ export const useEditorStore = create<EditorState>()(
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          ...(ownsUndoPublisher ? {
-            lastPropagation: successfulUndoIds.length === lastPropagation.targetSegmentIds.length
-              ? null
-              : {
-                ...lastPropagation,
-                targetSegmentIds: lastPropagation.targetSegmentIds.filter(id => !successfulUndoIds.includes(id)),
-                targetIdentities: lastPropagation.targetIdentities?.filter(identity => !successfulUndoKeys.has(`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`)),
-                count: lastPropagation.targetSegmentIds.length - successfulUndoIds.length,
-              },
-          } : {}),
+          ...(ownsUndoPublisher ? (() => {
+            const allTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
+              projectId: lastPropagation.projectId,
+              fileId: lastPropagation.fileId,
+              segmentId,
+            }));
+            const remainingTargetIdentities = allTargetIdentities.filter(identity =>
+              !successfulUndoKeys.has(`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`));
+            return {
+              lastPropagation: remainingTargetIdentities.length === 0
+                ? null
+                : {
+                  ...lastPropagation,
+                  targetSegmentIds: remainingTargetIdentities.map(identity => identity.segmentId),
+                  targetIdentities: remainingTargetIdentities,
+                  count: remainingTargetIdentities.length,
+                },
+            };
+          })() : {}),
           isDirty: currentWasUndone
             ? (ownsEditor ? false : latest.editingTarget !== '')
             : latest.isDirty,
