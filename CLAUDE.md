@@ -43,7 +43,6 @@ TAURI SHELL (Native Window)
     ├── parser/      (XLIFF, TMX, DOCX, etc.)
     ├── git/         (Version control via libgit2)
     ├── mt/          (DeepL, OpenAI, Ollama providers)
-    └── crypto/      (ChaCha20-Poly1305 encryption)
 ```
 
 ### Core Concepts
@@ -84,7 +83,6 @@ src-tauri/src/
 ├── parser/          File format parsers (xliff, tmx, tbx, docx, json_i18n, srt)
 ├── git/             Git operations (repo, branch, commit, diff)
 ├── mt/              MT provider trait + implementations
-├── crypto/          Encryption for sync
 └── models/          Data structures (project, segment, translation_unit, glossary)
 ```
 

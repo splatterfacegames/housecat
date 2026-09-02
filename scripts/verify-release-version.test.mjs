@@ -1,14 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateReleaseTag } from './verify-release-version.mjs';
+import { validateMsrvAlignment } from './verify-msrv.mjs';
 
 const matching = {
   package: '1.2.3',
   cargo: '1.2.3',
   tauri: '1.2.3',
 };
+
+function msrvInputs() {
+  return {
+    cargoToml: fs.readFileSync('src-tauri/Cargo.toml', 'utf8'),
+    cargoLock: fs.readFileSync('src-tauri/Cargo.lock', 'utf8'),
+    ciWorkflow: fs.readFileSync('.github/workflows/ci.yml', 'utf8'),
+    releaseWorkflow: fs.readFileSync('.github/workflows/release.yml', 'utf8'),
+    readme: fs.readFileSync('README.md', 'utf8'),
+  };
+}
 
 test('accepts stable and prerelease SemVer tags when all manifests match', () => {
   assert.equal(validateReleaseTag('v1.2.3', matching).ok, true);
@@ -40,4 +52,95 @@ test('supports CLI and RELEASE_TAG input precedence', () => {
   assert.throws(() => execFileSync(process.execPath, [script, 'v0.1.0'], {
     env: { ...process.env, RELEASE_TAG: 'not-a-tag' }, encoding: 'utf8',
   }));
+});
+
+test('keeps the declared MSRV aligned across Cargo, CI, and public docs', () => {
+  const result = validateMsrvAlignment(msrvInputs());
+
+  assert.deepEqual(result, { ok: true, msrv: '1.88.0' });
+});
+
+test('requires both real locked MSRV check and build commands', () => {
+  const inputs = msrvInputs();
+  inputs.ciWorkflow = inputs.ciWorkflow.replace(
+    'run: cargo build --manifest-path src-tauri/Cargo.toml --locked --lib',
+    'run: echo cargo build --manifest-path src-tauri/Cargo.toml --locked --lib',
+  );
+  const result = validateMsrvAlignment(inputs);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /check and build/i);
+});
+
+test('does not treat commented or echoed CI commands as MSRV validation', () => {
+  for (const [command, replacement] of [
+    ['check', 'run: # cargo check --manifest-path src-tauri/Cargo.toml --locked --lib'],
+    ['build', 'run: echo cargo build --manifest-path src-tauri/Cargo.toml --locked --lib'],
+  ]) {
+    const inputs = msrvInputs();
+    inputs.ciWorkflow = inputs.ciWorkflow.replace(
+      `run: cargo ${command} --manifest-path src-tauri/Cargo.toml --locked --lib`, replacement,
+    );
+    const result = validateMsrvAlignment(inputs);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /CI msrv.*check and build/i);
+  }
+});
+
+test('requires the platform matrix to use the declared MSRV toolchain', () => {
+  const inputs = msrvInputs();
+  inputs.ciWorkflow = inputs.ciWorkflow.replace(
+    '  platform-compile:\n',
+    '  platform-compile:\n',
+  ).replace(
+    /(?=  platform-compile:\n)[\s\S]*?toolchain: 1\.88\.0/,
+    (block) => block.replace('toolchain: 1.88.0', 'toolchain: stable'),
+  );
+  const result = validateMsrvAlignment(inputs);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /platform.*toolchain/i);
+});
+
+test('does not treat commented or echoed release checks as validation', () => {
+  for (const replacement of [
+    'run: "# cargo check --manifest-path src-tauri/Cargo.toml --locked --lib"',
+    'run: echo cargo check --manifest-path src-tauri/Cargo.toml --locked --lib',
+  ]) {
+    const inputs = msrvInputs();
+    inputs.releaseWorkflow = inputs.releaseWorkflow.replace(
+      'run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib', replacement,
+    );
+    const result = validateMsrvAlignment(inputs);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /release.*check/i);
+  }
+});
+
+test('keeps unused MT request/settings types private to the implemented API surface', () => {
+  const model = fs.readFileSync('src-tauri/src/models/mt.rs', 'utf8');
+  const exports = fs.readFileSync('src-tauri/src/models/mod.rs', 'utf8');
+  for (const typeName of ['DeepLSettings', 'OpenAISettings', 'OllamaSettings', 'MtBatchRequest', 'MtBatchResponse']) {
+    assert.doesNotMatch(model, new RegExp(`pub struct ${typeName}\\b`), typeName);
+    assert.doesNotMatch(exports, new RegExp(`\\b${typeName}\\b`), typeName);
+  }
+});
+
+test('pins Node 24-backed official Actions majors by immutable commit', () => {
+  const workflows = `${fs.readFileSync('.github/workflows/ci.yml', 'utf8')}\n${fs.readFileSync('.github/workflows/release.yml', 'utf8')}`;
+  assert.match(workflows, /actions\/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09\s+# v5/);
+  assert.match(workflows, /actions\/setup-node@a0853c24544627f65ddf259abe73b1d18a591444\s+# v5/);
+  assert.match(workflows, /actions\/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f\s+# v6/);
+  assert.doesNotMatch(workflows, /actions\/(?:checkout|setup-node)@(?:11d596|49933)/);
+});
+
+test('rejects a release workflow that silently falls back to another Rust toolchain', () => {
+  const result = validateMsrvAlignment({
+    cargoToml: 'rust-version = "1.88.0"',
+    cargoLock: '[[package]]\nname = "time"\nversion = "0.3.55"\n[[package]]\nname = "plist"\nversion = "1.10.0"\n[[package]]\nname = "icu_collections"\nversion = "2.3.0"',
+    ciWorkflow: `jobs:\n  msrv:\n    steps:\n      - uses: dtolnay/rust-toolchain\n        with:\n          toolchain: 1.88.0\n      - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib\n      - run: cargo build --manifest-path src-tauri/Cargo.toml --locked --lib\n  platform-compile:\n    matrix:\n      - ubuntu-latest\n      - macos-latest\n    steps:\n      - uses: dtolnay/rust-toolchain\n        with:\n          toolchain: 1.88.0\n      - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib`,
+    releaseWorkflow: 'jobs:\n  bundle:\n    steps:\n      - uses: dtolnay/rust-toolchain\n        with:\n          toolchain: stable\n      - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib',
+    readme: '- Rust 1.88+',
+  });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error, /release workflow/i);
 });

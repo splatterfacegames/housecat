@@ -110,7 +110,7 @@ pub struct MtResponse {
 pub struct MtProviderConfig {
     /// Provider type
     pub provider: MtProvider,
-    /// API key (encrypted)
+    /// API key, supplied only for the provider request
     pub api_key: Option<String>,
     /// API endpoint (for custom/Ollama)
     pub endpoint: Option<String>,
@@ -136,57 +136,6 @@ impl Default for MtProviderConfig {
             rate_limit: None,
         }
     }
-}
-
-/// Provider-specific settings
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeepLSettings {
-    pub api_key: String,
-    pub formality_default: MtFormality,
-    pub preserve_formatting: bool,
-    pub split_sentences: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenAISettings {
-    pub api_key: String,
-    pub model: String,
-    pub temperature: f32,
-    pub system_prompt: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OllamaSettings {
-    pub endpoint: String,
-    pub model: String,
-    pub system_prompt: Option<String>,
-}
-
-/// MT batch request
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MtBatchRequest {
-    /// Texts to translate
-    pub texts: Vec<String>,
-    /// Source language
-    pub source_lang: String,
-    /// Target language
-    pub target_lang: String,
-    /// Provider
-    pub provider: MtProvider,
-}
-
-/// MT batch response
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MtBatchResponse {
-    /// Translations (same order as input)
-    pub translations: Vec<String>,
-    /// Provider used
-    pub provider: MtProvider,
-    /// Total response time
-    pub response_time_ms: u64,
-    /// Errors (index -> error message)
-    #[serde(default)]
-    pub errors: std::collections::HashMap<usize, String>,
 }
 
 #[cfg(test)]

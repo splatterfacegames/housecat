@@ -32,7 +32,7 @@ Settings > Open log folder to retrieve them for bug reports.
 ## Requirements
 
 - Node.js 20+
-- Rust 1.82+ (stable)
+- Rust 1.88+ (the minimum supported Rust version; stable)
 - Platform dependencies for Tauri 2 — see the
   [Tauri prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
 

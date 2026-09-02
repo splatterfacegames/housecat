@@ -41,10 +41,18 @@ The macOS job targets `macos-15` (Apple Silicon), producing an Apple-Silicon `.d
 not a universal binary. An Intel/universal release needs an additional reviewed
 runner/target and must be called out in its release notes.
 
+## Rust compatibility and validation
+
+The backend declares Rust 1.88.0 as its minimum supported Rust version. The locked
+dependency graph includes releases such as `time 0.3.55`, `plist 1.10.0`, and ICU 2.3,
+which require Rust 1.88; Rust 1.77 is therefore not a truthful compatibility claim.
+The CI `msrv` job runs locked library check and build commands with Rust 1.88.0. The
+`platform-compile` matrix also compiles the target-gated backend on Linux and macOS.
+
 ## Validation checklist
 
-CI runs `npm run tauri:build` on Ubuntu and verifies the frontend, Rust tests, and
-Clippy checks. Before publishing a release, install each platform artifact on a
+CI runs `npm run tauri:build` on Ubuntu, verifies the frontend, Rust tests, Clippy checks,
+and the locked MSRV/platform compile matrix. Before publishing a release, install each platform artifact on a
 clean machine and walk the golden path: create a project, import a file, translate
 a segment, create a checkpoint, and export. This repository cannot provide clean
 machines or Apple/Windows signing credentials; those checks remain release-owner

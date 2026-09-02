@@ -162,9 +162,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let logger = FileLogger::initialize(dir.path()).unwrap();
         let sentinel = "FOREIGN_TARGET_SECRET_SOURCE_TEXT";
-        let args = format_args!("{sentinel}");
+        // Keep the format arguments temporary inline; Rust 1.88 rejects storing
+        // a `format_args!` value that borrows a local string.
         let record = Record::builder()
-            .args(args)
+            .args(format_args!("FOREIGN_TARGET_SECRET_SOURCE_TEXT"))
             .level(log::Level::Error)
             .target("foreign::target")
             .build();
