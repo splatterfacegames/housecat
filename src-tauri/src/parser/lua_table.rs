@@ -800,6 +800,13 @@ impl LuaTableParser {
             analysis.ambiguous = true;
             analysis.assignment_intent = true;
         }
+        // A comma after a selected field is a multiple-assignment prefix.
+        // Keep this attached to the table root so a valid sibling entry does
+        // not make the malformed statement disappear from the parse.
+        if bytes.get(trivia_cursor) == Some(&b',') {
+            analysis.ambiguous = true;
+            analysis.assignment_intent = Self::assignment_ahead(content, trivia_cursor + 1);
+        }
         // Keep the syntactic end separate from trivia used to inspect the
         // following assignment. A newline/comment can delimit the next Lua
         // statement and must remain visible to scan_entries.
@@ -1671,6 +1678,15 @@ return t
                 .unwrap_err();
             assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
         }
+    }
+
+    #[test]
+    fn rejects_multi_assignment_beside_valid_returned_root_entry() {
+        let input = "local t = {}\nt.ok = \"A\"\nt.one, t.two = \"B\", \"C\"\nreturn t\n";
+        let error = LuaTableParser::new()
+            .parse_bytes(input.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains("assignment"), "{error}");
     }
 
     #[test]

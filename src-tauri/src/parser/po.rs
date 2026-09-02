@@ -560,11 +560,18 @@ fn replace_msgstr(block: &str, segment: &ParsedSegment) -> String {
             break;
         };
         let value = if plural {
-            segment
-                .properties
-                .get(&format!("msgstr_{}", index))
-                .cloned()
-                .unwrap_or_else(|| segment.target.clone())
+            if index == 0 {
+                // `target` is the editor's canonical value.  Metadata may be
+                // stale after import, so it must not overwrite an edited
+                // first plural form.
+                segment.target.clone()
+            } else {
+                segment
+                    .properties
+                    .get(&format!("msgstr_{}", index))
+                    .cloned()
+                    .unwrap_or_else(|| segment.target.clone())
+            }
         } else {
             segment.target.clone()
         };
@@ -696,6 +703,29 @@ msgstr "old"
         assert!(output.contains("msgid \"\"\n\"first \"\n\"continued\""));
         assert!(output.contains("msgstr \"new translation\""), "{}", output);
         assert!(output.ends_with('\n'));
+    }
+
+    #[test]
+    fn template_export_uses_edited_target_for_plural_zero() {
+        let input = "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[0] \"old zero\"\nmsgstr[1] \"old many\"\n";
+        let parser = PoParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 1);
+        parsed.segments[0].target = "edited zero".into();
+        parsed.segments[0]
+            .properties
+            .insert("msgstr_0".into(), "stale zero".into());
+        parsed.segments[0]
+            .properties
+            .insert("msgstr_1".into(), "edited many".into());
+        let path =
+            std::env::temp_dir().join(format!("housecat-po-plural-{}.po", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("msgstr[0] \"edited zero\""), "{output}");
+        assert!(!output.contains("stale zero"), "{output}");
+        assert!(output.contains("msgstr[1] \"edited many\""), "{output}");
     }
 
     #[test]

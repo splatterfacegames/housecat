@@ -502,10 +502,59 @@ fn locate_markdown_segment(text: &str, segment: &ParsedSegment) -> Option<(usize
             cursor += part.len() + 1;
         }
         None
+    } else if kind == "paragraph" {
+        // Paragraph extraction joins physical lines with spaces for editor
+        // ergonomics. Address the whole original paragraph when those lines
+        // do not contain that joined spelling verbatim.
+        let mut last_line = line_no - 1;
+        while let Some(next) = ranges.get(last_line + 1) {
+            let next_text = &text[next.0..next.1];
+            if next_text.trim().is_empty() || is_markdown_structural_line(next_text) {
+                break;
+            }
+            last_line += 1;
+        }
+        let end_line = ranges.get(last_line)?;
+        let first = line.len() - line.trim_start().len();
+        let last_end = end_line.1 - text[end_line.0..end_line.1].len()
+            + text[end_line.0..end_line.1].trim_end().len();
+        let joined = text[line_start + first..last_end]
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined.trim() != source.trim() {
+            return None;
+        }
+        Some((line_start + first, last_end))
     } else {
         let local = line.find(source)?;
         Some((line_start + local, line_start + local + source.len()))
     }
+}
+
+fn is_markdown_structural_line(line: &str) -> bool {
+    let line = line.trim_start();
+    if line.starts_with('>') || line.starts_with("```") || line.starts_with('|') {
+        return true;
+    }
+    let Some(first) = line.chars().next() else {
+        return false;
+    };
+    if first == '#' {
+        return line.chars().take_while(|ch| *ch == '#').count() <= 6
+            && line.chars().nth(1).is_some_and(char::is_whitespace);
+    }
+    if matches!(first, '-' | '*' | '+') && line.chars().nth(1).is_some_and(char::is_whitespace) {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0
+        && line.chars().nth(digits) == Some('.')
+        && line
+            .chars()
+            .nth(digits + 1)
+            .is_some_and(char::is_whitespace)
 }
 
 fn markdown_lines(text: &str) -> Vec<(usize, usize)> {
@@ -659,5 +708,24 @@ World
         assert_eq!(result.segments.len(), 2);
         assert_eq!(result.segments[0].source, "Hello");
         assert_eq!(result.segments[1].source, "World");
+    }
+
+    #[test]
+    fn template_export_roundtrips_multiline_paragraph() {
+        let input = "first line\nsecond line\n\nother paragraph\n";
+        let parser = MarkdownParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].source, "first line second line");
+        assert!(locate_markdown_segment(input, &parsed.segments[0]).is_some());
+        parsed.segments[0].target = "Bonjour\nmonde".into();
+        let path = std::env::temp_dir().join(format!(
+            "housecat-markdown-multiline-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.starts_with("Bonjour\nmonde\n\n"), "{output:?}");
+        assert!(output.contains("other paragraph"), "{output:?}");
     }
 }
