@@ -165,16 +165,15 @@ export const useTmStore = create<TmState>()(
           if (tmPendingOperations === 0) set({ isLoading: false });
         };
         const requestToken = ++tmListRequestToken;
-        const managementToken = tmManagementRequestToken;
         const durableCompletionToken = tmDurableCompletionToken;
         set({ isLoading: true, error: null });
         try {
           const tms = await tmApi.list();
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
+          if (requestToken !== tmListRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
           set({ tms });
           finish();
         } catch (error) {
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
+          if (requestToken !== tmListRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to load TMs',
           });
@@ -198,6 +197,7 @@ export const useTmStore = create<TmState>()(
             tms: state.tms.some(item => item.id === tm.id)
               ? state.tms.map(item => item.id === tm.id ? tm : item)
               : [...state.tms, tm],
+            ...(requestToken === tmManagementRequestToken ? { error: null } : {}),
           }));
           finish();
           return tm;
@@ -225,6 +225,7 @@ export const useTmStore = create<TmState>()(
           tmDurableCompletionToken += 1;
           set((state) => ({
             tms: state.tms.filter((tm) => tm.id !== id),
+            ...(requestToken === tmManagementRequestToken ? { error: null } : {}),
           }));
           finish();
         } catch (error) {
@@ -361,6 +362,9 @@ export const useTmStore = create<TmState>()(
           // Refresh TM list to get updated entry count
           await get().loadTms();
           if (requestToken !== tmManagementRequestToken) { finish(); return count; }
+          // The import is durable even when the overlapping list read failed;
+          // do not leave that read's error visible as an import failure.
+          set({ error: null });
           finish();
           return count;
         } catch (error) {

@@ -67,9 +67,14 @@ export function NewProjectModal() {
   const operationRef = useRef(0);
   const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    operationRef.current += 1;
+  useEffect(() => {
+    // StrictMode replays effects; restore the mounted flag on the setup pass
+    // so a legitimate second mount is not permanently treated as detached.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationRef.current += 1;
+    };
   }, []);
 
   const isBusy = isLoading || isSubmitting;
@@ -100,6 +105,9 @@ export function NewProjectModal() {
     if (!name.trim() || !path || sourceLang === targetLang || isBusy) return;
     const operation = ++operationRef.current;
     const fileToImport = pendingImportPath;
+    // Capture the project session at invocation, before createProject awaits.
+    // A→B→A must not be mistaken for the original continuation.
+    const importSessionToken = getProjectSessionToken();
     setIsSubmitting(true);
 
     try {
@@ -109,7 +117,7 @@ export function NewProjectModal() {
       if (fileToImport) {
         try {
           const importOwner = createdProject && typeof getProjectSessionToken === 'function'
-            ? { projectId: createdProject.id, sessionToken: getProjectSessionToken() }
+            ? { projectId: createdProject.id, sessionToken: createdProject.operationToken ?? importSessionToken }
             : undefined;
           const imported = importOwner
             ? await importFile(fileToImport, importOwner)
@@ -118,7 +126,13 @@ export function NewProjectModal() {
           // completion. Do not toast or close a modal now owned by another
           // project. Older test/dev adapters may return void and remain
           // compatible until they adopt the structured result.
-          if (imported?.owned === false) return;
+          if (imported?.owned === false) {
+            if (imported.reconciliationPending && mountedRef.current && operation === operationRef.current) {
+              addNotification({ type: 'info', title: 'Project created', message: 'The project was created, but the imported file list needs a refresh.' });
+              closeNewProjectModal();
+            }
+            return;
+          }
           if (mountedRef.current && operation === operationRef.current) {
             addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
           }

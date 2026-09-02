@@ -18,40 +18,48 @@ export type ImportOperationResult = ImportResult & {
   /** True only for the invocation that still owns the active project/file UI. */
   owned: boolean;
   operationToken: string;
+  /** Durable backend success whose authoritative file refresh could not be
+   * published for the current session. */
+  reconciliationPending?: boolean;
 };
 export type ImportRequestOwner = { projectId: string; sessionToken: number };
+export type CreateProjectResult = Project & { operationToken?: number };
 
 export interface ProjectProgress { segment: number; word: number; }
 
 let projectOpenRequestToken = 0;
 let projectListRequestToken = 0;
 let projectFileRequestToken = 0;
+let activeImportOperationToken: string | null = null;
+const importSelectionRequestTokens = new Map<string, number>();
 let projectFileOperationsPending = 0;
 let projectPendingOperations = 0;
 // Refresh queues belong to a project session, not merely a project ID. A
 // detached A-session refresh must never block a later A session after
 // A→B→A, even though the durable project identity is the same.
-const fileRefreshTails = new Map<string, Promise<ProjectFile[]>>();
+const fileRefreshTails = new Map<string, Promise<FileRefreshResult>>();
 const fileDurableCompletionVersions = new Map<string, number>();
 // List reads must not roll back a successful durable project mutation that
 // started after the read.  This is intentionally separate from list ordering.
 let projectMutationRequestToken = 0;
 let projectDurableCompletionToken = 0;
 
-function refreshProjectFilesAfterMutation(projectId: string, projectOwnerToken: number, completionVersion: number): Promise<ProjectFile[]> {
+interface FileRefreshResult { files: ProjectFile[]; published: boolean; }
+
+function refreshProjectFilesAfterMutation(projectId: string, projectOwnerToken: number, completionVersion: number): Promise<FileRefreshResult> {
   const sessionKey = `${projectId}:${projectOwnerToken}`;
-  const refresh = async (): Promise<ProjectFile[]> => {
+  const refresh = async (): Promise<FileRefreshResult> => {
     const files = await fileApi.list(projectId);
     const ownsProject = () => projectOpenRequestToken === projectOwnerToken && useProjectStore.getState().currentProject?.id === projectId;
-    if (!ownsProject()) return files;
+    if (!ownsProject()) return { files, published: false };
     // A newer mutation may have completed while this snapshot was in flight.
     // Let that mutation's queued refresh publish the authoritative result.
-    if (fileDurableCompletionVersions.get(sessionKey) !== completionVersion) return files;
+    if (fileDurableCompletionVersions.get(sessionKey) !== completionVersion) return { files, published: false };
     if (files.some(file => file.project_id !== projectId)) {
       throw new Error('Loaded files belong to another project');
     }
     useProjectStore.setState({ files });
-    return files;
+    return { files, published: true };
   };
   const previous = fileRefreshTails.get(sessionKey);
   const next = previous ? previous.then(refresh, refresh) : refresh();
@@ -85,7 +93,7 @@ interface ProjectState {
     sourceLang: string,
     targetLang: string,
     path: string
-  ) => Promise<Project>;
+  ) => Promise<CreateProjectResult>;
   openProject: (id: string) => Promise<void>;
   refreshStats: () => Promise<void>;
   closeProject: () => void;
@@ -97,7 +105,7 @@ interface ProjectState {
   reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportOperationResult>;
   isImportOperationOwned: (operationToken: string, projectId: string, fileId?: string) => boolean;
   getProjectSessionToken: () => number;
-  selectFile: (file: ProjectFile | null) => void;
+  selectFile: (file: ProjectFile | null, importOperationToken?: string) => void;
   
   // Utility
   clearError: () => void;
@@ -122,16 +130,15 @@ export const useProjectStore = create<ProjectState>()(
           if (projectPendingOperations === 0 && projectFileOperationsPending === 0) set({ isLoading: false });
         };
         const requestToken = ++projectListRequestToken;
-        const mutationToken = projectMutationRequestToken;
         const durableCompletionToken = projectDurableCompletionToken;
         set({ isLoading: true, error: null });
         try {
           const projects = await projectApi.list();
-          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
+          if (requestToken !== projectListRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
           set({ projects });
           finish();
         } catch (error) {
-          if (requestToken !== projectListRequestToken || mutationToken !== projectMutationRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
+          if (requestToken !== projectListRequestToken || durableCompletionToken !== projectDurableCompletionToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to load projects',
           });
@@ -147,8 +154,8 @@ export const useProjectStore = create<ProjectState>()(
           if (projectPendingOperations === 0 && projectFileOperationsPending === 0) set({ isLoading: false });
         };
         const requestToken = ++projectOpenRequestToken;
+        activeImportOperationToken = null;
         const mutationToken = ++projectMutationRequestToken;
-        projectListRequestToken += 1;
         projectFileRequestToken += 1;
         // Invalidate the editor before the new project becomes visible. This
         // keeps a late segment/context completion from authorizing the old
@@ -170,11 +177,15 @@ export const useProjectStore = create<ProjectState>()(
               currentFile: null,
               files: [], // New project has no files
             } : {}),
+            ...(ownsUi ? { error: null } : {}),
           }));
           finish();
           // Return durable success even when a newer open/create owns the UI;
           // callers decide whether their continuation is still relevant.
-          return project;
+          // Carry the exact open/session lineage to callers.  The durable
+          // project remains useful even if its UI ownership was superseded,
+          // while canonical store rows retain the backend shape.
+          return { ...project, operationToken: requestToken };
         } catch (error) {
           if (requestToken !== projectOpenRequestToken || mutationToken !== projectMutationRequestToken) {
             finish();
@@ -196,6 +207,7 @@ export const useProjectStore = create<ProjectState>()(
           if (projectPendingOperations === 0 && projectFileOperationsPending === 0) set({ isLoading: false });
         };
         const requestToken = ++projectOpenRequestToken;
+        activeImportOperationToken = null;
         projectListRequestToken += 1;
         projectFileRequestToken += 1;
         // Opening a project is a synchronous ownership boundary even though
@@ -236,6 +248,7 @@ export const useProjectStore = create<ProjectState>()(
       // Close current project
       closeProject: () => {
         projectOpenRequestToken += 1;
+        activeImportOperationToken = null;
         projectListRequestToken += 1;
         projectFileRequestToken += 1;
         // Teardown invalidates any pending TM result before the editor view is
@@ -260,7 +273,8 @@ export const useProjectStore = create<ProjectState>()(
         };
         const mutationToken = ++projectMutationRequestToken;
         const projectOwnerToken = projectOpenRequestToken;
-        const ownsUi = () => mutationToken === projectMutationRequestToken && projectOwnerToken === projectOpenRequestToken;
+        const ownsProjectSession = () => projectOwnerToken === projectOpenRequestToken && get().currentProject?.id === project.id;
+        const ownsUi = () => mutationToken === projectMutationRequestToken && ownsProjectSession();
         const current = get().currentProject;
         if (current?.id === project.id && JSON.stringify(current.settings) !== JSON.stringify(project.settings)) {
           // Settings are an ownership boundary for TM/concordance requests,
@@ -272,7 +286,11 @@ export const useProjectStore = create<ProjectState>()(
         try {
           await projectApi.update(project);
           projectDurableCompletionToken += 1;
-          const ownsCurrent = ownsUi();
+          // A newer unrelated mutation must not prevent an active project's
+          // durable update from reconciling the current project.  UI error
+          // ownership remains operation-specific, but current identity is
+          // session/project scoped.
+          const ownsCurrent = ownsProjectSession();
           set((state) => ({
             projects: state.projects.map((p) =>
               p.id === project.id ? project : p
@@ -281,6 +299,7 @@ export const useProjectStore = create<ProjectState>()(
               ownsCurrent && state.currentProject?.id === project.id
                 ? project
                 : state.currentProject,
+            ...(ownsCurrent ? { error: null } : {}),
           }));
           finish();
         } catch (error) {
@@ -300,16 +319,21 @@ export const useProjectStore = create<ProjectState>()(
         };
         const mutationToken = ++projectMutationRequestToken;
         const projectOwnerToken = projectOpenRequestToken;
-        const ownsUi = () => mutationToken === projectMutationRequestToken && projectOwnerToken === projectOpenRequestToken;
+        const ownsProjectSession = () => projectOwnerToken === projectOpenRequestToken && get().currentProject?.id === id;
+        const ownsUi = () => mutationToken === projectMutationRequestToken && ownsProjectSession();
         set({ isLoading: true, error: null });
         try {
           await projectApi.delete(id);
           projectDurableCompletionToken += 1;
-          const ownsCurrent = ownsUi();
+          const ownsCurrent = ownsProjectSession();
           set((state) => ({
             projects: state.projects.filter((p) => p.id !== id),
-            currentProject:
-              ownsCurrent && state.currentProject?.id === id ? null : state.currentProject,
+            ...(ownsCurrent && state.currentProject?.id === id ? {
+              currentProject: null,
+              currentFile: null,
+              files: [],
+            } : {}),
+            ...(ownsCurrent ? { error: null } : {}),
           }));
           finish();
         } catch (error) {
@@ -324,15 +348,16 @@ export const useProjectStore = create<ProjectState>()(
       refreshStats: async () => {
         const { currentProject } = get();
         if (!currentProject) return;
+        const projectSessionToken = projectOpenRequestToken;
         try {
           const stats = await projectApi.getStats(currentProject.id);
           set((state) => ({
             currentProject:
-              state.currentProject && state.currentProject.id === currentProject.id
+              state.currentProject && state.currentProject.id === currentProject.id && projectOpenRequestToken === projectSessionToken
                 ? { ...state.currentProject, stats }
                 : state.currentProject,
             projects: state.projects.map((p) =>
-              p.id === currentProject.id ? { ...p, stats } : p
+              p.id === currentProject.id && projectOpenRequestToken === projectSessionToken ? { ...p, stats } : p
             ),
           }));
         } catch {
@@ -352,6 +377,7 @@ export const useProjectStore = create<ProjectState>()(
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
         const operationToken = `${projectOwnerToken}:${requestToken}`;
+        activeImportOperationToken = operationToken;
         projectFileOperationsPending += 1;
         let settled = false;
         const ownsRequest = () =>
@@ -362,7 +388,11 @@ export const useProjectStore = create<ProjectState>()(
           if (settled) return;
           settled = true;
           projectFileOperationsPending = Math.max(0, projectFileOperationsPending - 1);
-          if (projectFileOperationsPending === 0 && projectPendingOperations === 0 && ownsRequest()) set({ isLoading: false });
+          // Loading is a shared counter-derived concern.  A stale operation
+          // still owns one of the counters, so its settlement must be able to
+          // clear the spinner when it is the final operation even after a
+          // newer file request has taken ownership of the UI.
+          if (projectFileOperationsPending === 0 && projectPendingOperations === 0) set({ isLoading: false });
         };
 
         set({ isLoading: true, error: null });
@@ -376,13 +406,18 @@ export const useProjectStore = create<ProjectState>()(
           // project's canonical file-list reconciliation.
           let files: ProjectFile[];
           try {
-            files = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
+            const refreshed = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
+            files = refreshed.files;
+            if (!refreshed.published) {
+              settle();
+              return { ...result, owned: false, reconciliationPending: true, operationToken };
+            }
           } catch {
             // The import itself is durable even if an authoritative refresh
             // fails. Return success with an unowned UI result; the caller may
             // retry/reload without surfacing a false import failure.
             settle();
-            return { ...result, owned: false, operationToken };
+            return { ...result, owned: false, reconciliationPending: true, operationToken };
           }
           const owned = ownsRequest() && files.some(file => file.id === result.file_id && file.project_id === projectId);
           settle();
@@ -421,6 +456,7 @@ export const useProjectStore = create<ProjectState>()(
         const projectOwnerToken = projectOpenRequestToken;
         const requestToken = ++projectFileRequestToken;
         const operationToken = `${projectOwnerToken}:${requestToken}`;
+        activeImportOperationToken = operationToken;
         projectFileOperationsPending += 1;
         let settled = false;
         const ownsRequest = () =>
@@ -431,7 +467,7 @@ export const useProjectStore = create<ProjectState>()(
           if (settled) return;
           settled = true;
           projectFileOperationsPending = Math.max(0, projectFileOperationsPending - 1);
-          if (projectFileOperationsPending === 0 && projectPendingOperations === 0 && ownsRequest()) set({ isLoading: false });
+          if (projectFileOperationsPending === 0 && projectPendingOperations === 0) set({ isLoading: false });
         };
 
         set({ isLoading: true, error: null });
@@ -442,24 +478,27 @@ export const useProjectStore = create<ProjectState>()(
           fileDurableCompletionVersions.set(sessionKey, completionVersion);
           let files: ProjectFile[];
           try {
-            files = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
+            const refreshed = await refreshProjectFilesAfterMutation(projectId, projectOwnerToken, completionVersion);
+            files = refreshed.files;
+            if (!refreshed.published) {
+              settle();
+              return { ...result, owned: false, reconciliationPending: true, operationToken };
+            }
           } catch {
             settle();
-            return { ...result, owned: false, operationToken };
+            return { ...result, owned: false, reconciliationPending: true, operationToken };
           }
           settle();
 
-          // If this is the currently selected file, we need to trigger a segment reload
-          // This is done by the editorStore listening to file changes
+          // If this is the currently selected file, refresh its exact row. If
+          // the authoritative list omitted it, clear the detached selection
+          // instead of returning an owned continuation for a stale file.
+          const updatedFile = files.find(f => f.id === fileId);
           if (ownsRequest() && currentFile?.id === fileId) {
-            // Re-select the file to trigger segment reload
-            const updatedFile = files.find(f => f.id === fileId);
-            if (updatedFile) {
-              set({ currentFile: updatedFile });
-            }
+            set({ currentFile: updatedFile ?? null });
           }
 
-          return { ...result, owned: ownsRequest(), operationToken };
+          return { ...result, owned: ownsRequest() && Boolean(updatedFile), operationToken };
         } catch (error) {
           if (!ownsRequest()) {
             settle();
@@ -480,8 +519,9 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       // Select a file
-      selectFile: (file) => {
+      selectFile: (file, importOperationToken) => {
         projectFileRequestToken += 1;
+        if (importOperationToken) importSelectionRequestTokens.set(importOperationToken, projectFileRequestToken);
         const activeProject = get().currentProject;
         useEditorStore.getState().clearSelectionOwnership();
         useTmStore.getState().clearMatches();
@@ -505,7 +545,9 @@ export const useProjectStore = create<ProjectState>()(
         // proof; before selection require the original request token.
         const selectedFile = get().currentFile;
         return fileId
-          ? selectedFile?.id === fileId && selectedFile.project_id === projectId
+          ? activeImportOperationToken === operationToken &&
+            importSelectionRequestTokens.get(operationToken) === projectFileRequestToken &&
+            selectedFile?.id === fileId && selectedFile.project_id === projectId
           : Number.isFinite(requestToken) && requestToken === projectFileRequestToken;
       },
 

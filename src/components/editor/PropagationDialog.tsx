@@ -237,6 +237,9 @@ export function PropagationDialog({
   const { propagateTranslation, undoLastPropagation, selectionOwnerToken } = useEditorStore();
   const { getProjectSessionToken } = useProjectStore();
   const operationRef = useRef(0);
+  // Toast actions outlive the dialog.  Keep their validity separate from the
+  // dialog-open epoch, while replacing it whenever a new propagation starts.
+  const undoRecordRef = useRef<number | null>(null);
   const isOpenRef = useRef(isOpen);
   const previousOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
@@ -251,6 +254,7 @@ export function PropagationDialog({
 
   const beginOperation = () => {
     const operationToken = ++operationRef.current;
+    undoRecordRef.current = null;
     return {
       operationToken,
       projectId: sourceSegment?.project_id ?? null,
@@ -275,11 +279,13 @@ export function PropagationDialog({
   };
   const ownsUndo = (owner: ReturnType<typeof beginOperation>) => {
     const projectState = useProjectStore.getState();
-    return owner.operationToken === operationRef.current &&
+    return undoRecordRef.current === owner.operationToken &&
       owner.projectId !== null &&
       projectState.currentProject?.id === owner.projectId &&
       projectState.getProjectSessionToken() === owner.sessionToken &&
-      (owner.scopeFileId === null ? projectState.currentFile === null : projectState.currentFile?.id === owner.scopeFileId);
+      // Project-wide propagation remains undoable after navigating into one
+      // of its files; file-scoped propagation stays pinned to that file.
+      (owner.scopeFileId === null ? true : projectState.currentFile?.id === owner.scopeFileId);
   };
 
   // Track which segments are selected for propagation
@@ -329,6 +335,7 @@ export function PropagationDialog({
     try {
       const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
       if (!ownsOperation(owner)) return;
+      undoRecordRef.current = owner.operationToken;
       onClose();
 
       // Show one aggregate result with an undo action only for successful targets.

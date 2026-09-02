@@ -94,4 +94,21 @@ describe('PropagationDialog ownership', () => {
 
     expect(state.editor.undoLastPropagation).not.toHaveBeenCalled();
   });
+
+  it('keeps a valid Undo action usable after the dialog closes', async () => {
+    state.editor.propagateTranslation.mockResolvedValue({ count: 1, failed: 0, operationToken: 'prop-close' });
+    state.editor.undoLastPropagation.mockResolvedValue(undefined);
+    let open = true;
+    const view = render(<PropagationDialog isOpen={open} onClose={() => {
+      open = false;
+      view.rerender(<PropagationDialog isOpen={open} onClose={() => undefined} sourceSegment={source} identicalSegments={[target]} />);
+    }} sourceSegment={source} identicalSegments={[target]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Propagate to 1 segment/i }));
+    await waitFor(() => expect(state.toast.success).toHaveBeenCalledTimes(1));
+    const undo = state.toast.success.mock.calls[0]?.[1]?.action?.onClick as (() => void) | undefined;
+    await act(async () => { undo?.(); });
+
+    expect(state.editor.undoLastPropagation).toHaveBeenCalledWith(expect.objectContaining({ operationToken: 'prop-close' }));
+  });
 });

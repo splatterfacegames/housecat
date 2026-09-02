@@ -170,12 +170,23 @@ export function ImportFileModal() {
 
     try {
       const result = await importFile(selectedFile, { projectId, sessionToken });
-      if (!ownsOperation() || result.owned === false || (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId))) return;
+      if (!ownsOperation()) return;
+      // A durable import may outlive its authoritative refresh.  Keep the
+      // successful outcome visible to the user, but do not run the selection
+      // continuation until the file-list owner is proven.
+      if (result.owned === false) {
+        if (result.reconciliationPending) {
+          addNotification({ type: 'info', title: 'File imported', message: 'The file was imported; refresh the project files to select it.' });
+          handleClose();
+        }
+        return;
+      }
+      if (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId)) return;
       const imported = useProjectStore
         .getState()
         .files.find((f) => f.id === result.file_id && f.project_id === projectId);
       if (!imported) return;
-      selectFile(imported);
+      selectFile(imported, result.operationToken);
       await loadSegments(imported.id);
       if (!ownsOperation() || (result.operationToken && isImportOperationOwned && !isImportOperationOwned(result.operationToken, projectId, imported.id))) return;
       await refreshStats();

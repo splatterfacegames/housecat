@@ -297,10 +297,30 @@ describe('project store', () => {
     const result = await useProjectStore.getState().importFile('/same.po');
     expect(result.owned).toBe(true);
     expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1')).toBe(true);
-    useProjectStore.getState().selectFile(fileA);
+    useProjectStore.getState().selectFile(fileA, result.operationToken);
     expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1', 'file-a')).toBe(true);
     useProjectStore.getState().selectFile(fileB);
     expect(useProjectStore.getState().isImportOperationOwned(result.operationToken, 'p1', 'file-a')).toBe(false);
+  });
+
+  it('revokes a selected import continuation when a newer background import starts', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'a.po' } as unknown as ProjectFile;
+    let resolveSecond!: (result: ImportResult) => void;
+    vi.spyOn(fileApi, 'import')
+      .mockResolvedValueOnce({ file_id: 'file-a', filename: 'a.po', segment_count: 1 })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    vi.spyOn(fileApi, 'list').mockResolvedValue([fileA]);
+    useProjectStore.setState({ currentProject: current, files: [fileA] });
+
+    const first = await useProjectStore.getState().importFile('/a.po');
+    useProjectStore.getState().selectFile(fileA, first.operationToken);
+    expect(useProjectStore.getState().isImportOperationOwned(first.operationToken, 'p1', 'file-a')).toBe(true);
+
+    const second = useProjectStore.getState().importFile('/background.po');
+    expect(useProjectStore.getState().isImportOperationOwned(first.operationToken, 'p1', 'file-a')).toBe(false);
+    resolveSecond({ file_id: 'file-b', filename: 'b.po', segment_count: 1 });
+    await second;
   });
 
   it('does not report an owned import until its authoritative file refresh contains the result', async () => {
@@ -333,6 +353,20 @@ describe('project store', () => {
 
     expect(result).toMatchObject({ file_id: 'file-a', owned: false });
     expect(useProjectStore.getState().error).toBeNull();
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('does not authorize reimport when its refreshed file is omitted', async () => {
+    const current = { ...project, id: 'p1' };
+    const fileA = { id: 'file-a', project_id: 'p1', filename: 'a.po' } as unknown as ProjectFile;
+    vi.spyOn(fileApi, 'reimport').mockResolvedValue({ file_id: 'file-a', filename: 'a.po', segment_count: 1 });
+    vi.spyOn(fileApi, 'list').mockResolvedValue([]);
+    useProjectStore.setState({ currentProject: current, currentFile: fileA, files: [fileA] });
+
+    const result = await useProjectStore.getState().reimportFile('file-a');
+
+    expect(result).toMatchObject({ file_id: 'file-a', owned: false });
+    expect(useProjectStore.getState().files).toEqual([]);
     expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
@@ -434,6 +468,7 @@ describe('project store', () => {
     await Promise.all([importingA, importingB]);
 
     expect(useProjectStore.getState().files.map(file => file.id)).toEqual(['file-a', 'file-b']);
+    expect(useProjectStore.getState().isLoading).toBe(false);
   });
 
   it('serializes reimport and import refreshes without losing either durable file', async () => {

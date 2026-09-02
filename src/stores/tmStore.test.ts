@@ -16,7 +16,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import { isTmMatchOwnedBy, useTmStore } from './tmStore';
-import { tmApi } from '../lib/api';
+import { fileApi, tmApi } from '../lib/api';
 
 const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1, requestToken: 'tm-match-a' };
 const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2, requestToken: 'tm-match-b' };
@@ -179,6 +179,17 @@ describe('TM request ownership', () => {
     await creating;
 
     expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
+    expect(useTmStore.getState().error).toBeNull();
+    expect(useTmStore.getState().isLoading).toBe(false);
+  });
+
+  it('keeps durable TMX import success when the refresh list fails', async () => {
+    vi.mocked(tmApi.list).mockRejectedValueOnce(new Error('refresh unavailable'));
+    vi.mocked(fileApi.importTmx).mockResolvedValueOnce(3);
+    useTmStore.setState({ error: 'old error' });
+
+    await expect(useTmStore.getState().importTmx('tm-1', '/memory/import.tmx')).resolves.toBe(3);
+
     expect(useTmStore.getState().error).toBeNull();
     expect(useTmStore.getState().isLoading).toBe(false);
   });

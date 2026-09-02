@@ -117,22 +117,28 @@ export function SegmentGrid() {
   const batchOperationRef = useRef(0);
   const confirmOperationRef = useRef(0);
   const clearOperationRef = useRef(0);
+  // All aggregate actions mutate the same target domain; any new one
+  // supersedes older aggregate UI publications.
+  const aggregateConflictRef = useRef(0);
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
 
   const beginAggregate = (operationRef: { current: number }) => {
     const operationToken = ++operationRef.current;
+    const conflictToken = ++aggregateConflictRef.current;
     return {
       operationToken,
       projectId: currentProject?.id ?? null,
       fileId: currentFile?.id ?? null,
       sessionToken: getProjectSessionToken(),
       selectionOwnerToken,
+      conflictToken,
     };
   };
   const ownsAggregate = (owner: ReturnType<typeof beginAggregate>, operationRef: { current: number }) => {
     const projectState = useProjectStore.getState();
     const editorState = useEditorStore.getState();
     return owner.operationToken === operationRef.current &&
+      owner.conflictToken === aggregateConflictRef.current &&
       owner.projectId !== null &&
       projectState.currentProject?.id === owner.projectId &&
       projectState.getProjectSessionToken() === owner.sessionToken &&

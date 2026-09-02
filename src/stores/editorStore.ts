@@ -119,6 +119,8 @@ export interface PropagationResult {
   operationToken?: string;
   selectionOwnerToken?: string;
   projectSessionToken?: number;
+  /** Null means the propagation was intentionally project-wide. */
+  scopeFileId?: string | null;
 }
 
 /** Undo/redo history entry */
@@ -1354,11 +1356,18 @@ export const useEditorStore = create<EditorState>()(
           operationToken: propagationOperationToken,
           selectionOwnerToken: propagationOwnerToken,
           projectSessionToken: propagationProjectSessionToken,
+          scopeFileId: activeFile?.id ?? null,
         };
 
         const canPublishPropagationRecord = latestPropagationOperationToken === propagationOperationToken &&
+          propagationSelectionToken === selectionRequestToken &&
+          propagationOwnerToken === get().selectionOwnerToken &&
           useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
-          useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
+          useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken &&
+          (() => {
+            const file = useProjectStore.getState().currentFile;
+            return !file || (file.project_id === sourceSegment.project_id && file.id === sourceSegment.file_id);
+          })();
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
@@ -1395,7 +1404,9 @@ export const useEditorStore = create<EditorState>()(
         const activeFile = useProjectStore.getState().currentFile;
         if (
           activeProject?.id !== lastPropagation.projectId ||
-          (activeFile && (activeFile.project_id !== lastPropagation.projectId || activeFile.id !== lastPropagation.fileId))
+          (activeFile && (activeFile.project_id !== lastPropagation.projectId ||
+            (lastPropagation.scopeFileId ?? lastPropagation.fileId) !== null &&
+            activeFile.id !== (lastPropagation.scopeFileId ?? lastPropagation.fileId)))
         ) return;
         const undoOperationToken = lastPropagation.operationToken;
 
