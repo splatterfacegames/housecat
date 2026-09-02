@@ -67,7 +67,6 @@ export function NewFilesNotification() {
         ? `Import ${files[0]}`
         : `Import ${files.length} files`;
 
-      console.log('[AutoImport] Creating checkpoint:', message);
       await gitApi.createCheckpoint(owner.path, message, {
         notification: 'silent',
         operation: 'auto-import-checkpoint',
@@ -75,7 +74,7 @@ export function NewFilesNotification() {
       if (getProjectSessionToken() !== owner.sessionToken || useProjectStore.getState().currentProject?.id !== owner.projectId) return;
       showToast(`${files.length} file${files.length > 1 ? 's' : ''}`, true, 'Checkpoint created', true);
     } catch (error) {
-      console.error('[AutoImport] Failed to create checkpoint:', error);
+      console.error('[AutoImport] checkpoint failed');
       // Don't show error toast for this - it's a background operation
     }
   }, [getProjectSessionToken, showToast]);
@@ -102,7 +101,6 @@ export function NewFilesNotification() {
     const projectId = expectedProjectId;
 
     try {
-      console.log('[AutoImport] Importing:', file.filename);
       const result = await importFile(file.path, { projectId, sessionToken: expectedSessionToken });
       if (!result.owned || getProjectSessionToken() !== expectedSessionToken || !isImportOperationOwned(result.operationToken, projectId)) return;
       showToast(file.filename, true);
@@ -113,7 +111,7 @@ export function NewFilesNotification() {
       scheduleCommit();
     } catch (error) {
       if (useProjectStore.getState().currentProject?.id !== projectId || getProjectSessionToken() !== expectedSessionToken) return;
-      console.error('[AutoImport] Failed to import:', file.filename, error);
+      console.error('[AutoImport] import failed');
       showToast(file.filename, false, error instanceof Error ? error.message : 'Import failed');
     } finally {
       importingRef.current.delete(file.path);
@@ -143,9 +141,9 @@ export function NewFilesNotification() {
         if (known.has(file.filename)) continue;
         void autoImport(file, projectId, sessionToken);
       }
-    } catch (error) {
+    } catch {
       // Silently fail - project may not be a git repo
-      console.debug('[AutoImport] Error checking untracked files:', error);
+      console.debug('[AutoImport] scan failed');
     }
   }, [currentProject?.id, currentProject?.path, files, autoImport, getProjectSessionToken]);
 
@@ -154,8 +152,6 @@ export function NewFilesNotification() {
     if (!currentProject?.path) {
       return;
     }
-
-    console.log('[AutoImport] Starting auto-import polling for project:', currentProject.id);
 
     // Initial check
     checkAndImport();
@@ -171,7 +167,6 @@ export function NewFilesNotification() {
 
     // Also check on window focus
     const handleFocus = () => {
-      console.log('[AutoImport] Window focused, checking for new files');
       checkAndImport();
     };
     window.addEventListener('focus', handleFocus);

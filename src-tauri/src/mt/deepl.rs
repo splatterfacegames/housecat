@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::{
     Formality, MtError, MtProvider, MtResult, TranslationRequest, TranslationResponse,
-    provider_http_error,
+    provider_http_error, validated_language_pair,
     map_language_code,
 };
 
@@ -56,6 +56,7 @@ impl MtProvider for DeepLProvider {
     }
 
     async fn translate(&self, request: &TranslationRequest) -> MtResult<TranslationResponse> {
+        validated_language_pair(request)?;
         let url = format!("{}/translate", self.base_url());
         
         let form = self.translate_form(request);
@@ -101,6 +102,10 @@ impl MtProvider for DeepLProvider {
 
         // Group by language pair
         let first = &requests[0];
+        validated_language_pair(first)?;
+        for request in requests.iter().skip(1) {
+            validated_language_pair(request)?;
+        }
         let url = format!("{}/translate", self.base_url());
         
         let source_lang = map_language_code(&first.source_lang, "deepl");

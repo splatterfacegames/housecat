@@ -239,54 +239,8 @@ function findTermMatches(text: string, terms: GlossaryEntry[]): TermMatch[] {
           }
           break;
         }
-        case 'prefix': {
-          const regex = new RegExp(
-            `\\b${escapeRegex(termLower)}`,
-            entry.case_sensitive ? 'g' : 'gi'
-          );
-          regex.lastIndex = startIndex;
-          const match = regex.exec(searchText);
-          if (match) {
-            matchIndex = match.index;
-          }
-          break;
-        }
-        case 'suffix': {
-          const regex = new RegExp(
-            `${escapeRegex(termLower)}\\b`,
-            entry.case_sensitive ? 'g' : 'gi'
-          );
-          regex.lastIndex = startIndex;
-          const match = regex.exec(searchText);
-          if (match) {
-            matchIndex = match.index;
-          }
-          break;
-        }
         case 'contains': {
           matchIndex = searchText.indexOf(termLower, startIndex);
-          break;
-        }
-        case 'regex': {
-          try {
-            const regex = new RegExp(term, entry.case_sensitive ? 'g' : 'gi');
-            regex.lastIndex = startIndex;
-            const match = regex.exec(text);
-            if (match) {
-              matchIndex = match.index;
-              matches.push({
-                entry,
-                start_index: match.index,
-                end_index: match.index + match[0].length,
-                matched_text: match[0],
-              });
-              startIndex = match.index + match[0].length;
-              continue;
-            }
-          } catch {
-            // Invalid regex, skip
-          }
-          matchIndex = -1;
           break;
         }
         default:

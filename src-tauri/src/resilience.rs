@@ -115,8 +115,10 @@ pub fn init_logging(data_dir: &Path) -> std::io::Result<Arc<FileLogger>> {
 }
 
 pub fn install_fallback_panic_hook() {
-    std::panic::set_hook(Box::new(|panic| {
-        eprintln!("HouseCat panic: {}", panic_message(panic.payload()));
+    std::panic::set_hook(Box::new(|_panic| {
+        // The file logger may be unavailable, so retain only a fixed marker;
+        // panic payloads can contain customer text and filesystem paths.
+        eprintln!("HouseCat panic: application panic");
     }));
 }
 

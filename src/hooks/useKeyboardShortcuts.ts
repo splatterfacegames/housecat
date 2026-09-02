@@ -9,7 +9,8 @@ import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
 import { useProjectStore } from '../stores/projectStore';
-import { hasOwnedMtResult, useMtStore } from '../stores/mtStore';
+import { hasOwnedMtResultAtEvent, useMtStore } from '../stores/mtStore';
+import { useGlossaryStore } from '../stores/glossaryStore';
 
 export function useKeyboardShortcuts() {
   const {
@@ -251,10 +252,35 @@ export function useKeyboardShortcuts() {
         // run layout cleanup before the hook's passive listener cleanup, so a
         // closure from the old panel must not retain its ownership decision.
         const latestMtState = useMtStore.getState();
-        if (hasOwnedMtResult(
+        const latestEditorState = useEditorStore.getState();
+        const latestProjectState = useProjectStore.getState();
+        const latestSegment = latestEditorState.currentSegment;
+        const latestProject = latestProjectState.currentProject;
+        const latestFile = latestProjectState.currentFile;
+        const currentOwner = latestSegment && latestProject &&
+          (!latestFile || (latestFile.project_id === latestProject.id && latestFile.id === latestSegment.file_id))
+          ? {
+              projectId: latestProject.id,
+              projectSourceLang: latestProject.source_lang,
+              projectTargetLang: latestProject.target_lang,
+              fileId: latestSegment.file_id,
+              segmentId: latestSegment.id,
+              segmentSource: latestSegment.source,
+              segmentTarget: latestSegment.target,
+              selectionGeneration: latestEditorState.selectionGeneration,
+              selectionToken: latestEditorState.selectionToken,
+              provider: latestMtState.provider,
+              configurationRevision: latestMtState.configurationRevision,
+              glossaryIds: [...(latestProject.settings.glossary_ids ?? [])],
+              glossaryRevision: useGlossaryStore.getState().contentRevision,
+            }
+          : null;
+        if (hasOwnedMtResultAtEvent(
           latestMtState.currentResult,
           latestMtState.resultIdentity,
-          latestMtState.resultOwned
+          latestMtState.resultOwned,
+          latestMtState.resultOwner,
+          currentOwner,
         )) {
           insertMatch(latestMtState.currentResult.translated_text);
         }

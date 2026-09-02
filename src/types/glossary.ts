@@ -35,10 +35,7 @@ export interface GlossaryEntry {
 
 export type TermMatchType = 
   | 'exact'           // Match exact term only
-  | 'prefix'          // Match term as prefix
-  | 'suffix'          // Match term as suffix
-  | 'contains'        // Match if text contains term
-  | 'regex';          // Regular expression match
+  | 'contains';       // Match if text contains term
 
 export type TermStatus =
   | 'approved'

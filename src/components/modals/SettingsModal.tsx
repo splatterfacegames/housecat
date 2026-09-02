@@ -12,6 +12,12 @@ import type { AppSettings, Theme } from '../../types';
 import type { OllamaModel } from '../../lib/api';
 import { openLogsDirectory } from '../../lib/tauri';
 import { errorMessage } from '../../lib/errors';
+import {
+  getMtApiConfiguration,
+  setMtApiConfiguration,
+  useMtApiConfiguration,
+} from '../../stores/mtConfigStore';
+import { useMtStore } from '../../stores/mtStore';
 
 export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
@@ -550,6 +556,12 @@ function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
 }
 
 function MTSettings() {
+  const apiConfiguration = useMtApiConfiguration();
+  const bumpConfigurationRevision = useMtStore((state) => state.bumpConfigurationRevision);
+  const updateMtSetting = (key: keyof typeof apiConfiguration, value: string) => {
+    if (setMtApiConfiguration(key, value)) bumpConfigurationRevision();
+  };
+
   const [ollamaStatus, setOllamaStatus] = useState<{
     checking: boolean;
     running: boolean;
@@ -563,7 +575,7 @@ function MTSettings() {
     running: false,
     endpoint: 'http://localhost:11434',
     models: [],
-    translationModel: 'translategemma:12b',
+    translationModel: apiConfiguration.ollamaModel,
     commitModel: 'gemma4:e4b',
   });
 
@@ -578,7 +590,6 @@ function MTSettings() {
         });
 
         // Load saved preferences or find best defaults
-        const savedTranslationModel = localStorage.getItem('housecat_ollama_translation_model');
         const savedCommitModel = localStorage.getItem('housecat_ollama_commit_model');
 
         const findModel = (saved: string | null, preferred: string[], fallback: string) => {
@@ -591,13 +602,17 @@ function MTSettings() {
           return found?.name ?? result.models[0]?.name ?? fallback;
         };
 
+        const translationModel = findModel(getMtApiConfiguration().ollamaModel, ['translategemma', 'gemma'], 'translategemma:12b');
+        if (translationModel !== getMtApiConfiguration().ollamaModel) {
+          updateMtSetting('ollamaModel', translationModel);
+        }
         setOllamaStatus({
           checking: false,
           running: result.running,
           endpoint: result.endpoint,
           models: result.models,
           version: result.version,
-          translationModel: findModel(savedTranslationModel, ['translategemma', 'gemma'], 'translategemma:12b'),
+          translationModel,
           commitModel: findModel(savedCommitModel, ['gemma4:e4b', 'gemma4', 'gemma3'], 'gemma4:e4b'),
         });
       } catch {
@@ -692,11 +707,11 @@ function MTSettings() {
                 Translation Model
               </label>
               <select
-                value={ollamaStatus.translationModel}
+                value={apiConfiguration.ollamaModel}
                 onChange={(e) => {
                   const model = e.target.value;
                   setOllamaStatus(prev => ({ ...prev, translationModel: model }));
-                  localStorage.setItem('housecat_ollama_translation_model', model);
+                  updateMtSetting('ollamaModel', model);
                 }}
                 style={{
                   ...inputStyle,
@@ -774,6 +789,8 @@ function MTSettings() {
         <input
           type="password"
           placeholder="API Key"
+          value={apiConfiguration.deepl}
+          onChange={(e) => updateMtSetting('deepl', e.target.value)}
           style={inputStyle}
         />
       </div>
@@ -792,6 +809,8 @@ function MTSettings() {
         <input
           type="password"
           placeholder="API Key"
+          value={apiConfiguration.openai}
+          onChange={(e) => updateMtSetting('openai', e.target.value)}
           style={inputStyle}
         />
       </div>

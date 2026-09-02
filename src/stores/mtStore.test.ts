@@ -10,6 +10,7 @@ beforeEach(() => {
     resultIdentity: null,
     resultOwned: false,
     resultOwnerToken: null,
+    resultOwner: null,
     isTranslating: false,
     error: null,
     provider: 'deepl',

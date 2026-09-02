@@ -1354,6 +1354,36 @@ export const fileApi = {
 // MT Commands
 // =============================================================================
 
+export interface OpenAiTranslationInvokePayload {
+  apiKey: string;
+  text: string;
+  sourceLang: string;
+  targetLang: string;
+  model?: string;
+  glossaryHints?: GlossaryHint[];
+  characterContext?: string;
+}
+
+/** Keep the IPC spelling explicit: Rust's command boundary deserializes
+ * camelCase, while provider structs use snake_case internally. */
+export const buildOpenAiTranslationInvokePayload = (
+  apiKey: string,
+  text: string,
+  sourceLang: string,
+  targetLang: string,
+  model?: string,
+  glossaryHints?: GlossaryHint[],
+  characterContext?: string,
+): OpenAiTranslationInvokePayload => ({
+  apiKey,
+  text,
+  sourceLang,
+  targetLang,
+  model,
+  glossaryHints,
+  characterContext,
+});
+
 export const mtApi = {
   translateWithDeepL: async (
     apiKey: string,
@@ -1391,15 +1421,13 @@ export const mtApi = {
     characterContext?: string
   ): Promise<TranslationResponse> => {
     if (isTauri()) {
-      return invoke('translate_with_openai', {
-        apiKey,
-        text,
-        sourceLang,
-        targetLang,
-        model,
-        glossaryHints,
-        characterContext,
-      }, { notification: 'interactive' });
+      return invoke(
+        'translate_with_openai',
+        buildOpenAiTranslationInvokePayload(
+          apiKey, text, sourceLang, targetLang, model, glossaryHints, characterContext
+        ),
+        { notification: 'interactive' }
+      );
     }
     await delay(700);
     return {
