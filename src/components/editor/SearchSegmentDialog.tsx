@@ -273,7 +273,7 @@ const highlightStyle: CSSProperties = {
 };
 
 export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProps) {
-  const { segments, filteredSegments, selectSegment } = useEditorStore();
+  const { segments, selectSegmentById } = useEditorStore();
   const { setLastSearch, lastSearch } = useUIStore();
 
   // Search options - initialize from last search if available
@@ -372,13 +372,13 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
       // Auto-jump to first result
       if (results.length > 0 && results[0]) {
-        jumpToMatch(results[0]);
+        void selectSegmentById(results[0].segmentId);
       }
     } catch (e) {
       setRegexError(e instanceof Error ? e.message : 'Search error');
       setMatches([]);
     }
-  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments]);
+  }, [searchText, searchScope, useRegex, caseSensitive, wholeWord, segments, setLastSearch, selectSegmentById]);
 
   // Debounced search on text/option change
   useEffect(() => {
@@ -391,12 +391,8 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
   // Jump to a specific match
   const jumpToMatch = useCallback((match: SearchMatch) => {
-    // Find the index in filtered segments
-    const filteredIndex = filteredSegments.findIndex(s => s.id === match.segmentId);
-    if (filteredIndex !== -1) {
-      selectSegment(filteredIndex);
-    }
-  }, [filteredSegments, selectSegment]);
+    void selectSegmentById(match.segmentId);
+  }, [selectSegmentById]);
 
   // Navigate to next match
   const nextMatch = useCallback(() => {

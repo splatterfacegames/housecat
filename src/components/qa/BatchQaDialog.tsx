@@ -265,8 +265,8 @@ const footerStyle: CSSProperties = {
 };
 
 export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
-  const { currentProject } = useProjectStore();
-  const { segments, filteredSegments, selectSegment } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
+  const { segments, selectSegmentById } = useEditorStore();
 
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<BatchQaResult | null>(null);
@@ -278,10 +278,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const runBatchQa = useCallback(async () => {
     if (!currentProject) return;
 
+    const projectId = currentProject.id;
     setIsLoading(true);
     try {
-      const qaResult = await qaApi.runBatch(currentProject.id);
-      setResult(qaResult);
+      const qaResult = await qaApi.runBatch(projectId);
+      if (useProjectStore.getState().currentProject?.id === projectId) setResult(qaResult);
     } catch (error) {
       console.error('Batch QA check failed:', error);
     } finally {
@@ -306,7 +307,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
       if (!qaResult.issues || qaResult.issues.length === 0) return;
 
       // Find segment number from segments list
-      const segment = segments.find(s => s.id === qaResult.segment_id);
+      const segment = segments.find(s =>
+        s.id === qaResult.segment_id &&
+        (!currentFile || s.file_id === currentFile.id) &&
+        (!currentProject || s.project_id === currentProject.id)
+      );
       const segmentNumber = segment?.segment_number ?? 0;
 
       qaResult.issues.forEach((issue: QaIssue) => {
@@ -319,7 +324,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
     });
 
     return issues;
-  }, [result, segments]);
+  }, [result, segments, currentFile, currentProject]);
 
   const severityTotals = useMemo(() => {
     const totals = { error: 0, warning: 0, note: 0 };
@@ -374,12 +379,13 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
 
   // Jump to segment
   const jumpToSegment = useCallback((segmentId: string) => {
-    const filteredIndex = filteredSegments.findIndex(s => s.id === segmentId);
-    if (filteredIndex !== -1) {
-      selectSegment(filteredIndex);
-      onClose();
-    }
-  }, [filteredSegments, selectSegment, onClose]);
+    const owner = currentProject && currentFile
+      ? { projectId: currentProject.id, fileId: currentFile.id }
+      : undefined;
+    void selectSegmentById(segmentId, owner).then(selected => {
+      if (selected) onClose();
+    });
+  }, [currentProject, currentFile, selectSegmentById, onClose]);
 
   // Render severity icon
   const SeverityIcon = ({ severity }: { severity: QaSeverity }) => {

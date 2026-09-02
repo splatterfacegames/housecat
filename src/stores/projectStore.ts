@@ -80,6 +80,11 @@ export const useProjectStore = create<ProjectState>()(
 
       // Create a new project
       createProject: async (name, sourceLang, targetLang, path) => {
+        // Invalidate the editor before the new project becomes visible. This
+        // keeps a late segment/context completion from authorizing the old
+        // project's rows during the transition.
+        useEditorStore.getState().clearSelectionOwnership();
+        useTmStore.getState().clearMatches();
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.create(name, sourceLang, targetLang, path);
@@ -102,6 +107,10 @@ export const useProjectStore = create<ProjectState>()(
 
       // Open an existing project
       openProject: async (id) => {
+        // Opening a project is a synchronous ownership boundary even though
+        // fetching the project/files is asynchronous.
+        useEditorStore.getState().clearSelectionOwnership();
+        useTmStore.getState().clearMatches();
         set({ isLoading: true, error: null });
         try {
           const project = await projectApi.get(id);
@@ -262,6 +271,13 @@ export const useProjectStore = create<ProjectState>()(
 
       // Select a file
       selectFile: (file) => {
+        const activeProject = get().currentProject;
+        useEditorStore.getState().clearSelectionOwnership();
+        useTmStore.getState().clearMatches();
+        if (!file || !activeProject || file.project_id !== activeProject.id) {
+          set({ currentFile: null });
+          return;
+        }
         set({ currentFile: file });
       },
 
