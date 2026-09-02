@@ -58,6 +58,7 @@ let nextMatchRequestToken = 0;
 let tmListRequestToken = 0;
 let concordanceRequestToken = 0;
 let tmManagementRequestToken = 0;
+let tmPendingOperations = 0;
 // Successful durable mutations advance this separately from request freshness.
 // A list begun during a pending mutation must not publish its older snapshot
 // after that mutation has already reconciled the canonical list.
@@ -158,64 +159,80 @@ export const useTmStore = create<TmState>()(
 
       // Load all TMs
       loadTms: async () => {
+        tmPendingOperations += 1;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++tmListRequestToken;
         const managementToken = tmManagementRequestToken;
         const durableCompletionToken = tmDurableCompletionToken;
         set({ isLoading: true, error: null });
         try {
           const tms = await tmApi.list();
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) return;
-          set({ tms, isLoading: false });
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
+          set({ tms });
+          finish();
         } catch (error) {
-          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) return;
+          if (requestToken !== tmListRequestToken || managementToken !== tmManagementRequestToken || durableCompletionToken !== tmDurableCompletionToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to load TMs',
-            isLoading: false,
           });
+          finish();
         }
       },
 
       // Create a new TM
       createTm: async (name, sourceLang, targetLang, tmType) => {
+        tmPendingOperations += 1;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           const tm = await tmApi.create(name, sourceLang, targetLang, tmType);
-          if (requestToken !== tmManagementRequestToken) return tm;
+          if (requestToken !== tmManagementRequestToken) { finish(); return tm; }
           tmDurableCompletionToken += 1;
           set((state) => ({
             tms: [...state.tms, tm],
-            isLoading: false,
           }));
+          finish();
           return tm;
         } catch (error) {
-          if (requestToken !== tmManagementRequestToken) throw error;
+          if (requestToken !== tmManagementRequestToken) { finish(); throw error; }
           set({
             error: error instanceof Error ? error.message : 'Failed to create TM',
-            isLoading: false,
           });
+          finish();
           throw error;
         }
       },
 
       // Delete a TM
       deleteTm: async (id) => {
+        tmPendingOperations += 1;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           await tmApi.delete(id);
-          if (requestToken !== tmManagementRequestToken) return;
+          if (requestToken !== tmManagementRequestToken) { finish(); return; }
           tmDurableCompletionToken += 1;
           set((state) => ({
             tms: state.tms.filter((tm) => tm.id !== id),
-            isLoading: false,
           }));
+          finish();
         } catch (error) {
-          if (requestToken !== tmManagementRequestToken) return;
+          if (requestToken !== tmManagementRequestToken) { finish(); return; }
           set({
             error: error instanceof Error ? error.message : 'Failed to delete TM',
-            isLoading: false,
           });
+          finish();
         }
       },
 
@@ -331,6 +348,11 @@ export const useTmStore = create<TmState>()(
 
       // Import TMX file
       importTmx: async (tmId, filePath) => {
+        tmPendingOperations += 1;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
@@ -338,33 +360,38 @@ export const useTmStore = create<TmState>()(
           tmDurableCompletionToken += 1;
           // Refresh TM list to get updated entry count
           await get().loadTms();
-          if (requestToken !== tmManagementRequestToken) return count;
-          set({ isLoading: false });
+          if (requestToken !== tmManagementRequestToken) { finish(); return count; }
+          finish();
           return count;
         } catch (error) {
-          if (requestToken !== tmManagementRequestToken) throw error;
+          if (requestToken !== tmManagementRequestToken) { finish(); throw error; }
           set({
             error: error instanceof Error ? error.message : 'Failed to import TMX',
-            isLoading: false,
           });
+          finish();
           throw error;
         }
       },
 
       // Export TMX file
       exportTmx: async (tmId, outputPath) => {
+        tmPendingOperations += 1;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
         const requestToken = ++tmManagementRequestToken;
         set({ isLoading: true, error: null });
         try {
           await fileApi.exportTmx(tmId, outputPath);
-          if (requestToken !== tmManagementRequestToken) return;
-          set({ isLoading: false });
+          if (requestToken !== tmManagementRequestToken) { finish(); return; }
+          finish();
         } catch (error) {
-          if (requestToken !== tmManagementRequestToken) throw error;
+          if (requestToken !== tmManagementRequestToken) { finish(); throw error; }
           set({
             error: error instanceof Error ? error.message : 'Failed to export TMX',
-            isLoading: false,
           });
+          finish();
           throw error;
         }
       },

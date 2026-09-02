@@ -133,6 +133,22 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().tms.map(tm => tm.id)).toEqual(['tm-new']);
   });
 
+  it('keeps TM loading true while a list and durable create overlap', async () => {
+    let resolveCreate!: (value: TranslationMemory) => void;
+    let resolveList!: (value: TranslationMemory[]) => void;
+    vi.mocked(tmApi.create).mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+    vi.mocked(tmApi.list).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+
+    const creating = useTmStore.getState().createTm('New', 'en', 'ja', 'project');
+    const loading = useTmStore.getState().loadTms();
+    resolveCreate({ id: 'tm-new' } as never);
+    await creating;
+    expect(useTmStore.getState().isLoading).toBe(true);
+    resolveList([{ id: 'tm-new' } as never]);
+    await loading;
+    expect(useTmStore.getState().isLoading).toBe(false);
+  });
+
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {
     findMatches.mockResolvedValue([match('current')]);
     await useTmStore.getState().findMatches(
