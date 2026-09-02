@@ -11,6 +11,8 @@ import type { Project, ProjectFile, ImportResult } from '../types';
 import { projectApi, fileApi } from '../lib/api';
 import type { ProjectStats } from '../types';
 import { errorMessage } from '../lib/errors';
+import { useTmStore } from './tmStore';
+import { useEditorStore } from './editorStore';
 
 export interface ProjectProgress { segment: number; word: number; }
 
@@ -128,6 +130,10 @@ export const useProjectStore = create<ProjectState>()(
 
       // Close current project
       closeProject: () => {
+        // Teardown invalidates any pending TM result before the editor view is
+        // unmounted; stale buttons/shortcuts must not remain actionable.
+        useTmStore.getState().clearMatches();
+        useEditorStore.getState().clearSelectionOwnership();
         set({
           currentProject: null,
           currentFile: null,

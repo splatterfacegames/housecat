@@ -8,6 +8,7 @@ import { useEffect, useCallback } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
+import { useProjectStore } from '../stores/projectStore';
 import { hasOwnedMtResult, useMtStore } from '../stores/mtStore';
 
 export function useKeyboardShortcuts() {
@@ -70,15 +71,17 @@ export function useKeyboardShortcuts() {
   const ownedMatchesAtEvent = useCallback(() => {
     const latestEditor = typeof useEditorStore.getState === 'function'
       ? useEditorStore.getState()
-      : { currentSegment };
+      : { currentSegment, selectionGeneration: 0 };
     const latestTm = typeof useTmStore.getState === 'function'
       ? useTmStore.getState()
       : { currentMatches, matchRequest: null };
+    const activeProject = useProjectStore.getState().currentProject;
     const segment = latestEditor.currentSegment;
-    if (!segment || !isTmMatchOwnedBy(latestTm.matchRequest, {
+    if (!segment || !activeProject || activeProject.id !== segment.project_id || !isTmMatchOwnedBy(latestTm.matchRequest, {
       projectId: segment.project_id,
       fileId: segment.file_id,
       segmentId: segment.id,
+      selectionGeneration: latestEditor.selectionGeneration,
     })) return [];
     return latestTm.currentMatches;
   }, [currentMatches, currentSegment]);

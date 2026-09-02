@@ -27,6 +27,8 @@ export function EditorView() {
     loadProjectSegments,
     currentSegment,
     segmentContext,
+    segmentContextRequest,
+    selectionGeneration,
     segments,
   } = useEditorStore();
   const {
@@ -48,7 +50,7 @@ export function EditorView() {
   }, [currentFile?.id, currentProject?.id, loadSegments, loadProjectSegments]);
 
   useEffect(() => {
-    if (currentSegment && currentProject) {
+    if (currentSegment && currentProject && !segmentContextRequest) {
       const tmIds = currentProject.settings.tm_ids || [];
       findMatches(
         currentSegment.source,
@@ -67,12 +69,13 @@ export function EditorView() {
           projectId: currentProject.id,
           fileId: currentSegment.file_id,
           segmentId: currentSegment.id,
+          selectionGeneration,
         }
       );
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentProject?.id, segmentContext, findMatches, clearMatches]);
+  }, [currentSegment?.id, currentProject?.id, segmentContext, segmentContextRequest, selectionGeneration, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {

@@ -8,8 +8,9 @@
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
-import { AutoComplete, useAutoComplete } from './AutoComplete';
+import { AutoComplete, useAutoComplete, type SuggestionOwnership } from './AutoComplete';
 import type { Segment } from '../../types';
 import {
   CheckIcon,
@@ -53,6 +54,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const currentOwnedMatches = useCallback(() => {
     const latestEditor = useEditorStore.getState();
     const latestTm = useTmStore.getState();
+    const activeProject = useProjectStore.getState().currentProject;
     const latestSegment = latestEditor.currentSegment;
     if (
       !latestSegment ||
@@ -60,10 +62,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       latestSegment.project_id !== segment.project_id ||
       latestSegment.file_id !== segment.file_id
     ) return [];
+    if (!activeProject || activeProject.id !== latestSegment.project_id) return [];
     const owner = {
       projectId: latestSegment.project_id,
       fileId: latestSegment.file_id,
       segmentId: latestSegment.id,
+      selectionGeneration: latestEditor.selectionGeneration,
     };
     return isTmMatchOwnedBy(latestTm.matchRequest, owner) ? latestTm.currentMatches : [];
   }, [segment.id, segment.project_id, segment.file_id]);
@@ -447,16 +451,42 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         isOpen={autoComplete.isOpen}
         currentText={editingTarget}
         cursorPosition={cursorPosition}
-        onSelect={(text) => {
+        onSelect={(text, ownership: SuggestionOwnership) => {
+          const latestEditor = useEditorStore.getState();
+          const latestProject = useProjectStore.getState().currentProject;
+          const latestSegment = latestEditor.currentSegment;
+          if (
+            !latestSegment ||
+            !latestProject ||
+            latestProject.id !== ownership.projectId ||
+            latestSegment.project_id !== ownership.projectId ||
+            latestSegment.file_id !== ownership.fileId ||
+            latestSegment.id !== ownership.segmentId ||
+            latestEditor.selectionGeneration !== ownership.selectionGeneration
+          ) return;
+
+          let authorizedText = text;
+          if (ownership.matchId || ownership.requestToken) {
+            const latestTm = useTmStore.getState();
+            if (
+              !isTmMatchOwnedBy(latestTm.matchRequest, ownership) ||
+              !ownership.matchId
+            ) return;
+            const authorizedMatch = latestTm.currentMatches.find(match => match.tu.id === ownership.matchId);
+            if (!authorizedMatch) return;
+            authorizedText = authorizedMatch.tu.target;
+          }
+
           if (textareaRef.current) {
-            maybePushHistory(editingTarget, 'autocomplete');
+            const latestTarget = latestEditor.editingTarget;
+            maybePushHistory(latestTarget, 'autocomplete');
             const textarea = textareaRef.current;
             const start = textarea.selectionStart;
             const end = textarea.selectionEnd;
-            const newValue = editingTarget.slice(0, start) + text + editingTarget.slice(end);
+            const newValue = latestTarget.slice(0, start) + authorizedText + latestTarget.slice(end);
             setEditingTarget(newValue);
             setTimeout(() => {
-              const newPos = start + text.length;
+              const newPos = start + authorizedText.length;
               textarea.setSelectionRange(newPos, newPos);
               textarea.focus();
             }, 0);

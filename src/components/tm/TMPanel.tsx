@@ -38,13 +38,16 @@ export function TMPanel() {
     const latestEditor = useEditorStore.getState();
     const latestTm = useTmStore.getState();
     const segment = latestEditor.currentSegment;
-    if (!segment || !isTmMatchOwnedBy(latestTm.matchRequest, {
+    const activeProject = useProjectStore.getState().currentProject;
+    if (!segment || !activeProject || activeProject.id !== segment.project_id || !isTmMatchOwnedBy(latestTm.matchRequest, {
       projectId: segment.project_id,
       fileId: segment.file_id,
       segmentId: segment.id,
+      selectionGeneration: latestEditor.selectionGeneration,
     })) return;
-    if (!latestTm.currentMatches.some(candidate => candidate.tu.id === match.tu.id)) return;
-    insertMatch(match.tu.target);
+    const authorizedMatch = latestTm.currentMatches.find(candidate => candidate.tu.id === match.tu.id);
+    if (!authorizedMatch) return;
+    insertMatch(authorizedMatch.tu.target);
   };
 
   // Focus concordance input when switching to concordance tab

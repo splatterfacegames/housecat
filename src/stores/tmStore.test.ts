@@ -17,8 +17,8 @@ vi.mock('../lib/api', () => ({
 
 import { isTmMatchOwnedBy, useTmStore } from './tmStore';
 
-const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a' };
-const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b' };
+const ownerA = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1 };
+const ownerB = { projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2 };
 
 const match = (target: string): TmMatch => ({
   tu: {
@@ -92,5 +92,15 @@ describe('TM request ownership', () => {
 
     expect(useTmStore.getState().currentMatches).toEqual([]);
     expect(isTmMatchOwnedBy(useTmStore.getState().matchRequest, ownerA)).toBe(false);
+  });
+
+  it('rejects a same-segment response when the logical selection generation changed', () => {
+    const request = {
+      ...ownerA,
+      token: 'tm-match-a',
+      status: 'ready' as const,
+    };
+    expect(isTmMatchOwnedBy(request, ownerA)).toBe(true);
+    expect(isTmMatchOwnedBy(request, { ...ownerA, selectionGeneration: 2 })).toBe(false);
   });
 });

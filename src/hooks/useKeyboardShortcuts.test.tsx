@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
 const tmState = vi.hoisted(() => ({
   currentMatches: [{ tu: { id: 'tu-a', target: 'A target' } }],
   matchRequest: {
-    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a',
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
     token: 'tm-match-a', status: 'ready' as const,
   },
 }));
@@ -38,6 +38,7 @@ const editorState = vi.hoisted(() => ({
   canUndo: () => false,
   canRedo: () => false,
   currentSegment: null as { id: string; project_id: string; file_id: string } | null,
+  selectionGeneration: 1,
   lockSegment: mocks.noop,
   setEditingTarget: mocks.noop,
   cycleCase: mocks.noop,
@@ -79,12 +80,17 @@ vi.mock('../stores/uiStore', () => ({
     getState: () => ({ lastSearch: null }),
   }),
 }));
+vi.mock('../stores/projectStore', () => ({
+  useProjectStore: Object.assign(() => ({ currentProject: { id: 'project-a' } }), {
+    getState: () => ({ currentProject: { id: 'project-a' } }),
+  }),
+}));
 vi.mock('../stores/tmStore', () => ({
   useTmStore: Object.assign(() => ({ currentMatches: tmState.currentMatches, goToMatchSource: () => null }), {
     getState: () => tmState,
   }),
-  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string }) =>
-    Boolean(request && request.status === 'ready' && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId),
+  isTmMatchOwnedBy: (request: typeof tmState.matchRequest, owner: { projectId: string; fileId: string; segmentId: string; selectionGeneration: number }) =>
+    Boolean(request && request.status === 'ready' && request.projectId === owner.projectId && request.fileId === owner.fileId && request.segmentId === owner.segmentId && request.selectionGeneration === owner.selectionGeneration),
 }));
 vi.mock('../stores/mtStore', () => ({
   hasOwnedMtResult: (result: { translated_text: string } | null, identity: string | null, owned: boolean) =>
@@ -119,12 +125,13 @@ beforeEach(() => {
   state.resultOwned = true;
   tmState.currentMatches = [{ tu: { id: 'tu-a', target: 'A target' } }];
   tmState.matchRequest = {
-    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a',
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-a', selectionGeneration: 1,
     token: 'tm-match-a', status: 'ready',
   };
   editorState.currentSegment = {
     id: 'segment-a', project_id: 'project-a', file_id: 'file-a',
   };
+  editorState.selectionGeneration = 1;
 });
 
 afterEach(cleanup);
@@ -154,13 +161,14 @@ it('does not insert or save a TM result after the current segment ownership chan
 
   vi.clearAllMocks();
   tmState.matchRequest = {
-    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b',
+    projectId: 'project-a', fileId: 'file-a', segmentId: 'segment-b', selectionGeneration: 2,
     token: 'tm-match-b', status: 'ready',
   };
   tmState.currentMatches = [];
   editorState.currentSegment = {
     id: 'segment-b', project_id: 'project-a', file_id: 'file-a',
   };
+  editorState.selectionGeneration = 2;
   fireEvent.keyDown(target, { key: 'r', ctrlKey: true });
 
   expect(mocks.insertMatch).not.toHaveBeenCalled();

@@ -15,6 +15,7 @@ export interface TmMatchOwner {
   projectId: string;
   fileId: string;
   segmentId: string;
+  selectionGeneration: number;
 }
 
 export interface TmMatchRequest extends TmMatchOwner {
@@ -33,7 +34,8 @@ export function isTmMatchOwnedBy(
       owner &&
       request.projectId === owner.projectId &&
       request.fileId === owner.fileId &&
-      request.segmentId === owner.segmentId,
+      request.segmentId === owner.segmentId &&
+      request.selectionGeneration === owner.selectionGeneration,
   );
 }
 

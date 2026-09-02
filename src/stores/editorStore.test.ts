@@ -6,6 +6,7 @@ import { projectApi, segmentApi } from '../lib/api';
 import { useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
+import { useTmStore } from './tmStore';
 import type { Segment } from '../types';
 
 const invoke = vi.fn();
@@ -15,7 +16,7 @@ const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_i
 
 describe('editor store', () => {
   beforeEach(() => {
-    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, navigationHistory: [], navigationHistoryIndex: -1 });
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, navigationHistory: [], navigationHistoryIndex: -1 });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
     invoke.mockReset();
@@ -135,5 +136,65 @@ describe('editor store', () => {
     await secondSelection;
     expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
     expect(useEditorStore.getState().segmentContext?.current.id).toBe('s1');
+  });
+
+  it('does not restore a saved segment after a production filter replacement moves to B', async () => {
+    const segments = [seg('s1', 'A'), seg('s2', 'B')];
+    useEditorStore.setState({
+      segments,
+      filteredSegments: segments,
+      currentSegment: segments[0]!,
+      currentSegmentIndex: 0,
+      editingTarget: 'A edited',
+      isDirty: true,
+      selectionGeneration: 1,
+    });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+
+    const save = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setSearchQuery('Source s2');
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    resolveSave();
+    await save;
+
+    expect(useEditorStore.getState().currentSegment?.id).toBe('s2');
+    expect(useEditorStore.getState().editingTarget).toBe('B');
+    expect(useEditorStore.getState().isDirty).toBe(true);
+  });
+
+  it('invalidates TM results when the active project is torn down', () => {
+    useTmStore.setState({
+      currentMatches: [{ tu: { id: 'tu', target: 'stale' } } as never],
+      matchRequest: { projectId: 'p', fileId: 'f', segmentId: 's1', selectionGeneration: 1, token: 'tm', status: 'ready' },
+    });
+    useProjectStore.getState().closeProject();
+    expect(useTmStore.getState().currentMatches).toEqual([]);
+    expect(useTmStore.getState().matchRequest).toBeNull();
+    expect(useEditorStore.getState().currentSegment).toBeNull();
+    expect(useEditorStore.getState().segmentContext).toBeNull();
+  });
+
+  it('advances selection identity and refreshes context on history navigation', async () => {
+    const segments = [seg('same'), { ...seg('same'), file_id: 'file-b', source: 'Other' }];
+    useEditorStore.setState({
+      segments,
+      filteredSegments: segments,
+      currentSegment: segments[1]!,
+      currentSegmentIndex: 1,
+      selectionGeneration: 9,
+      navigationHistory: [0, 1],
+      navigationHistoryIndex: -1,
+      segmentContext: { current: segments[1]! },
+    });
+    useProjectStore.setState({ currentProject: { id: 'p' } as never });
+    const getContext = vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: segments[0]! });
+
+    await useEditorStore.getState().historyBack();
+
+    expect(useEditorStore.getState().selectionGeneration).toBeGreaterThan(9);
+    expect(useEditorStore.getState().segmentContext?.current.file_id).toBe('f');
+    expect(getContext).toHaveBeenCalledTimes(1);
+    expect(getContext).toHaveBeenCalledWith('same', expect.anything());
   });
 });
