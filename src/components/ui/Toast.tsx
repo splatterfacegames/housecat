@@ -93,6 +93,8 @@ export interface ToastAction {
 
 export interface Toast {
   id: string;
+  /** Changes whenever a deduped toast is replaced, without changing its DOM identity. */
+  lifecycle: number;
   type: ToastType;
   title?: string | undefined;
   message: string;
@@ -116,6 +118,7 @@ export interface ToastOptions {
 }
 
 const MAX_VISIBLE_TOASTS = 5;
+let nextToastLifecycle = 0;
 
 /**
  * Add a toast while treating only an explicit, non-empty key as a request to
@@ -184,6 +187,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
     const newToast: Toast = {
       id,
+      lifecycle: ++nextToastLifecycle,
       type: options.type ?? 'info',
       title: options.title,
       message,
@@ -302,6 +306,7 @@ function ToastItem({
 
   // Auto-dismiss timer
   useEffect(() => {
+    setIsExiting(false);
     if (toastData.duration && toastData.duration > 0) {
       const timer = setTimeout(() => {
         setIsExiting(true);
@@ -309,7 +314,7 @@ function ToastItem({
 
       return () => clearTimeout(timer);
     }
-  }, [toastData.duration]);
+  }, [toastData.duration, toastData.lifecycle]);
 
   // Handle exit animation
   useEffect(() => {
@@ -319,7 +324,7 @@ function ToastItem({
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [isExiting, onDismiss, toastData.id]);
+  }, [isExiting, onDismiss, toastData.id, toastData.lifecycle]);
 
   const handleDismiss = () => {
     setIsExiting(true);

@@ -1,9 +1,56 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, it, expect } from 'vitest';
+import { cleanup, render, screen, waitFor, act } from '@testing-library/react';
+import { afterEach, it, expect, vi } from 'vitest';
 import { useEffect } from 'react';
 import { ToastProvider, useToast } from './Toast';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it('restarts the dismissal lifecycle when a deduped toast is replaced near expiry', async () => {
+  vi.useFakeTimers();
+
+  function Trigger() {
+    const { addToast } = useToast();
+    useEffect(() => {
+      addToast('Initial failure', { type: 'error', duration: 5000, dedupeKey: 'same-operation' });
+      const replacementTimer = setTimeout(() => {
+        addToast('Fresh failure', { type: 'error', duration: 5000, dedupeKey: 'same-operation' });
+      }, 4999);
+      return () => clearTimeout(replacementTimer);
+    }, [addToast]);
+    return null;
+  }
+
+  render(<ToastProvider><Trigger /></ToastProvider>);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4999);
+  });
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(screen.getByRole('alert').textContent).toContain('Fresh failure');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(screen.getByRole('alert').getAttribute('style')).toContain('opacity: 1');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4998);
+  });
+  expect(screen.getByRole('alert').getAttribute('style')).toContain('opacity: 1');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(screen.getByRole('alert').getAttribute('style')).toContain('opacity: 0');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(201);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
 
 it('renders backend failures as visible toast alerts', async () => {
   function Trigger() {
