@@ -864,6 +864,23 @@ describe('editor store', () => {
     expect(state.lastPropagation).toBeNull();
   });
 
+  it('keeps project-wide Undo valid after selecting the target file', async () => {
+    const source = { ...seg('s1', 'shared translation'), file_id: 'fa', source: 'Shared' };
+    const target = { ...seg('s2'), file_id: 'fb', source: 'Shared' };
+    const fileB = { id: 'fb', project_id: 'p', filename: 'b.po' } as never;
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null, files: [fileB] });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue();
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    useProjectStore.getState().selectFile(fileB);
+    useEditorStore.setState({ segments: [target], filteredSegments: [target], currentSegment: { ...target, target: 'shared translation', status: 'draft' }, editingTarget: 'shared translation', isDirty: false });
+    await useEditorStore.getState().undoLastPropagation();
+
+    expect(useEditorStore.getState().segments[0]).toMatchObject({ file_id: 'fb', target: '' });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
   it('suppresses late propagation errors after a selection replacement', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
     const target = { ...seg('s2'), source: 'Shared' };

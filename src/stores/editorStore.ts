@@ -195,7 +195,7 @@ interface EditorState {
   selectSegment: (index: number) => Promise<string | null>;
   selectSegmentById: (id: string, owner?: Omit<SegmentIdentity, 'segmentId'>) => Promise<boolean>;
   refreshContext: (segment: Segment, selectionGeneration: number) => Promise<void>;
-  clearSelectionOwnership: () => void;
+  clearSelectionOwnership: (preservePropagation?: boolean) => void;
   nextSegment: () => Promise<void>;
   previousSegment: () => Promise<void>;
   nextUntranslated: () => Promise<void>;
@@ -287,7 +287,7 @@ export const useEditorStore = create<EditorState>()(
       navigationHistoryIndex: -1,
       bookmarkedSegments: new Set<string>(),
 
-      clearSelectionOwnership: () => {
+      clearSelectionOwnership: (preservePropagation = false) => {
         // Cancel list/select/history continuations as part of teardown. The
         // generation alone protects editor publishers; this token also
         // prevents a late list response from repopulating a closed project.
@@ -306,11 +306,14 @@ export const useEditorStore = create<EditorState>()(
           navigationHistoryIndex: -1,
           segmentsWithQaIssues: new Set(),
           qaLoading: false,
-          lastPropagation: null,
+          // File selection within one project must not invalidate a
+          // project-wide propagation toast. Project teardown still uses the
+          // default and clears the record.
+          ...(preservePropagation ? {} : { lastPropagation: null }),
           selectionGeneration,
           selectionOwnerToken: get().selectionToken,
         });
-        latestPropagationOperationToken = null;
+        if (!preservePropagation) latestPropagationOperationToken = null;
       },
 
       refreshContext: async (segment, selectionGeneration) => {
@@ -1402,11 +1405,16 @@ export const useEditorStore = create<EditorState>()(
             lastPropagation.operationToken !== expectedPropagation.operationToken)) return;
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
+        // `undefined` is legacy (file-scoped); an explicit null is the
+        // project-wide scope and must not collapse to the source file.
+        const propagationScopeFileId = lastPropagation.scopeFileId === undefined
+          ? lastPropagation.fileId
+          : lastPropagation.scopeFileId;
         if (
           activeProject?.id !== lastPropagation.projectId ||
-          (activeFile && (activeFile.project_id !== lastPropagation.projectId ||
-            (lastPropagation.scopeFileId ?? lastPropagation.fileId) !== null &&
-            activeFile.id !== (lastPropagation.scopeFileId ?? lastPropagation.fileId)))
+          (propagationScopeFileId === null
+            ? Boolean(activeFile && activeFile.project_id !== lastPropagation.projectId)
+            : !(activeFile && activeFile.project_id === lastPropagation.projectId && activeFile.id === propagationScopeFileId))
         ) return;
         const undoOperationToken = lastPropagation.operationToken;
 
@@ -1422,9 +1430,14 @@ export const useEditorStore = create<EditorState>()(
           fileId: lastPropagation.fileId,
           segmentId,
         }));
-        const undoTargets = undoTargetIdentities
-          .map(identity => get().segments.find(s => s.id === identity.segmentId && s.project_id === identity.projectId && s.file_id === identity.fileId))
-          .filter((target): target is Segment => Boolean(target));
+        // The completion record is authoritative even when a cross-file
+        // target is no longer in the currently loaded segment window. Use its
+        // exact composite identity to issue the clear; loaded rows are only
+        // needed later for local reconciliation.
+        const undoTargets = undoTargetIdentities.map(identity =>
+          get().segments.find(s => s.id === identity.segmentId && s.project_id === identity.projectId && s.file_id === identity.fileId) ??
+          ({ id: identity.segmentId, project_id: identity.projectId, file_id: identity.fileId } as Segment)
+        );
         for (const target of undoTargets) {
           const targetKey = compositeKey(target);
           undoMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
@@ -1451,9 +1464,14 @@ export const useEditorStore = create<EditorState>()(
           }
         }
 
-        const ownsUndoPublisher = useProjectStore.getState().currentProject?.id === lastPropagation.projectId &&
-          (lastPropagation.projectSessionToken === undefined || useProjectStore.getState().getProjectSessionToken() === lastPropagation.projectSessionToken) &&
-          (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === lastPropagation.projectId && useProjectStore.getState().currentFile?.id === lastPropagation.fileId)) &&
+        const undoProjectState = useProjectStore.getState();
+        const ownsUndoPublisher = undoProjectState.currentProject?.id === lastPropagation.projectId &&
+          (lastPropagation.projectSessionToken === undefined || undoProjectState.getProjectSessionToken() === lastPropagation.projectSessionToken) &&
+          (propagationScopeFileId === null
+            ? (!undoProjectState.currentFile || undoProjectState.currentFile.project_id === lastPropagation.projectId)
+            : Boolean(undoProjectState.currentFile &&
+              undoProjectState.currentFile.project_id === lastPropagation.projectId &&
+              undoProjectState.currentFile.id === propagationScopeFileId)) &&
           ((!undoOperationToken && get().lastPropagation === lastPropagation) || get().lastPropagation?.operationToken === undoOperationToken);
         if (publisherErrors.length > 0 && ownsUndoPublisher) {
           set({ error: publisherErrors.join('; ') });

@@ -355,6 +355,8 @@ export const useTmStore = create<TmState>()(
           if (tmPendingOperations === 0) set({ isLoading: false });
         };
         const requestToken = ++tmManagementRequestToken;
+        const existingTm = get().tms.find(tm => tm.id === tmId);
+        const durableEntryCount = (existingTm?.entry_count ?? 0);
         set({ isLoading: true, error: null });
         try {
           const count = await fileApi.importTmx(tmId, filePath);
@@ -364,7 +366,23 @@ export const useTmStore = create<TmState>()(
           if (requestToken !== tmManagementRequestToken) { finish(); return count; }
           // The import is durable even when the overlapping list read failed;
           // do not leave that read's error visible as an import failure.
-          set({ error: null });
+          if (requestToken === tmManagementRequestToken) set(state => {
+            const importedCount = durableEntryCount + count;
+            const found = state.tms.some(tm => tm.id === tmId);
+            return {
+              error: null,
+              // A successful list may be an older snapshot or omit the TM
+              // entirely. Preserve the durable row/count instead of allowing
+              // the refresh to erase the known import result.
+              tms: found
+                ? state.tms.map(tm => tm.id === tmId
+                  ? { ...tm, entry_count: Math.max(tm.entry_count, importedCount) }
+                  : tm)
+                : existingTm
+                  ? [...state.tms, { ...existingTm, entry_count: importedCount }]
+                  : state.tms,
+            };
+          });
           finish();
           return count;
         } catch (error) {
@@ -411,6 +429,13 @@ export const useTmStore = create<TmState>()(
         contextNext,
         sourceFile
       ) => {
+        tmPendingOperations += 1;
+        const requestToken = ++tmManagementRequestToken;
+        const finish = () => {
+          tmPendingOperations = Math.max(0, tmPendingOperations - 1);
+          if (tmPendingOperations === 0) set({ isLoading: false });
+        };
+        set({ isLoading: true, error: null });
         try {
           const tu = await tmApi.addTu(
             tmId,
@@ -430,12 +455,15 @@ export const useTmStore = create<TmState>()(
                 ? { ...tm, entry_count: tm.entry_count + 1 }
                 : tm
             ),
+            ...(requestToken === tmManagementRequestToken ? { error: null } : {}),
           }));
+          finish();
           return tu;
         } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to add TU',
-          });
+          if (requestToken === tmManagementRequestToken) {
+            set({ error: error instanceof Error ? error.message : 'Failed to add TU' });
+          }
+          finish();
           throw error;
         }
       },

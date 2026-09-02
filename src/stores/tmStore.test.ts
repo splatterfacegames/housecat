@@ -57,6 +57,21 @@ function resetStore() {
   findMatches.mockReset();
 }
 
+const translationUnit = (id: string): TranslationUnit => ({
+  id,
+  tm_id: 'tm-1',
+  source_lang: 'en',
+  target_lang: 'ja',
+  source: 'source',
+  target: 'target',
+  source_normalized: 'source',
+  source_hash: id,
+  metadata: { properties: {} },
+  created_at: '',
+  modified_at: '',
+  use_count: 0,
+});
+
 describe('TM request ownership', () => {
   beforeEach(resetStore);
 
@@ -149,6 +164,37 @@ describe('TM request ownership', () => {
     expect(useTmStore.getState().isLoading).toBe(false);
   });
 
+  it('does not let a late add-TU failure overwrite a newer successful mutation', async () => {
+    let rejectOlder!: (error: Error) => void;
+    vi.mocked(tmApi.addTu)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOlder = reject; }))
+      .mockResolvedValueOnce(translationUnit('tu-new'));
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 0 } as never] });
+
+    const older = useTmStore.getState().addTu('tm-1', 'a', 'a', 'en', 'ja');
+    const newer = useTmStore.getState().addTu('tm-1', 'b', 'b', 'en', 'ja');
+    await newer;
+    rejectOlder(new Error('late add failure'));
+    await expect(older).rejects.toThrow('late add failure');
+
+    expect(useTmStore.getState().tms[0]?.entry_count).toBe(1);
+    expect(useTmStore.getState().error).toBeNull();
+    expect(useTmStore.getState().isLoading).toBe(false);
+  });
+
+  it('clears an old list error after a later durable add-TU succeeds', async () => {
+    vi.mocked(tmApi.list).mockRejectedValueOnce(new Error('list unavailable'));
+    vi.mocked(tmApi.addTu).mockResolvedValueOnce(translationUnit('tu-added'));
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 0 } as never] });
+
+    await useTmStore.getState().loadTms();
+    expect(useTmStore.getState().error).toBe('list unavailable');
+    await useTmStore.getState().addTu('tm-1', 's', 't', 'en', 'ja');
+
+    expect(useTmStore.getState().tms[0]?.entry_count).toBe(1);
+    expect(useTmStore.getState().error).toBeNull();
+  });
+
   it('retains both durable creates when the older request completes last', async () => {
     let resolveA!: (value: TranslationMemory) => void;
     let resolveB!: (value: TranslationMemory) => void;
@@ -192,6 +238,16 @@ describe('TM request ownership', () => {
 
     expect(useTmStore.getState().error).toBeNull();
     expect(useTmStore.getState().isLoading).toBe(false);
+  });
+
+  it('retains the durable TMX count when a successful refresh omits the TM', async () => {
+    vi.mocked(tmApi.list).mockResolvedValueOnce([]);
+    vi.mocked(fileApi.importTmx).mockResolvedValueOnce(4);
+    useTmStore.setState({ tms: [{ id: 'tm-1', entry_count: 2 } as never] });
+
+    await useTmStore.getState().importTmx('tm-1', '/memory/import.tmx');
+
+    expect(useTmStore.getState().tms.find(tm => tm.id === 'tm-1')?.entry_count).toBe(6);
   });
 
   it('does not leave a completed response actionable after selection ownership is cleared', async () => {

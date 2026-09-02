@@ -113,11 +113,18 @@ export function NewProjectModal() {
     try {
       const createdProject = await createProject(name, sourceLang, targetLang, path);
       if (!mountedRef.current || operation !== operationRef.current) return;
-      setPendingImportPath(null);
+      const storeSnapshot = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
+        ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
+        : null;
+      const createdSessionToken = createdProject?.operationToken ?? importSessionToken;
+      const ownsCreatedProject = !createdProject || !storeSnapshot
+        ? true
+        : storeSnapshot.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken;
+      if (!ownsCreatedProject) return;
       if (fileToImport) {
         try {
           const importOwner = createdProject && typeof getProjectSessionToken === 'function'
-            ? { projectId: createdProject.id, sessionToken: createdProject.operationToken ?? importSessionToken }
+            ? { projectId: createdProject.id, sessionToken: createdSessionToken }
             : undefined;
           const imported = importOwner
             ? await importFile(fileToImport, importOwner)
@@ -127,21 +134,30 @@ export function NewProjectModal() {
           // project. Older test/dev adapters may return void and remain
           // compatible until they adopt the structured result.
           if (imported?.owned === false) {
-            if (imported.reconciliationPending && mountedRef.current && operation === operationRef.current) {
+            const currentAfterImport = typeof (useProjectStore as unknown as { getState?: () => { currentProject?: { id: string } | null } }).getState === 'function'
+              ? (useProjectStore as unknown as { getState: () => { currentProject?: { id: string } | null } }).getState()
+              : null;
+            const ownsImportContinuation = mountedRef.current && operation === operationRef.current &&
+              (!currentAfterImport || (createdProject && currentAfterImport.currentProject?.id === createdProject.id && getProjectSessionToken() === createdSessionToken));
+            if (imported.reconciliationPending && ownsImportContinuation) {
+              setPendingImportPath(null);
               addNotification({ type: 'info', title: 'Project created', message: 'The project was created, but the imported file list needs a refresh.' });
               closeNewProjectModal();
             }
             return;
           }
+          setPendingImportPath(null);
           if (mountedRef.current && operation === operationRef.current) {
             addNotification({ type: 'success', title: 'File imported successfully', message: 'Your selected file is ready to translate.' });
           }
         } catch (importError) {
           if (mountedRef.current && operation === operationRef.current) {
+            setPendingImportPath(null);
             addNotification({ type: 'error', title: 'File import failed', message: importError instanceof Error ? importError.message : 'The project was created, but the file could not be imported.' });
           }
         }
       }
+      if (!fileToImport) setPendingImportPath(null);
       if (mountedRef.current && operation === operationRef.current) {
         closeNewProjectModal();
       }

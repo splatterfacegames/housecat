@@ -79,5 +79,6 @@ describe('NewProjectModal pending import lifecycle', () => {
     await vi.waitFor(() => expect(importFile).toHaveBeenCalledWith('C:/dialogue.lua', { projectId: 'project-a', sessionToken: 1 }));
     expect(addNotification).not.toHaveBeenCalled();
     expect(closeNewProjectModal).not.toHaveBeenCalled();
+    expect(setPendingImportPath).not.toHaveBeenCalledWith(null);
   });
 });

@@ -299,7 +299,9 @@ export const useProjectStore = create<ProjectState>()(
               ownsCurrent && state.currentProject?.id === project.id
                 ? project
                 : state.currentProject,
-            ...(ownsCurrent ? { error: null } : {}),
+            // Error/UI publication remains owned by the latest mutation;
+            // durable canonical/current reconciliation above is independent.
+            ...(ownsUi() ? { error: null } : {}),
           }));
           finish();
         } catch (error) {
@@ -333,7 +335,7 @@ export const useProjectStore = create<ProjectState>()(
               currentFile: null,
               files: [],
             } : {}),
-            ...(ownsCurrent ? { error: null } : {}),
+            ...(ownsUi() ? { error: null } : {}),
           }));
           finish();
         } catch (error) {
@@ -523,14 +525,14 @@ export const useProjectStore = create<ProjectState>()(
         projectFileRequestToken += 1;
         if (importOperationToken) importSelectionRequestTokens.set(importOperationToken, projectFileRequestToken);
         const activeProject = get().currentProject;
-        useEditorStore.getState().clearSelectionOwnership();
+        useEditorStore.getState().clearSelectionOwnership(true);
         useTmStore.getState().clearMatches();
         useTmStore.getState().clearConcordance();
         if (!file || !activeProject || file.project_id !== activeProject.id) {
-          set({ currentFile: null, isLoading: projectFileOperationsPending === 0 && projectPendingOperations === 0 });
+          set({ currentFile: null, isLoading: projectFileOperationsPending > 0 || projectPendingOperations > 0 });
           return;
         }
-        set({ currentFile: file, isLoading: projectFileOperationsPending === 0 && projectPendingOperations === 0 });
+        set({ currentFile: file, isLoading: projectFileOperationsPending > 0 || projectPendingOperations > 0 });
       },
 
       isImportOperationOwned: (operationToken, projectId, fileId) => {

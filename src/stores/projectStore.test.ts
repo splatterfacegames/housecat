@@ -36,6 +36,35 @@ describe('project store', () => {
     expect(useProjectStore.getState().projects[0]?.stats.translated_segments).toBe(8);
   });
 
+  it('keeps file selection idle when no operation is pending', () => {
+    const file = { id: 'file-a', project_id: 'p1', filename: 'a.po' } as unknown as ProjectFile;
+    useProjectStore.setState({ currentProject: project, isLoading: true });
+
+    useProjectStore.getState().selectFile(file);
+
+    expect(useProjectStore.getState().currentFile?.id).toBe('file-a');
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
+  it('keeps file selection loading while an import is pending, then settles it', async () => {
+    const file = { id: 'file-a', project_id: 'p1', filename: 'a.po' } as unknown as ProjectFile;
+    let resolveImport!: (result: ImportResult) => void;
+    let resolveList!: (files: ProjectFile[]) => void;
+    vi.spyOn(fileApi, 'import').mockImplementation(() => new Promise(resolve => { resolveImport = resolve; }));
+    vi.spyOn(fileApi, 'list').mockImplementation(() => new Promise(resolve => { resolveList = resolve; }));
+    useProjectStore.setState({ currentProject: project, files: [file] });
+
+    const importing = useProjectStore.getState().importFile('/a.po');
+    useProjectStore.getState().selectFile(file);
+    expect(useProjectStore.getState().isLoading).toBe(true);
+    resolveImport({ file_id: 'file-a', filename: 'a.po', segment_count: 1 });
+    await Promise.resolve();
+    resolveList([file]);
+    await importing;
+
+    expect(useProjectStore.getState().isLoading).toBe(false);
+  });
+
   it('invalidates TM results synchronously when project TM settings change', async () => {
     useProjectStore.setState({ currentProject: project });
     useTmStore.setState({
