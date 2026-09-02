@@ -12,7 +12,9 @@ import { openDialog, pathExists, saveDialog } from '../../lib/tauri';
 /** Derive a safe child directory name from an archive filename. */
 export function restoreChildName(archive: string): string {
   const leaf = archive.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'restored-project';
-  const withoutExtension = leaf.replace(/\.housecat$/i, '');
+  // A dotfile named exactly `.housecat` is a valid basename, not an archive
+  // with an empty stem. Only remove the suffix when a stem precedes it.
+  const withoutExtension = leaf.replace(/^(.+)\.housecat$/i, '$1');
   const safe = withoutExtension
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
     .replace(/[. ]+$/g, '')
