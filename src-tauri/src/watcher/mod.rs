@@ -74,7 +74,7 @@ impl ProjectWatcher {
         self.stop_watching(&project_id)?;
 
         // Scan existing files first
-        let existing_files = self.scan_existing_files(&canonical_path);
+        let existing_files = Self::scan_existing_files(&canonical_path);
         log::info!("[Watcher] Found {} existing files", existing_files.len());
         {
             let mut known = self.known_files.lock().map_err(|e| e.to_string())?;
@@ -143,7 +143,7 @@ impl ProjectWatcher {
                                     .unwrap_or(true)
                             };
 
-                            log::info!("[Watcher] File is_new: {}", is_new);
+                            log::info!("[Watcher] File is_new: {is_new}");
 
                             if is_new {
                                 // Add to known files
@@ -163,8 +163,7 @@ impl ProjectWatcher {
 
                                     let format = FileFormat::from_path(&path);
                                     log::info!(
-                                        "[Watcher] Detected new file format: {:?}",
-                                        format
+                                        "[Watcher] Detected new file format: {format:?}"
                                     );
 
                                     let detected = DetectedFile {
@@ -243,7 +242,7 @@ impl ProjectWatcher {
     }
 
     /// Scan existing files in a directory
-    fn scan_existing_files(&self, path: &Path) -> HashSet<PathBuf> {
+    fn scan_existing_files(path: &Path) -> HashSet<PathBuf> {
         let mut files = HashSet::new();
 
         if let Ok(entries) = std::fs::read_dir(path) {
@@ -253,7 +252,7 @@ impl ProjectWatcher {
                     files.insert(entry_path);
                 } else if entry_path.is_dir() {
                     // Recursively scan subdirectories
-                    files.extend(self.scan_existing_files(&entry_path));
+                    files.extend(Self::scan_existing_files(&entry_path));
                 }
             }
         }

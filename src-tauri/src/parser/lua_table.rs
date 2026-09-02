@@ -1385,15 +1385,15 @@ impl LuaTableParser {
 
             let mut notes = Vec::new();
             if let Some(ref tag) = tag {
-                notes.push(format!("Tag: {}", tag));
+                notes.push(format!("Tag: {tag}"));
             }
             if let Some(ref origin) = origin {
-                notes.push(format!("Defined in: {}", origin));
+                notes.push(format!("Defined in: {origin}"));
             }
 
             // Context shown in the editor: "TAG, file.moon" when available.
             let context = match (&tag, &origin) {
-                (Some(tag), Some(origin)) => Some(format!("{}, {}", tag, origin)),
+                (Some(tag), Some(origin)) => Some(format!("{tag}, {origin}")),
                 (Some(tag), None) => Some(tag.clone()),
                 _ => None,
             };
@@ -1484,7 +1484,7 @@ impl LuaTableParser {
             };
             out.push_str(&format!("t[{}] = \"{}\"", rendered_key, Self::escape(text)));
             if let Some(ref context) = segment.context {
-                out.push_str(&format!("  -- {{{}}}", context));
+                out.push_str(&format!("  -- {{{context}}}"));
             }
             out.push('\n');
         }
@@ -1522,7 +1522,7 @@ impl BilingualParser for LuaTableParser {
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8(data.to_vec())
-            .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {}", e)))?;
+            .map_err(|e| ParserError::Encoding(format!("Lua files must be UTF-8: {e}")))?;
         let parsed = self.parse_str(&content)?;
         self.validate_shape(&parsed)?;
         Ok(parsed)

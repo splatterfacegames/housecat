@@ -75,7 +75,7 @@ impl YamlParser {
             }
             Value::Sequence(seq) => {
                 for (i, item) in seq.iter().enumerate() {
-                    let new_path = format!("{}[{}]", path, i);
+                    let new_path = format!("{path}[{i}]");
                     self.extract_strings(item, &new_path, segments, index);
                 }
             }
@@ -151,7 +151,7 @@ impl YamlParser {
                     .iter()
                     .enumerate()
                     .map(|(i, item)| {
-                        let new_path = format!("{}[{}]", path, i);
+                        let new_path = format!("{path}[{i}]");
                         self.rebuild_value(item, &new_path, translations)
                     })
                     .collect();
@@ -177,7 +177,7 @@ impl BilingualParser for YamlParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8_lossy(data);
         let yaml: Value = serde_yaml::from_str(&content)
-            .map_err(|e| ParserError::InvalidFormat(format!("YAML parse error: {}", e)))?;
+            .map_err(|e| ParserError::InvalidFormat(format!("YAML parse error: {e}")))?;
 
         let mut segments = Vec::new();
         let mut index = 0u32;
@@ -287,8 +287,8 @@ impl BilingualParser for YamlParser {
             root = self.rebuild_yaml(&root, &file.segments);
 
             let yaml_str = serde_yaml::to_string(&root)
-                .map_err(|e| ParserError::InvalidFormat(format!("YAML write error: {}", e)))?;
-            write!(output, "{}", yaml_str)?;
+                .map_err(|e| ParserError::InvalidFormat(format!("YAML write error: {e}")))?;
+            write!(output, "{yaml_str}")?;
         } else {
             // Simple key-value format
             for seg in &file.segments {

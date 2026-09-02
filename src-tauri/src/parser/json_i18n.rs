@@ -40,7 +40,7 @@ impl JsonI18nParser {
         Self { format }
     }
 
-    fn flatten_json(&self, value: &Value, prefix: &str) -> Vec<(String, String)> {
+    fn flatten_json(value: &Value, prefix: &str) -> Vec<(String, String)> {
         let mut result = Vec::new();
 
         match value {
@@ -49,7 +49,7 @@ impl JsonI18nParser {
                     let new_key = if prefix.is_empty() {
                         key.clone()
                     } else {
-                        format!("{}.{}", prefix, key)
+                        format!("{prefix}.{key}")
                     };
 
                     match val {
@@ -63,7 +63,7 @@ impl JsonI18nParser {
                                     result.push((new_key, msg.clone()));
                                 }
                             } else {
-                                result.extend(self.flatten_json(val, &new_key));
+                                result.extend(Self::flatten_json(val, &new_key));
                             }
                         }
                         _ => {
@@ -99,7 +99,7 @@ impl BilingualParser for JsonI18nParser {
         let content = String::from_utf8_lossy(data);
         let value: Value = serde_json::from_str(&content)?;
 
-        let pairs = self.flatten_json(&value, "");
+        let pairs = Self::flatten_json(&value, "");
 
         let segments: Vec<ParsedSegment> = pairs
             .into_iter()

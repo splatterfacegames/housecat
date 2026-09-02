@@ -394,7 +394,7 @@ impl SdlXliffParser {
                 Ok(Event::Text(ref e)) => {
                     if in_source || in_target || in_seg_source || in_note {
                         let text = e.unescape().map_err(|error| {
-                            ParserError::Xml(format!("SDLXLIFF text decode error: {}", error))
+                            ParserError::Xml(format!("SDLXLIFF text decode error: {error}"))
                         })?;
                         current_text.push_str(&text);
                     }
@@ -408,15 +408,14 @@ impl SdlXliffParser {
                         let mut id = None;
                         for attr in e.attributes() {
                             let attr = attr.map_err(|error| {
-                                ParserError::Xml(format!("SDLXLIFF attribute error: {}", error))
+                                ParserError::Xml(format!("SDLXLIFF attribute error: {error}"))
                             })?;
                             let key = attr.key.local_name();
                             let value = attr
                                 .unescape_value()
                                 .map_err(|error| {
                                     ParserError::Xml(format!(
-                                        "SDLXLIFF attribute decode error: {}",
-                                        error
+                                        "SDLXLIFF attribute decode error: {error}"
                                     ))
                                 })?
                                 .into_owned();
@@ -518,16 +517,15 @@ fn validate_attributes(element: &BytesStart<'_>) -> ParserResult<()> {
     let mut seen = std::collections::HashSet::new();
     for attr in element.attributes() {
         let attr =
-            attr.map_err(|error| ParserError::Xml(format!("SDLXLIFF attribute error: {}", error)))?;
+            attr.map_err(|error| ParserError::Xml(format!("SDLXLIFF attribute error: {error}")))?;
         let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
         if !seen.insert(key.clone()) {
             return Err(ParserError::InvalidFormat(format!(
-                "Duplicate SDLXLIFF attribute: {}",
-                key
+                "Duplicate SDLXLIFF attribute: {key}"
             )));
         }
         attr.unescape_value().map_err(|error| {
-            ParserError::Xml(format!("SDLXLIFF attribute decode error: {}", error))
+            ParserError::Xml(format!("SDLXLIFF attribute decode error: {error}"))
         })?;
     }
     Ok(())
@@ -690,7 +688,7 @@ impl BilingualParser for SdlXliffParser {
                         None
                     };
                     if let Some(value) = segment.properties.get(key).or(state_value) {
-                        let marker = format!("{}=\"", attribute);
+                        let marker = format!("{attribute}=\"");
                         if let Some(relative) = output[attribute_cursor..].find(&marker) {
                             let start = attribute_cursor + relative + marker.len();
                             if let Some(end_rel) = output[start..].find('"') {

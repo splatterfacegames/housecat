@@ -213,9 +213,9 @@ pub async fn find_in_project(
         if settings.case_sensitive {
             Regex::new(&escaped)
         } else {
-            Regex::new(&format!("(?i){}", escaped))
+            Regex::new(&format!("(?i){escaped}"))
         }
-    }.map_err(|e| format!("Invalid pattern: {}", e))?;
+    }.map_err(|e| format!("Invalid pattern: {e}"))?;
     
     let mut matches = Vec::new();
     let mut segments_with_matches = std::collections::HashSet::new();
@@ -295,9 +295,9 @@ pub async fn replace_in_project(
         if settings.case_sensitive {
             Regex::new(&escaped)
         } else {
-            Regex::new(&format!("(?i){}", escaped))
+            Regex::new(&format!("(?i){escaped}"))
         }
-    }.map_err(|e| format!("Invalid pattern: {}", e))?;
+    }.map_err(|e| format!("Invalid pattern: {e}"))?;
     
     let mut replaced_count = 0u32;
     let mut segments_affected = 0u32;
@@ -335,7 +335,7 @@ pub async fn replace_in_project(
                 field: "target".to_string(),
                 match_text: settings.find_text.clone(),
                 context_before: "".to_string(),
-                context_after: format!("→ {}", new_target),
+                context_after: format!("→ {new_target}"),
             });
         }
         

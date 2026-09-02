@@ -205,7 +205,7 @@ pub(crate) fn parse_file_by_format(path: &Path, format: FileFormat) -> Result<Pa
                 )
             }
         }
-        _ => Err(format!("Unsupported file format: {:?}", format)),
+        _ => Err(format!("Unsupported file format: {format:?}")),
     }
 }
 
@@ -507,7 +507,7 @@ pub(crate) fn write_parsed_file(
         "xlsx" => XlsxParser::new()
             .write_file(path, parsed)
             .map_err(|e| e.to_string()),
-        _ => Err(format!("Unsupported export format: {}", format)),
+        _ => Err(format!("Unsupported export format: {format}")),
     }
 }
 
@@ -544,7 +544,7 @@ pub async fn import_tmx(
             processed: 0,
             total,
             percentage: 5,
-            message: format!("Parsed {} translation units", total),
+            message: format!("Parsed {total} translation units"),
         },
     );
 
@@ -602,7 +602,7 @@ pub async fn import_tmx(
                 processed: inserted,
                 total,
                 percentage,
-                message: format!("Inserted {} of {} units...", inserted, total),
+                message: format!("Inserted {inserted} of {total} units..."),
             },
         );
     }
@@ -614,7 +614,7 @@ pub async fn import_tmx(
             processed: total,
             total,
             percentage: 100,
-            message: format!("Import complete: {} units added", total),
+            message: format!("Import complete: {total} units added"),
         },
     );
 
@@ -697,7 +697,7 @@ pub async fn import_bilingual_to_tm(
                 processed: inserted,
                 total,
                 percentage: ((inserted as f64 / total as f64) * 100.0) as u8,
-                message: format!("Inserted {} of {} units...", inserted, total),
+                message: format!("Inserted {inserted} of {total} units..."),
             },
         );
     }

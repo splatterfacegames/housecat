@@ -139,8 +139,7 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
 
     println!(
-        "Database schema version: current={}, target={}",
-        current, SCHEMA_VERSION
+        "Database schema version: current={current}, target={SCHEMA_VERSION}"
     );
 
     if current > SCHEMA_VERSION {
@@ -478,7 +477,7 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
         [version],
     )?;
 
-    log::info!("Applied migration version {}", version);
+    log::info!("Applied migration version {version}");
     Ok(())
 }
 
@@ -545,7 +544,7 @@ fn create_migration_backup(
     }
     reservation.sync_all().map_err(MigrationError::Backup)?;
 
-    let prefix = format!("{}.bak-v", file_name);
+    let prefix = format!("{file_name}.bak-v");
     let mut backups: Vec<_> = fs::read_dir(parent)
         .map_err(MigrationError::Backup)?
         .filter_map(Result::ok)
@@ -575,13 +574,12 @@ fn unique_backup_path(parent: &Path, file_name: &str, version: i32) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let mut path = parent.join(format!("{}.bak-v{}-{}", file_name, version, stamp));
+    let mut path = parent.join(format!("{file_name}.bak-v{version}-{stamp}"));
     let mut attempt = 0u32;
     while path.exists() {
         attempt += 1;
         path = parent.join(format!(
-            "{}.bak-v{}-{}-{}",
-            file_name, version, stamp, attempt
+            "{file_name}.bak-v{version}-{stamp}-{attempt}"
         ));
     }
     path
@@ -3562,7 +3560,7 @@ mod tests {
                  FOREIGN KEY(client_id) REFERENCES clients(id) ON DELETE SET NULL
              );
              INSERT INTO projects(id,name,source_lang,target_lang,created_at,modified_at,path,settings,stats)
-                 VALUES ('p','Project','en','ja','2020','2021','/p','{{}}',{stats_value});
+                 VALUES ('p','Project','en','ja','2020','2021','/p','{{}}',{stats_default});
              CREATE TABLE character_cards(
                  id TEXT PRIMARY KEY,
                  name TEXT NOT NULL,
@@ -3578,8 +3576,7 @@ mod tests {
                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
                  FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
              );
-             INSERT INTO project_character_cards VALUES ('p','c');",
-            stats_value = stats_default
+             INSERT INTO project_character_cards VALUES ('p','c');"
         );
         raw.execute_batch(&sql).unwrap();
     }

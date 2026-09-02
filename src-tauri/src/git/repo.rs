@@ -140,11 +140,11 @@ impl GitRepo {
             Ok(result) => {
                 let stderr = String::from_utf8_lossy(&result.stderr);
                 log::warn!("Git LFS initialization returned non-zero: lfs_init_failed");
-                Err(format!("LFS init failed: {}", stderr))
+                Err(format!("LFS init failed: {stderr}"))
             }
             Err(e) => {
                 log::warn!("Git LFS not available: lfs_unavailable");
-                Err(format!("LFS not available: {}", e))
+                Err(format!("LFS not available: {e}"))
             }
         }
     }
@@ -327,7 +327,7 @@ impl GitRepo {
         } else if bytes >= 1024 {
             format!("{:.1} KB", bytes as f64 / 1024.0)
         } else {
-            format!("{} B", bytes)
+            format!("{bytes} B")
         }
     }
 

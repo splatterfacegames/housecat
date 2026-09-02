@@ -187,7 +187,7 @@ pub async fn import_character_card(
 ) -> Result<CharacterCard, String> {
     let project_id = parse_id(&project_id)?;
     let path = PathBuf::from(&path);
-    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {:?}: {}", path, e))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {path:?}: {e}"))?;
 
     let data = if is_png(&bytes) {
         extract_card_from_png(&bytes).map_err(|e| e.to_string())?
@@ -228,7 +228,7 @@ pub async fn export_character_card(
     let spec = match spec.as_deref() {
         None | Some("v3") => CardSpec::V3,
         Some("v2") => CardSpec::V2,
-        Some(other) => return Err(format!("Unknown card spec '{}'", other)),
+        Some(other) => return Err(format!("Unknown card spec '{other}'")),
     };
 
     let destination = PathBuf::from(&path);
@@ -240,7 +240,7 @@ pub async fn export_character_card(
                 "This card has no avatar image, so it can only be exported as JSON".to_string()
             })?;
         let png = std::fs::read(avatar)
-            .map_err(|e| format!("Could not read the avatar at {}: {}", avatar, e))?;
+            .map_err(|e| format!("Could not read the avatar at {avatar}: {e}"))?;
         let out = embed_card_in_png(&png, &card.data).map_err(|e| e.to_string())?;
         std::fs::write(&destination, out).map_err(|e| e.to_string())?;
     } else {
@@ -277,7 +277,7 @@ pub async fn read_character_avatar(
     };
     let mime = image_mime(&path)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(Some(format!("data:{};base64,{}", mime, encoded)))
+    Ok(Some(format!("data:{mime};base64,{encoded}")))
 }
 
 /// Speakers found in the project's imported text, with their card links
@@ -405,7 +405,7 @@ pub async fn check_voice_consistency(
         rationale: reply,
         character_name: card.data.name,
         card_revision: card.revision,
-        checked_by: format!("ollama:{}", model),
+        checked_by: format!("ollama:{model}"),
     })
 }
 
@@ -471,7 +471,7 @@ pub async fn list_rework_requests(
         None => None,
         Some(status) => Some(
             ReworkStatus::parse(status)
-                .ok_or_else(|| format!("Unknown rework status '{}'", status))?,
+                .ok_or_else(|| format!("Unknown rework status '{status}'"))?,
         ),
     };
     CharacterRepository::new(&state.db)
@@ -491,14 +491,14 @@ pub async fn update_rework_request(
         None => None,
         Some(status) => Some(
             ReworkStatus::parse(status)
-                .ok_or_else(|| format!("Unknown rework status '{}'", status))?,
+                .ok_or_else(|| format!("Unknown rework status '{status}'"))?,
         ),
     };
     let assignee = match assignee.as_deref() {
         None => None,
         Some(assignee) => Some(
             ReworkAssignee::parse(assignee)
-                .ok_or_else(|| format!("Unknown rework assignee '{}'", assignee))?,
+                .ok_or_else(|| format!("Unknown rework assignee '{assignee}'"))?,
         ),
     };
     CharacterRepository::new(&state.db)
@@ -507,7 +507,7 @@ pub async fn update_rework_request(
 }
 
 fn parse_id(id: &str) -> Result<Uuid, String> {
-    Uuid::parse_str(id).map_err(|e| format!("Invalid id '{}': {}", id, e))
+    Uuid::parse_str(id).map_err(|e| format!("Invalid id '{id}': {e}"))
 }
 
 fn image_mime(path: &Path) -> Result<&'static str, String> {
@@ -520,7 +520,7 @@ fn image_mime(path: &Path) -> Result<&'static str, String> {
         "jpg" | "jpeg" => Ok("image/jpeg"),
         "webp" => Ok("image/webp"),
         "gif" => Ok("image/gif"),
-        other => Err(format!("'{}' is not a supported avatar image type", other)),
+        other => Err(format!("'{other}' is not a supported avatar image type")),
     }
 }
 

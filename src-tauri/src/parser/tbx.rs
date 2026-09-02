@@ -128,7 +128,7 @@ impl TermbaseParser for TbxParser {
                     }
                 }
                 Ok(Event::Eof) => break,
-                Err(e) => return Err(ParserError::Xml(format!("XML error: {:?}", e))),
+                Err(e) => return Err(ParserError::Xml(format!("XML error: {e:?}"))),
                 _ => {}
             }
             buf.clear();
