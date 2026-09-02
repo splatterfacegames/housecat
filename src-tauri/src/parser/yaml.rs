@@ -3,15 +3,18 @@
 //! Extracts string values from YAML files while preserving structure.
 //! Commonly used for Rails i18n, Jekyll, Hugo, and config files.
 
-use std::path::Path;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::collections::HashMap;
+use std::path::Path;
 
-use serde_yaml::{Value, Mapping};
+use serde_yaml::{Mapping, Value};
 
+use super::{
+    source_metadata, BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError,
+    ParserResult,
+};
 use crate::models::FileFormat;
-use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult, ParserError};
 
 /// YAML parser
 pub struct YamlParser {
@@ -25,10 +28,7 @@ impl YamlParser {
     pub fn new() -> Self {
         Self {
             key_separator: ".".to_string(),
-            skip_patterns: vec![
-                "_comment".to_string(),
-                "_note".to_string(),
-            ],
+            skip_patterns: vec!["_comment".to_string(), "_note".to_string()],
         }
     }
 
@@ -47,7 +47,8 @@ impl YamlParser {
                     let mut properties = HashMap::new();
                     properties.insert("key".to_string(), path.to_string());
                     properties.insert("type".to_string(), "string".to_string());
-                    
+                    properties.insert("yaml_scalar_index".to_string(), index.to_string());
+
                     segments.push(ParsedSegment {
                         id: Some(index.to_string()),
                         source: s.clone(),
@@ -100,15 +101,24 @@ impl YamlParser {
             .iter()
             .filter_map(|s| {
                 let key = s.properties.get("key")?;
-                let text = if s.target.is_empty() { &s.source } else { &s.target };
+                let text = if s.target.is_empty() {
+                    &s.source
+                } else {
+                    &s.target
+                };
                 Some((key.clone(), text.clone()))
             })
             .collect();
-        
+
         self.rebuild_value(original, "", &translations)
     }
 
-    pub fn rebuild_value(&self, value: &Value, path: &str, translations: &HashMap<String, String>) -> Value {
+    pub fn rebuild_value(
+        &self,
+        value: &Value,
+        path: &str,
+        translations: &HashMap<String, String>,
+    ) -> Value {
         match value {
             Value::String(_) => {
                 if let Some(translated) = translations.get(path) {
@@ -126,7 +136,10 @@ impl YamlParser {
                         } else {
                             format!("{}{}{}", path, self.key_separator, key_str)
                         };
-                        new_map.insert(key.clone(), self.rebuild_value(val, &new_path, translations));
+                        new_map.insert(
+                            key.clone(),
+                            self.rebuild_value(val, &new_path, translations),
+                        );
                     } else {
                         new_map.insert(key.clone(), val.clone());
                     }
@@ -165,12 +178,12 @@ impl BilingualParser for YamlParser {
         let content = String::from_utf8_lossy(data);
         let yaml: Value = serde_yaml::from_str(&content)
             .map_err(|e| ParserError::InvalidFormat(format!("YAML parse error: {}", e)))?;
-        
+
         let mut segments = Vec::new();
         let mut index = 0u32;
-        
+
         self.extract_strings(&yaml, "", &mut segments, &mut index);
-        
+
         // Try to detect language from top-level key (Rails i18n convention)
         let source_lang = if let Value::Mapping(map) = &yaml {
             if map.len() == 1 {
@@ -198,27 +211,72 @@ impl BilingualParser for YamlParser {
             source_lang,
             target_lang: None,
             format: FileFormat::Yaml,
-            metadata: FileMetadata::default(),
+            metadata: source_metadata(&content, FileMetadata::default()),
         })
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
+        if !file
+            .metadata
+            .properties
+            .contains_key(super::SOURCE_TEMPLATE_KEY)
+        {
+            return Err(ParserError::InvalidFormat(
+                "YAML export requires the imported source template".to_string(),
+            ));
+        }
+        if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
+            let mut output = template.clone();
+            for segment in &file.segments {
+                let value = if segment.target.is_empty() {
+                    &segment.source
+                } else {
+                    &segment.target
+                };
+                if value == &segment.source {
+                    continue;
+                }
+                let index = segment
+                    .properties
+                    .get("yaml_scalar_index")
+                    .and_then(|v| v.parse().ok());
+                let (start, end, quote) = locate_yaml_scalar(&output, segment.properties.get("key"), index)
+                    .ok_or_else(|| ParserError::InvalidFormat("YAML export could not locate the addressed source scalar in the imported template".to_string()))?;
+                let replacement = match quote {
+                    Some('"') => {
+                        format!("\"{}\"", value.replace('\\', "\\\\").replace('\"', "\\\""))
+                    }
+                    Some('\'') => format!("'{}'", value.replace('\'', "''")),
+                    _ => value.clone(),
+                };
+                output.replace_range(start..end, &replacement);
+            }
+            std::fs::write(path, output)?;
+            return Ok(());
+        }
         // For proper roundtrip, we'd need the original YAML structure
         // Here we create a flat key-value structure as fallback
-        
+
         let mut output = File::create(path)?;
-        
+
         // If we have key paths, try to rebuild structure
         // Otherwise, output as flat YAML
-        let has_keys = file.segments.iter().any(|s| s.properties.contains_key("key"));
-        
+        let has_keys = file
+            .segments
+            .iter()
+            .any(|s| s.properties.contains_key("key"));
+
         if has_keys {
             // Build nested structure from key paths
             let mut root = Value::Mapping(Mapping::new());
-            
+
             for seg in &file.segments {
                 if let Some(key_path) = seg.properties.get("key") {
-                    let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                    let text = if seg.target.is_empty() {
+                        &seg.source
+                    } else {
+                        &seg.target
+                    };
                     self.set_value_at_path(&mut root, key_path, Value::String(text.clone()));
                 }
             }
@@ -234,7 +292,11 @@ impl BilingualParser for YamlParser {
             // Simple key-value format
             for seg in &file.segments {
                 let key = seg.id.clone().unwrap_or_default();
-                let text = if seg.target.is_empty() { &seg.source } else { &seg.target };
+                let text = if seg.target.is_empty() {
+                    &seg.source
+                } else {
+                    &seg.target
+                };
                 writeln!(output, "{}: \"{}\"", key, text.replace('\"', "\\\""))?;
             }
         }
@@ -253,16 +315,16 @@ impl YamlParser {
         let parts: Vec<&str> = path.split(&self.key_separator).collect();
         Self::set_nested_value(root, &parts, 0, value);
     }
-    
+
     /// Recursively set a value at a nested path
     fn set_nested_value(current: &mut Value, parts: &[&str], depth: usize, value: Value) {
         if depth >= parts.len() {
             return;
         }
-        
+
         let part = parts[depth];
         let is_last = depth == parts.len() - 1;
-        
+
         // Check if it's an array index
         if part.ends_with(']') {
             if let Some(bracket_pos) = part.find('[') {
@@ -302,8 +364,15 @@ impl YamlParser {
             }
         }
     }
-    
-    fn set_in_array(arr: &mut Value, idx: usize, is_last: bool, parts: &[&str], depth: usize, value: Value) {
+
+    fn set_in_array(
+        arr: &mut Value,
+        idx: usize,
+        is_last: bool,
+        parts: &[&str],
+        depth: usize,
+        value: Value,
+    ) {
         if let Value::Sequence(seq) = arr {
             while seq.len() <= idx {
                 seq.push(Value::Null);
@@ -333,7 +402,7 @@ farewell: Goodbye
     fn test_parse_simple_yaml() {
         let parser = YamlParser::new();
         let result = parser.parse_bytes(YAML_SIMPLE.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 2);
         assert!(result.segments.iter().any(|s| s.source == "Hello"));
         assert!(result.segments.iter().any(|s| s.source == "Goodbye"));
@@ -354,15 +423,29 @@ messages:
     fn test_parse_nested_yaml() {
         let parser = YamlParser::new();
         let result = parser.parse_bytes(YAML_NESTED.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 5);
-        
+
         // Check key paths are preserved
-        let welcome = result.segments.iter().find(|s| s.source == "Welcome to our app").unwrap();
-        assert_eq!(welcome.properties.get("key"), Some(&"messages.welcome".to_string()));
-        
-        let not_found = result.segments.iter().find(|s| s.source == "Page not found").unwrap();
-        assert_eq!(not_found.properties.get("key"), Some(&"messages.errors.not_found".to_string()));
+        let welcome = result
+            .segments
+            .iter()
+            .find(|s| s.source == "Welcome to our app")
+            .unwrap();
+        assert_eq!(
+            welcome.properties.get("key"),
+            Some(&"messages.welcome".to_string())
+        );
+
+        let not_found = result
+            .segments
+            .iter()
+            .find(|s| s.source == "Page not found")
+            .unwrap();
+        assert_eq!(
+            not_found.properties.get("key"),
+            Some(&"messages.errors.not_found".to_string())
+        );
     }
 
     const YAML_RAILS: &str = r#"
@@ -377,7 +460,7 @@ en:
     fn test_parse_rails_i18n() {
         let parser = YamlParser::new();
         let result = parser.parse_bytes(YAML_RAILS.as_bytes()).unwrap();
-        
+
         // Should detect language from top-level key
         assert_eq!(result.source_lang, Some("en".to_string()));
         assert_eq!(result.segments.len(), 3);
@@ -394,10 +477,118 @@ items:
     fn test_parse_yaml_array() {
         let parser = YamlParser::new();
         let result = parser.parse_bytes(YAML_WITH_ARRAY.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 3);
-        
-        let first = result.segments.iter().find(|s| s.source == "First item").unwrap();
+
+        let first = result
+            .segments
+            .iter()
+            .find(|s| s.source == "First item")
+            .unwrap();
         assert_eq!(first.properties.get("key"), Some(&"items[0]".to_string()));
     }
+
+    #[test]
+    fn template_export_changes_scalar_without_losing_comments_or_order() {
+        let parser = YamlParser::new();
+        let input = "# keep this\nfirst: Hello\nsecond: World\n";
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "Bonjour".into();
+        let path =
+            std::env::temp_dir().join(format!("housecat-yaml-{}.yaml", uuid::Uuid::new_v4()));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.contains("# keep this"));
+        assert!(output.contains("first: Bonjour"));
+        assert!(output.contains("second: World"));
+    }
+
+    #[test]
+    fn template_export_addresses_yaml_key_instead_of_duplicate_comment_text() {
+        let input = "# Hello\nroot:\n  greeting: Hello\n";
+        let parser = YamlParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "こんにちは".into();
+        let path = std::env::temp_dir().join(format!(
+            "housecat-yaml-address-{}.yml",
+            uuid::Uuid::new_v4()
+        ));
+        parser.write_file(&path, &parsed).unwrap();
+        let output = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(output.starts_with("# Hello\n"));
+        assert!(output.contains("greeting: こんにちは"));
+    }
+}
+
+/// Find a scalar by its parsed mapping path, never by its text. This keeps a
+/// comment or an earlier duplicate value from capturing a translation.
+fn locate_yaml_scalar(
+    text: &str,
+    path: Option<&String>,
+    ordinal: Option<usize>,
+) -> Option<(usize, usize, Option<char>)> {
+    let wanted = path?;
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut scalar_count = 0usize;
+    let mut offset = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line = raw
+            .strip_suffix('\n')
+            .unwrap_or(raw)
+            .strip_suffix('\r')
+            .unwrap_or(raw.strip_suffix('\n').unwrap_or(raw));
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+            offset += raw.len();
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        while stack.last().is_some_and(|(level, _)| *level >= indent) {
+            stack.pop();
+        }
+        let colon = trimmed.find(':')?;
+        let key = trimmed[..colon].trim().trim_matches(['\"', '\'']);
+        if key.is_empty() {
+            offset += raw.len();
+            continue;
+        }
+        let current = if stack.is_empty() {
+            key.to_string()
+        } else {
+            format!(
+                "{}.{}",
+                stack
+                    .iter()
+                    .map(|(_, k)| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+                key
+            )
+        };
+        let value_start_rel =
+            colon + 1 + trimmed[colon + 1..].len() - trimmed[colon + 1..].trim_start().len();
+        let value_text = trimmed[colon + 1..].trim_start();
+        let value_text = value_text
+            .split_once(" #")
+            .map(|(v, _)| v.trim_end())
+            .unwrap_or(value_text);
+        if !value_text.is_empty() && !value_text.starts_with('|') && !value_text.starts_with('>') {
+            scalar_count += 1;
+            if &current == wanted || ordinal == Some(scalar_count) {
+                let start = offset + line.len() - trimmed.len() + value_start_rel;
+                let end = start + value_text.len();
+                let quote = value_text
+                    .chars()
+                    .next()
+                    .filter(|c| *c == '\'' || *c == '"');
+                return Some((start, end, quote));
+            }
+        } else {
+            stack.push((indent, key.to_string()));
+        }
+        offset += raw.len();
+    }
+    None
 }

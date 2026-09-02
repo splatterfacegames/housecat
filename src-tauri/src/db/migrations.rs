@@ -106,7 +106,21 @@ fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
     if !column_exists(conn, "restore_journal", "publish_state")? {
         conn.execute("ALTER TABLE restore_journal ADD COLUMN publish_state TEXT NOT NULL DEFAULT 'not_started'", [])?;
     }
+    ensure_parser_metadata_column(conn)?;
     Ok(())
+}
+
+/// Add the parser metadata column to databases created before structured
+/// export persistence. This is additive and preserves all existing rows.
+pub fn ensure_parser_metadata_column(conn: &Connection) -> MigrationResult<()> {
+    if table_exists(conn, "project_files")? && !column_exists(conn, "project_files", "metadata")? {
+        conn.execute("ALTER TABLE project_files ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'", [])?;
+    }
+    Ok(())
+}
+
+pub fn requires_parser_metadata_column(conn: &Connection) -> MigrationResult<bool> {
+    Ok(table_exists(conn, "project_files")? && !column_exists(conn, "project_files", "metadata")?)
 }
 
 /// Repair character-card tables from pre-project-card builds. This is kept

@@ -82,6 +82,21 @@ pub struct FileMetadata {
     pub properties: std::collections::HashMap<String, String>,
 }
 
+/// Metadata keys used by structured writers to retain the exact imported
+/// document and line-ending convention. They are intentionally opaque to the
+/// editor and are persisted with the project file record.
+pub const SOURCE_TEMPLATE_KEY: &str = "source_template";
+pub const SOURCE_NEWLINE_KEY: &str = "source_newline";
+
+pub fn source_metadata(content: &str, mut metadata: FileMetadata) -> FileMetadata {
+    metadata.properties.insert(SOURCE_TEMPLATE_KEY.to_string(), content.to_string());
+    metadata.properties.insert(
+        SOURCE_NEWLINE_KEY.to_string(),
+        if content.contains("\r\n") { "crlf" } else { "lf" }.to_string(),
+    );
+    metadata
+}
+
 /// Result of parsing a TM file (TMX)
 #[derive(Debug, Clone)]
 pub struct ParsedTm {

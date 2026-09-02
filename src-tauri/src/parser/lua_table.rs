@@ -75,7 +75,7 @@ struct ParsedLuaEntry {
 fn is_escape_char(c: char) -> bool {
     matches!(
         c,
-        'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | '\\' | '"' | '\''
+        'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | 'z' | '\\' | '"' | '\''
     ) || c.is_ascii_digit()
 }
 
@@ -666,12 +666,8 @@ impl LuaTableParser {
                         "Lua table prefix nesting exceeds safety limit".to_string(),
                     ));
                 }
-                let inner = Self::analyze_prefix_at_depth(
-                    content,
-                    cursor + 1,
-                    depth + 1,
-                    Some(b')'),
-                )?;
+                let inner =
+                    Self::analyze_prefix_at_depth(content, cursor + 1, depth + 1, Some(b')'))?;
                 let (after_inner, saw_comment) = Self::skip_lua_trivia(content, inner.cursor);
                 analysis = inner;
                 analysis.comments |= saw_comment;
@@ -927,6 +923,19 @@ impl LuaTableParser {
             if bytes.get(cursor) == Some(&b'{') {
                 return Err(ParserError::Unsupported(
                     "Lua table contains an unsupported or nested assignment".to_string(),
+                ));
+            }
+            if bytes.get(cursor) == Some(&b'[')
+                && Self::long_string_open_end(bytes, cursor).is_some()
+            {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains an unsupported long-bracket localization value".to_string(),
+                ));
+            }
+            if matches!(bytes.get(cursor), Some(b'(' | b'[')) {
+                return Err(ParserError::Unsupported(
+                    "Lua table contains an unsupported parenthesized localization value"
+                        .to_string(),
                 ));
             }
             return Ok(None);
@@ -1208,34 +1217,90 @@ impl LuaTableParser {
 
     /// Decode a Lua double-quoted string body.
     pub fn unescape(value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
-        let mut chars = value.chars();
-
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                out.push(c);
+        let bytes = value.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'\\' {
+                let len = Self::next_char_len(value, i);
+                out.extend_from_slice(&bytes[i..i + len]);
+                i += len;
                 continue;
             }
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('a') => out.push('\u{7}'),
-                Some('b') => out.push('\u{8}'),
-                Some('f') => out.push('\u{c}'),
-                Some('v') => out.push('\u{b}'),
-                Some('\\') => out.push('\\'),
-                Some('"') => out.push('"'),
-                Some('\'') => out.push('\''),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
+            i += 1;
+            if i >= bytes.len() {
+                out.push(b'\\');
+                break;
+            }
+            match bytes[i] {
+                b'n' => {
+                    out.push(b'\n');
+                    i += 1;
                 }
-                None => out.push('\\'),
+                b'r' => {
+                    out.push(b'\r');
+                    i += 1;
+                }
+                b't' => {
+                    out.push(b'\t');
+                    i += 1;
+                }
+                b'a' => {
+                    out.push(0x07);
+                    i += 1;
+                }
+                b'b' => {
+                    out.push(0x08);
+                    i += 1;
+                }
+                b'f' => {
+                    out.push(0x0c);
+                    i += 1;
+                }
+                b'v' => {
+                    out.push(0x0b);
+                    i += 1;
+                }
+                b'z' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                }
+                b'\\' | b'"' | b'\'' => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+                b'\n' => {
+                    out.push(b'\n');
+                    i += 1;
+                }
+                b'\r' => {
+                    out.push(b'\n');
+                    i += 1;
+                    if bytes.get(i) == Some(&b'\n') {
+                        i += 1;
+                    }
+                }
+                b'0'..=b'9' => {
+                    let mut n = 0u16;
+                    let mut count = 0;
+                    while i < bytes.len() && count < 3 && bytes[i].is_ascii_digit() {
+                        n = n * 10 + (bytes[i] - b'0') as u16;
+                        i += 1;
+                        count += 1;
+                    }
+                    out.push(n.min(255) as u8);
+                }
+                _ => {
+                    out.push(b'\\');
+                    let len = Self::next_char_len(value, i);
+                    out.extend_from_slice(&bytes[i..i + len]);
+                    i += len;
+                }
             }
         }
-
-        out
+        String::from_utf8_lossy(&out).into_owned()
     }
 
     /// Encode text as the body of a Lua double-quoted string.
@@ -1539,8 +1604,11 @@ return t
         let mut translated = parsed.clone();
         translated.segments[0].target = "翻訳".to_string();
         let output = {
-            let path = std::env::temp_dir().join(format!("housecat-lua-root-{}.lua", Uuid::new_v4()));
-            LuaTableParser::new().write_file(&path, &translated).unwrap();
+            let path =
+                std::env::temp_dir().join(format!("housecat-lua-root-{}.lua", Uuid::new_v4()));
+            LuaTableParser::new()
+                .write_file(&path, &translated)
+                .unwrap();
             let output = std::fs::read_to_string(&path).unwrap();
             let _ = std::fs::remove_file(path);
             output
@@ -1552,10 +1620,19 @@ return t
     #[test]
     fn rejects_unsupported_shapes_on_the_returned_root_but_not_foreign_roots() {
         let parser = LuaTableParser::new();
-        let foreign_nested = "config.options = {\n  { \"ignored\" },\n}\nt[1] = \"Source\"\nreturn t\n";
-        assert_eq!(parser.parse_bytes(foreign_nested.as_bytes()).unwrap().segments.len(), 1);
+        let foreign_nested =
+            "config.options = {\n  { \"ignored\" },\n}\nt[1] = \"Source\"\nreturn t\n";
+        assert_eq!(
+            parser
+                .parse_bytes(foreign_nested.as_bytes())
+                .unwrap()
+                .segments
+                .len(),
+            1
+        );
 
-        let returned_nested = "t.options = {\n  { \"unsupported\" },\n}\nt[1] = \"Source\"\nreturn t\n";
+        let returned_nested =
+            "t.options = {\n  { \"unsupported\" },\n}\nt[1] = \"Source\"\nreturn t\n";
         assert!(parser.parse_bytes(returned_nested.as_bytes()).is_err());
     }
 
@@ -1581,6 +1658,25 @@ return t
                 "{assignment}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_localization_bearing_multi_assignment_on_returned_root() {
+        for input in [
+            "t.one, t.two = \"A\", \"B\"\nreturn t\n",
+            "t.one, other = \"A\", \"B\"\nreturn t\n",
+        ] {
+            let error = LuaTableParser::new()
+                .parse_bytes(input.as_bytes())
+                .unwrap_err();
+            assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_localization_bearing_long_bracket_values_instead_of_silently_omitting_them() {
+        let input = "local t = {}\nt.ok = \"A\"\nt.long = [[B]]\nreturn t\n";
+        assert!(LuaTableParser::new().parse_bytes(input.as_bytes()).is_err());
     }
 
     #[test]
@@ -1892,6 +1988,29 @@ return t
     fn decodes_escapes() {
         let parsed = parse(SAMPLE);
         assert_eq!(parsed.segments[2].source, "He said \"hi\".\nThen left.");
+    }
+
+    #[test]
+    fn decodes_decimal_z_and_physical_line_escapes_in_values() {
+        let parser = LuaTableParser::new();
+        let parsed = parser
+            .parse_bytes(
+                b"local t = {}\nt.a = \"\\65\\z  \\nb\"\r\nt.b = \"x\\\r\ny\"\r\nreturn t\r\n",
+            )
+            .unwrap();
+        assert_eq!(parsed.segments[0].source, "A\nb");
+        assert_eq!(parsed.segments[1].source, "x\ny");
+    }
+
+    #[test]
+    fn rejects_parenthesized_rhs_even_when_a_sibling_is_extractable() {
+        let parser = LuaTableParser::new();
+        assert!(parser
+            .parse_bytes(b"local t = {}\nt.ok = \"A\"\nt.bad = (\"B\")\nreturn t\n")
+            .is_err());
+        assert!(parser
+            .parse_bytes(b"local t = {}\r\nt.ok = \"A\"\r\nt.bad = ([[B]])\r\nreturn t\r\n")
+            .is_err());
     }
 
     #[test]
