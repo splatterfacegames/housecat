@@ -77,7 +77,7 @@ export function EditorView() {
     } else {
       clearMatches();
     }
-  }, [currentSegment?.id, currentProject?.id, segmentContext, segmentContextRequest, selectionGeneration, findMatches, clearMatches]);
+  }, [currentSegment?.id, currentSegment?.project_id, currentSegment?.file_id, currentSegment?.target, currentProject?.id, segmentContext, segmentContextRequest, selectionGeneration, selectionToken, findMatches, clearMatches]);
 
   const renderRightPanel = () => {
     switch (activeRightPanel) {

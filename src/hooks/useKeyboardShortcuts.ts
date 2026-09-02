@@ -264,12 +264,12 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + Shift + M: Go to source of selected TM match
       if (isMod && e.shiftKey && e.key === 'M') {
         e.preventDefault();
-        const segmentId = ownedMatchesAtEvent().length > 0 ? goToMatchSource() : null;
-        if (segmentId) {
+        const sourceOwner = ownedMatchesAtEvent().length > 0 ? goToMatchSource() : null;
+        if (sourceOwner) {
           const latestSegment = useEditorStore.getState().currentSegment;
           const activeProject = useProjectStore.getState().currentProject;
-          if (latestSegment && activeProject) {
-            void selectSegmentById(segmentId, { projectId: activeProject.id, fileId: latestSegment.file_id });
+          if (latestSegment && activeProject && sourceOwner.projectId === activeProject.id && sourceOwner.fileId === latestSegment.file_id) {
+            void selectSegmentById(sourceOwner.segmentId, sourceOwner);
           }
         }
         // If no segment ID, the match is from external TM - no navigation possible

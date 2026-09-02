@@ -33,6 +33,8 @@ type SearchScope = 'both' | 'source' | 'target';
 interface SearchMatch {
   segmentIndex: number;
   segmentId: string;
+  projectId: string;
+  fileId: string;
   segmentNumber: number;
   resname?: string | undefined;
   matchInSource: boolean;
@@ -290,15 +292,14 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [regexError, setRegexError] = useState<string | null>(null);
 
-  const ownerForSegment = useCallback((segmentId: string) => {
-    const candidates = segments.filter(segment =>
-      segment.id === segmentId &&
-      (!currentProject || segment.project_id === currentProject.id) &&
-      (!currentFile || segment.file_id === currentFile.id)
+  const ownerForSegment = useCallback((match: SearchMatch) => {
+    const segment = segments.find(candidate =>
+      candidate.id === match.segmentId &&
+      candidate.project_id === match.projectId &&
+      candidate.file_id === match.fileId
     );
-    return candidates.length === 1
-      ? { projectId: candidates[0]!.project_id, fileId: candidates[0]!.file_id }
-      : null;
+    if (!segment || currentProject?.id !== match.projectId || (currentFile && (currentFile.project_id !== match.projectId || currentFile.id !== match.fileId))) return null;
+    return { projectId: match.projectId, fileId: match.fileId };
   }, [segments, currentProject, currentFile]);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -361,6 +362,8 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
           results.push({
             segmentIndex: index,
             segmentId: segment.id,
+            projectId: segment.project_id,
+            fileId: segment.file_id,
             segmentNumber: segment.segment_number + 1,
             resname: segment.metadata?.original_id || segment.metadata?.resname || undefined,
             matchInSource,
@@ -385,7 +388,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
       // Auto-jump to first result
       if (results.length > 0 && results[0]) {
-        const owner = ownerForSegment(results[0].segmentId);
+        const owner = ownerForSegment(results[0]);
         if (owner) void selectSegmentById(results[0].segmentId, owner);
       }
     } catch (e) {
@@ -405,7 +408,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
   // Jump to a specific match
   const jumpToMatch = useCallback((match: SearchMatch) => {
-    const owner = ownerForSegment(match.segmentId);
+    const owner = ownerForSegment(match);
     if (owner) void selectSegmentById(match.segmentId, owner);
   }, [ownerForSegment, selectSegmentById]);
 

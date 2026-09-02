@@ -26,6 +26,12 @@ export interface TmMatchRequest extends TmMatchOwner {
   status: 'pending' | 'ready';
 }
 
+export interface TmMatchSourceOwner {
+  projectId: string;
+  fileId: string;
+  segmentId: string;
+}
+
 /** A result is actionable only for the exact segment that requested it. */
 export function isTmMatchOwnedBy(
   request: TmMatchRequest | null,
@@ -110,7 +116,7 @@ interface TmState {
   ) => Promise<TranslationUnit>;
   
   // Navigation
-  goToMatchSource: () => string | null;  // Returns segment ID or null if not available
+  goToMatchSource: () => TmMatchSourceOwner | null;
   
   // Utility
   clearError: () => void;
@@ -353,16 +359,20 @@ export const useTmStore = create<TmState>()(
       },
 
       // Go to source of selected match
-      // Returns segment ID if available, null otherwise
+      // Returns the complete owner if available, null otherwise.
       goToMatchSource: () => {
-        const { currentMatches, selectedMatchIndex } = get();
+        const { currentMatches, selectedMatchIndex, matchRequest } = get();
         const match = currentMatches[selectedMatchIndex];
-        if (!match) return null;
+        if (!match || !matchRequest || matchRequest.status !== 'ready') return null;
         
         // Check if the TU has a segment_id in its metadata properties (internal project TM)
         const segmentId = match.tu.metadata?.properties?.segment_id;
         if (segmentId) {
-          return segmentId;
+          return {
+            projectId: matchRequest.projectId,
+            fileId: matchRequest.fileId,
+            segmentId,
+          };
         }
         
         // For external TMs, we don't have segment reference

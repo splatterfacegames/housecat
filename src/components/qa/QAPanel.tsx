@@ -35,9 +35,11 @@ function getSegmentKey(segment: { project_id: string; file_id: string; id: strin
 }
 
 export function QAPanel() {
-  const { currentSegment } = useEditorStore();
+  const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
   const qaRequestRef = useRef(0);
   const [qaResult, setQaResult] = useState<QaResult | null>(null);
+  const [qaResultOwnerToken, setQaResultOwnerToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [ignoredIssues, setIgnoredIssues] = useState<Set<string>>(new Set());
   const [showIgnored, setShowIgnored] = useState(false);
@@ -45,6 +47,8 @@ export function QAPanel() {
   // Load ignored issues for current segment
   useEffect(() => {
     if (currentSegment) {
+      setQaResult(null);
+      setQaResultOwnerToken(null);
       const segmentIgnored = ignoredIssuesStore.get(getSegmentKey(currentSegment)) || new Set();
       setIgnoredIssues(segmentIgnored);
       runQaCheck({
@@ -54,10 +58,11 @@ export function QAPanel() {
       });
     } else {
       setQaResult(null);
+      setQaResultOwnerToken(null);
       setIgnoredIssues(new Set());
     }
     return () => { qaRequestRef.current += 1; };
-  }, [currentSegment?.id, currentSegment?.target]);
+  }, [currentSegment?.id, currentSegment?.project_id, currentSegment?.file_id, currentSegment?.target, currentProject?.id, currentFile?.id, selectionGeneration, selectionToken]);
 
   const toggleIgnoreIssue = (issue: QaIssue) => {
     if (!currentSegment) return;
@@ -85,7 +90,7 @@ export function QAPanel() {
   const runQaCheck = async (options: ApiInvokeOptions) => {
     if (!currentSegment) return;
 
-    const owner = { ...currentSegment, generation: useEditorStore.getState().selectionGeneration };
+      const owner = { ...currentSegment, generation: useEditorStore.getState().selectionGeneration, token: useEditorStore.getState().selectionToken };
     const requestId = ++qaRequestRef.current;
     setIsLoading(true);
     try {
@@ -93,7 +98,10 @@ export function QAPanel() {
       const latest = useEditorStore.getState();
       const activeProject = useProjectStore.getState().currentProject;
       const activeFile = useProjectStore.getState().currentFile;
-      if (requestId === qaRequestRef.current && activeProject?.id === owner.project_id && (!activeFile || (activeFile.project_id === owner.project_id && activeFile.id === owner.file_id)) && latest.selectionGeneration === owner.generation && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) setQaResult(result);
+      if (requestId === qaRequestRef.current && activeProject?.id === owner.project_id && (!activeFile || (activeFile.project_id === owner.project_id && activeFile.id === owner.file_id)) && latest.selectionGeneration === owner.generation && latest.selectionToken === owner.token && latest.currentSegment?.project_id === owner.project_id && latest.currentSegment.file_id === owner.file_id && latest.currentSegment.id === owner.id && latest.currentSegment.target === owner.target) {
+        setQaResult(result);
+        setQaResultOwnerToken(owner.token);
+      }
     } catch (error) {
       console.error('QA check failed:', error);
     } finally {
@@ -117,13 +125,15 @@ export function QAPanel() {
     );
   }
 
+  const currentQaResult = qaResultOwnerToken === selectionToken ? qaResult : null;
+
   return (
     <CollapsiblePanel
       panelType="qa"
       title="QA Check"
       icon={<FactCheckOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-primary)' }} />}
-      badge={qaResult && !qaResult.passed && qaResult.issues && (
-        <SeveritySummary issues={qaResult.issues} />
+      badge={currentQaResult && !currentQaResult.passed && currentQaResult.issues && (
+        <SeveritySummary issues={currentQaResult.issues} />
       )}
       headerActions={
         <button
@@ -166,7 +176,7 @@ export function QAPanel() {
           }}>
             Checking...
           </div>
-        ) : qaResult?.passed ? (
+        ) : currentQaResult?.passed ? (
           <div style={{
             display: 'flex',
             flexDirection: 'column',
@@ -178,7 +188,7 @@ export function QAPanel() {
             <CheckCircleOutlineIcon sx={{ fontSize: 48, opacity: 0.4 }} style={{ marginBottom: '12px' }} />
             <span style={{ fontSize: '14px', fontWeight: 500 }}>All checks passed</span>
           </div>
-        ) : qaResult?.issues && qaResult.issues.length > 0 ? (
+        ) : currentQaResult?.issues && currentQaResult.issues.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Filter bar */}
             <div style={{
@@ -189,8 +199,8 @@ export function QAPanel() {
             }}>
               <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
                 {(() => {
-                  const visibleIssues = qaResult.issues.filter(i => showIgnored || !isIssueIgnored(i));
-                  const ignoredCount = qaResult.issues.filter(i => isIssueIgnored(i)).length;
+                  const visibleIssues = currentQaResult.issues.filter(i => showIgnored || !isIssueIgnored(i));
+                  const ignoredCount = currentQaResult.issues.filter(i => isIssueIgnored(i)).length;
                   return (
                     <>
                       {visibleIssues.length} issue{visibleIssues.length !== 1 ? 's' : ''}
@@ -201,7 +211,7 @@ export function QAPanel() {
                   );
                 })()}
               </div>
-              {qaResult.issues.some(i => isIssueIgnored(i)) && (
+              {currentQaResult.issues.some(i => isIssueIgnored(i)) && (
                 <button
                   onClick={() => setShowIgnored(!showIgnored)}
                   style={{
@@ -226,7 +236,7 @@ export function QAPanel() {
                 </button>
               )}
             </div>
-            {qaResult.issues
+            {currentQaResult.issues
               .filter(issue => showIgnored || !isIssueIgnored(issue))
               .map((issue, index) => (
                 <IssueItem

@@ -323,7 +323,7 @@ const disabledStyle: CSSProperties = {
 };
 
 export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
-  const { currentProject, currentFile } = useProjectStore();
+  const { currentProject } = useProjectStore();
   const { segments, selectSegmentById } = useEditorStore();
 
   const [mode, setMode] = useState<DialogMode>('find');
@@ -337,13 +337,12 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
   const ownerForSegment = useCallback((segmentId: string) => {
     const candidates = segments.filter(segment =>
       segment.id === segmentId &&
-      (!currentProject || segment.project_id === currentProject.id) &&
-      (!currentFile || segment.file_id === currentFile.id)
+      (!currentProject || segment.project_id === currentProject.id)
     );
     return candidates.length === 1
       ? { projectId: candidates[0]!.project_id, fileId: candidates[0]!.file_id }
       : null;
-  }, [segments, currentProject, currentFile]);
+  }, [segments, currentProject]);
 
   // Reset on open
   useEffect(() => {

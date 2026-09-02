@@ -16,7 +16,7 @@ const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_i
 
 describe('editor store', () => {
   beforeEach(() => {
-    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, navigationHistory: [], navigationHistoryIndex: -1 });
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, selectionToken: 'selection-0', selectionOwnerToken: 'selection-0', navigationHistory: [], navigationHistoryIndex: -1 });
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null, files: [] });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
@@ -352,6 +352,30 @@ describe('editor store', () => {
     expect(useEditorStore.getState().isDirty).toBe(true);
   });
 
+  it('does not let a stale save roll back a re-acquired segment baseline', async () => {
+    const segment = seg('s1', 'v0');
+    const other = seg('s2', 'other');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment, other], filteredSegments: [segment, other], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setSearchQuery('Source s2');
+    useEditorStore.getState().setSearchQuery('Source s1');
+    useEditorStore.setState({
+      currentSegment: { ...segment, target: 'v2' },
+      editingTarget: 'v2',
+      isDirty: false,
+    });
+    resolveSave();
+    await saving;
+
+    expect(useEditorStore.getState().currentSegment?.target).toBe('v2');
+    expect(useEditorStore.getState().editingTarget).toBe('v2');
+    expect(useEditorStore.getState().isDirty).toBe(false);
+  });
+
   it('returns false for a superseded A to B to A selection invocation', async () => {
     const first = seg('s1');
     const second = seg('s2');
@@ -384,6 +408,7 @@ describe('editor store', () => {
     await Promise.all([saving, status]);
     expect(segmentApi.updateTarget).toHaveBeenNthCalledWith(2, 's1', 'v1', 'reviewed');
     expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
+    expect(useEditorStore.getState().currentSegment?.status).toBe('reviewed');
   });
 
   it('serializes clear before a later save intent', async () => {
@@ -405,6 +430,33 @@ describe('editor store', () => {
     expect(useEditorStore.getState().segments[0]?.target).toBe('v1');
   });
 
+  it('serializes save before clear and leaves the current editor empty and clean', async () => {
+    const segment = seg('s1', 'v0');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: true });
+    let resolveSave!: () => void;
+    let resolveClear!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveClear = resolve; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    const clearing = useEditorStore.getState().clearAllTargets();
+    await Promise.resolve();
+    resolveSave();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(segmentApi.updateTarget).toHaveBeenNthCalledWith(2, 's1', '', expect.anything(), expect.anything());
+    resolveClear();
+    await Promise.all([saving, clearing]);
+
+    const state = useEditorStore.getState();
+    expect(state.segments[0]?.target).toBe('');
+    expect(state.currentSegment?.target).toBe('');
+    expect(state.editingTarget).toBe('');
+    expect(state.isDirty).toBe(false);
+  });
+
   it('does not mark a newer draft reviewed after confirm completes', async () => {
     const segment = seg('s1', 'v0');
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
@@ -416,6 +468,7 @@ describe('editor store', () => {
     const confirming = useEditorStore.getState().confirmSegment();
     useEditorStore.getState().setEditingTarget('v1');
     const saving = useEditorStore.getState().saveSegment();
+    await Promise.resolve();
     resolveConfirm();
     await Promise.resolve();
     resolveSave();
@@ -432,6 +485,7 @@ describe('editor store', () => {
     vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectSave = reject; }));
     const saving = useEditorStore.getState().saveSegment();
     useEditorStore.getState().setEditingTarget('v2');
+    await Promise.resolve();
     rejectSave(new Error('old failure'));
     await saving;
     expect(useEditorStore.getState().error).toBeNull();

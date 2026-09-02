@@ -153,6 +153,7 @@ export const AutoComplete = memo(function AutoComplete({
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
+  const [glossaryOwnerToken, setGlossaryOwnerToken] = useState<string | null>(null);
   const [translationHistory, setTranslationHistory] = useState<Array<{ text: string; ownership: SuggestionOwnership }>>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -171,6 +172,7 @@ export const AutoComplete = memo(function AutoComplete({
       latestSegment.id !== ownership.segmentId ||
       (activeFile && (activeFile.project_id !== latestProject.id || activeFile.id !== latestSegment.file_id)) ||
       latestEditor.selectionGeneration !== ownership.selectionGeneration
+      || (ownership.selectionToken && latestEditor.selectionToken !== ownership.selectionToken)
     ) return;
     let selectedText = suggestion.text;
     const latestTm = useTmStore.getState();
@@ -193,10 +195,14 @@ export const AutoComplete = memo(function AutoComplete({
   useEffect(() => {
     if (!currentSegmentSource || !currentProject?.settings.glossary_ids?.length) {
       setGlossaryTerms([]);
+      setGlossaryOwnerToken(null);
       return;
     }
 
     const requestedOwner = selectionOwnership;
+    // The old glossary list must not remain actionable during the async gap.
+    setGlossaryTerms([]);
+    setGlossaryOwnerToken(null);
     glossaryApi.findMatchingTerms(
       currentSegmentSource,
       currentProject.settings.glossary_ids
@@ -211,14 +217,19 @@ export const AutoComplete = memo(function AutoComplete({
         latestEditor.currentSegment?.project_id === requestedOwner.projectId &&
         latestEditor.currentSegment.file_id === requestedOwner.fileId &&
         latestEditor.currentSegment.id === requestedOwner.segmentId &&
-        latestFile?.project_id === requestedOwner.projectId &&
-        latestFile.id === requestedOwner.fileId
-      ) setGlossaryTerms(terms);
+        (!latestFile || (latestFile.project_id === requestedOwner.projectId && latestFile.id === requestedOwner.fileId))
+      ) {
+        setGlossaryTerms(terms);
+        setGlossaryOwnerToken(requestedOwner.selectionToken ?? null);
+      }
     }).catch(() => {
       // A failed/stale glossary request must not clear suggestions for a newer
       // selection.
       const latestEditor = useEditorStore.getState();
-      if (requestedOwner && latestEditor.selectionToken === requestedOwner.selectionToken) setGlossaryTerms([]);
+      if (requestedOwner && latestEditor.selectionToken === requestedOwner.selectionToken) {
+        setGlossaryTerms([]);
+        setGlossaryOwnerToken(null);
+      }
     });
   }, [currentSegmentId, currentSegmentSource, currentProject?.settings.glossary_ids, selectionOwnership]);
 
@@ -245,7 +256,7 @@ export const AutoComplete = memo(function AutoComplete({
     const lowerWord = currentWord.toLowerCase();
 
     // Add glossary suggestions (target terms that match the word being typed)
-    glossaryTerms.forEach(entry => {
+    if (glossaryOwnerToken === (selectionOwnership?.selectionToken ?? null)) glossaryTerms.forEach(entry => {
       const target = entry.target_term.toLowerCase();
       if (lowerWord.length === 0 || target.startsWith(lowerWord) || entry.source_term.toLowerCase().includes(lowerWord)) {
         if (!selectionOwnership) return;
@@ -293,7 +304,7 @@ export const AutoComplete = memo(function AutoComplete({
     });
 
     return results.slice(0, MAX_SUGGESTIONS);
-  }, [currentWord, glossaryTerms, currentMatches, matchRequest, selectionOwnership, translationHistory]);
+  }, [currentWord, glossaryTerms, glossaryOwnerToken, currentMatches, matchRequest, selectionOwnership, translationHistory]);
 
   // Reset selection when suggestions change
   useEffect(() => {

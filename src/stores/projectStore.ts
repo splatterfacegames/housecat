@@ -158,6 +158,7 @@ export const useProjectStore = create<ProjectState>()(
           currentProject: null,
           currentFile: null,
           files: [],
+          isLoading: false,
         });
       },
 

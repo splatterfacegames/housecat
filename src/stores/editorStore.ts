@@ -47,7 +47,7 @@ const invalidateSegmentOwnership = (): number => {
   selectionRequestToken += 1;
   const generation = allocateSelectionGeneration();
   const token = `selection-${++nextSelectionOperationToken}`;
-  useEditorStore.setState({ selectionGeneration: generation, selectionToken: token });
+  useEditorStore.setState({ selectionGeneration: generation, selectionToken: token, isLoading: false });
   contextRequestToken += 1;
   useTmStore.getState().clearMatches();
   return generation;
@@ -116,6 +116,8 @@ interface EditorState {
   currentSegment: Segment | null;
   selectionGeneration: number;
   selectionToken: string;
+  /** Logical selection lineage. Filters retain this; a replacement gets a new one. */
+  selectionOwnerToken: string;
   segmentContext: SegmentWithContext | null;
   segmentContextRequest: SegmentContextRequest | null;
   editingTarget: string;
@@ -166,7 +168,7 @@ interface EditorState {
   
   // Editing actions
   setEditingTarget: (target: string) => void;
-  saveSegment: () => Promise<void>;
+  saveSegment: () => Promise<boolean>;
   confirmSegment: () => Promise<void>;
   copySourceToTarget: () => void;
   insertMatch: (target: string) => void;
@@ -225,6 +227,7 @@ export const useEditorStore = create<EditorState>()(
       currentSegment: null,
       selectionGeneration: 0,
       selectionToken: 'selection-0',
+      selectionOwnerToken: 'selection-0',
       segmentContext: null,
       segmentContextRequest: null,
       editingTarget: '',
@@ -266,6 +269,7 @@ export const useEditorStore = create<EditorState>()(
           qaLoading: false,
           lastPropagation: null,
           selectionGeneration,
+          selectionOwnerToken: get().selectionToken,
         });
       },
 
@@ -318,7 +322,7 @@ export const useEditorStore = create<EditorState>()(
           set({ currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set(), isLoading: false });
           return;
         }
-        set({ isLoading: true, error: null, selectionGeneration, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
+        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
         try {
           const segments = await segmentApi.listByFile(fileId);
           const ownsLoad = loadToken === selectionRequestToken &&
@@ -406,13 +410,13 @@ export const useEditorStore = create<EditorState>()(
 
       // Load segments by project
       loadProjectSegments: async (projectId) => {
-        if (useProjectStore.getState().currentProject?.id !== projectId || useProjectStore.getState().currentFile) {
-          set({ segments: [], filteredSegments: [], currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, isLoading: false });
-          return;
-        }
         const selectionGeneration = invalidateSegmentOwnership();
         const loadToken = selectionRequestToken;
-        set({ isLoading: true, error: null, selectionGeneration, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
+        if (useProjectStore.getState().currentProject?.id !== projectId || useProjectStore.getState().currentFile) {
+          set({ segments: [], filteredSegments: [], currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, isLoading: false, selectionGeneration, selectionOwnerToken: get().selectionToken });
+          return;
+        }
+        set({ isLoading: true, error: null, selectionGeneration, selectionOwnerToken: get().selectionToken, currentSegment: null, editingTarget: '', isDirty: false, segmentContext: null, segmentContextRequest: null, segments: [], filteredSegments: [], currentSegmentIndex: 0, navigationHistory: [], navigationHistoryIndex: -1, segmentsWithQaIssues: new Set() });
         try {
           const segments = await segmentApi.listByProject(projectId);
           if (
@@ -499,7 +503,7 @@ export const useEditorStore = create<EditorState>()(
         if (segment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || segment.file_id !== activeFile.id))) return;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
-        set({ selectionGeneration, segmentContext: null, segmentContextRequest: null });
+        set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
         
         // Auto-save if dirty
         if (isDirty) {
@@ -575,7 +579,8 @@ export const useEditorStore = create<EditorState>()(
         const { filteredSegments } = get();
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
-        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId) || (useProjectStore.getState().currentFile?.project_id !== activeProjectId)) return false;
+        const activeFile = useProjectStore.getState().currentFile;
+        if (!owner || owner.projectId !== activeProjectId || (activeFileId && owner.fileId !== activeFileId) || (activeFile && activeFile.project_id !== activeProjectId)) return false;
         const index = filteredSegments.findIndex((s) =>
           s.id === id &&
           (!owner || (s.project_id === owner.projectId && s.file_id === owner.fileId)) &&
@@ -707,15 +712,15 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: () => {
-        const { currentSegment, editingTarget, isDirty, selectionGeneration } = get();
+        const { currentSegment, editingTarget, isDirty, selectionOwnerToken } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
-        if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== currentSegment.file_id))) return Promise.resolve();
+        if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== currentSegment.file_id))) return Promise.resolve(false);
         const savedSegment = currentSegment;
         const savedTarget = editingTarget;
-        const savedGeneration = selectionGeneration;
+        const savedOwnerToken = selectionOwnerToken;
 
-        const runSave = async (): Promise<void> => {
+        const runSave = async (): Promise<boolean> => {
           try {
           const newStatus: SegmentStatus = 'draft';
           
@@ -733,44 +738,49 @@ export const useEditorStore = create<EditorState>()(
           // A filter/search replacement may advance generation while retaining
           // the exact editor segment. That segment still owns its persisted
           // baseline; only the live target decides whether dirty state clears.
+          const ownsLineage = latest.selectionOwnerToken === savedOwnerToken;
           const ownsSelection = isActiveSegment(latestSegment) &&
-            sameSegment(latestSegment, savedSegment);
+            sameSegment(latestSegment, savedSegment) &&
+            ownsLineage;
           const ownsEditor = ownsSelection && latest.editingTarget === savedTarget;
+          // A detached save still reconciles canonical rows while the editor
+          // is elsewhere. If the same composite segment was re-acquired via a
+          // new selection operation, do not let an old completion roll its
+          // newer baseline back (the A→B→A ABA case).
+          const canReconcileCanonical = !sameSegment(latestSegment, savedSegment) || ownsLineage;
 
           // Always reconcile the durable response into canonical segment data,
           // even when navigation/filtering moved the editor elsewhere. Only an
           // exact, unchanged editor operation may reclaim its clean state.
           set((state) => ({
             isDirty: ownsEditor ? false : state.isDirty,
-            segments: state.segments.map((s) =>
-              sameSegment(s, savedSegment)
-                ? { ...s, target: savedTarget, status: newStatus }
-                : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
-              sameSegment(s, savedSegment)
-                ? { ...s, target: savedTarget, status: newStatus }
-                : s
-            ),
+            segments: canReconcileCanonical ? state.segments.map((s) =>
+              sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
+            ) : state.segments,
+            filteredSegments: canReconcileCanonical ? state.filteredSegments.map((s) =>
+              sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
+            ) : state.filteredSegments,
             currentSegment: ownsSelection && state.currentSegment
               ? { ...state.currentSegment, target: savedTarget, status: newStatus }
               : state.currentSegment,
           }));
 
           scheduleStatsRefresh();
+          return true;
           } catch (error) {
           const latest = get();
           const latestSegment = latest.currentSegment;
           if (
-            latest.selectionGeneration !== savedGeneration ||
             latestSegment?.id !== savedSegment.id ||
             latestSegment?.file_id !== savedSegment.file_id ||
             latestSegment?.project_id !== savedSegment.project_id ||
+            latest.selectionOwnerToken !== savedOwnerToken ||
             latest.editingTarget !== savedTarget
-          ) return;
+          ) return false;
           set({
             error: error instanceof Error ? error.message : 'Failed to save segment',
           });
+          return false;
           }
         };
         return enqueueMutation(compositeKey(savedSegment), runSave);
@@ -784,32 +794,36 @@ export const useEditorStore = create<EditorState>()(
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || currentSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || currentSegment.file_id !== activeFile.id))) return;
         const ownedSegment = currentSegment;
+        const intendedTarget = get().editingTarget;
+        const confirmSelectionToken = selectionRequestToken;
 
         try {
           // First save if dirty
           if (get().isDirty) {
-            await get().saveSegment();
+            const saved = await get().saveSegment();
+            if (!saved) return;
           }
-          if (get().selectionGeneration !== selectionGeneration || !sameSegment(get().currentSegment, ownedSegment)) return;
-          const confirmedTarget = get().editingTarget;
+          if (get().selectionGeneration !== selectionGeneration || selectionRequestToken !== confirmSelectionToken || !sameSegment(get().currentSegment, ownedSegment) || get().editingTarget !== intendedTarget) return;
+          const confirmedTarget = intendedTarget;
           // Then confirm
           await enqueueMutation(compositeKey(ownedSegment), () => segmentApi.confirm(ownedSegment.id));
           const latest = get();
-          const ownsCurrent = latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, ownedSegment);
+          const ownsCurrent = latest.selectionGeneration === selectionGeneration && selectionRequestToken === confirmSelectionToken && sameSegment(latest.currentSegment, ownedSegment);
           const ownsEditor = ownsCurrent && latest.editingTarget === confirmedTarget;
+          const canReconcileConfirmation = !sameSegment(latest.currentSegment, ownedSegment) || ownsEditor;
           
           // Update local state
           set((state) => ({
-            segments: state.segments.map((s) =>
+            segments: canReconcileConfirmation ? state.segments.map((s) =>
               sameSegment(s, ownedSegment)
                 ? { ...s, status: 'reviewed' as SegmentStatus }
                 : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
+            ) : state.segments,
+            filteredSegments: canReconcileConfirmation ? state.filteredSegments.map((s) =>
               sameSegment(s, ownedSegment)
                 ? { ...s, status: 'reviewed' as SegmentStatus }
                 : s
-            ),
+            ) : state.filteredSegments,
             currentSegment: ownsEditor && state.currentSegment
               ? { ...state.currentSegment, target: confirmedTarget, status: 'reviewed' as SegmentStatus }
               : state.currentSegment,
@@ -831,6 +845,7 @@ export const useEditorStore = create<EditorState>()(
             await get().nextSegment();
           }
         } catch (error) {
+          if (confirmSelectionToken !== selectionRequestToken || !sameSegment(get().currentSegment, ownedSegment) || get().editingTarget !== intendedTarget) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to confirm segment',
           });
@@ -920,6 +935,7 @@ export const useEditorStore = create<EditorState>()(
         const activeFile = useProjectStore.getState().currentFile;
         if (!activeProject || currentSegment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || currentSegment.file_id !== activeFile.id))) return;
         const ownedSegment = currentSegment;
+        const lockSelectionToken = selectionRequestToken;
 
         try {
           await enqueueMutation(compositeKey(ownedSegment), () => segmentApi.lock(ownedSegment.id, locked));
@@ -938,6 +954,7 @@ export const useEditorStore = create<EditorState>()(
               : state.currentSegment,
           }));
         } catch (error) {
+          if (lockSelectionToken !== selectionRequestToken || !sameSegment(get().currentSegment, ownedSegment)) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to lock segment',
           });
@@ -963,32 +980,30 @@ export const useEditorStore = create<EditorState>()(
           );
         if (!segment) return;
         const ownedSegment = currentSegment && sameSegment(currentSegment, segment) ? currentSegment : null;
+        const statusTarget = ownedSegment ? get().editingTarget : segment.target;
         const statusSelectionToken = selectionRequestToken;
 
         try {
           await enqueueMutation(compositeKey(segment), () => {
-            const latest = get();
-            const canonical = latest.segments.find(candidate => sameSegment(candidate, segment));
-            const target = latest.currentSegment && sameSegment(latest.currentSegment, segment)
-              ? latest.editingTarget
-              : canonical?.target ?? segment.target;
-            return segmentApi.updateTarget(segment.id, target, status);
+            return segmentApi.updateTarget(segment.id, statusTarget, status);
           });
           const latest = get();
           const ownsCurrent = Boolean(ownedSegment) && latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, ownedSegment);
-          const ownsEditor = ownsCurrent && latest.editingTarget === segment.target && statusSelectionToken === selectionRequestToken;
+          const ownsEditor = ownsCurrent && latest.editingTarget === statusTarget && statusSelectionToken === selectionRequestToken;
+          const canReconcileStatus = !sameSegment(latest.currentSegment, segment) || ownsEditor;
           set((state) => ({
-            segments: state.segments.map((s) =>
+            segments: canReconcileStatus ? state.segments.map((s) =>
               sameSegment(s, segment) ? { ...s, status } : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
+            ) : state.segments,
+            filteredSegments: canReconcileStatus ? state.filteredSegments.map((s) =>
               sameSegment(s, segment) ? { ...s, status } : s
-            ),
+            ) : state.filteredSegments,
             currentSegment: ownsEditor && state.currentSegment
               ? { ...state.currentSegment, status }
               : state.currentSegment,
           }));
         } catch (error) {
+          if (statusSelectionToken !== selectionRequestToken || (ownedSegment && !sameSegment(get().currentSegment, ownedSegment))) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to update segment status',
           });
@@ -997,15 +1012,20 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter status
       setFilterStatus: (status) => {
+        const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
         const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
         const filtered = applyFilters(segments, status, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
+          ? previousOwnerToken
+          : get().selectionToken;
         set({
           filterStatus: status,
           filteredSegments: filtered,
           ...selection,
           selectionGeneration,
+          selectionOwnerToken,
           segmentContext: null,
           segmentContextRequest: null,
         });
@@ -1014,15 +1034,20 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter match type
       setFilterMatchType: (matchType) => {
+        const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
         const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, matchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
+          ? previousOwnerToken
+          : get().selectionToken;
         set({
           filterMatchType: matchType,
           filteredSegments: filtered,
           ...selection,
           selectionGeneration,
+          selectionOwnerToken,
           segmentContext: null,
           segmentContextRequest: null,
         });
@@ -1031,15 +1056,20 @@ export const useEditorStore = create<EditorState>()(
 
       // Set search query
       setSearchQuery: (query) => {
+        const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
         const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, currentSegment, editingTarget, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, query);
         const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
+          ? previousOwnerToken
+          : get().selectionToken;
         set({
           searchQuery: query,
           filteredSegments: filtered,
           ...selection,
           selectionGeneration,
+          selectionOwnerToken,
           segmentContext: null,
           segmentContextRequest: null,
         });
@@ -1048,15 +1078,20 @@ export const useEditorStore = create<EditorState>()(
 
       // Set QA issues filter
       setFilterQaIssues: (enabled) => {
+        const previousOwnerToken = get().selectionOwnerToken;
         const selectionGeneration = invalidateSegmentOwnership();
         const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery, currentSegment, editingTarget, isDirty } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, enabled, segmentsWithQaIssues, searchQuery);
         const selection = selectionForFilter(filtered, currentSegment, editingTarget, isDirty);
+        const selectionOwnerToken = selection.currentSegment && currentSegment && sameSegment(selection.currentSegment, currentSegment)
+          ? previousOwnerToken
+          : get().selectionToken;
         set({
           filterQaIssues: enabled,
           filteredSegments: filtered,
           ...selection,
           selectionGeneration,
+          selectionOwnerToken,
           segmentContext: null,
           segmentContextRequest: null,
         });
@@ -1073,11 +1108,15 @@ export const useEditorStore = create<EditorState>()(
           const issueIds = new Set<string>();
           for (const qaResult of result.results) {
             if (qaResult.issues && qaResult.issues.length > 0) {
-              for (const segment of get().segments) {
-                if (segment.id === qaResult.segment_id && segment.project_id === projectId) {
-                  issueIds.add(compositeKey(segment));
-                }
-              }
+              const candidates = get().segments.filter(segment => segment.id === qaResult.segment_id && segment.project_id === projectId);
+              const activeFile = useProjectStore.getState().currentFile;
+              const ownedCandidates = activeFile && activeFile.project_id === projectId
+                ? candidates.filter(segment => segment.file_id === activeFile.id)
+                : candidates;
+              // A project-wide QA response carries only a segment id. Never
+              // fan that bare id out to duplicate rows; only a unique loaded
+              // composite can be safely associated with the result.
+              if (ownedCandidates.length === 1) issueIds.add(compositeKey(ownedCandidates[0]!));
             }
           }
           set({ segmentsWithQaIssues: issueIds, qaLoading: false });
@@ -1093,7 +1132,10 @@ export const useEditorStore = create<EditorState>()(
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!owner || owner.projectId !== activeProject?.id || (activeFile && (activeFile.project_id !== activeProject.id || owner.fileId !== activeFile.id))) return [];
-        const sourceSegment = currentSegment?.id === segmentId && isActiveSegment(currentSegment)
+        const sourceSegment = currentSegment?.id === segmentId &&
+          currentSegment.project_id === owner.projectId &&
+          currentSegment.file_id === owner.fileId &&
+          isActiveSegment(currentSegment)
           ? currentSegment
           : segments.find(s => s.id === segmentId && s.project_id === owner.projectId && s.file_id === owner.fileId);
         if (!sourceSegment) return [];
@@ -1425,14 +1467,17 @@ export const useEditorStore = create<EditorState>()(
 
       // Clear all targets (reset to empty)
       clearAllTargets: async () => {
-        const { segments, currentSegment, selectionGeneration } = get();
+        const { segments, currentSegment, editingTarget, isDirty, selectionGeneration } = get();
+        const intendedTarget = currentSegment ? editingTarget : '';
+        const clearSelectionToken = selectionRequestToken;
         
         // Find all segments that have translations and are not locked
-        const segmentsToClear = segments.filter(s => isActiveSegment(s) &&
-          s.target && 
-          s.target.trim() !== '' &&
-          !s.locked
-        );
+        // Include a dirty current draft even when its canonical row still has
+        // the previous persisted target: a save→clear sequence must clear the
+        // value after the queued save completes.
+        const segmentsToClear = segments
+          .map(s => sameSegment(s, currentSegment) && isDirty ? { ...s, target: intendedTarget } : s)
+          .filter(s => isActiveSegment(s) && s.target.trim() !== '' && !s.locked);
         
         let cleared = 0;
         let failed = 0;
@@ -1462,8 +1507,10 @@ export const useEditorStore = create<EditorState>()(
         
         // Update local state
         const latest = get();
-        const ownsCurrent = latest.selectionGeneration === selectionGeneration && sameSegment(latest.currentSegment, currentSegment);
-        const ownsEditor = ownsCurrent && latest.editingTarget === currentSegment?.target;
+        const ownsCurrent = latest.selectionGeneration === selectionGeneration &&
+          clearSelectionToken === selectionRequestToken &&
+          sameSegment(latest.currentSegment, currentSegment);
+        const ownsEditor = ownsCurrent && latest.editingTarget === intendedTarget;
         const updatedSegments = latest.segments.map(s => {
           if (clearedKeys.has(compositeKey(s))) {
             return { ...s, target: '', status: EMPTY_TARGET_STATUS };
@@ -1591,7 +1638,7 @@ export const useEditorStore = create<EditorState>()(
         if (!activeProject || segment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || segment.file_id !== activeFile.id))) return;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
-        set({ selectionGeneration, segmentContext: null, segmentContextRequest: null });
+        set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
         
         // Auto-save if dirty
         if (isDirty) {
@@ -1656,7 +1703,7 @@ export const useEditorStore = create<EditorState>()(
         if (!activeProject || segment.project_id !== activeProject.id || (activeFile && (activeFile.project_id !== activeProject.id || segment.file_id !== activeFile.id))) return;
         const selectionGeneration = invalidateSegmentOwnership();
         const requestToken = selectionRequestToken;
-        set({ selectionGeneration, segmentContext: null, segmentContextRequest: null });
+        set({ selectionGeneration, selectionOwnerToken: get().selectionToken, segmentContext: null, segmentContextRequest: null });
         
         // Auto-save if dirty
         if (isDirty) {

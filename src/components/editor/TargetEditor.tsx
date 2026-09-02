@@ -44,6 +44,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     previousSegment,
     pushHistory,
     lockSegment,
+    selectionToken: renderedSelectionToken,
   } = useEditorStore();
 
   const { currentMatches, matchRequest } = useTmStore();
@@ -61,6 +62,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       latestSegment.id !== segment.id ||
       latestSegment.project_id !== segment.project_id ||
       latestSegment.file_id !== segment.file_id
+      || latestEditor.selectionToken !== renderedSelectionToken
     ) return [];
     if (!activeProject || activeProject.id !== latestSegment.project_id) return [];
     const activeFile = useProjectStore.getState().currentFile;
@@ -74,7 +76,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       requestToken: latestTm.matchRequest?.token,
     };
     return isTmMatchOwnedBy(latestTm.matchRequest, owner) ? latestTm.currentMatches : [];
-  }, [segment.id, segment.project_id, segment.file_id]);
+  }, [segment.id, segment.project_id, segment.file_id, renderedSelectionToken]);
 
   const insertOwnedMatch = useCallback((matchTarget: string, matchId?: string, renderedRequestToken?: string) => {
     const matches = currentOwnedMatches();
@@ -468,6 +470,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             latestSegment.file_id !== ownership.fileId ||
             latestSegment.id !== ownership.segmentId ||
             latestEditor.selectionGeneration !== ownership.selectionGeneration
+            || (ownership.selectionToken && latestEditor.selectionToken !== ownership.selectionToken)
           ) return;
 
           let authorizedText = text;
