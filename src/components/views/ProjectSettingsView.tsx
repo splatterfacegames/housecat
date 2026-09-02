@@ -15,8 +15,12 @@ export function restoreChildName(archive: string): string {
   // A dotfile named exactly `.housecat` is a valid basename, not an archive
   // with an empty stem. Only remove the suffix when a stem precedes it.
   const withoutExtension = leaf.replace(/^(.+)\.housecat$/i, '$1');
-  const safe = withoutExtension
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+  const safe = [...withoutExtension]
+    .map((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 0x1f || '<>:"/\\|?*'.includes(character) ? '-' : character;
+    })
+    .join('')
     .replace(/[. ]+$/g, '')
     .trim();
   return `${safe || 'restored-project'}-restored`;
