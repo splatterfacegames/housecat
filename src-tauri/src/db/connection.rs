@@ -143,6 +143,14 @@ impl Database {
         conn.execute_batch(SCHEMA_SQL)?;
         super::migrations::ensure_parser_metadata_column(&conn)
             .map_err(|e| DbError::Migration(e.to_string()))?;
+        // Compatibility migrations must complete before startup recovery
+        // inspects restore_journal's publication columns.  File-backed
+        // databases were snapshotted in `new` before schema initialization;
+        // the in-memory path has no external mutation boundary.
+        if self.path.as_os_str() != ":memory:" {
+            super::migrations::migrate(&mut conn)
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -272,5 +280,42 @@ mod tests {
             .unwrap();
 
         assert_eq!(value, "value");
+    }
+
+    #[test]
+    fn startup_migrates_restore_journal_before_recovery_reads_publication_columns() {
+        let path = std::env::temp_dir().join(format!(
+            "housecat-restore-migration-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES (1);
+                 CREATE TABLE restore_journal(
+                    restore_id TEXT PRIMARY KEY, token TEXT NOT NULL,
+                    project_id TEXT NOT NULL, destination TEXT NOT NULL,
+                    row_ids TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending'
+                 );",
+            )
+            .unwrap();
+        }
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        let columns = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(restore_journal)")
+                .unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert!(columns.iter().any(|column| column == "publish_path"));
+        assert!(columns.iter().any(|column| column == "publish_state"));
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 }
