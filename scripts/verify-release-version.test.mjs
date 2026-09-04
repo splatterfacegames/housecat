@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { validateReleaseTag } from './verify-release-version.mjs';
+import { validateReleaseTag, validateReleaseVersion } from './verify-release-version.mjs';
 import { validateMsrvAlignment } from './verify-msrv.mjs';
 
 const matching = {
@@ -140,4 +140,17 @@ test('rejects a release workflow that silently falls back to another Rust toolch
 
   assert.equal(result.ok, false);
   assert.match(result.error, /release workflow/i);
+});
+
+test('validates a manual version input as a v-prefixed release tag', () => {
+  assert.deepEqual(validateReleaseVersion('1.2.3', matching), { ok: true, expected: '1.2.3' });
+  assert.equal(validateReleaseVersion('', matching).ok, false);
+});
+
+test('keeps manual release builds nonpublishing and tag pushes publication-only', () => {
+  const workflow = fs.readFileSync('.github/workflows/release.yml', 'utf8');
+
+  assert.match(workflow, /workflow_dispatch:\s*\n\s+inputs:/);
+  assert.match(workflow, /push:\s*\n\s+tags:\s*\n\s+- ['"]v\*['"]/);
+  assert.match(workflow, /if:\s*startsWith\(github\.ref, ['"]refs\/tags\/v['"]\)/);
 });

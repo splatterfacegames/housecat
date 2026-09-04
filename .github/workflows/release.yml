@@ -3,7 +3,13 @@ name: Release installers
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Application version to validate and include in artifact names (for example, 0.1.0)
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -16,6 +22,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     environment: release
+    env:
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,13 +63,11 @@ jobs:
             build-essential
       - run: npm ci
       - name: Verify release tag and application versions
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: node scripts/verify-release-version.mjs
       - name: Verify the locked backend at the declared MSRV
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --lib
       - name: Build and attach installers (Linux and Windows)
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -76,7 +82,7 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
       - name: Build and attach macOS installer
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -96,11 +102,25 @@ jobs:
           releaseBody: Installers and SHA-256 checksums are attached. Review docs/releasing.md before publishing.
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Build unsigned installers for acceptance
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: npm run tauri:build
       - name: Generate SHA-256 checksum
         shell: bash
         run: node scripts/write-checksums.mjs "${{ matrix.name }}"
       - name: Upload SHA-256 checksum to draft release
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${{ github.ref_name }}" "checksums-${{ matrix.name }}.txt" --clobber
+      - name: Upload unsigned installers for acceptance
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: housecat-${{ matrix.name }}-${{ env.RELEASE_VERSION }}
+          path: |
+            src-tauri/target/release/bundle
+            checksums-${{ matrix.name }}.txt
+          if-no-files-found: error
+          retention-days: 7
