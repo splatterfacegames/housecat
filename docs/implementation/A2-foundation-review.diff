@@ -1,0 +1,595 @@
+diff --git a/scripts/__init__.py b/scripts/__init__.py
+new file mode 100644
+index 0000000..5aeca20
+--- /dev/null
++++ b/scripts/__init__.py
+@@ -0,0 +1 @@
++"""Local development and acceptance tooling; no runtime product dependency."""
+diff --git a/scripts/match_evidence.py b/scripts/match_evidence.py
+new file mode 100644
+index 0000000..678f2c9
+--- /dev/null
++++ b/scripts/match_evidence.py
+@@ -0,0 +1,111 @@
++"""Validate complete, artifact-bound acceptance receipts, failing closed.
++
++This checks evidence custody/completeness. It cannot establish whether a human
++assessment is truthful or an external validator covers a requirement. Independent
++review of the artifacts and the full MATCH_PLAN audit remain mandatory.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++from pathlib import Path
++
++from scripts.match_ledger import ROOT, build_ledger
++
++
++def evidence_problems(records: list[dict], *, root: Path = ROOT) -> list[str]:
++    root = Path(root).resolve()
++    registry = build_ledger(root)
++    expected = {r['requirement_id']: r for r in registry['requirements']}
++    problems = []
++    seen = set()
++    for record in records:
++        if not isinstance(record, dict):
++            problems.append('receipt must be an object')
++            continue
++        key = record.get('requirement_id')
++        if not isinstance(key, str) or key not in expected:
++            problems.append('unknown requirement ID')
++            continue
++        if key in seen:
++            problems.append(f'{key}: duplicate requirement')
++        seen.add(key)
++        if record.get('evidence_state') != 'observed-pass':
++            problems.append(f'{key}: not observed-pass')
++        if record.get('source_sha256') != expected[key]['source']['sha256']:
++            problems.append(f'{key}: requirement source changed or unbound')
++        run = record.get('run')
++        if not isinstance(run, dict) or any(not run.get(field) for field in (
++            'housecat_commit', 'fixture_sha256', 'environment', 'settings',
++            'rival_version_edition', 'started_at', 'validator', 'operator',
++        )):
++            problems.append(f'{key}: missing reproducible run metadata')
++        review = record.get('review')
++        if not isinstance(review, dict) or not review.get('reviewer') or not review.get('rationale'):
++            problems.append(f'{key}: missing independent review')
++        elif review.get('scope_coverage') != 'complete' or review.get('verdict') != 'accepted':
++            problems.append(f'{key}: scope/quality review not accepted')
++        elif isinstance(run, dict) and review['reviewer'] == run.get('operator'):
++            problems.append(f'{key}: self-review does not establish independent acceptance')
++        observations = record.get('observations')
++        if not isinstance(observations, list) or not observations:
++            problems.append(f'{key}: missing observations')
++        elif any(not isinstance(o, dict) or o.get('result') != 'pass' or not o.get('check') for o in observations):
++            problems.append(f'{key}: failed or invalid observations')
++        if expected[key]['kind'] == 'metric':
++            comparisons = record.get('comparison')
++            if not isinstance(comparisons, dict) or any(not comparisons.get(f) for f in (
++                'raw_measurements_artifact', 'protocol_artifact', 'analysis_artifact',
++                'strongest_applicable_rivals',
++            )) or comparisons.get('verdict') != 'exceed':
++                problems.append(f'{key}: missing predeclared comparative metric evidence')
++        artifacts = record.get('artifacts')
++        if not isinstance(artifacts, list) or not artifacts:
++            problems.append(f'{key}: missing artifacts')
++            continue
++        validated_paths = set()
++        for artifact in artifacts:
++            if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
++                problems.append(f'{key}: invalid artifact descriptor')
++                continue
++            relative = Path(artifact['path'])
++            path = (root / relative).resolve()
++            if relative.is_absolute() or not path.is_relative_to(root):
++                problems.append(f'{key}: artifact escapes workspace')
++                continue
++            try:
++                actual = hashlib.sha256(path.read_bytes()).hexdigest()
++            except OSError:
++                problems.append(f'{key}: artifact unavailable: {relative}')
++                continue
++            if actual != artifact.get('sha256'):
++                problems.append(f'{key}: artifact hash mismatch: {relative}')
++            else:
++                validated_paths.add(relative.as_posix())
++        if expected[key]['kind'] == 'metric' and isinstance(record.get('comparison'), dict):
++            for field in ('raw_measurements_artifact', 'protocol_artifact', 'analysis_artifact'):
++                if record['comparison'].get(field) not in validated_paths:
++                    problems.append(f'{key}: comparative {field} not artifact-bound')
++    if set(expected) - seen:
++        problems.append(f'missing requirements: {len(set(expected) - seen)}')
++    return problems
++
++
++def is_certified(records: list[dict]) -> bool:
++    """Minimum complete receipt gate; never substitutes for an evidence audit."""
++    try:
++        return not evidence_problems(records)
++    except (OSError, ValueError, TypeError, KeyError):
++        return False
++
++
++if __name__ == '__main__':
++    import argparse
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('receipts', type=Path)
++    args = parser.parse_args()
++    problems = evidence_problems(json.loads(args.receipts.read_text(encoding='utf-8')))
++    for problem in problems:
++        print(problem)
++    raise SystemExit(1 if problems else 0)
+diff --git a/scripts/match_ledger.py b/scripts/match_ledger.py
+new file mode 100644
+index 0000000..208be0f
+--- /dev/null
++++ b/scripts/match_ledger.py
+@@ -0,0 +1,117 @@
++"""Build the evidence ledger from the full plan and original rival reports.
++
++Generation never promotes a requirement to passed. Receipt files are separate
++from this source-derived registry so regenerating cannot invent observations.
++"""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import re
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++RIVALS = ('memoq', 'trados', 'cafetran', 'omegat', 'wordfast', 'transit',
++          'swordfish', 'weblate', 'phrase', 'smartcat', 'crowdin')
++
++
++def digest(path: Path) -> str:
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def task_ids(text: str) -> list[str]:
++    expanded = re.sub(
++        r'([A-H])(\d+)–(?:\1)?(\d+)',
++        lambda m: ','.join(f'{m[1]}{n}' for n in range(int(m[2]), int(m[3]) + 1)),
++        text,
++    )
++    return sorted(set(re.findall(r'\b[A-H][1-9]\d*\b', expanded)))
++
++
++def build_ledger(root: Path = ROOT) -> dict:
++    root = Path(root)
++    plan_path = root / 'MATCH_PLAN.md'
++    plan = plan_path.read_text(encoding='utf-8')
++    requirements: list[dict] = []
++    metrics = []
++    mapping: dict[str, list[list[str]]] = {}
++    for line in plan.splitlines():
++        match = re.match(r'^\| \[.*?\]\(docs/competitive/(\w+)\.md\) \|', line)
++        if match:
++            columns = line.split('|')[2:-1]
++            if len(columns) != 5:
++                raise ValueError(f'{match[1]} must map five scenarios')
++            mapping[match[1]] = [task_ids(c) for c in columns]
++        if re.match(r'^\| M\d\d \|', line):
++            metric_id, title, floor, target = [c.strip() for c in line.split('|')[1:-1]]
++            metrics.append({'metric_id': metric_id, 'title': title,
++                            'match_floor': floor, 'exceed_target': target})
++    if {m['metric_id'] for m in metrics} != {f'M{n:02}' for n in range(1, 19)}:
++        raise ValueError('plan must retain all 18 metric families')
++
++    for rival in RIVALS:
++        path = root / f'docs/competitive/{rival}.md'
++        lines = path.read_text(encoding='utf-8').splitlines()
++        source = {'path': path.relative_to(root).as_posix(), 'sha256': digest(path)}
++        in_capabilities = False
++        capability_count = 0
++        scenario_numbers = []
++        for number, line in enumerate(lines, 1):
++            if line.startswith('| Capability |'):
++                in_capabilities = True
++                continue
++            if in_capabilities and not line.startswith('|'):
++                in_capabilities = False
++            if in_capabilities and not re.match(r'^\|\s*:?-', line):
++                capability_count += 1
++                requirements.append({
++                    'requirement_id': f'{rival}.capability.{capability_count}',
++                    'kind': 'capability', 'rival': rival,
++                    'title': line.split('|', 2)[1].strip(),
++                    'acceptance': line, 'tasks': [], 'evidence_state': 'unverified',
++                    'source': {**source, 'line': number},
++                })
++            match = re.match(r'^([1-5])\. (.+)', line)
++            if match:
++                index = int(match[1])
++                scenario_numbers.append(index)
++                requirements.append({
++                    'requirement_id': f'{rival}.scenario.{index}',
++                    'kind': 'scenario', 'rival': rival,
++                    'title': match[2].split('**')[1] if '**' in match[2] else match[2],
++                    'acceptance': match[2], 'tasks': mapping[rival][index - 1],
++                    'evidence_state': 'unverified', 'source': {**source, 'line': number},
++                })
++        if scenario_numbers != [1, 2, 3, 4, 5]:
++            raise ValueError(f'{rival} must retain five ordered acceptance scenarios')
++        if capability_count < 8:
++            raise ValueError(f'{rival} capability table missing or incomplete')
++
++    for number, line in enumerate(plan.splitlines(), 1):
++        match = re.match(r'^\| (M\d\d) \|', line)
++        if match:
++            metric = next(m for m in metrics if m['metric_id'] == match[1])
++            requirements.append({
++                'requirement_id': f'metric.{match[1]}', 'kind': 'metric',
++                'title': metric['title'], 'acceptance': line, 'tasks': [],
++                'evidence_state': 'unverified',
++                'source': {'path': 'MATCH_PLAN.md', 'line': number, 'sha256': digest(plan_path)},
++            })
++    return {'schema_version': 1, 'requirements': requirements, 'metrics': metrics,
++            'source_plan_sha256': digest(plan_path), 'rivals': list(RIVALS)}
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--output', type=Path, default=ROOT / 'benchmarks/ledger.json')
++    args = parser.parse_args()
++    ledger = build_ledger()
++    args.output.parent.mkdir(parents=True, exist_ok=True)
++    args.output.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
++    print(f"Registered {len(ledger['requirements'])} unverified requirements; no results inferred.")
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/scripts/run_match_benchmarks.py b/scripts/run_match_benchmarks.py
+new file mode 100644
+index 0000000..6733353
+--- /dev/null
++++ b/scripts/run_match_benchmarks.py
+@@ -0,0 +1,147 @@
++"""Execute locally configured benchmark cases and retain raw observations.
++
++Case commands are trusted operator-authored argv arrays, never downloaded from
++vendor pages or generated from report text. Results are engineering evidence;
++this runner does not assign competitive pass labels.
++"""
++
++from __future__ import annotations
++
++import argparse
++from datetime import datetime, timezone
++import hashlib
++import json
++import math
++from pathlib import Path
++import platform
++import re
++import shutil
++import subprocess
++import sys
++import time
++import uuid
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def sha256(path: Path) -> str:
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def validate_manifest(data: dict, root: Path) -> None:
++    if data.get('schema_version') != 1 or not isinstance(data.get('cases'), list) or not data['cases']:
++        raise ValueError('manifest requires schema_version 1 and nonempty cases')
++    seen = set()
++    for case in data['cases']:
++        case_id = case.get('id', '')
++        if not isinstance(case_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', case_id) or case_id in seen:
++            raise ValueError('invalid or duplicate case ID')
++        seen.add(case_id)
++        command = case.get('command')
++        if not isinstance(command, list) or not command or any(not isinstance(arg, str) for arg in command):
++            raise ValueError(f'{case_id}: command must be an argv array')
++        if case.get('kind') not in ('engineering', 'performance'):
++            raise ValueError(f'{case_id}: case kind must be engineering or performance')
++        samples = case.get('samples')
++        if type(samples) is not int or not 1 <= samples <= 10000:
++            raise ValueError(f'{case_id}: invalid samples')
++        if case['kind'] == 'performance' and samples < 30:
++            raise ValueError(f'{case_id}: performance requires at least 30 samples')
++        timeout = case.get('timeout_seconds')
++        if type(timeout) not in (float, int) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
++            raise ValueError(f'{case_id}: timeout_seconds must be between 0 and 3600')
++        fixtures = case.get('fixtures')
++        if not isinstance(fixtures, list) or not fixtures:
++            raise ValueError(f'{case_id}: hashed fixture/input list required')
++        for fixture in fixtures:
++            relative = Path(fixture['path'])
++            path = (root / relative).resolve()
++            if relative.is_absolute() or not path.is_relative_to(root) or not path.is_file():
++                raise ValueError(f'{case_id}: invalid fixture path')
++            if sha256(path) != fixture.get('sha256'):
++                raise ValueError(f'{case_id}: fixture hash mismatch: {relative}')
++
++
++def git_metadata(root: Path) -> dict:
++    try:
++        commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True,
++                                text=True, check=True, timeout=5).stdout.strip()
++        status = subprocess.run(['git', 'status', '--porcelain'], cwd=root, capture_output=True,
++                                check=True, timeout=5).stdout
++        diff = subprocess.run(['git', 'diff', '--binary', 'HEAD'], cwd=root, capture_output=True,
++                              check=True, timeout=5).stdout
++        return {'commit': commit, 'dirty': bool(status),
++                'tracked_diff_sha256': hashlib.sha256(diff).hexdigest()}
++    except (OSError, subprocess.SubprocessError):
++        return {'commit': None, 'dirty': None, 'tracked_diff_sha256': None}
++
++
++def run_manifest(manifest: Path, output: Path, *, root: Path = ROOT) -> Path:
++    root = Path(root).resolve()
++    manifest = Path(manifest).resolve()
++    data = json.loads(manifest.read_text(encoding='utf-8'))
++    validate_manifest(data, root)  # Validate every case before running any command.
++    started = datetime.now(timezone.utc)
++    run_dir = Path(output).resolve() / (started.strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:12])
++    run_dir.mkdir(parents=True, exist_ok=False)
++    shutil.copyfile(manifest, run_dir / 'manifest.json')
++    report = {
++        'schema_version': 1, 'started_at': started.isoformat(),
++        'manifest_sha256': sha256(manifest), 'source': git_metadata(root),
++        'environment': {'os': platform.platform(), 'machine': platform.machine(),
++                        'python': platform.python_version(), 'processor': platform.processor()},
++        'status': 'passed', 'competitive_verdict': 'unverified',
++        'limitations': ['No peak-memory or CPU sampler yet.',
++                        'Timing is whole process wall time, not editor or lookup latency.',
++                        'Fixture/input hashes must include any uncommitted source under evaluation.',
++                        'Commands must be bounded leaf processes; service lifecycle is not managed.'],
++        'cases': [],
++    }
++    report_path = run_dir / 'report.json'
++    for case in data['cases']:
++        result = {'id': case['id'], 'kind': case['kind'], 'command': case['command'],
++                  'fixtures': case['fixtures'], 'samples': []}
++        report['cases'].append(result)
++        for index in range(case['samples']):
++            stdout_path = run_dir / f"{case['id']}-{index}.stdout.log"
++            stderr_path = run_dir / f"{case['id']}-{index}.stderr.log"
++            sample = {'stdout': stdout_path.name, 'stderr': stderr_path.name,
++                      'exit_code': None, 'timed_out': False, 'error': None}
++            tick = time.perf_counter()
++            with stdout_path.open('wb') as stdout, stderr_path.open('wb') as stderr:
++                try:
++                    completed = subprocess.run(case['command'], cwd=root, stdout=stdout, stderr=stderr,
++                                               timeout=case['timeout_seconds'], check=False, shell=False)
++                    sample['exit_code'] = completed.returncode
++                except subprocess.TimeoutExpired:
++                    sample['timed_out'] = True
++                except OSError as error:
++                    sample['error'] = str(error)
++            sample['elapsed_seconds'] = time.perf_counter() - tick
++            sample['stdout_sha256'] = sha256(stdout_path)
++            sample['stderr_sha256'] = sha256(stderr_path)
++            if sample['exit_code'] != 0:
++                report['status'] = 'failed'
++            result['samples'].append(sample)
++            report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
++    report['finished_at'] = datetime.now(timezone.utc).isoformat()
++    report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
++    return report_path
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--manifest', type=Path, default=ROOT / 'benchmarks/manifest.json')
++    parser.add_argument('--output', type=Path, default=ROOT / 'benchmarks/results/current')
++    args = parser.parse_args()
++    try:
++        path = run_manifest(args.manifest, args.output)
++    except (ValueError, OSError, KeyError, TypeError) as error:
++        print(f'Benchmark preflight failed: {error}', file=sys.stderr)
++        return 2
++    print(path)
++    return 0 if json.loads(path.read_text(encoding='utf-8'))['status'] == 'passed' else 1
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/tests/benchmarks/test_certification.py b/tests/benchmarks/test_certification.py
+new file mode 100644
+index 0000000..ca2ab4f
+--- /dev/null
++++ b/tests/benchmarks/test_certification.py
+@@ -0,0 +1,76 @@
++from scripts.match_evidence import is_certified, evidence_problems
++
++
++def test_missing_evidence_cannot_become_a_win():
++    record = {
++        'requirement_id': 'crowdin.scenario.1',
++        'evidence_state': 'unverified',
++        'observations': [],
++        'artifact_paths': [],
++    }
++    assert is_certified([record]) is False
++    assert is_certified([]) is False
++
++
++def test_a_pass_label_and_documentation_are_not_execution_evidence():
++    records = [{'requirement_id': 'crowdin.scenario.1', 'evidence_state': 'observed-pass'}]
++    problems = evidence_problems(records)
++    assert any('missing requirements' in p for p in problems)
++    assert any('run' in p for p in problems)
++    assert is_certified(records) is False
++
++
++def test_duplicate_ids_are_not_additional_evidence():
++    record = {'requirement_id': 'crowdin.scenario.1', 'evidence_state': 'observed-pass'}
++    assert any('duplicate' in p for p in evidence_problems([record, record]))
++
++
++def complete_receipts(tmp_path):
++    import hashlib
++    import shutil
++    from scripts.match_ledger import ROOT, build_ledger
++
++    shutil.copytree(ROOT / 'docs/competitive', tmp_path / 'docs/competitive')
++    shutil.copy(ROOT / 'MATCH_PLAN.md', tmp_path / 'MATCH_PLAN.md')
++    artifact = tmp_path / 'observation.txt'
++    artifact.write_text('Synthetic test receipt only; not product acceptance.', encoding='utf-8')
++    receipts = []
++    for requirement in build_ledger(tmp_path)['requirements']:
++        receipts.append({
++            'requirement_id': requirement['requirement_id'], 'evidence_state': 'observed-pass',
++            'source_sha256': requirement['source']['sha256'],
++            'run': {'housecat_commit': 'a' * 40, 'fixture_sha256': 'b' * 64,
++                    'environment': {'os': 'test'}, 'settings': {'mode': 'test'},
++                    'rival_version_edition': 'synthetic', 'started_at': '2026-09-06T00:00:00Z',
++                    'validator': 'synthetic unit test', 'operator': 'implementer'},
++            'review': {'reviewer': 'reviewer', 'rationale': 'synthetic',
++                       'scope_coverage': 'complete', 'verdict': 'accepted'},
++            'observations': [{'check': 'synthetic', 'result': 'pass'}],
++            'artifacts': [{'path': 'observation.txt', 'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest()}],
++            'comparison': {'raw_measurements_artifact': 'observation.txt',
++                           'protocol_artifact': 'observation.txt', 'analysis_artifact': 'observation.txt',
++                           'strongest_applicable_rivals': ['synthetic'], 'verdict': 'exceed'},
++        })
++    return receipts, artifact
++
++
++def test_receipt_validation_accepts_complete_structure_but_detects_artifact_tampering(tmp_path):
++    records, artifact = complete_receipts(tmp_path)
++    assert evidence_problems(records, root=tmp_path) == []
++    artifact.write_text('changed', encoding='utf-8')
++    assert any('hash mismatch' in p for p in evidence_problems(records, root=tmp_path))
++
++
++def test_self_review_and_metric_results_unbound_to_artifacts_are_rejected(tmp_path):
++    records, _ = complete_receipts(tmp_path)
++    records[0]['review']['reviewer'] = records[0]['run']['operator']
++    records[-1]['comparison']['analysis_artifact'] = 'unattached-analysis.txt'
++    problems = evidence_problems(records, root=tmp_path)
++    assert any('self-review' in p for p in problems)
++    assert any('not artifact-bound' in p for p in problems)
++
++
++def test_artifact_paths_cannot_escape_the_workspace(tmp_path):
++    records, _ = complete_receipts(tmp_path)
++    records[0]['artifacts'][0]['path'] = '../outside.txt'
++    assert any('escapes workspace' in p for p in evidence_problems(records, root=tmp_path))
+diff --git a/tests/benchmarks/test_ledger.py b/tests/benchmarks/test_ledger.py
+new file mode 100644
+index 0000000..2604b12
+--- /dev/null
++++ b/tests/benchmarks/test_ledger.py
+@@ -0,0 +1,33 @@
++from pathlib import Path
++
++from scripts.match_ledger import build_ledger
++
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def test_all_rival_scenarios_and_capabilities_remain_unverified():
++    ledger = build_ledger(ROOT)
++    requirements = ledger['requirements']
++    scenarios = [r for r in requirements if r['kind'] == 'scenario']
++    capabilities = [r for r in requirements if r['kind'] == 'capability']
++    assert len(scenarios) == 55
++    assert len(capabilities) == 123
++    assert len({r['requirement_id'] for r in requirements}) == len(requirements)
++    assert len(ledger['metrics']) == 18
++    assert {r['evidence_state'] for r in requirements} == {'unverified'}
++    assert all(r['source']['sha256'] and r['source']['line'] > 0 for r in requirements)
++    assert all(r['acceptance'] and r['source']['path'] for r in requirements)
++    assert all(r['tasks'] for r in scenarios)
++
++
++def test_a_changed_report_cannot_silently_drop_a_requirement(tmp_path):
++    import shutil
++    import pytest
++
++    shutil.copytree(ROOT / 'docs/competitive', tmp_path / 'docs/competitive')
++    shutil.copy(ROOT / 'MATCH_PLAN.md', tmp_path / 'MATCH_PLAN.md')
++    report = tmp_path / 'docs/competitive/crowdin.md'
++    report.write_text(report.read_text(encoding='utf-8').replace('5. **P1: Review', '6. **P1: Review'), encoding='utf-8')
++    with pytest.raises(ValueError, match='crowdin.*five'):
++        build_ledger(tmp_path)
+diff --git a/tests/benchmarks/test_runner.py b/tests/benchmarks/test_runner.py
+new file mode 100644
+index 0000000..898348a
+--- /dev/null
++++ b/tests/benchmarks/test_runner.py
+@@ -0,0 +1,68 @@
++import hashlib
++import json
++import sys
++
++import pytest
++
++from scripts.run_match_benchmarks import run_manifest
++
++
++def make_manifest(root, *, code='print("fixture-run")', expected_hash=None):
++    fixture = root / 'fixture.txt'
++    fixture.write_text('controlled fixture', encoding='utf-8')
++    manifest = root / 'manifest.json'
++    manifest.write_text(json.dumps({
++        'schema_version': 1,
++        'cases': [{
++            'id': 'test-case', 'kind': 'engineering', 'samples': 1,
++            'command': [sys.executable, '-c', code], 'timeout_seconds': 5,
++            'fixtures': [{'path': 'fixture.txt', 'sha256': expected_hash or hashlib.sha256(fixture.read_bytes()).hexdigest()}],
++        }],
++    }), encoding='utf-8')
++    return manifest
++
++
++def test_records_actual_success_and_failure_without_claiming_rival_parity(tmp_path):
++    manifest = make_manifest(tmp_path, code='print("observed output"); raise SystemExit(7)')
++    report_path = run_manifest(manifest, tmp_path / 'results', root=tmp_path)
++    report = json.loads(report_path.read_text(encoding='utf-8'))
++    sample = report['cases'][0]['samples'][0]
++    assert sample['exit_code'] == 7
++    assert sample['elapsed_seconds'] > 0
++    assert report['status'] == 'failed'
++    assert report['competitive_verdict'] == 'unverified'
++    assert 'observed output' in (report_path.parent / sample['stdout']).read_text(encoding='utf-8')
++
++
++def test_changed_fixture_prevents_command_execution(tmp_path):
++    manifest = make_manifest(tmp_path, code='open("should-not-exist", "w").write("ran")', expected_hash='0' * 64)
++    with pytest.raises(ValueError, match='fixture hash'):
++        run_manifest(manifest, tmp_path / 'results', root=tmp_path)
++    assert not (tmp_path / 'should-not-exist').exists()
++
++
++def test_manifest_cannot_write_sample_logs_outside_run_directory(tmp_path):
++    manifest = make_manifest(tmp_path)
++    data = json.loads(manifest.read_text())
++    data['cases'][0]['id'] = '../escape'
++    manifest.write_text(json.dumps(data))
++    with pytest.raises(ValueError, match='case ID'):
++        run_manifest(manifest, tmp_path / 'results', root=tmp_path)
++
++
++def test_repeated_runs_preserve_old_artifacts(tmp_path):
++    manifest = make_manifest(tmp_path)
++    first = run_manifest(manifest, tmp_path / 'results', root=tmp_path)
++    original = first.read_bytes()
++    second = run_manifest(manifest, tmp_path / 'results', root=tmp_path)
++    assert first != second
++    assert first.read_bytes() == original
++
++
++def test_performance_claim_requires_at_least_thirty_samples(tmp_path):
++    manifest = make_manifest(tmp_path)
++    data = json.loads(manifest.read_text())
++    data['cases'][0]['kind'] = 'performance'
++    manifest.write_text(json.dumps(data))
++    with pytest.raises(ValueError, match='30 samples'):
++        run_manifest(manifest, tmp_path / 'results', root=tmp_path)

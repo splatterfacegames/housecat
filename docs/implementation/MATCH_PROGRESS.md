@@ -167,3 +167,25 @@ on human corrections retaining MT metadata. Those findings must be corrected and
 retested before the service is accepted. CLI single-edit integration and its
 adversarial contract tests are in progress; desktop/MCP and durable draft UI
 integration remain outstanding. No B1 completion claim is made.
+
+Read-token exposure committed as `9b47da4`. The updated CLI lifecycle harness
+passed against the new CLI executable: create/import/edit/fresh-process read/export,
+including required expected revision and persisted revision increment. Log:
+`artifacts/b1-cli-lifecycle.log`; 1 test passed, terminal exit 0. Executable SHA-256:
+`83833306F615F4111C954C2F9E718EE250906AE71AC54E9C6FDA0A11632FC0A2`.
+This is a plain XLIFF lifecycle check of the intermediate CLI build, not acceptance
+of the later service acknowledgement fixes or cross-surface certification.
+
+Independent rereview cleared the acknowledgement/provenance fixes after both
+regressions failed against the old behavior and the restored operation suite
+passed 12/12. A further CLI review found that note retries construct a fresh
+UUID/time and notes array, changing the canonical request for the same operation
+ID. This requires a shared append-note intent generated inside the transaction;
+core and CLI owners are implementing it with retry regressions. Service/CLI
+integration remains uncommitted pending that correction and final checks.
+
+### 2026-09-07 handoff finalization
+
+The user requested semantic commits for the outstanding work. The shared append-note correction was already in the core service; the remaining CLI update/confirm/lock/note and MCP segment-update adapters now route through it. Both require caller-observed revisions; MCP also requires an operation UUID, while CLI can generate and print one. The result envelope is `{operation_id, outcome}`; conflicts/rejections are failures, not silent overwrites. Invalid status/note values no longer silently default.
+
+Fresh `cargo test --locked -p housecat-headless` passed all 50 tests (39 unit, 3 CLI roundtrip, 5 CLI edit-contract, 2 voice, 1 MCP stdio). `npm run test:e2e`, using the freshly built headless binary through `CARGO_TARGET_DIR=B:\housecat\target`, passed its isolated create/import/edit/reopen/export test. Logs are `artifacts\native-acceptance\handoff-headless-tests.log` and `handoff-cli-lifecycle.log`. Independent read-only review found no introduced correctness blocker. Global batch/voice writer migration and durable draft recovery remain incomplete; this is not B1 completion.
