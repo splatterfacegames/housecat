@@ -62,3 +62,5 @@ The clean consumer frontend and locked native build passed. The dependency pins 
 - The shared bookmark button needed more reserved space beside segment IDs. A two-line spacing/typography follow-up is being built after this run. Four relevant row/welcome tests pass.
 
 Review is published as draft Housecat PR19 against the actual foundation branch `shared-ui-foundation` (`9b47da4`). Remote master diverges from that foundation; this PR does not claim integration with master. Shared library PRs 6–8 remain open. Native 200% zoom and IME composition remain unverified; targeted zoom input did not alter visible WebView scale.
+
+Final spacing follow-up `251c1d3`: clean production and locked native builds passed. The rebuilt compact native editor shows the bookmark, segment ID and lock without overlap (`native-final-row-spacing.png`). Exact fixture database/export assertions still pass. The fixture application was closed after verification. Remaining acceptance gaps above are unchanged.
