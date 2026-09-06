@@ -37,9 +37,6 @@ const ESTIMATED_ROW_HEIGHT = 80;
 // Minimum row height
 const MIN_ROW_HEIGHT = 64;
 
-// Row height cache for measured heights
-const rowHeightCache = new Map<string, number>();
-
 interface RowData {
   segments: Segment[];
   currentSegmentIndex: number;
@@ -57,14 +54,19 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = index === currentSegmentIndex;
 
-  // Measure row after render
+  // Observe natural content height: wrapping, fonts and phase boundaries can
+  // change it without changing the segment object.
   useEffect(() => {
-    if (rowRef.current && segment) {
-      const height = rowRef.current.getBoundingClientRect().height;
-      if (height > 0) {
-        measureRow(index, height);
-      }
-    }
+    const row = rowRef.current;
+    if (!row || !segment) return;
+    const measure = () => {
+      const height = Math.ceil(row.getBoundingClientRect().height);
+      if (height > 0) measureRow(index, height);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
   }, [index, measureRow, segment?.source, segment?.target, segment]);
 
   if (!segment) return null;
@@ -203,6 +205,7 @@ export function SegmentGrid() {
   );
 
   const listRef = useRef<List<RowData>>(null);
+  const rowHeightCache = useRef(new Map<string, number>()).current;
 
   // Get row height from cache or use estimate
   const getRowHeight = useCallback((index: number): number => {
@@ -220,7 +223,7 @@ export function SegmentGrid() {
     // Rough estimate: ~50 chars per line, ~24px per line
     const estimatedLines = Math.ceil(maxLength / 50);
     return Math.max(MIN_ROW_HEIGHT, 40 + estimatedLines * 24);
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Measure and cache row height
   const measureRow = useCallback((index: number, height: number) => {
@@ -233,7 +236,7 @@ export function SegmentGrid() {
       // Reset list cache to re-render with new heights
       listRef.current?.resetAfterIndex(index);
     }
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Scroll to selected segment when it changes
   useEffect(() => {
@@ -242,9 +245,9 @@ export function SegmentGrid() {
     }
   }, [currentSegmentIndex]);
 
-  // Reset height cache when segments change
+  // Recompute offsets when filtering/reordering. Child effects have already
+  // measured current rows; clearing those heights here restores bad estimates.
   useEffect(() => {
-    rowHeightCache.clear();
     listRef.current?.resetAfterIndex(0);
   }, [filteredSegments]);
 
