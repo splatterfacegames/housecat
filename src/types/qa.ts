@@ -39,12 +39,42 @@ export interface QaResult {
 }
 
 export interface QaIssue {
-  rule_type: QaRuleType;
+  /** Rule IDs are extensible strings in the native QA engine. */
+  rule_type: string;
   severity: QaSeverity;
   message: string;
   source_highlight?: TextRange;
   target_highlight?: TextRange;
   suggestion?: string;
+}
+
+/** Serialized Rust QA results (crates/housecat-core/src/models/qa.rs). */
+export interface NativeQaIssue {
+  rule_id: string;
+  rule_name: string;
+  category: string;
+  severity: 'error' | 'warning' | 'note';
+  message: string;
+  source_span: TextRange | null;
+  target_span: TextRange | null;
+  suggestion: string | null;
+  auto_fixable: boolean;
+}
+
+export interface NativeQaResult {
+  segment_id: string;
+  issues: NativeQaIssue[];
+  passed: boolean;
+  max_severity: NativeQaIssue['severity'] | null;
+}
+
+export interface NativeBatchQaResult {
+  total_segments: number;
+  segments_with_errors: number;
+  segments_with_warnings: number;
+  segments_passed: number;
+  category_summary: Record<string, number>;
+  results: NativeQaResult[];
 }
 
 export interface TextRange {

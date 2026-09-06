@@ -105,7 +105,7 @@ export function QAPanel() {
       panelType="qa"
       title="QA Check"
       icon={<FactCheckOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />}
-      badge={qaResult && !qaResult.passed && qaResult.issues && (
+      badge={qaResult && qaResult.issues.length > 0 && (
         <SeveritySummary issues={qaResult.issues} />
       )}
       headerActions={
@@ -146,7 +146,7 @@ export function QAPanel() {
           }}>
             Checking...
           </div>
-        ) : qaResult?.passed ? (
+        ) : qaResult?.issues.length === 0 ? (
           <div style={{
             display: 'flex',
             flexDirection: 'column',

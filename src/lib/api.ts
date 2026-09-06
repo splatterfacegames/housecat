@@ -7,6 +7,8 @@
  * In browser mode, returns mock data for full UI testing without Tauri.
  */
 
+import { fromNativeQaResult, fromNativeBatchQaResult } from './qaWire';
+import type { NativeQaResult, NativeBatchQaResult } from '../types/qa';
 import type {
   Project,
   ProjectFile,
@@ -1433,7 +1435,7 @@ export const qaApi = {
     profile?: QaProfile
   ): Promise<QaResult> => {
     if (isTauri()) {
-      return invoke('run_qa_check', { segmentId, profile });
+      return fromNativeQaResult(await invoke<NativeQaResult>('run_qa_check', { segmentId, profile }));
     }
     await delay(100);
     return { ...mockQaResult, segment_id: segmentId };
@@ -1444,7 +1446,7 @@ export const qaApi = {
     profile?: QaProfile
   ): Promise<BatchQaResult> => {
     if (isTauri()) {
-      return invoke('run_batch_qa', { projectId, profile });
+      return fromNativeBatchQaResult(await invoke<NativeBatchQaResult>('run_batch_qa', { projectId, profile }));
     }
     await delay(500);
     return mockBatchQaResult;

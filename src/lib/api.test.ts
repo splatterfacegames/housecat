@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectApi, segmentApi } from './api';
+import { projectApi, segmentApi, qaApi } from './api';
 import type { EditRequest, OperationMatchInfo, OperationNoteType } from '../types/operation';
 import editWire from '../../tests/fixtures/edit-wire.json';
 
@@ -8,6 +8,19 @@ const tauriInvoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauriInvoke }));
 
 describe('IPC bindings', () => {
+  it('adapts native QA issue names, note severity, and nullable highlight spans', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    tauriInvoke.mockResolvedValue({ segment_id: 's2', passed: true, max_severity: 'note', issues: [{ rule_id: 'custom_rule', rule_name: 'Custom rule', category: 'formatting', severity: 'note', message: 'Check this', source_span: null, target_span: { start: 0, end: 2 }, suggestion: null, auto_fixable: false }] });
+    expect(await qaApi.runCheck('s2')).toEqual({ segment_id: 's2', passed: true, issues: [{ rule_type: 'custom_rule', severity: 'info', message: 'Check this', target_highlight: { start: 0, end: 2 } }] });
+  });
+  it('derives UI batch totals from native issues rather than incompatible native segment counters', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const issue = { rule_id: 'empty_target', rule_name: 'Empty Translation', category: 'completeness', severity: 'error', message: 'Empty', source_span: null, target_span: null, suggestion: null, auto_fixable: false };
+    tauriInvoke.mockResolvedValue({ total_segments: 3, segments_with_errors: 1, segments_with_warnings: 0, segments_passed: 2, category_summary: {}, results: [{ segment_id: 's2', passed: false, max_severity: 'error', issues: [issue, { ...issue, rule_id: 'whitespace', severity: 'warning' }, { ...issue, rule_id: 'hint', severity: 'note' }] }] });
+    const result = await qaApi.runBatch('p1');
+    expect(result).toEqual(expect.objectContaining({ total_segments: 3, segments_with_issues: 1, total_errors: 1, total_warnings: 1, total_info: 1 }));
+    expect(result.results[0]?.issues.map(value => value.rule_type)).toEqual(['empty_target', 'whitespace', 'hint']);
+  });
   it('uses the shared Rust wire fixture for match and note operations', async () => {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     // JSON imports widen strings; constrain the enum values explicitly while
