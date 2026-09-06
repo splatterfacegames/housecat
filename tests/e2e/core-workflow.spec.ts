@@ -15,6 +15,7 @@ interface ImportOutput {
 
 interface SegmentOutput {
   id: string;
+  revision: number;
   source: string;
   target: string;
 }
@@ -92,14 +93,18 @@ describe('native core workflow', () => {
 
     const [segment] = runJson<SegmentOutput[]>('segment', 'list', project.id);
     expect(segment?.source).toBe('Hello, world!');
-    runJson<{ updated: string }>(
-      'segment', 'update-target', segment!.id, 'Bonjour le monde !', '--status', 'translated'
+    const updated = runJson<{ operation_id: string; outcome: { applied: { value: { segment: { revision: number } } } } }>(
+      'segment', 'update-target', segment!.id, 'Bonjour le monde !', '--status', 'translated',
+      '--expected-revision', String(segment!.revision)
     );
+    expect(updated.outcome.applied.value.segment.revision).toBe(segment!.revision + 1);
+    expect(updated.operation_id).toMatch(/^[0-9a-f-]{36}$/);
 
     // Every command starts a fresh process. This read proves the edit survived
     // closing and reopening the core against the same explicit fixture DB.
     const [reopened] = runJson<SegmentOutput[]>('segment', 'list', project.id);
     expect(reopened?.target).toBe('Bonjour le monde !');
+    expect(reopened?.revision).toBe(segment!.revision + 1);
     expect(existsSync(databasePath)).toBe(true);
 
     runJson<Record<string, never>>(
