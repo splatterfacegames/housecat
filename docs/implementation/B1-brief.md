@@ -17,6 +17,10 @@ Timestamps and the current target-only revision table cannot provide this contra
 
 ## Current behavior and exact gaps
 
+This section records the implementation baseline before B1 changes. Connection
+durability/transaction reservation and schema v6 have since landed; consult
+`MATCH_PROGRESS.md` for current verification and remaining integration work.
+
 ### Database and repositories
 
 - `crates/housecat-core/src/db/connection.rs:38-60` configures every file connection for WAL, `synchronous=NORMAL`, foreign keys, and a five-second busy timeout. `Database::transaction` at lines 104-114 starts a deferred transaction and exposes it as `&Connection`, but repositories own `&Database` and acquire their own pooled connections. Repository calls therefore cannot be composed by that helper. `synchronous=NORMAL` is also weaker than the promised acknowledgement durability after a power loss; B1 should use `FULL` for file databases.

@@ -16,7 +16,7 @@ const observe = vi.fn();
 const loadSegments = vi.fn();
 const loadProjectSegments = vi.fn();
 const segment: Segment = {
-  id: 'draft-row', file_id: 'file-one', project_id: 'proj-1', segment_number: 1,
+  id: 'draft-row', revision: 0, file_id: 'file-one', project_id: 'proj-1', segment_number: 1,
   source: 'Welcome home', target: '', status: 'draft', locked: false, staged: false,
   metadata: { properties: {} }, notes: [], created_at: '', modified_at: '',
 };

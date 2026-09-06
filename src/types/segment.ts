@@ -2,6 +2,8 @@
 
 export interface Segment {
   id: string;
+  /** Revision read from storage; required for conflict-checked edits. */
+  revision: number;
   file_id: string;
   project_id: string;
   segment_number: number;

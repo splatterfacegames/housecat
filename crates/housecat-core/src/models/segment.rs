@@ -11,6 +11,9 @@ use super::character::{AttributionSource, PhaseSource};
 pub struct Segment {
     /// Unique identifier
     pub id: Uuid,
+    /// Persisted edit revision to send back with an optimistic-concurrency write.
+    #[serde(default)]
+    pub revision: i64,
     /// Parent file ID
     pub file_id: Uuid,
     /// Project ID
@@ -67,6 +70,7 @@ impl Segment {
         let now = Utc::now();
         Self {
             id: Uuid::new_v4(),
+            revision: 0,
             file_id,
             project_id,
             index,

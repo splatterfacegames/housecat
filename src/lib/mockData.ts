@@ -126,7 +126,7 @@ export const mockProjects: Project[] = [
 export const mockSegments: Segment[] = [
   {
     id: 'seg-1',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 0,
     source: 'Welcome to the application',
@@ -141,7 +141,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-2',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 1,
     source: 'Please enter your username and password',
@@ -156,7 +156,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-3',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 2,
     source: 'Login',
@@ -171,7 +171,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-4',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 3,
     source: 'Forgot your password?',
@@ -186,7 +186,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-5',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 4,
     source: 'Create a new account',
@@ -201,7 +201,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-6',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 5,
     source: 'Settings',
@@ -216,7 +216,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-7',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 6,
     source: 'Help & Support',
@@ -231,7 +231,7 @@ export const mockSegments: Segment[] = [
   },
   {
     id: 'seg-8',
-    file_id: 'file-1',
+    revision: 0, file_id: 'file-1',
     project_id: 'proj-1',
     segment_number: 7,
     source: 'Contact us for assistance',

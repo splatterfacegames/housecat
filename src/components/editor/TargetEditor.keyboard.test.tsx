@@ -12,7 +12,7 @@ import { TargetEditor } from './TargetEditor';
 
 const segment: Segment = {
   id: 'segment-1',
-  file_id: 'file-1',
+  revision: 0, file_id: 'file-1',
   project_id: 'project-1',
   segment_number: 1,
   source: 'Welcome',

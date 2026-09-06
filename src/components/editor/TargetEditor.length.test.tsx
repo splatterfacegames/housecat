@@ -6,7 +6,7 @@ import { useTmStore } from '../../stores/tmStore';
 import type { Segment } from '../../types';
 
 const base: Segment = {
-  id: 'length-segment', file_id: 'file', project_id: 'project', segment_number: 0,
+  id: 'length-segment', revision: 0, file_id: 'file', project_id: 'project', segment_number: 0,
   source: 'Hello', target: '', status: 'draft', locked: false, staged: false,
   metadata: { properties: {} }, notes: [], created_at: '', modified_at: '',
 };

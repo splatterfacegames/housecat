@@ -5,7 +5,7 @@ import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
 import type { Segment } from '../types';
 
-const seg = (id: string, target = '', status: Segment['status'] = target ? 'translated' : 'draft'): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status, locked: false, staged: false, metadata: { properties: {} }, notes: [], created_at: '', modified_at: '' });
+const seg = (id: string, target = '', status: Segment['status'] = target ? 'translated' : 'draft'): Segment => ({ id, revision: 0, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status, locked: false, staged: false, metadata: { properties: {} }, notes: [], created_at: '', modified_at: '' });
 describe('editor store', () => {
   beforeEach(() => {
     useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, segmentContext: null, navigationHistory: [], navigationHistoryIndex: -1 });

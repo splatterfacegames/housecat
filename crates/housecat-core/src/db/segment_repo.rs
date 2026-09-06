@@ -647,6 +647,13 @@ impl<'a> SegmentRepository<'a> {
             .unwrap_or_else(|_| chrono::Utc::now());
 
         Ok(Segment {
+            // Legacy read-only fixtures may predate migration 6. A present but
+            // malformed token must propagate its read error, never become zero.
+            revision: match row.as_ref().column_index("edit_revision") {
+                Ok(index) => row.get(index)?,
+                Err(rusqlite::Error::InvalidColumnName(_)) => 0,
+                Err(error) => return Err(error),
+            },
             id: Uuid::parse_str(&row.get::<_, String>("id")?).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
             })?,
@@ -739,6 +746,24 @@ mod tests {
     use crate::db::test_support::{insert_test_file, insert_test_project};
     use crate::db::CharacterRepository;
     use crate::models::{Character, CharacterPhase};
+
+    #[test]
+    fn segment_reads_expose_the_persisted_edit_revision() {
+        let db = Database::in_memory().unwrap();
+        crate::db::run_migrations(&db).unwrap();
+        let project_id = insert_test_project(&db);
+        let file_id = insert_test_file(&db, &project_id);
+        let segment = Segment::new(file_id, project_id, 0, "Source".to_string());
+        let repo = SegmentRepository::new(&db);
+        repo.bulk_insert_segments(&[segment.clone()]).unwrap();
+        db.get().unwrap().execute(
+            "UPDATE segments SET edit_revision = 7 WHERE id = ?", [segment.id.to_string()],
+        ).unwrap();
+        let loaded = repo.get_segment(&segment.id).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(loaded).unwrap()["revision"], 7);
+        let listed = repo.list_segments_by_file(&file_id).unwrap();
+        assert_eq!(serde_json::to_value(&listed[0]).unwrap()["revision"], 7);
+    }
 
     /// project + file + character + phase, everything a fully attributed
     /// segment needs to satisfy its foreign keys.

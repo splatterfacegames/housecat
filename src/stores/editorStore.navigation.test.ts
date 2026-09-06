@@ -8,7 +8,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 it.each(['nextBookmark', 'previousBookmark'] as const)('keeps the bookmarked destination through a filter change in %s', async action => {
   vi.useFakeTimers();
   const segment = (id: string, status: Segment['status']): Segment => ({
-    id, file_id: 'file', project_id: 'project', segment_number: 1,
+    id, revision: 0, file_id: 'file', project_id: 'project', segment_number: 1,
     source: id, target: '', status, locked: false, staged: false,
     metadata: { properties: {} }, notes: [], created_at: '', modified_at: '',
   });

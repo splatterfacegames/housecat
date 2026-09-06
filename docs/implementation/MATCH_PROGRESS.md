@@ -152,3 +152,18 @@ typecheck, scoped lint and another production build (terminal exit 0). These
 changes retain drafts in memory; durable journal and shared edit-service adapter
 integration remain required. The operation service is under development in
 parallel with this reviewed schema/editor foundation.
+
+The B1 segment-read regression first returned no revision in serialized get/list
+results, then passed after exposing the persisted `edit_revision` as `revision`.
+Old unmigrated read-only fixtures explicitly read revision zero; malformed present
+values propagate errors. Core library checks passed 334/334, including the new
+read regression. Frontend Segment now requires a revision and fixture contracts
+are reconciled; expanded frontend typecheck passes. The CLI lifecycle harness is updated to submit the
+read token and check its increment after restart; execution awaits CLI integration.
+
+Initial operation-service tests passed 11/11, but independent review found unsafe
+draft acknowledgement for status/no-op patches and misleading legacy provenance
+on human corrections retaining MT metadata. Those findings must be corrected and
+retested before the service is accepted. CLI single-edit integration and its
+adversarial contract tests are in progress; desktop/MCP and durable draft UI
+integration remain outstanding. No B1 completion claim is made.
