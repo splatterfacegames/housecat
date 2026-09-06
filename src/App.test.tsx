@@ -52,7 +52,10 @@ describe('first-run setup', () => {
     render(<App />);
 
     expect(await screen.findByText('Welcome to HouseCat')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Get Started' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'English en' }));
+    expect(screen.getByRole('button', { name: 'English en' }).getAttribute('aria-pressed')).toBe('true');
+    expect((screen.getByRole('button', { name: 'Get Started' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'French Français fr' }));
     fireEvent.click(screen.getByRole('button', { name: 'Get Started' }));
 

@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useNativeWorkspace } from './useNativeWorkspace';
+import { runLogout } from '../lib/sessionCommands';
 
 const mocks = vi.hoisted(() => ({ native: true, create: vi.fn(), close: vi.fn(), destroy: vi.fn(), register: vi.fn() }));
 vi.mock('../lib/tauri', () => ({ isTauri: () => mocks.native }));
@@ -11,7 +12,7 @@ vi.mock('../components/workspace/editorToolPanels', () => ({ editorToolIds: ['tm
 function runtime() {
   let state = { host: null, ready: false, busy: false, error: null as string | null, ownsWorkspace: false };
   const listeners = new Set<() => void>();
-  return { start: vi.fn(async () => {}), retry: vi.fn(async () => {}), dispose: vi.fn(), acknowledgeReady: vi.fn(async () => {}), returnToMain: vi.fn(async () => {}), requestClose: vi.fn(async () => {}), dispatchIntent: vi.fn(async () => {}),
+  return { start: vi.fn(async () => {}), retry: vi.fn(async () => {}), dispose: vi.fn(), acknowledgeReady: vi.fn(async () => {}), returnToMain: vi.fn(async () => {}), requestClose: vi.fn(async () => {}), requestLogout: vi.fn(async (_finish: () => void) => {}), dispatchIntent: vi.fn(async () => {}),
     getState: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
     clearError: vi.fn(() => { state = { ...state, error: null }; for (const listener of listeners) listener(); }),
     publish(error: string) { state = { ...state, error }; for (const listener of listeners) listener(); } };
@@ -98,4 +99,11 @@ it('surfaces readiness and return failures and ignores late readiness failures a
   hook.rerender({ enabled: false });
   await act(async () => { reject(Error('Late')); await pending; });
   expect(hook.result.current.state.error).toBeNull();
+});
+
+it('installs the runtime logout boundary before exposing commands', async () => {
+  const active = runtime(); active.requestLogout.mockRejectedValue(new Error('children remain')); mocks.create.mockReturnValue(active);
+  const hook = renderHook(() => useNativeWorkspace(true)); await act(async () => {});
+  await expect(runLogout()).rejects.toThrow('children remain');
+  expect(active.requestLogout).toHaveBeenCalledOnce(); hook.unmount();
 });

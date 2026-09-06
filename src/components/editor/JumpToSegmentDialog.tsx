@@ -7,6 +7,8 @@
 
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
 import { useEditorStore } from '../../stores/editorStore';
 
 interface JumpToSegmentDialogProps {
@@ -21,26 +23,6 @@ const containerStyle: CSSProperties = {
   gap: '16px',
 };
 
-const labelStyle: CSSProperties = {
-  display: 'block',
-  fontSize: '14px',
-  fontWeight: 500,
-  color: 'var(--hc-text)',
-  marginBottom: '8px',
-};
-
-const inputStyle: CSSProperties = {
-  width: '100%',
-  padding: '12px 16px',
-  fontSize: '18px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  boxSizing: 'border-box',
-};
-
 const errorStyle: CSSProperties = {
   fontSize: '14px',
   color: 'var(--hc-error)',
@@ -51,30 +33,6 @@ const helpTextStyle: CSSProperties = {
   fontSize: '12px',
   color: 'var(--hc-text-muted)',
   margin: 0,
-};
-
-const cancelButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const jumpButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
 };
 
 export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProps) {
@@ -138,41 +96,24 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
       size="sm"
       footer={
         <>
-          <button
+          <Button variant="secondary"
             type="button"
             onClick={onClose}
-            style={cancelButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-            }}
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button variant="primary"
             type="button"
             onClick={handleJump}
-            style={jumpButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.opacity = '0.9';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.opacity = '1';
-            }}
           >
             Jump
-          </button>
+          </Button>
         </>
       }
     >
       <div style={containerStyle}>
         <div>
-          <label htmlFor="segment-number" style={labelStyle}>
-            Segment Number or ID
-          </label>
-          <input
+          <Input fullWidth label="Segment Number or ID"
             ref={inputRef}
             id="segment-number"
             type="text"
@@ -183,7 +124,7 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
             }}
             onKeyDown={handleKeyDown}
             placeholder="Enter number or ID..."
-            style={{...inputStyle, fontFamily: 'monospace'}}
+            style={{ fontFamily: 'monospace' }}
           />
         </div>
 

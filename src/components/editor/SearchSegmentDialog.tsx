@@ -1,3 +1,4 @@
+import { Button, Select, Input, Checkbox } from '../ui';
 /**
  * Search Segment Dialog
  *
@@ -53,27 +54,8 @@ const inputContainerStyle: CSSProperties = {
   position: 'relative',
 };
 
-const searchIconStyle: CSSProperties = {
-  position: 'absolute',
-  left: '12px',
-  top: '50%',
-  transform: 'translateY(-50%)',
-  color: 'var(--hc-text-muted)',
-};
-
 const inputStyle: CSSProperties = {
-  width: '100%',
-  paddingLeft: '40px',
   paddingRight: '96px',
-  paddingTop: '12px',
-  paddingBottom: '12px',
-  fontSize: '16px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  boxSizing: 'border-box',
 };
 
 const navButtonsContainerStyle: CSSProperties = {
@@ -84,25 +66,6 @@ const navButtonsContainerStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '4px',
-};
-
-const navButtonStyle: CSSProperties = {
-  padding: '6px',
-  borderRadius: '4px',
-  backgroundColor: 'transparent',
-  border: 'none',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  transition: 'background-color 0.15s',
-};
-
-const navButtonDisabledStyle: CSSProperties = {
-  ...navButtonStyle,
-  opacity: 0.3,
-  cursor: 'not-allowed',
 };
 
 const errorStyle: CSSProperties = {
@@ -131,28 +94,11 @@ const labelStyle: CSSProperties = {
   color: 'var(--hc-text-muted)',
 };
 
-const selectStyle: CSSProperties = {
-  padding: '6px 12px',
-  fontSize: '14px',
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  outline: 'none',
-};
-
 const checkboxLabelStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
   cursor: 'pointer',
-};
-
-const checkboxStyle: CSSProperties = {
-  width: '16px',
-  height: '16px',
-  accentColor: 'var(--hc-primary)',
 };
 
 const checkboxTextStyle: CSSProperties = {
@@ -200,6 +146,8 @@ const resultsListStyle: CSSProperties = {
 
 const resultItemStyle: CSSProperties = {
   width: '100%',
+  height: 'auto',
+  whiteSpace: 'normal',
   padding: '12px 16px',
   textAlign: 'left',
   backgroundColor: 'transparent',
@@ -495,11 +443,10 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
       <div style={containerStyle}>
         {/* Search Input */}
         <div style={inputContainerStyle}>
-          <SearchOutlinedIcon aria-hidden="true"
-            size={20}
-            style={{ flexShrink: 0, ...searchIconStyle }}
-          />
-          <input
+          <Input
+            leftIcon={<SearchOutlinedIcon aria-hidden="true" size={20} />}
+            fullWidth
+            aria-label="Search segments"
             ref={inputRef}
             type="text"
             value={searchText}
@@ -510,40 +457,30 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
           />
           {/* Navigation buttons */}
           <div style={navButtonsContainerStyle}>
-            <button
+            <Button variant="ghost"
               type="button"
               onClick={previousMatch}
               disabled={matches.length === 0}
-              style={matches.length === 0 ? navButtonDisabledStyle : navButtonStyle}
+
               title="Previous match (Shift+Enter)"
-              onMouseEnter={(e) => {
-                if (matches.length > 0) {
-                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent';
-              }}
+              iconOnly
+              size="sm"
+
             >
               <NavigateBeforeOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            </button>
-            <button
+            </Button>
+            <Button variant="ghost"
               type="button"
               onClick={nextMatch}
               disabled={matches.length === 0}
-              style={matches.length === 0 ? navButtonDisabledStyle : navButtonStyle}
+
               title="Next match (Enter)"
-              onMouseEnter={(e) => {
-                if (matches.length > 0) {
-                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent';
-              }}
+              iconOnly
+              size="sm"
+
             >
               <NavigateNextOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -560,50 +497,36 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
           {/* Scope */}
           <div style={scopeContainerStyle}>
             <span style={labelStyle}>Search in:</span>
-            <select
+            <Select
               value={searchScope}
-              onChange={(e) => setSearchScope(e.target.value as SearchScope)}
-              style={selectStyle}
-            >
-              <option value="both">Source & Target</option>
-              <option value="source">Source only</option>
-              <option value="target">Target only</option>
-            </select>
+              onChange={(value) => setSearchScope(String(value) as SearchScope)}
+              fullWidth
+              options={[{value:'both',label:'Source & Target'},{value:'source',label:'Source only'},{value:'target',label:'Target only'}]}
+              aria-label="Search in"
+            />
           </div>
 
           {/* Toggles */}
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={useRegex}
-              onChange={(e) => setUseRegex(e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Regex</span>
-          </label>
+          <div style={checkboxLabelStyle}><Checkbox
+            checked={useRegex}
+            onChange={(e) => setUseRegex(e.target.checked)}
+            label={<><span style={checkboxTextStyle}>Regex</span></>}
+          /></div>
 
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={caseSensitive}
-              onChange={(e) => setCaseSensitive(e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Case sensitive</span>
-          </label>
+          <div style={checkboxLabelStyle}><Checkbox
+            checked={caseSensitive}
+            onChange={(e) => setCaseSensitive(e.target.checked)}
+            label={<><span style={checkboxTextStyle}>Case sensitive</span></>}
+          /></div>
 
-          <label style={{ ...checkboxLabelStyle, opacity: useRegex ? 0.5 : 1 }}>
-            <input
-              type="checkbox"
-              checked={wholeWord}
-              onChange={(e) => setWholeWord(e.target.checked)}
-              disabled={useRegex}
-              style={checkboxStyle}
-            />
-            <span style={useRegex ? checkboxTextDisabledStyle : checkboxTextStyle}>
+          <div style={{ ...checkboxLabelStyle, opacity: useRegex ? 0.5 : 1 }}><Checkbox
+            checked={wholeWord}
+            onChange={(e) => setWholeWord(e.target.checked)}
+            disabled={useRegex}
+            label={<><span style={useRegex ? checkboxTextDisabledStyle : checkboxTextStyle}>
               Whole word
-            </span>
-          </label>
+            </span></>}
+          /></div>
         </div>
 
         {/* Results Count */}
@@ -631,7 +554,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
         {matches.length > 0 && (
           <div ref={resultsRef} style={resultsListStyle}>
             {matches.map((match, index) => (
-              <button
+              <Button variant="ghost"
                 key={match.segmentId}
                 data-match-index={index}
                 onClick={() => {
@@ -639,17 +562,9 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                   jumpToMatch(match);
                 }}
                 style={index === currentMatchIndex ? resultItemActiveStyle : resultItemStyle}
-                onMouseEnter={(e) => {
-                  if (index !== currentMatchIndex) {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if (index !== currentMatchIndex) {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }
-                }}
+
               >
+                <span style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}>
                 <div style={resultHeaderStyle}>
                   <span style={{...segmentBadgeStyle, fontFamily: 'monospace', fontSize: '11px'}}>
                     {match.resname || (Number.isFinite(match.segmentNumber) ? `#${match.segmentNumber}` : '')}
@@ -675,7 +590,8 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                     {highlightMatch(match.targetText, match.matchInTarget)}
                   </div>
                 </div>
-              </button>
+                </span>
+              </Button>
             ))}
           </div>
         )}

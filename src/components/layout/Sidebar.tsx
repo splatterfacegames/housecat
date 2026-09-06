@@ -47,6 +47,16 @@ interface FolderContextMenuPosition {
   files: ProjectFile[];
 }
 
+type TreeMenuEvent = React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>;
+function menuPosition(event: TreeMenuEvent) {
+  if ('clientX' in event) return { x: event.clientX, y: event.clientY };
+  const rect = event.currentTarget.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom };
+}
+function isMenuKey(event: React.KeyboardEvent) {
+  return !event.nativeEvent.isComposing && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'));
+}
+
 interface FileTreeItemProps {
   node: TreeNode;
   depth: number;
@@ -54,8 +64,8 @@ interface FileTreeItemProps {
   expandedFolders: Set<string>;
   onToggleFolder: (path: string) => void;
   onFileSelect: (file: ProjectFile) => void;
-  onContextMenu: (e: React.MouseEvent, file: ProjectFile) => void;
-  onFolderContextMenu: (e: React.MouseEvent, folderPath: string) => void;
+  onContextMenu: (e: TreeMenuEvent, file: ProjectFile) => void;
+  onFolderContextMenu: (e: TreeMenuEvent, folderPath: string) => void;
   onExport: (fileId: string, filename: string) => void;
 }
 
@@ -70,7 +80,7 @@ function FileTreeItem({
   onFolderContextMenu,
   onExport,
 }: FileTreeItemProps) {
-  const indent = depth * 12;
+  const indent = Math.min(depth, 4) * 12;
 
   if (node.type === 'folder') {
     const isExpanded = expandedFolders.has(node.path);
@@ -78,10 +88,13 @@ function FileTreeItem({
       <>
         <li style={{ marginBottom: '1px' }}>
           <button
+            type="button" title={node.name}
             onClick={() => onToggleFolder(node.path)}
             onContextMenu={(e) => onFolderContextMenu(e, node.path)}
+            onKeyDown={e => { if (isMenuKey(e)) onFolderContextMenu(e, node.path); }}
             style={{
               width: '100%',
+              minWidth: 0,
               display: 'flex',
               alignItems: 'center',
               gap: '4px',
@@ -115,6 +128,7 @@ function FileTreeItem({
             )}
             <span
               style={{
+                minWidth: 0,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -148,13 +162,16 @@ function FileTreeItem({
 
   return (
     <li style={{ marginBottom: '1px' }} className="group">
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, width: '100%' }}>
         <button
+          type="button"
           onClick={() => onFileSelect(file)}
           onContextMenu={(e) => onContextMenu(e, file)}
+          onKeyDown={e => { if (isMenuKey(e)) onContextMenu(e, file); }}
           title={node.tooltip}
           style={{
             flex: 1,
+            minWidth: 0,
             display: 'flex',
             alignItems: 'center',
             gap: '4px',
@@ -195,6 +212,7 @@ function FileTreeItem({
           />
           <span
             style={{
+              minWidth: 0,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -209,7 +227,7 @@ function FileTreeItem({
             onExport(file.id, file.filename);
           }}
           className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-          style={{ width: '24px', height: '24px', marginRight: '4px' }}
+          style={{ width: '24px', height: '24px', flexShrink: 0, marginRight: '4px' }}
           title="Export file"
           aria-label={`Export ${file.filename}`}
         >
@@ -267,10 +285,11 @@ export function Sidebar() {
     });
   }, []);
 
-  const handleContextMenu = useCallback((e: React.MouseEvent, file: ProjectFile) => {
+  const handleContextMenu = useCallback((e: TreeMenuEvent, file: ProjectFile) => {
     e.preventDefault();
+    e.stopPropagation();
     setFolderContextMenu(null);
-    setContextMenu({ x: e.clientX, y: e.clientY, file });
+    setContextMenu({ ...menuPosition(e), file });
   }, []);
 
   const closeContextMenu = useCallback(() => {
@@ -282,12 +301,12 @@ export function Sidebar() {
     return files.filter((file) => isFileInTreeFolder(file, folderPath));
   }, [files]);
 
-  const handleFolderContextMenu = useCallback((e: React.MouseEvent, folderPath: string) => {
+  const handleFolderContextMenu = useCallback((e: TreeMenuEvent, folderPath: string) => {
     e.preventDefault();
     e.stopPropagation();
     setContextMenu(null);
     const folderFiles = getFilesInFolder(folderPath);
-    setFolderContextMenu({ x: e.clientX, y: e.clientY, folderPath, files: folderFiles });
+    setFolderContextMenu({ ...menuPosition(e), folderPath, files: folderFiles });
   }, [getFilesInFolder]);
 
   const closeFolderContextMenu = useCallback(() => {
@@ -571,6 +590,8 @@ export function Sidebar() {
           style={{
             flex: 1,
             overflowY: 'auto',
+            overflowX: 'hidden',
+            minWidth: 0,
             padding: '0 8px 8px',
           }}
         >

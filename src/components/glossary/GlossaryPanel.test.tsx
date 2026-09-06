@@ -6,6 +6,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import type { GlossaryEntry } from '../../types';
 import { GlossaryPanel } from './GlossaryPanel';
+import { useUIStore } from '../../stores/uiStore';
 const entry = (target_term: string) => ({ ...mockGlossaryEntries[0]!, target_term });
 function deferred() { let resolve!: (rows: GlossaryEntry[]) => void; const promise = new Promise<GlossaryEntry[]>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => {
@@ -42,4 +43,18 @@ it('ignores search results from a replaced query and from a closed project', asy
   expect(screen.getByText('Fresh search')).toBeTruthy(); expect(screen.queryByText('Old search')).toBeNull();
   fireEvent.keyDown(input, { key: 'Enter' }); act(() => useProjectStore.setState({ currentProject: null }));
   await act(async () => closed.resolve([entry('Closed project')])); expect(screen.queryByText('Closed project')).toBeNull();
+});
+
+it('ignores IME confirmation while searching and keeps the add-term action working', async () => {
+  const find = vi.spyOn(glossaryApi, 'findMatchingTerms').mockResolvedValueOnce([]).mockResolvedValue([entry('Search result')]);
+  useUIStore.setState({ addGlossaryTermModalOpen: false });
+  render(<GlossaryPanel />); await act(async () => {});
+  const input = screen.getByRole('textbox', { name: 'Search terms' });
+  fireEvent.change(input, { target: { value: 'term' } });
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(find).toHaveBeenCalledOnce();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(await screen.findByText('Search result')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Add new term/ }));
+  expect(useUIStore.getState().addGlossaryTermModalOpen).toBe(true);
 });

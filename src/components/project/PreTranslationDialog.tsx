@@ -1,3 +1,4 @@
+import { Button, Select, Input, Checkbox } from '../ui';
 /**
  * Pre-Translation Dialog
  *
@@ -104,12 +105,6 @@ const tmItemStyle: CSSProperties = {
   transition: 'background-color 0.15s',
 };
 
-const checkboxStyle: CSSProperties = {
-  width: '16px',
-  height: '16px',
-  accentColor: 'var(--hc-primary)',
-};
-
 const tmNameStyle: CSSProperties = {
   fontSize: '14px',
   color: 'var(--hc-text)',
@@ -128,6 +123,9 @@ const rangeContainerStyle: CSSProperties = {
 const rangeStyle: CSSProperties = {
   width: '100%',
   height: '8px',
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
   accentColor: 'var(--hc-primary)',
   cursor: 'pointer',
 };
@@ -158,54 +156,12 @@ const checkboxTextStyle: CSSProperties = {
   color: 'var(--hc-text)',
 };
 
-const selectStyle: CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  outline: 'none',
-};
-
 const footerStyle: CSSProperties = {
   display: 'flex',
   justifyContent: 'flex-end',
   gap: '12px',
   paddingTop: '16px',
   borderTop: '1px solid var(--hc-border)',
-};
-
-const cancelButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  backgroundColor: 'transparent',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const primaryButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '8px 16px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
 };
 
 const runningContainerStyle: CSSProperties = {
@@ -398,25 +354,18 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
               ) : (
                 <div style={tmListStyle}>
                   {compatibleTms.map(tm => (
-                    <label
-                      key={tm.id}
+                    <div key={tm.id}
                       style={tmItemStyle}
                       onMouseEnter={(e) => {
                         e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
                       }}
                       onMouseLeave={(e) => {
                         e.currentTarget.style.backgroundColor = 'transparent';
-                      }}
-                    >
-                      <input
-                        type="checkbox"
+                      }}><Checkbox
                         checked={selectedTmIds.includes(tm.id) || projectTmIds.includes(tm.id)}
                         onChange={() => toggleTm(tm.id)}
-                        style={checkboxStyle}
-                      />
-                      <span style={tmNameStyle}>{tm.name}</span>
-                      <span style={tmCountStyle}>{tm.entry_count} entries</span>
-                    </label>
+                        label={<><span style={tmNameStyle}>{tm.name}</span><span style={tmCountStyle}>{tm.entry_count} entries</span></>}
+                      /></div>
                   ))}
                 </div>
               )}
@@ -428,8 +377,9 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
                 <label style={sectionLabelStyle}>
                   Fuzzy Threshold: {settings.tm_threshold}%
                 </label>
-                <input
+                <Input
                   type="range"
+                  aria-label="Fuzzy threshold"
                   min="50"
                   max="99"
                   value={settings.tm_threshold}
@@ -444,94 +394,62 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
               </div>
 
               <div style={optionsGridStyle}>
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={settings.apply_exact_matches}
-                    onChange={(e) => updateSetting('apply_exact_matches', e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span style={checkboxTextStyle}>100% Exact Matches</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={settings.apply_exact_matches}
+                  onChange={(e) => updateSetting('apply_exact_matches', e.target.checked)}
+                  label={<><span style={checkboxTextStyle}>100% Exact Matches</span></>}
+                /></div>
 
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={settings.apply_fuzzy_matches}
-                    onChange={(e) => updateSetting('apply_fuzzy_matches', e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span style={checkboxTextStyle}>Fuzzy Matches</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={settings.apply_fuzzy_matches}
+                  onChange={(e) => updateSetting('apply_fuzzy_matches', e.target.checked)}
+                  label={<><span style={checkboxTextStyle}>Fuzzy Matches</span></>}
+                /></div>
 
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={settings.only_untranslated}
-                    onChange={(e) => updateSetting('only_untranslated', e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span style={checkboxTextStyle}>Only Untranslated</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={settings.only_untranslated}
+                  onChange={(e) => updateSetting('only_untranslated', e.target.checked)}
+                  label={<><span style={checkboxTextStyle}>Only Untranslated</span></>}
+                /></div>
 
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={settings.lock_after}
-                    onChange={(e) => updateSetting('lock_after', e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span style={{ ...checkboxTextStyle, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={settings.lock_after}
+                  onChange={(e) => updateSetting('lock_after', e.target.checked)}
+                  label={<><span style={{ ...checkboxTextStyle, display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <LockOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                     Lock After
-                  </span>
-                </label>
+                  </span></>}
+                /></div>
               </div>
 
               <div style={{ marginTop: '16px' }}>
                 <label style={sectionLabelStyle}>Set Status To</label>
-                <select
+                <Select
                   value={settings.target_status}
-                  onChange={(e) => updateSetting('target_status', e.target.value)}
-                  style={selectStyle}
-                >
-                  <option value="draft">Draft</option>
-                  <option value="translated">Translated</option>
-                  <option value="reviewed">Reviewed</option>
-                </select>
+                  onChange={(value) => updateSetting('target_status', String(value))}
+                  fullWidth
+                  options={[{value:'draft',label:'Draft'},{value:'translated',label:'Translated'},{value:'reviewed',label:'Reviewed'}]}
+                  aria-label="Set Status To"
+                />
               </div>
             </div>
 
             {/* Actions */}
             <div style={footerStyle}>
-              <button
+              <Button variant="ghost"
                 onClick={handleClose}
-                style={cancelButtonStyle}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'transparent';
-                }}
+
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button variant="primary"
                 onClick={handleRun}
                 disabled={compatibleTms.length === 0}
-                style={compatibleTms.length === 0 ? { ...primaryButtonStyle, ...disabledStyle } : primaryButtonStyle}
-                onMouseEnter={(e) => {
-                  if (compatibleTms.length > 0) {
-                    e.currentTarget.style.opacity = '0.9';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.opacity = compatibleTms.length === 0 ? '0.5' : '1';
-                }}
+
               >
                 <PlayArrowOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Run Pre-translation
-              </button>
+              </Button>
             </div>
           </>
         )}
@@ -599,19 +517,13 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
 
             {/* Actions */}
             <div style={footerStyle}>
-              <button
+              <Button variant="primary"
                 onClick={handleClose}
-                style={primaryButtonStyle}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.opacity = '0.9';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.opacity = '1';
-                }}
+
               >
                 <CloseOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Close
-              </button>
+              </Button>
             </div>
           </>
         )}

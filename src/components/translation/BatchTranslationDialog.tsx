@@ -1,3 +1,4 @@
+import { Button, Select, Input, Checkbox } from '../ui';
 /**
  * Batch Translation Dialog
  *
@@ -123,12 +124,6 @@ const checkboxLabelStyle: CSSProperties = {
   color: 'var(--hc-text)',
 };
 
-const checkboxStyle: CSSProperties = {
-  width: '16px',
-  height: '16px',
-  accentColor: 'var(--hc-primary)',
-};
-
 const rangeContainerStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
@@ -138,6 +133,9 @@ const rangeContainerStyle: CSSProperties = {
 const rangeStyle: CSSProperties = {
   width: '100%',
   height: '8px',
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
   accentColor: 'var(--hc-primary)',
   cursor: 'pointer',
 };
@@ -193,43 +191,6 @@ const footerStyle: CSSProperties = {
 const buttonGroupStyle: CSSProperties = {
   display: 'flex',
   gap: '12px',
-};
-
-const cancelButtonStyle: CSSProperties = {
-  padding: '10px 20px',
-  fontSize: '14px',
-  fontWeight: 500,
-  color: 'var(--hc-text)',
-  backgroundColor: 'transparent',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const primaryButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '10px 20px',
-  fontSize: '14px',
-  fontWeight: 500,
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const dangerButtonStyle: CSSProperties = {
-  ...primaryButtonStyle,
-  backgroundColor: 'var(--hc-danger)',
-};
-
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
 };
 
 // Progress styles
@@ -728,39 +689,24 @@ export function BatchTranslationDialog({
               <div style={gridStyle}>
                 <div>
                   <label style={labelStyle}>Translate</label>
-                  <select
+                  <Select
                     value={scope}
-                    onChange={(e) => setScope(e.target.value as BatchTranslationScope)}
-                    style={selectStyle}
-                  >
-                    <option value="all_project">All segments in project</option>
-                    <option value="current_file" disabled={!currentFile}>
-                      Current file{currentFile ? ` (${currentFile.filename})` : ''}
-                    </option>
-                    <option
-                      value="selected_segments"
-                      disabled={!selectedSegmentIds || selectedSegmentIds.length === 0}
-                    >
-                      Selected segments ({selectedSegmentIds?.length || 0})
-                    </option>
-                    <option value="filtered">
-                      Currently filtered ({filteredSegments.length})
-                    </option>
-                  </select>
+                    onChange={(value) => setScope(String(value) as BatchTranslationScope)}
+                    fullWidth
+                    options={[{value:'all_project',label:'All segments in project'},{value:'current_file',label:'Current file' + (currentFile ? ' (' + currentFile.filename + ')' : ''),disabled:!currentFile},{value:'selected_segments',label:'Selected segments (' + (selectedSegmentIds?.length || 0) + ')',disabled:!selectedSegmentIds || selectedSegmentIds.length === 0},{value:'filtered',label:'Currently filtered (' + filteredSegments.length + ')'}]}
+                    aria-label="Translate"
+                  />
                 </div>
 
                 <div>
                   <label style={labelStyle}>Status filter</label>
-                  <select
+                  <Select
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as BatchStatusFilter)}
-                    style={selectStyle}
-                  >
-                    <option value="untranslated">Untranslated only</option>
-                    <option value="draft">Draft only</option>
-                    <option value="needs_review">Needs translation (initial + draft)</option>
-                    <option value="all">All segments</option>
-                  </select>
+                    onChange={(value) => setStatusFilter(String(value) as BatchStatusFilter)}
+                    fullWidth
+                    options={[{value:'untranslated',label:'Untranslated only'},{value:'draft',label:'Draft only'},{value:'needs_review',label:'Needs translation (initial + draft)'},{value:'all',label:'All segments'}]}
+                    aria-label="Status filter"
+                  />
                 </div>
               </div>
 
@@ -774,39 +720,29 @@ export function BatchTranslationDialog({
               <div style={sectionTitleStyle}>
                 <SmartToyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Model
-                <button
+                <Button variant="ghost"
                   onClick={() => refreshModels()}
                   disabled={loadingModels}
+                  size="sm"
                   style={{
                     marginLeft: 'auto',
-                    padding: '4px 8px',
-                    fontSize: '12px',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    color: 'var(--hc-primary)',
-                    cursor: loadingModels ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
                   }}
                 >
                   <RefreshOutlinedIcon aria-hidden="true"
                     size={14} style={{ flexShrink: 0, animation: loadingModels ? 'spin 1s linear infinite' : 'none', }}
                   />
                   Refresh
-                </button>
+                </Button>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
-                <select
+                <Select
                   value={backend}
-                  onChange={(e) => handleBackendChange(e.target.value as BatchBackend)}
-                  style={{ ...selectStyle, width: 'auto', minWidth: '120px' }}
-                >
-                  <option value="lmstudio">LM Studio</option>
-                  <option value="openai_compatible">OpenAI-compatible endpoint</option>
-                  <option value="ollama">Ollama native API</option>
-                </select>
+                  onChange={(value) => handleBackendChange(String(value) as BatchBackend)}
+                  style={{ minWidth: '120px' }}
+                  options={[{value:'lmstudio',label:'LM Studio'},{value:'openai_compatible',label:'OpenAI-compatible endpoint'},{value:'ollama',label:'Ollama native API'}]}
+                  aria-label="Translation backend"
+                />
                 <span
                   style={{
                     ...statusBadgeStyle,
@@ -830,7 +766,8 @@ export function BatchTranslationDialog({
                 <div style={{ display: 'grid', gap: '8px', marginBottom: '10px' }}>
                   <div>
                     <label style={labelStyle}>OpenAI-compatible API root</label>
-                    <input
+                    <Input
+                      aria-label="OpenAI-compatible API root"
                       value={compatibleEndpoint}
                       onChange={(event) => {
                         const value = event.target.value;
@@ -838,13 +775,14 @@ export function BatchTranslationDialog({
                         localStorage.setItem('housecat_compat_endpoint', value);
                       }}
                       placeholder="https://host.example/v1"
-                      style={selectStyle}
+                      fullWidth
                     />
                   </div>
                   <div>
                     <label style={labelStyle}>API key (optional)</label>
-                    <input
+                    <Input
                       type="password"
+                      aria-label="API key (optional)"
                       value={compatibleApiKey}
                       onChange={(event) => setCompatibleApiKey(event.target.value)}
                       onBlur={() => {
@@ -860,24 +798,14 @@ export function BatchTranslationDialog({
 
               <div>
                 <label style={labelStyle}>Select model</label>
-                <select
+                <Select
                   value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  style={selectStyle}
+                  onChange={(value) => setSelectedModel(String(value))}
+                  fullWidth
                   disabled={!endpointStatus?.running || models.length === 0}
-                >
-                  {models.length === 0 ? (
-                    <option value="">No models available</option>
-                  ) : (
-                    models.map((model) => (
-                      <option key={model.name} value={model.name}>
-                        {model.displayName || model.name}
-                        {model.size ? ` (${model.size})` : ''}
-                        {model.isLoaded ? ' - Loaded' : ''}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  options={models.length === 0 ? [{value:'',label:'No models available'}] : models.map(model => ({value:model.name,label:(model.displayName || model.name) + (model.size ? ' (' + model.size + ')' : '') + (model.isLoaded ? ' - Loaded' : '')}))}
+                  aria-label="Select model"
+                />
               </div>
             </div>
 
@@ -890,18 +818,13 @@ export function BatchTranslationDialog({
 
               <div>
                 <label style={labelStyle}>Translation prompt</label>
-                <select
+                <Select
                   value={selectedPromptId}
-                  onChange={(e) => setSelectedPromptId(e.target.value)}
-                  style={selectStyle}
-                >
-                  {prompts.map((prompt) => (
-                    <option key={prompt.id} value={prompt.id}>
-                      {prompt.name}
-                      {prompt.isDefault ? ' (Default)' : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(value) => setSelectedPromptId(String(value))}
+                  fullWidth
+                  options={prompts.map(prompt => ({value:prompt.id,label:prompt.name + (prompt.isDefault ? ' (Default)' : '')}))}
+                  aria-label="Translation prompt"
+                />
               </div>
 
               {selectedPrompt && (
@@ -920,18 +843,13 @@ export function BatchTranslationDialog({
 
               <div>
                 <label style={labelStyle}>Assign character voice</label>
-                <select
+                <Select
                   value={selectedCardId}
-                  onChange={(e) => setSelectedCardId(e.target.value)}
-                  style={selectStyle}
-                >
-                  <option value="">No character card</option>
-                  {characterCards.map((card) => (
-                    <option key={card.id} value={card.id}>
-                      {card.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(value) => setSelectedCardId(String(value))}
+                  fullWidth
+                  options={[{value:'',label:'No character card'},...characterCards.map(card => ({value:card.id,label:card.name}))]}
+                  aria-label="Assign character voice"
+                />
               </div>
             </div>
 
@@ -943,53 +861,41 @@ export function BatchTranslationDialog({
               </div>
 
               <div style={gridStyle}>
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={overwriteExisting}
-                    onChange={(e) => setOverwriteExisting(e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span>Overwrite existing translations</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={overwriteExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                  label={<><span>Overwrite existing translations</span></>}
+                /></div>
 
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={createRevisions}
-                    onChange={(e) => setCreateRevisions(e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span>Create revision entries</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={createRevisions}
+                  onChange={(e) => setCreateRevisions(e.target.checked)}
+                  label={<><span>Create revision entries</span></>}
+                /></div>
 
-                <label style={checkboxLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={trimPunctuation}
-                    onChange={(e) => setTrimPunctuation(e.target.checked)}
-                    style={checkboxStyle}
-                  />
-                  <span>Trim trailing punctuation (. ! ?)</span>
-                </label>
+                <div style={checkboxLabelStyle}><Checkbox
+                  checked={trimPunctuation}
+                  onChange={(e) => setTrimPunctuation(e.target.checked)}
+                  label={<><span>Trim trailing punctuation (. ! ?)</span></>}
+                /></div>
               </div>
 
               <div>
                 <label style={labelStyle}>Set status after translation</label>
-                <select
+                <Select
                   value={targetStatus}
-                  onChange={(e) => setTargetStatus(e.target.value as SegmentStatus)}
-                  style={selectStyle}
-                >
-                  <option value="draft">Draft</option>
-                  <option value="translated">Translated</option>
-                </select>
+                  onChange={(value) => setTargetStatus(String(value) as SegmentStatus)}
+                  fullWidth
+                  options={[{value:'draft',label:'Draft'},{value:'translated',label:'Translated'}]}
+                  aria-label="Set status after translation"
+                />
               </div>
 
               <div style={rangeContainerStyle}>
                 <label style={labelStyle}>Batch size: {batchSize}</label>
-                <input
+                <Input
                   type="range"
+                  aria-label="Batch size"
                   min="1"
                   max="20"
                   value={batchSize}
@@ -1005,8 +911,9 @@ export function BatchTranslationDialog({
 
               <div style={rangeContainerStyle}>
                 <label style={labelStyle}>Concurrency: {concurrency}</label>
-                <input
+                <Input
                   type="range"
+                  aria-label="Concurrency"
                   min="1"
                   max="4"
                   value={concurrency}
@@ -1028,39 +935,20 @@ export function BatchTranslationDialog({
                   : 'No segments match current filters'}
               </div>
               <div style={buttonGroupStyle}>
-                <button
+                <Button variant="ghost"
                   onClick={handleClose}
-                  style={cancelButtonStyle}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
+
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button variant="primary"
                   onClick={handleRun}
                   disabled={segmentCount === 0 || !selectedModel || !endpointStatus?.running}
-                  style={
-                    segmentCount === 0 || !selectedModel || !endpointStatus?.running
-                      ? { ...primaryButtonStyle, ...disabledStyle }
-                      : primaryButtonStyle
-                  }
-                  onMouseEnter={(e) => {
-                    if (segmentCount > 0 && selectedModel && endpointStatus?.running) {
-                      e.currentTarget.style.opacity = '0.9';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.opacity =
-                      segmentCount === 0 || !selectedModel || !endpointStatus?.running ? '0.5' : '1';
-                  }}
+
                 >
                   <PlayArrowOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   Start Translation
-                </button>
+                </Button>
               </div>
             </div>
           </>
@@ -1138,19 +1026,13 @@ export function BatchTranslationDialog({
 
             {/* Cancel Button */}
             <div style={{ ...footerStyle, justifyContent: 'center' }}>
-              <button
+              <Button variant="danger"
                 onClick={handleCancel}
-                style={dangerButtonStyle}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.opacity = '0.9';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.opacity = '1';
-                }}
+
               >
                 <StopOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Cancel Translation
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -1218,19 +1100,13 @@ export function BatchTranslationDialog({
 
             {/* Close Button */}
             <div style={{ ...footerStyle, justifyContent: 'flex-end' }}>
-              <button
+              <Button variant="primary"
                 onClick={handleClose}
-                style={primaryButtonStyle}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.opacity = '0.9';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.opacity = '1';
-                }}
+
               >
                 <CloseOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Close
-              </button>
+              </Button>
             </div>
           </>
         )}

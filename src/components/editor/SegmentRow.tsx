@@ -23,6 +23,8 @@ import { isUntranslated } from '../../lib/segmentStatus';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useVoiceStore } from '../../stores/voiceStore';
 import { toast } from '../ui/Toast';
+import { Button } from '../ui/Button';
+import { canEditEditor } from '../../lib/editorAuthority';
 import type { BoundaryStatus } from '../../types/voice';
 
 // Icons
@@ -56,6 +58,8 @@ export const SegmentRow = memo(function SegmentRow({
   onSelect,
   glossaryTerms = [],
 }: SegmentRowProps) {
+  const readOnly = !canEditEditor();
+
   // _index and _displayIndex are available for future use
   void _index;
   void _displayIndex;
@@ -233,6 +237,8 @@ export const SegmentRow = memo(function SegmentRow({
     <div
       onClick={onSelect}
       onContextMenu={handleContextMenu}
+      onFocusCapture={() => setIsHovered(true)}
+      onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setIsHovered(false); }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -269,19 +275,13 @@ export const SegmentRow = memo(function SegmentRow({
       >
         {segment.metadata?.original_id || segment.metadata?.resname || (Number.isFinite(segment.segment_number) ? segment.segment_number + 1 : '—')}
         {/* Bookmark button - visible on hover or when bookmarked */}
-        <button
+        <Button variant="ghost" size="xs" iconOnly disabled={readOnly}
           onClick={handleToggleBookmark}
           style={{
             position: 'absolute',
             left: 0,
             top: '50%',
             transform: 'translateY(-50%)',
-            padding: '4px',
-            borderRadius: '9999px',
-            border: 'none',
-            backgroundColor: 'transparent',
-            cursor: 'pointer',
-            transition: 'all 0.15s',
             opacity: segmentIsBookmarked ? 1 : (isHovered ? 0.6 : 0),
             color: segmentIsBookmarked ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
           }}
@@ -292,9 +292,9 @@ export const SegmentRow = memo(function SegmentRow({
           ) : (
             <BookmarkBorderIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           )}
-        </button>
+        </Button>
         {/* Lock button - visible on hover or when locked */}
-        <button
+        <Button variant="ghost" size="xs" iconOnly disabled={readOnly}
           onClick={(e) => {
             e.stopPropagation();
             handleToggleLock();
@@ -304,12 +304,6 @@ export const SegmentRow = memo(function SegmentRow({
             right: 0,
             top: '50%',
             transform: 'translateY(-50%)',
-            padding: '4px',
-            borderRadius: '9999px',
-            border: 'none',
-            backgroundColor: 'transparent',
-            cursor: 'pointer',
-            transition: 'all 0.15s',
             opacity: segment.locked ? 1 : (isHovered ? 0.6 : 0),
             color: segment.locked ? '#d97706' : 'var(--hc-text-subtle)',
           }}
@@ -320,7 +314,7 @@ export const SegmentRow = memo(function SegmentRow({
           ) : (
             <LockOpenOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           )}
-        </button>
+        </Button>
       </div>
 
       {/* 2. Status Column - with click-to-change functionality and QA/Notes indicators */}
@@ -468,22 +462,16 @@ export const SegmentRow = memo(function SegmentRow({
           justifyContent: 'center',
         }}
       >
-        <button
+        <Button variant="ghost" size="sm" iconOnly
           onClick={handleOpenHistory}
           style={{
-            padding: '6px',
-            borderRadius: '9999px',
-            border: 'none',
-            backgroundColor: 'transparent',
             color: 'var(--hc-text-subtle)',
-            cursor: 'pointer',
-            transition: 'all 0.15s',
             opacity: isHovered ? 0.8 : 0,
           }}
           title="View revision history"
         >
           <HistoryOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-        </button>
+        </Button>
       </div>
     </div>
 

@@ -1,3 +1,4 @@
+import { Button, Select } from '../ui';
 /**
  * Batch QA Dialog
  *
@@ -99,31 +100,6 @@ const filterContainerStyle: CSSProperties = {
   gap: '8px',
 };
 
-const selectStyle: CSSProperties = {
-  padding: '6px 12px',
-  fontSize: '14px',
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  outline: 'none',
-};
-
-const refreshButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '6px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
 const statsTextStyle: CSSProperties = {
   fontSize: '14px',
   color: 'var(--hc-text-muted)',
@@ -205,6 +181,8 @@ const tableBodyStyle: CSSProperties = {
 
 const tableRowStyle: CSSProperties = {
   width: '100%',
+  height: 'auto',
+  whiteSpace: 'normal',
   display: 'flex',
   alignItems: 'center',
   textAlign: 'left',
@@ -433,38 +411,27 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             {/* Severity filter */}
             <div style={filterContainerStyle}>
               <FilterListOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0, color: 'var(--hc-text-muted)' }} />
-              <select
+              <Select
                 value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
-                style={selectStyle}
-              >
-                <option value="all">All issues</option>
-                <option value="error">Errors only</option>
-                <option value="warning">Warnings only</option>
-                <option value="info">Info only</option>
-              </select>
+                onChange={(value) => setSeverityFilter(String(value) as SeverityFilter)}
+                fullWidth
+                options={[{value:'all',label:'All issues'},{value:'error',label:'Errors only'},{value:'warning',label:'Warnings only'},{value:'info',label:'Info only'}]}
+                aria-label="Issue severity"
+              />
             </div>
 
             {/* Refresh button */}
-            <button
+            <Button variant="secondary"
               onClick={runBatchQa}
               disabled={isLoading}
-              style={{ ...refreshButtonStyle, opacity: isLoading ? 0.5 : 1 }}
-              onMouseEnter={(e) => {
-                if (!isLoading) {
-                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-              }}
+
             >
               <RefreshOutlinedIcon aria-hidden="true"
                 size={18}
                 style={{ flexShrink: 0, ...(isLoading ? spinnerStyle : {}) }}
                />
               Re-check
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -500,59 +467,40 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             <div style={tableContainerStyle}>
               {/* Table header */}
               <div style={tableHeaderStyle}>
-                <button
+                <Button variant="ghost"
                   onClick={() => handleSort('segment')}
                   style={{ ...tableHeaderCellStyle, width: '80px' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
+
                 >
                   Segment <SortIndicator field="segment" />
-                </button>
-                <button
+                </Button>
+                <Button variant="ghost"
                   onClick={() => handleSort('severity')}
                   style={{ ...tableHeaderCellStyle, width: '96px' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
+
                 >
                   Severity <SortIndicator field="severity" />
-                </button>
-                <button
+                </Button>
+                <Button variant="ghost"
                   onClick={() => handleSort('rule')}
                   style={{ ...tableHeaderCellStyle, width: '160px' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
+
                 >
                   Rule <SortIndicator field="rule" />
-                </button>
+                </Button>
                 <div style={{ ...tableCellStyle, flex: 1 }}>Message</div>
               </div>
 
               {/* Table body */}
               <div style={tableBodyStyle}>
                 {displayedIssues.map((item, index) => (
-                  <button
+                  <Button variant="ghost"
                     key={`${item.segmentId}-${index}`}
                     onClick={() => jumpToSegment(item.segmentId)}
                     style={tableRowStyle}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                    }}
+
                   >
+                    <span style={{ display: 'flex', alignItems: 'center', width: '100%', minWidth: 0 }}>
                     <div style={segmentCellStyle}>
                       #{item.segmentNumber}
                     </div>
@@ -570,7 +518,8 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                         </span>
                       )}
                     </div>
-                  </button>
+                    </span>
+                  </Button>
                 ))}
               </div>
             </div>

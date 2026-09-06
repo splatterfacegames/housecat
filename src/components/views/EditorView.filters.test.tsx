@@ -12,7 +12,6 @@ import type { ProjectFile, Segment } from '../../types';
 
 // Geometry belongs to native acceptance; keep the real grid controls and editor.
 vi.mock('../editor/AutoSizer', () => ({ default: () => null }));
-vi.mock('../editor/RightPanelToolbar', () => ({ EditorTools: () => null }));
 const observe = vi.fn();
 const loadSegments = vi.fn();
 const loadProjectSegments = vi.fn();

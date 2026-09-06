@@ -6,6 +6,7 @@
  */
 
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
+import { Button } from '../ui/Button';
 import { useEditorStore } from '../../stores/editorStore';
 import { useTmStore } from '../../stores/tmStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
@@ -353,21 +354,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             </span>
           )}
           {/* Lock indicator with toggle */}
-          <button
+          <Button type="button" variant={segment.locked ? "secondary" : "ghost"} size="xs" aria-pressed={segment.locked}
             onClick={() => lockSegment(!segment.locked)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '2px 6px',
-              borderRadius: '4px',
-              fontSize: '12px',
-              border: 'none',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-              backgroundColor: segment.locked ? '#fef3c7' : 'transparent',
-              color: segment.locked ? '#b45309' : 'var(--hc-text-subtle)',
-            }}
             title={segment.locked ? 'Click to unlock (Ctrl+L)' : 'Click to lock (Ctrl+L)'}
           >
             {segment.locked ? (
@@ -378,7 +366,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             ) : (
               <LockOpenIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
             )}
-          </button>
+          </Button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
           {/* Tag status indicator */}
@@ -500,132 +488,60 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {/* Copy source */}
-          <button
+          <Button type="button" variant="ghost" size="xs"
             onClick={copySourceToTarget}
             disabled={segment.locked}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 8px',
-              fontSize: '12px',
-              color: 'var(--hc-text)',
-              backgroundColor: 'transparent',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: segment.locked ? 'not-allowed' : 'pointer',
-              opacity: segment.locked ? 0.5 : 1,
-            }}
             title="Copy source (Ctrl+Shift+C)"
           >
             <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Copy source
-          </button>
+          </Button>
 
           {/* Insert best match */}
           {currentMatches.length > 0 && currentMatches[0] && (
-            <button
+            <Button type="button" variant="ghost" size="xs"
               onClick={() => insertMatch(currentMatches[0]!.tu.target)}
               disabled={segment.locked}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 8px',
-                fontSize: '12px',
-                color: 'var(--hc-text)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                cursor: segment.locked ? 'not-allowed' : 'pointer',
-                opacity: segment.locked ? 0.5 : 1,
-              }}
               title="Insert best match (Ctrl+1)"
             >
               <ArrowDownIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Insert match ({currentMatches[0]!.match_percentage}%)
-            </button>
+            </Button>
           )}
 
           {/* Insert next tag */}
           {missingTags.length > 0 && (
-            <button
+            <Button type="button" variant="ghost" size="xs"
               onClick={insertNextTag}
               disabled={segment.locked}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 8px',
-                fontSize: '12px',
-                color: '#d97706',
-                backgroundColor: 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                cursor: segment.locked ? 'not-allowed' : 'pointer',
-                opacity: segment.locked ? 0.5 : 1,
-              }}
               title="Insert next missing tag (F8)"
             >
               <LocalOfferOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               Insert tag ({missingTags.length})
-            </button>
+            </Button>
           )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {/* Navigation */}
-          <button
+          <Button type="button" variant="ghost" size="xs" iconOnly leftIcon={<ArrowUpIcon aria-hidden="true" size={16} />}
             onClick={previousSegment}
-            style={{
-              padding: '6px',
-              color: 'var(--hc-text)',
-              backgroundColor: 'transparent',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-            }}
             title="Previous segment (Ctrl+Up)"
-          >
-            <ArrowUpIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-          </button>
-          <button
+          />
+          <Button type="button" variant="ghost" size="xs" iconOnly leftIcon={<ArrowDownIcon aria-hidden="true" size={16} />}
             onClick={nextSegment}
-            style={{
-              padding: '6px',
-              color: 'var(--hc-text)',
-              backgroundColor: 'transparent',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-            }}
             title="Next segment (Ctrl+Down)"
-          >
-            <ArrowDownIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-          </button>
+          />
 
           {/* Confirm */}
-          <button
+          <Button type="button" variant="primary" size="sm"
             onClick={confirmSegment}
             disabled={segment.locked || !editingTarget.trim()}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '6px 12px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-primary)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: (segment.locked || !editingTarget.trim()) ? 'not-allowed' : 'pointer',
-              opacity: (segment.locked || !editingTarget.trim()) ? 0.5 : 1,
-            }}
             title="Confirm and next (Ctrl+Enter)"
           >
             <CheckIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Confirm
-          </button>
+          </Button>
         </div>
       </div>
     </div>

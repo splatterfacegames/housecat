@@ -5,6 +5,7 @@
  */
 
 import { useState, type CSSProperties } from 'react';
+import { Button } from '../ui/Button';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
@@ -57,32 +58,6 @@ const buttonGroupStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-};
-
-const buttonBaseStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  padding: '8px 12px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '3px',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const primaryButtonStyle: CSSProperties = {
-  ...buttonBaseStyle,
-  backgroundColor: 'var(--hc-primary)',
-  color: 'var(--hc-text-inverse)',
-};
-
-const secondaryButtonStyle: CSSProperties = {
-  ...buttonBaseStyle,
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: '1px solid var(--hc-border)',
 };
 
 const cardStyle: CSSProperties = {
@@ -143,28 +118,10 @@ const tableRowStyle: CSSProperties = {
   transition: 'background-color 0.1s',
 };
 
-const iconButtonStyle: CSSProperties = {
-  width: '32px',
-  height: '32px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  background: 'none',
-  border: 'none',
-  borderRadius: '3px',
-  cursor: 'pointer',
-  color: 'var(--hc-text-subtle)',
-  transition: 'background-color 0.1s, color 0.1s',
-};
-
 const nameCellStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '12px',
-  background: 'none',
-  border: 'none',
-  padding: 0,
-  cursor: 'pointer',
   textAlign: 'left',
   minWidth: 0,
 };
@@ -309,24 +266,20 @@ export function WelcomeView() {
             <p style={subtitleStyle}>Manage your translation projects</p>
           </div>
           <div style={buttonGroupStyle}>
-            <button
-              style={secondaryButtonStyle}
+            <Button
+              type="button" variant="secondary"
               onClick={openImportFileModal}
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
+              leftIcon={<FolderOpenOutlinedIcon size={18} />}
             >
-              <FolderOpenOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               <span>Import a file</span>
-            </button>
-            <button
+            </Button>
+            <Button
               onClick={openNewProjectModal}
-              style={primaryButtonStyle}
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
+              type="button" variant="primary"
+              leftIcon={<AddIcon size={18} />}
             >
-              <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               <span>Create project</span>
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -345,24 +298,20 @@ export function WelcomeView() {
                 files, then translate with your own memories and built-in version control.
               </p>
               <div style={{ ...buttonGroupStyle, justifyContent: 'center', marginBottom: '32px' }}>
-                <button
+                <Button
                   onClick={openNewProjectModal}
-                  style={primaryButtonStyle}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
+                  type="button" variant="primary"
+                  leftIcon={<AddIcon size={18} />}
                 >
-                  <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span>Create project</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   onClick={openImportFileModal}
-                  style={secondaryButtonStyle}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
+                  type="button" variant="secondary"
+                  leftIcon={<FileUploadOutlinedIcon size={18} />}
                 >
-                  <FileUploadOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span>Import a file</span>
-                </button>
+                </Button>
               </div>
               <div style={{
                 display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px',
@@ -377,7 +326,7 @@ export function WelcomeView() {
                   Icon={MemoryOutlinedIcon}
                   title="Master TM + Project TM"
                   description="Keep your career corpus protected while project work stays exportable."
-                  action={<button onClick={openNewTmModal} style={{ ...secondaryButtonStyle, marginTop: '10px', padding: '6px 8px', fontSize: '12px' }}>Set up Master TM</button>}
+                  action={<Button onClick={openNewTmModal} type="button" variant="secondary" size="sm" style={{ marginTop: '10px' }}>Set up Master TM</Button>}
                 />
                 <OnboardingCard
                   Icon={HistoryOutlinedIcon}
@@ -417,33 +366,30 @@ export function WelcomeView() {
                       onMouseLeave={() => setHoveredRow(null)}
                     >
                       {/* Star */}
-                      <button
+                      <Button
                         type="button"
                         aria-label={`Star ${project.name}`}
                         aria-pressed={isStarred}
                         title={isStarred ? `Unstar ${project.name}` : `Star ${project.name}`}
                         onClick={(e) => toggleStar(project.id, e)}
-                        style={{
-                          ...iconButtonStyle,
-                          color: isStarred ? 'var(--hc-warning)' : 'var(--hc-text-subtle)',
-                        }}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                      >
-                        {isStarred ? (
+                        variant="ghost" iconOnly size="sm"
+                        style={{ color: isStarred ? 'var(--hc-warning)' : 'var(--hc-text-subtle)' }}
+                        leftIcon={isStarred ? (
                           <StarIcon fill="currentColor" aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                         ) : (
                           <StarOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                         )}
-                      </button>
+                      />
 
                       {/* Name */}
-                      <button
+                      <Button
                         type="button"
                         aria-label={`Open project ${project.name}`}
                         onClick={() => openProject(project.id)}
-                        style={nameCellStyle}
+                        variant="ghost"
+                        style={{ justifyContent: 'flex-start', padding: 0, minWidth: 0 }}
                       >
+                        <span style={nameCellStyle}>
                         <div style={avatarStyle}>
                           {project.name.charAt(0).toUpperCase()}
                         </div>
@@ -455,7 +401,8 @@ export function WelcomeView() {
                             {project.stats.total_segments} segments
                           </div>
                         </div>
-                      </button>
+                        </span>
+                      </Button>
 
                       {/* Languages */}
                       <div style={langCellStyle}>

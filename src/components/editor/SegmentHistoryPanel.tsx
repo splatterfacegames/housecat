@@ -11,6 +11,7 @@
  */
 
 import { memo, useCallback } from 'react';
+import { Button } from '../ui';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useEditorStore } from '../../stores/editorStore';
 import type { SegmentRevision, RevisionSourceType } from '../../types';
@@ -290,24 +291,12 @@ const RevisionCard = memo(function RevisionCard({
           }}
         >
           {/* Diff selection buttons */}
-          <button
+          <Button variant={isSelectedA ? "primary" : "secondary"} size="xs"
             onClick={(e) => {
               e.stopPropagation();
               onSelectForDiff('A');
             }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 8px',
-              fontSize: '11px',
-              border: 'none',
-              borderRadius: 'var(--hc-radius-sm)',
-              backgroundColor: isSelectedA ? 'var(--hc-primary)' : 'var(--hc-n30)',
-              color: isSelectedA ? 'white' : 'var(--hc-text-subtle)',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-            }}
+            aria-pressed={isSelectedA}
             title="Select as comparison base"
           >
             {isSelectedA ? (
@@ -316,25 +305,13 @@ const RevisionCard = memo(function RevisionCard({
               <RadioButtonUncheckedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             )}
             A
-          </button>
-          <button
+          </Button>
+          <Button variant={isSelectedB ? "primary" : "secondary"} size="xs"
             onClick={(e) => {
               e.stopPropagation();
               onSelectForDiff('B');
             }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 8px',
-              fontSize: '11px',
-              border: 'none',
-              borderRadius: 'var(--hc-radius-sm)',
-              backgroundColor: isSelectedB ? 'var(--hc-primary)' : 'var(--hc-n30)',
-              color: isSelectedB ? 'white' : 'var(--hc-text-subtle)',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-            }}
+            aria-pressed={isSelectedB}
             title="Select for comparison"
           >
             {isSelectedB ? (
@@ -343,34 +320,21 @@ const RevisionCard = memo(function RevisionCard({
               <RadioButtonUncheckedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             )}
             B
-          </button>
+          </Button>
 
           <div style={{ flex: 1 }} />
 
           {/* Restore button */}
-          <button
+          <Button variant="ghost" size="xs"
             onClick={(e) => {
               e.stopPropagation();
               onRestore();
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 8px',
-              fontSize: '11px',
-              border: 'none',
-              borderRadius: 'var(--hc-radius-sm)',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-text-subtle)',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
             }}
             title="Restore this version"
           >
             <RestoreIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             Restore
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -577,21 +541,13 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
             </span>
           )}
         </div>
-        <button
+        <Button variant="ghost" size="xs"
+          iconOnly
           onClick={closePanel}
-          style={{
-            padding: '6px',
-            borderRadius: '9999px',
-            border: 'none',
-            backgroundColor: 'transparent',
-            color: 'var(--hc-text-subtle)',
-            cursor: 'pointer',
-            transition: 'all 0.15s',
-          }}
           title="Close panel"
         >
           <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-        </button>
+        </Button>
       </div>
 
       {/* Content */}
@@ -649,22 +605,12 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
           <div>
             {/* Clear diff selection button */}
             {(selectedRevisionA || selectedRevisionB) && (
-              <button
+              <Button variant="outline" size="sm" fullWidth
+                style={{ marginBottom: '16px' }}
                 onClick={clearDiffSelection}
-                style={{
-                  width: '100%',
-                  padding: '8px',
-                  marginBottom: '16px',
-                  fontSize: '12px',
-                  border: '1px dashed var(--hc-border)',
-                  borderRadius: 'var(--hc-radius-sm)',
-                  backgroundColor: 'transparent',
-                  color: 'var(--hc-text-subtle)',
-                  cursor: 'pointer',
-                }}
               >
                 Clear comparison selection
-              </button>
+              </Button>
             )}
 
             {/* Timeline */}

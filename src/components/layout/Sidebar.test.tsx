@@ -22,6 +22,20 @@ beforeEach(() => {
   load = vi.fn().mockResolvedValue(undefined); useEditorStore.setState({ loadSegments: load });
 });
 afterEach(cleanup);
+it('opens file and folder actions from the keyboard without changing selection', () => {
+  render(<Sidebar />);
+  const fileButton = screen.getByText('two.txt').closest('button')!;
+  fileButton.focus();
+  fireEvent.keyDown(fileButton, { key: 'F10', shiftKey: true });
+  expect(screen.getByRole('menu', { name: 'File actions' })).toBeTruthy();
+  expect(useProjectStore.getState().currentFile?.id).toBe('f');
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  const folderButton = screen.getByText('folder').closest('button')!;
+  folderButton.focus();
+  fireEvent.keyDown(folderButton, { key: 'ContextMenu' });
+  expect(screen.getByRole('menu', { name: 'Folder actions' })).toBeTruthy();
+  expect(load).not.toHaveBeenCalled();
+});
 it('exports the right-clicked file and closes its shared menu', () => {
   render(<Sidebar />);
   fireEvent.contextMenu(screen.getByText('two.txt'), { clientX: 40, clientY: 40 });

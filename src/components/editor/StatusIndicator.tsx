@@ -1,277 +1,65 @@
-/**
- * Status Indicator Component
- *
- * Shows segment translation status with click-to-change functionality.
- * Provides a dropdown menu to quickly change segment status.
- */
-
-import { useState, useRef, useEffect } from 'react';
-import { createPortal } from 'react-dom';
+/** HouseCat status semantics; popup interaction belongs to the shared context menu. */
+import { useState } from 'react';
+import { ContextMenu, type ActionPresentation } from '@jethac/tools-frontend-stack/ui';
+import { CircleCheck as CheckCircleIcon, Lock as LockOutlinedIcon, Check as CheckOutlinedIcon } from 'lucide-react';
 import type { SegmentStatus } from '../../types';
-
-// Icons
-import {
-  CircleCheck as CheckCircleIcon,
-  Lock as LockOutlinedIcon,
-  Check as CheckOutlinedIcon,
-  Pencil as EditOutlinedIcon,
-  Hourglass as HourglassEmptyOutlinedIcon,
-  BadgeCheck as VerifiedOutlinedIcon,
-  Ban as BlockOutlinedIcon,
-} from 'lucide-react';
+import { canEditEditor } from '../../lib/editorAuthority';
+import { Button } from '../ui/Button';
+import { toast } from '../ui/Toast';
 
 interface StatusIndicatorProps {
   status: SegmentStatus;
   locked?: boolean;
-  onStatusChange?: (status: SegmentStatus) => void;
+  onStatusChange?: (status: SegmentStatus) => void | Promise<void>;
   disabled?: boolean;
 }
 
-const STATUS_OPTIONS: { value: SegmentStatus; label: string; icon: React.ReactNode; color: string }[] = [
-  {
-    value: 'draft',
-    label: 'Draft',
-    icon: <EditOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
-    color: '#d97706'
-  },
-  {
-    value: 'translated',
-    label: 'Translated',
-    icon: <HourglassEmptyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
-    color: '#16a34a'
-  },
-  {
-    value: 'reviewed',
-    label: 'Reviewed',
-    icon: <CheckCircleIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
-    color: 'var(--hc-primary)'
-  },
-  {
-    value: 'approved',
-    label: 'Approved',
-    icon: <VerifiedOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
-    color: '#16a34a'
-  },
-  {
-    value: 'rejected',
-    label: 'Rejected',
-    icon: <BlockOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
-    color: '#dc2626'
-  },
+const STATUS_OPTIONS: { value: SegmentStatus; label: string }[] = [
+  { value: 'draft', label: 'Draft' },
+  { value: 'translated', label: 'Translated' },
+  { value: 'reviewed', label: 'Reviewed' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
 ];
+const items = STATUS_OPTIONS.map(option => ({ id: option.value, actionId: option.value }));
 
-export function StatusIndicator({
-  status,
-  locked = false,
-  onStatusChange,
-  disabled = false,
-}: StatusIndicatorProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [isHovered, setIsHovered] = useState(false);
-  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
+export function StatusIndicator({ status, locked = false, onStatusChange, disabled = false }: StatusIndicatorProps) {
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const actions: ActionPresentation[] = STATUS_OPTIONS.map(option => ({
+    id: option.value,
+    label: `${option.label}${option.value === status ? ' (current)' : ''}`,
+    disabled: option.value === status || locked || disabled || !onStatusChange,
+    onInvoke: async () => {
+      if (locked || disabled || !onStatusChange || option.value === status) return;
+      if (!canEditEditor()) { toast.error('Use the editor window to change segment status.'); return; }
+      try { await onStatusChange(option.value); }
+      catch (error) { toast.error(error instanceof Error ? error.message : 'Could not change segment status.'); }
+    },
+  }));
 
-  // Close menu when clicking outside
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node) &&
-          buttonRef.current && !buttonRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
-  }, [isOpen]);
-
-  // Close on escape
-  useEffect(() => {
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
-      }
-    }
-
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      return () => document.removeEventListener('keydown', handleEscape);
-    }
-  }, [isOpen]);
-
-  const handleClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!locked && !disabled && onStatusChange) {
-      if (!isOpen && buttonRef.current) {
-        const rect = buttonRef.current.getBoundingClientRect();
-        setMenuPosition({
-          top: rect.bottom + 4,
-          left: rect.left + rect.width / 2,
-        });
-      }
-      setIsOpen(!isOpen);
-    }
-  };
-
-  const handleStatusSelect = (newStatus: SegmentStatus) => {
-    if (onStatusChange && newStatus !== status) {
-      onStatusChange(newStatus);
-    }
-    setIsOpen(false);
-  };
-
-  // Locked state - show status with lock badge overlay
-  if (locked) {
-    return (
-      <div
-        style={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-        title={`${status} (Locked)`}
-      >
-        {renderStatusIcon(status)}
-        <div
-          style={{
-            position: 'absolute',
-            bottom: '-2px',
-            right: '-2px',
-            backgroundColor: 'var(--hc-bg-card)',
-            borderRadius: '9999px',
-            padding: '2px',
-          }}
-        >
-          <LockOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0, color: '#d97706' }} />
-        </div>
-      </div>
-    );
+  if (locked || disabled || !onStatusChange) {
+    return <div title={locked ? `${status} (Locked)` : status}
+      style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      {renderStatusIcon(status)}
+      {locked && <span style={{ position: 'absolute', bottom: -2, right: -2, backgroundColor: 'var(--hc-bg-card)', borderRadius: '50%', padding: 2 }}>
+        <LockOutlinedIcon aria-hidden="true" size={10} style={{ color: '#d97706' }} />
+      </span>}
+    </div>;
   }
 
-  // Read-only state (no onStatusChange)
-  if (!onStatusChange || disabled) {
-    return (
-      <div
-        style={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-        title={status}
-      >
-        {renderStatusIcon(status)}
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ position: 'relative' }}>
-      <button
-        ref={buttonRef}
-        onClick={handleClick}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '32px',
-          height: '32px',
-          borderRadius: '9999px',
-          border: 'none',
-          backgroundColor: isHovered ? 'var(--hc-bg-hover)' : 'transparent',
-          cursor: 'pointer',
-          transition: 'all 0.15s',
-        }}
-        title={`Status: ${status} (click to change)`}
-      >
-        {renderStatusIcon(status)}
-      </button>
-
-      {/* Dropdown menu - rendered in portal to escape overflow containers */}
-      {isOpen && menuPosition && createPortal(
-        <div
-          ref={menuRef}
-          style={{
-            position: 'fixed',
-            top: menuPosition.top,
-            left: menuPosition.left,
-            transform: 'translateX(-50%)',
-            zIndex: 9999,
-            backgroundColor: 'var(--hc-bg-card)',
-            borderRadius: '8px',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-            border: '1px solid var(--hc-border)',
-            minWidth: '150px',
-            overflow: 'hidden',
-          }}
-        >
-          {STATUS_OPTIONS.map((option) => (
-            <StatusOptionButton
-              key={option.value}
-              option={option}
-              isSelected={option.value === status}
-              onClick={() => handleStatusSelect(option.value)}
-            />
-          ))}
-        </div>,
-        document.body
-      )}
-    </div>
-  );
-}
-
-function StatusOptionButton({
-  option,
-  isSelected,
-  onClick,
-}: {
-  option: typeof STATUS_OPTIONS[0];
-  isSelected: boolean;
-  onClick: () => void;
-}) {
-  const [isHovered, setIsHovered] = useState(false);
-
-  return (
-    <button
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        width: '100%',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        padding: '8px 12px',
-        fontSize: '14px',
-        textAlign: 'left',
-        border: 'none',
-        cursor: 'pointer',
-        transition: 'all 0.15s',
-        backgroundColor: isSelected
-          ? 'rgba(66, 133, 244, 0.1)'
-          : isHovered
-            ? 'var(--hc-bg-hover)'
-            : 'var(--hc-bg-card)',
-        color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
-      }}
-    >
-      <span style={{ color: option.color }}>{option.icon}</span>
-      <span>{option.label}</span>
-      {isSelected && (
-        <CheckOutlinedIcon aria-hidden="true"
-          size={14} style={{ flexShrink: 0, marginLeft: 'auto', color: 'var(--hc-primary)' }}
-        />
-      )}
-    </button>
-  );
+  return <div onClick={event => event.stopPropagation()}>
+    <Button variant="ghost" size="sm" iconOnly aria-haspopup="menu" aria-expanded={position !== null}
+      title={`Status: ${status} (click to change)`} aria-label={`Status: ${status} (click to change)`}
+      onClick={event => {
+        if (!canEditEditor()) { toast.error('Use the editor window to change segment status.'); return; }
+        event.currentTarget.focus();
+        const rect = event.currentTarget.getBoundingClientRect();
+        setPosition(position ? null : { x: rect.left, y: rect.bottom + 4 });
+      }}>
+      {renderStatusIcon(status)}
+    </Button>
+    <ContextMenu position={position} onClose={() => setPosition(null)} label="Segment status" items={items} actions={actions} />
+  </div>;
 }
 
 function renderStatusIcon(status: SegmentStatus) {

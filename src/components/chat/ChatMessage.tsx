@@ -5,6 +5,7 @@
  * markdown rendering for assistant messages, and action buttons.
  */
 
+import { Button } from '../ui/Button';
 import { useState, useCallback } from 'react';
 import type { ChatMessage as ChatMessageType } from '../../types/chat';
 
@@ -254,24 +255,14 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
               transition: 'opacity 0.15s ease',
             }}
           >
-            <button
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
               onClick={handleCopy}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 8px',
-                fontSize: '11px',
-                color: 'var(--hc-text-subtle)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
               title="Copy to clipboard"
             >
-              {copied ? (
+              <span className="inline-flex items-center gap-2">{copied ? (
                 <>
                   <CheckOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   Copied
@@ -281,30 +272,20 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
                   <ContentCopyOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   Copy
                 </>
-              )}
-            </button>
+              )}</span>
+            </Button>
 
             {onUseAsPrompt && (
-              <button
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
                 onClick={handleUseAsPrompt}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '4px 8px',
-                  fontSize: '11px',
-                  color: 'var(--hc-text-subtle)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
                 title="Use this as a prompt template"
+                leftIcon={<LightbulbOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />}
               >
-                <LightbulbOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                 Use as prompt
-              </button>
+              </Button>
             )}
           </div>
         )}

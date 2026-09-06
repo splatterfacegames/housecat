@@ -1,16 +1,15 @@
+import { Button } from '../ui';
 /**
  * Propagation Dialog Component
  *
  * Confirmation dialog for propagating translations to identical segments.
  * Shows a preview of which segments will receive the translation.
  */
-
 import { useState, useMemo, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import type { Segment } from '../../types';
 import { useEditorStore } from '../../stores/editorStore';
-
 interface PropagationDialogProps {
   /** Whether the dialog is open */
   isOpen: boolean;
@@ -21,21 +20,18 @@ interface PropagationDialogProps {
   /** List of identical segments that can receive the translation */
   identicalSegments: Segment[];
 }
-
 // Styles
 const containerStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: '16px',
 };
-
 const sourcePreviewStyle: CSSProperties = {
   padding: '16px',
   backgroundColor: 'var(--hc-bg-secondary)',
   borderRadius: '8px',
   border: '1px solid var(--hc-border)',
 };
-
 const sourceHeaderStyle: CSSProperties = {
   fontSize: '12px',
   fontWeight: 500,
@@ -44,45 +40,29 @@ const sourceHeaderStyle: CSSProperties = {
   letterSpacing: '0.04em',
   marginBottom: '8px',
 };
-
 const sourceTextStyle: CSSProperties = {
   fontSize: '14px',
   color: 'var(--hc-text)',
   marginBottom: '8px',
 };
-
 const translationTextStyle: CSSProperties = {
   color: 'var(--hc-primary)',
 };
-
 const infoRowStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
   fontSize: '14px',
 };
-
 const infoTextStyle: CSSProperties = {
   color: 'var(--hc-text-muted)',
 };
-
-const selectAllButtonStyle: CSSProperties = {
-  background: 'none',
-  border: 'none',
-  color: 'var(--hc-primary)',
-  fontWeight: 500,
-  cursor: 'pointer',
-  padding: 0,
-  fontSize: '14px',
-};
-
 const segmentListStyle: CSSProperties = {
   maxHeight: '256px',
   overflowY: 'auto',
   border: '1px solid var(--hc-border)',
   borderRadius: '8px',
 };
-
 const segmentItemStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'flex-start',
@@ -92,52 +72,43 @@ const segmentItemStyle: CSSProperties = {
   transition: 'background-color 0.15s',
   borderBottom: '1px solid var(--hc-border)',
 };
-
 const segmentItemSelectedStyle: CSSProperties = {
   ...segmentItemStyle,
   backgroundColor: 'var(--hc-primary-subtle)',
 };
-
 const checkboxContainerStyle: CSSProperties = {
   paddingTop: '2px',
 };
-
 const segmentInfoStyle: CSSProperties = {
   flex: 1,
   minWidth: 0,
 };
-
 const segmentHeaderStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
   marginBottom: '4px',
 };
-
 const segmentNumberStyle: CSSProperties = {
   fontSize: '12px',
   fontFamily: 'monospace',
   color: 'var(--hc-text-muted)',
 };
-
 const badgeStyle: CSSProperties = {
   fontSize: '12px',
   padding: '2px 6px',
   borderRadius: '4px',
 };
-
 const warningBadgeStyle: CSSProperties = {
   ...badgeStyle,
   backgroundColor: 'rgba(245, 158, 11, 0.1)',
   color: '#d97706',
 };
-
 const errorBadgeStyle: CSSProperties = {
   ...badgeStyle,
   backgroundColor: 'rgba(239, 68, 68, 0.1)',
   color: '#dc2626',
 };
-
 const currentTranslationStyle: CSSProperties = {
   fontSize: '12px',
   color: 'var(--hc-text-muted)',
@@ -145,7 +116,6 @@ const currentTranslationStyle: CSSProperties = {
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 };
-
 const warningBoxStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'flex-start',
@@ -156,52 +126,12 @@ const warningBoxStyle: CSSProperties = {
   fontSize: '14px',
   color: '#92400e',
 };
-
 const warningIconStyle: CSSProperties = {
   width: '20px',
   height: '20px',
   flexShrink: 0,
   marginTop: '2px',
 };
-
-const cancelButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const propagateButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
-};
-
-const spinnerStyle: CSSProperties = {
-  width: '16px',
-  height: '16px',
-  animation: 'spin 1s linear infinite',
-};
-
 /**
  * Checkbox icon for selection state
  */
@@ -223,7 +153,6 @@ function CheckboxIcon({ checked }: { checked: boolean }) {
     </svg>
   );
 }
-
 /**
  * Propagation Dialog
  */
@@ -234,12 +163,10 @@ export function PropagationDialog({
   identicalSegments,
 }: PropagationDialogProps) {
   const { propagateTranslation, undoLastPropagation } = useEditorStore();
-
   // Track which segments are selected for propagation
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [selectAll, setSelectAll] = useState(true);
-
   // Reset selection when dialog opens
   useMemo(() => {
     if (isOpen) {
@@ -247,7 +174,6 @@ export function PropagationDialog({
       setSelectAll(true);
     }
   }, [isOpen, identicalSegments]);
-
   // Toggle a single segment
   const toggleSegment = (id: string) => {
     setSelectedIds(prev => {
@@ -262,7 +188,6 @@ export function PropagationDialog({
       return next;
     });
   };
-
   // Toggle all segments
   const toggleAll = () => {
     if (selectAll) {
@@ -272,16 +197,13 @@ export function PropagationDialog({
     }
     setSelectAll(!selectAll);
   };
-
   // Handle propagation
   const handlePropagate = async () => {
     if (!sourceSegment || selectedIds.size === 0) return;
-
     setLoading(true);
     try {
       const result = await propagateTranslation(sourceSegment.id, Array.from(selectedIds));
       onClose();
-
       // Show success toast with undo action
       toast.success(`Propagated to ${result.count} segment${result.count !== 1 ? 's' : ''}`, {
         title: 'Translation Propagated',
@@ -303,14 +225,11 @@ export function PropagationDialog({
       setLoading(false);
     }
   };
-
   // Guard clause
   if (!sourceSegment) return null;
-
   const selectedCount = selectedIds.size;
   const totalCount = identicalSegments.length;
   const hasExistingTranslations = identicalSegments.some(s => s.target);
-
   return (
     <Modal
       isOpen={isOpen}
@@ -319,60 +238,21 @@ export function PropagationDialog({
       size="lg"
       footer={
         <>
-          <button
+          <Button variant="secondary"
             type="button"
             onClick={onClose}
             disabled={loading}
-            style={loading ? { ...cancelButtonStyle, ...disabledStyle } : cancelButtonStyle}
-            onMouseEnter={(e) => {
-              if (!loading) {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-            }}
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button variant="primary"
             type="button"
             onClick={handlePropagate}
             disabled={loading || selectedCount === 0}
-            style={(loading || selectedCount === 0) ? { ...propagateButtonStyle, ...disabledStyle } : propagateButtonStyle}
-            onMouseEnter={(e) => {
-              if (!loading && selectedCount > 0) {
-                e.currentTarget.style.opacity = '0.9';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.opacity = (loading || selectedCount === 0) ? '0.5' : '1';
-            }}
+            loading={loading}
           >
-            {loading && (
-              <svg
-                style={spinnerStyle}
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  style={{ opacity: 0.25 }}
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  style={{ opacity: 0.75 }}
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                />
-              </svg>
-            )}
             Propagate to {selectedCount} segment{selectedCount !== 1 ? 's' : ''}
-          </button>
+          </Button>
         </>
       }
     >
@@ -390,33 +270,23 @@ export function PropagationDialog({
             <span style={translationTextStyle}>{sourceSegment.target}</span>
           </div>
         </div>
-
         {/* Segment count info */}
         <div style={infoRowStyle}>
           <span style={infoTextStyle}>
             Found {totalCount} identical segment{totalCount !== 1 ? 's' : ''} to propagate to:
           </span>
-          <button
+          <Button variant="ghost"
             type="button"
             onClick={toggleAll}
-            style={selectAllButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.textDecoration = 'underline';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.textDecoration = 'none';
-            }}
           >
             {selectAll ? 'Deselect All' : 'Select All'}
-          </button>
+          </Button>
         </div>
-
         {/* Segment list */}
         <div style={segmentListStyle}>
           {identicalSegments.map(segment => {
             const isSelected = selectedIds.has(segment.id);
             const hasExistingTranslation = !!segment.target;
-
             return (
               <div
                 key={segment.id}
@@ -437,7 +307,6 @@ export function PropagationDialog({
                 <div style={checkboxContainerStyle}>
                   <CheckboxIcon checked={isSelected} />
                 </div>
-
                 {/* Segment info */}
                 <div style={segmentInfoStyle}>
                   <div style={segmentHeaderStyle}>
@@ -455,7 +324,6 @@ export function PropagationDialog({
                       </span>
                     )}
                   </div>
-
                   {/* Current translation if exists */}
                   {hasExistingTranslation && (
                     <div style={currentTranslationStyle}>
@@ -467,7 +335,6 @@ export function PropagationDialog({
             );
           })}
         </div>
-
         {/* Warning for segments with existing translations */}
         {hasExistingTranslations && (
           <div style={warningBoxStyle}>
@@ -487,5 +354,4 @@ export function PropagationDialog({
     </Modal>
   );
 }
-
 export default PropagationDialog;

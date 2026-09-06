@@ -1,3 +1,4 @@
+import { Button } from '../ui';
 /**
  * TM Import Modal Component
  *
@@ -43,6 +44,9 @@ const containerStyle: CSSProperties = {
 };
 
 const dropzoneStyle: CSSProperties = {
+  height: 'auto',
+  minWidth: 0,
+  whiteSpace: 'normal',
   border: '2px dashed var(--hc-border)',
   borderRadius: '12px',
   padding: '32px',
@@ -65,6 +69,8 @@ const dropzoneDisabledStyle: CSSProperties = {
 
 const dropzoneContentStyle: CSSProperties = {
   display: 'flex',
+  minWidth: 0,
+  width: '100%',
   flexDirection: 'column',
   alignItems: 'center',
   gap: '12px',
@@ -79,11 +85,14 @@ const iconSelectedStyle: CSSProperties = {
 };
 
 const fileNameStyle: CSSProperties = {
+  display: 'block',
+  overflowWrap: 'anywhere',
   fontWeight: 500,
   color: 'var(--hc-text)',
 };
 
 const helpTextStyle: CSSProperties = {
+  display: 'block',
   fontSize: '14px',
   color: 'var(--hc-text-muted)',
   marginTop: '4px',
@@ -172,34 +181,8 @@ const errorMessageStyle: CSSProperties = {
   opacity: 0.8,
 };
 
-const cancelButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
 
-const primaryButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
 
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
-};
 
 export function TMImportModal({
   isOpen,
@@ -312,50 +295,30 @@ export function TMImportModal({
       closeOnEscape={state !== 'importing'}
       footer={
         state === 'complete' ? (
-          <button
+          <Button variant="primary"
             type="button"
             onClick={handleClose}
-            style={primaryButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.opacity = '0.9';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.opacity = '1';
-            }}
+
           >
             Done
-          </button>
+          </Button>
         ) : state !== 'importing' ? (
           <>
-            <button
+            <Button variant="secondary"
               type="button"
               onClick={handleClose}
-              style={cancelButtonStyle}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-              }}
+
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button variant="primary"
               type="button"
               onClick={handleImport}
               disabled={!filePath}
-              style={!filePath ? { ...primaryButtonStyle, ...disabledStyle } : primaryButtonStyle}
-              onMouseEnter={(e) => {
-                if (filePath) {
-                  e.currentTarget.style.opacity = '0.9';
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.opacity = !filePath ? '0.5' : '1';
-              }}
+
             >
               Import
-            </button>
+            </Button>
           </>
         ) : null
       }
@@ -363,7 +326,7 @@ export function TMImportModal({
       <div style={containerStyle}>
         {/* File Selection */}
         {state !== 'complete' && (
-          <div
+          <Button variant="outline" fullWidth disabled={state === 'importing'}
             onClick={state === 'importing' ? undefined : handleSelectFile}
             style={
               state === 'importing'
@@ -372,41 +335,29 @@ export function TMImportModal({
                   ? dropzoneWithFileStyle
                   : dropzoneStyle
             }
-            onMouseEnter={(e) => {
-              if (state !== 'importing' && !filePath) {
-                e.currentTarget.style.borderColor = 'var(--hc-primary)';
-                e.currentTarget.style.backgroundColor = 'var(--hc-primary-subtle)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!filePath) {
-                e.currentTarget.style.borderColor = 'var(--hc-border)';
-                e.currentTarget.style.backgroundColor = 'transparent';
-              }
-            }}
           >
             {filePath ? (
-              <div style={dropzoneContentStyle}>
+              <span style={dropzoneContentStyle}>
                 <InsertDriveFileOutlinedIcon aria-hidden="true" size={48} style={{ flexShrink: 0, ...iconSelectedStyle }} />
-                <div>
-                  <p style={fileNameStyle}>{filename}</p>
-                  <p style={helpTextStyle}>
+                <span>
+                  <span style={fileNameStyle}>{filename}</span>
+                  <span style={helpTextStyle}>
                     Click to select a different file
-                  </p>
-                </div>
-              </div>
+                  </span>
+                </span>
+              </span>
             ) : (
-              <div style={dropzoneContentStyle}>
+              <span style={dropzoneContentStyle}>
                 <UploadFileOutlinedIcon aria-hidden="true" size={48} style={{ flexShrink: 0, ...iconStyle }} />
-                <div>
-                  <p style={fileNameStyle}>Select TMX File</p>
-                  <p style={helpTextStyle}>
+                <span>
+                  <span style={fileNameStyle}>Select TMX File</span>
+                  <span style={helpTextStyle}>
                     Click to browse for a .tmx file
-                  </p>
-                </div>
-              </div>
+                  </span>
+                </span>
+              </span>
             )}
-          </div>
+          </Button>
         )}
 
         {/* Progress */}

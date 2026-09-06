@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Copy, TriangleAlert } from 'lucide-react';
 import { useEditorStore } from '../../stores/editorStore';
 import { Button } from '../ui/Button';
+import { Textarea } from '../ui/Input';
 import { ConfirmModal, Modal } from '../ui/Modal';
 
 export function DraftConflictNotice() {
@@ -58,7 +59,7 @@ export function DraftConflictNotice() {
         <Button variant="danger" disabled={pending} onClick={() => setConfirming(true)}>Discard draft and reload…</Button>
       </>}>
       <p>The saved translation changed while you were editing. Copy your draft before discarding it to load the latest translation. Saving is paused until this is resolved.</p>
-      <textarea aria-label="Your unsaved draft" readOnly value={editingTarget} style={{ width: '100%', minHeight: 160, resize: 'vertical', padding: 8, boxSizing: 'border-box', color: 'var(--hc-text)', background: 'var(--hc-bg)', border: '1px solid var(--hc-border)', borderRadius: 4, font: 'inherit' }} />
+      <Textarea fullWidth aria-label="Your unsaved draft" readOnly value={editingTarget} style={{ minHeight: 160, resize: 'vertical' }} />
       <Button variant="secondary" onClick={() => { void copyDraft(); }}><Copy size={16} aria-hidden="true" />Copy draft</Button>
       {copyFeedback && <p role="status">{copyFeedback}</p>}
       {reloadError && <p role="alert">{reloadError}</p>}

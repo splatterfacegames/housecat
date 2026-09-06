@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { Button } from '../ui/Button';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ALL_LANGUAGES } from '../../types/settings';
 import {
@@ -126,36 +127,16 @@ export function SetupWizard() {
             {ALL_LANGUAGES.map((lang) => {
               const isSelected = selectedLanguages.includes(lang.code);
               return (
-                <button
+                <Button
+                  type="button"
                   key={lang.code}
                   onClick={() => toggleLanguage(lang.code)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    border: isSelected
-                      ? '2px solid var(--hc-primary)'
-                      : '2px solid transparent',
-                    backgroundColor: isSelected
-                      ? 'var(--hc-primary-subtle)'
-                      : 'transparent',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    transition: 'all 0.15s',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                    }
-                  }}
+                  aria-pressed={isSelected}
+                  variant={isSelected ? 'secondary' : 'ghost'}
+                  fullWidth
+                  style={{ justifyContent: 'flex-start', textAlign: 'left' }}
                 >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                   <div
                     style={{
                       width: '20px',
@@ -210,7 +191,8 @@ export function SetupWizard() {
                   >
                     {lang.code}
                   </span>
-                </button>
+                  </span>
+                </Button>
               );
             })}
           </div>
@@ -239,32 +221,15 @@ export function SetupWizard() {
                 ? 'Select at least 1 more language'
                 : `${selectedLanguages.length} languages selected`}
           </p>
-          <button
+          <Button
+            type="button"
             onClick={handleComplete}
             disabled={!isValid || isSaving}
-            style={{
-              padding: '12px 32px',
-              fontSize: '16px',
-              fontWeight: 600,
-              backgroundColor: isValid ? 'var(--hc-primary)' : 'var(--hc-n40)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '6px',
-              cursor: isValid ? 'pointer' : 'not-allowed',
-              opacity: isSaving ? 0.7 : 1,
-              transition: 'all 0.15s',
-            }}
-            onMouseEnter={(e) => {
-              if (isValid && !isSaving) {
-                e.currentTarget.style.opacity = '0.9';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.opacity = isSaving ? '0.7' : '1';
-            }}
+            loading={isSaving}
+            size="lg"
           >
             {isSaving ? 'Saving...' : 'Get Started'}
-          </button>
+          </Button>
           <p
             style={{
               fontSize: '12px',

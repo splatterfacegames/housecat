@@ -10,6 +10,8 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { glossaryApi } from '../../lib/api';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
 import type { GlossaryEntry } from '../../types';
 
 // Icons
@@ -114,54 +116,22 @@ export function GlossaryPanel() {
                 {matchingTerms.length}
               </span>
             )}
-            <button
-              onClick={openAddGlossaryTermModal}
-              style={{
-                padding: '6px',
-                borderRadius: '50%',
-                color: 'var(--hc-text-subtle)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-              title="Add new term (Ctrl+Shift+G)"
-            >
-              <AddOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-            </button>
+            <Button variant="ghost" size="sm" iconOnly onClick={openAddGlossaryTermModal}
+              title="Add new term (Ctrl+Shift+G)" aria-label="Add new term (Ctrl+Shift+G)">
+              <AddOutlinedIcon aria-hidden="true" size={18} />
+            </Button>
           </div>
         </div>
 
-        {/* Search */}
-        <div style={{ position: 'relative' }}>
-          <SearchOutlinedIcon aria-hidden="true"
-            size={18} style={{ flexShrink: 0, position: 'absolute',
-              left: '12px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)', }}
-          />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            placeholder="Search terms..."
-            style={{
-              width: '100%',
-              paddingLeft: '40px',
-              paddingRight: '16px',
-              paddingTop: '10px',
-              paddingBottom: '10px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '9999px',
-              fontSize: '12px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-            }}
-          />
-        </div>
+        <Input aria-label="Search terms" fullWidth size="sm" value={searchQuery}
+          leftIcon={<SearchOutlinedIcon aria-hidden="true" size={18} />}
+          onChange={event => setSearchQuery(event.target.value)} placeholder="Search terms..."
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.ctrlKey && !event.metaKey && !event.altKey) void handleSearch();
+          }} />
       </div>
 
       {/* Content */}

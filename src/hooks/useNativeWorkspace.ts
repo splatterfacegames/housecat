@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { DockLayout } from '@jethac/tools-frontend-stack/ui';
 import { createNativeWorkspace, type NativeWorkspace, type NativeWorkspaceState } from '../lib/nativeWorkspace';
 import { registerEditorIntentDispatcher } from '../lib/editorCommands';
+import { registerLogoutDispatcher } from '../lib/sessionCommands';
 import { isTauri } from '../lib/tauri';
 import { editorToolIds, editorToolPanelId } from '../components/workspace/editorToolPanels';
 
@@ -53,6 +54,7 @@ export function useNativeWorkspace(enabled: boolean) {
     let stopClose: (() => void) | undefined;
     let stopState: (() => void) | undefined;
     let stopDispatch: (() => void) | undefined;
+    let stopLogout: (() => void) | undefined;
     const fail = (error: unknown) => {
       if (active) setState(previous => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
     };
@@ -65,6 +67,7 @@ export function useNativeWorkspace(enabled: boolean) {
       setRuntime(current);
       stopState = current.subscribe(() => { if (active) setState(current.getState()); });
       stopDispatch = registerEditorIntentDispatcher(current.dispatchIntent);
+      stopLogout = registerLogoutDispatcher(current.requestLogout);
       setState(current.getState());
       void (async () => {
         const stop = await nativeWindow.onCloseRequested(event => {
@@ -81,7 +84,7 @@ export function useNativeWorkspace(enabled: boolean) {
     return () => {
       active = false;
       if (activeRuntime.current === workspace) activeRuntime.current = null;
-      stopClose?.(); stopState?.(); stopDispatch?.(); workspace?.dispose();
+      stopClose?.(); stopState?.(); stopDispatch?.(); stopLogout?.(); workspace?.dispose();
     };
   }, [native, enabled, captureLayout]);
 

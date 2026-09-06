@@ -37,3 +37,15 @@ A clean checkout installed and built the frontend and custom-protocol desktop ex
 The consumer pins shared JavaScript and Rust dependencies to `03e947421f5f863dca22aec7ee77b8f0e296d1a8`. Reusable panel error recovery, context menus, and Button icon/layout corrections are filed as shared repository PRs 6, 7, and 8. We have not merged them.
 
 Combined frontend validation passes: 339 tests in 52 files, TypeScript and lint. Remaining final acceptance includes the current native rebuild, correct picker-path import/export, enlarged native UI, CSP diagnostics, and clean installation of the final committed consumer. Earlier native evidence does not certify all later control changes. Legacy bulk/status/lock writes are not a completed global revision-check migration.
+
+## Clean native roundtrip at eeb9a9f
+
+Fresh npm ci, production build and locked custom-protocol desktop build passed from the detached consumer checkout; npm reported zero audit findings. The first working-tree native build ended without a completion result and was not counted. The clean build completed successfully in 1m26s.
+
+The rebuilt native application retained the saved Light theme. Create Project selected the intended `artifacts\native-acceptance\roundtrip-project` folder through the native picker. The automation now uses cross-process edit messages and reads the field back before accepting it; the former SetWindowText approach did not set the other process's edit control.
+
+Imported `fresh-import.xlf` through the native Open dialog, selected each row, typed French targets, and confirmed both. Export used the native Save dialog. Its format filter appended `.xliff`, producing `fresh-export.xlf.xliff`. Readonly SQLite and XML assertions verified the exact project path, both reviewed segments with revision at least 2, and matching source/target pairs including Japanese text. Closing, restarting, and reopening the project restored both translations.
+
+Evidence: `native-fresh-project.png`, `native-import-layout-fixed.png`, `native-fresh-translated.png`, `native-fresh-restarted.png`, exported XML, and `verify_roundtrip.py` in the ignored acceptance artifacts. The compact Import dialog has no horizontal clipping and its picker prompt is vertically arranged. Folder/toolbar icons render with shared Button. This run also exposed a file-tree horizontal overflow; a later sidebar fix still needs rebuilt visual confirmation.
+
+The final code audit found logout bypassing native release and remaining bespoke status/batch/search controls. Corrections are being integrated after this native run. This roundtrip does not certify those later changes, native 200% zoom, IME composition, or complete CSP diagnostics.

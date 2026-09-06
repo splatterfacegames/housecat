@@ -225,3 +225,23 @@ it('dismisses a refused-close error without retrying hydration or releasing the 
   f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
   expect(f.runtime.getState().error).toBeNull(); f.runtime.dispose();
 });
+
+it('does not log out a clean nonowner main while its native child still exists', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady(); f.own(false);
+  vi.mocked(f.host.endSession).mockRejectedValue(new Error('children remain'));
+  const logout = vi.fn(); await expect(f.runtime.requestLogout(logout)).rejects.toThrow('children remain');
+  expect(logout).not.toHaveBeenCalled(); expect(f.runtime.getState().ready).toBe(true); f.runtime.dispose();
+});
+
+it('flushes and releases the native main session before account logout without closing the window', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  const logout = vi.fn(() => { expect(f.host.endSession).toHaveBeenCalledOnce(); expect(f.runtime.getState().host).toBeNull(); });
+  await f.runtime.requestLogout(logout);
+  expect(f.domain.flushDraft).toHaveBeenCalledOnce(); expect(logout).toHaveBeenCalledOnce(); expect(f.destroyWindow).not.toHaveBeenCalled(); f.runtime.dispose();
+});
+
+it('rejects secondary account logout without abandoning its session', async () => {
+  const f = fixture(true, true); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  const logout = vi.fn(); await expect(f.runtime.requestLogout(logout)).rejects.toThrow('main window');
+  expect(logout).not.toHaveBeenCalled(); expect(f.host.dispose).not.toHaveBeenCalled(); f.runtime.dispose();
+});

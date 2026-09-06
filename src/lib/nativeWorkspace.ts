@@ -161,6 +161,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let hydration: Promise<void> = Promise.resolve();
   let refresh: Promise<void> | null = null;
   let closing: Promise<void> | null = null;
+  let loggingOut: Promise<void> | null = null;
   let closeRequested = false;
   let retrying: Promise<void> | null = null;
   let localError: string | null = null;
@@ -339,6 +340,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     return retrying.catch(error => { fail(error); throw error; }).finally(() => { retrying = null; });
   }
   function requestClose(): Promise<void> {
+    if (loggingOut) return Promise.reject(new Error('Account logout is still pending'));
     if (closing) return closing;
     closeRequested = true;
     closing = (async () => {
@@ -354,6 +356,26 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     publish();
     return closing.catch(error => { fail(error); throw error; }).finally(() => { closing = null; closeRequested = false; publish(); });
   }
+  function requestLogout(finishLogout: () => void): Promise<void> {
+    if (loggingOut) return loggingOut;
+    if (disposed || closing || domain.snapshot().transitioning) return Promise.reject(new Error('Native workspace is busy or unavailable'));
+    if (secondary) return Promise.reject(new Error('Return to the main window to log out'));
+    if (!boundHost && domain.snapshot().projectId) return Promise.reject(new Error('Wait for the project session before logging out'));
+    closeRequested = true;
+    loggingOut = (async () => {
+      const host = boundHost;
+      try {
+        if (host) await host.endSession();
+        else if (domain.isDirty()) throw new Error('Save the current draft before logging out');
+        if (disposed) throw new Error('Native workspace is unavailable');
+        finishLogout();
+      } catch (error) {
+        if (host && !boundHost && !disposed) await reconcileProject().catch(fail);
+        fail(error); throw error;
+      } finally { closeRequested = false; publish(); }
+    })();
+    return loggingOut.finally(() => { loggingOut = null; });
+  }
   function dispose() {
     if (disposed) return;
     disposed = true; if (timer) clearInterval(timer); window.removeEventListener('focus', onFocus);
@@ -361,7 +383,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     clearBinding(); coordinator.dispose(); listeners.clear();
     state = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
   }
-  return { start, dispose, retry, acknowledgeReady, dispatchIntent, requestClose, refreshCommitted,
+  return { start, dispose, retry, acknowledgeReady, dispatchIntent, requestClose, requestLogout, refreshCommitted,
     clearError() { localError = null; coordinator.clearError(); publish(); },
     returnToMain: () => coordinator.returnToMain(), getState: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; } };

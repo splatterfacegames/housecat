@@ -5,6 +5,7 @@
  * Includes Changes tab for uncommitted translation changes.
  */
 
+import { Button } from '../ui/Button';
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi } from '../../lib/api';
@@ -342,33 +343,22 @@ export function GitView() {
             {error}
           </p>
         )}
-        <button
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
           onClick={initializeRepo}
           disabled={isInitializing}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 24px',
-            fontSize: '14px',
-            fontWeight: 500,
-            backgroundColor: 'var(--hc-primary)',
-            color: 'white',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: isInitializing ? 'not-allowed' : 'pointer',
-            opacity: isInitializing ? 0.7 : 1,
-          }}
         >
-          {isInitializing ? (
+          <span className="inline-flex items-center gap-2">{isInitializing ? (
             <>
               <ArrowPathIcon aria-hidden="true" style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }} />
               Initializing...
             </>
           ) : (
             'Initialize Version Control'
-          )}
-        </button>
+          )}</span>
+        </Button>
       </div>
     );
   }
@@ -382,46 +372,28 @@ export function GitView() {
         borderBottom: '1px solid var(--hc-border)',
         backgroundColor: 'var(--hc-bg-subtle)',
       }}>
-        <button
+        <Button
+          type="button"
+          variant={activeTab === 'changes' ? "secondary" : "ghost"}
+          size="sm"
           onClick={() => setActiveTab('changes')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '14px 20px',
-            fontSize: '14px',
-            fontWeight: 500,
-            backgroundColor: activeTab === 'changes' ? 'var(--hc-bg)' : 'transparent',
-            color: activeTab === 'changes' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-            border: 'none',
-            borderBottom: activeTab === 'changes' ? '2px solid var(--hc-primary)' : '2px solid transparent',
-            cursor: 'pointer',
-            marginBottom: '-1px',
-          }}
+          aria-pressed={activeTab === 'changes'}
+          style={{ marginBottom: '-1px' }}
+          leftIcon={<PencilSquareIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />}
         >
-          <PencilSquareIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />
           Changes
-        </button>
-        <button
+        </Button>
+        <Button
+          type="button"
+          variant={activeTab === 'history' ? "secondary" : "ghost"}
+          size="sm"
           onClick={() => setActiveTab('history')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '14px 20px',
-            fontSize: '14px',
-            fontWeight: 500,
-            backgroundColor: activeTab === 'history' ? 'var(--hc-bg)' : 'transparent',
-            color: activeTab === 'history' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-            border: 'none',
-            borderBottom: activeTab === 'history' ? '2px solid var(--hc-primary)' : '2px solid transparent',
-            cursor: 'pointer',
-            marginBottom: '-1px',
-          }}
+          aria-pressed={activeTab === 'history'}
+          style={{ marginBottom: '-1px' }}
+          leftIcon={<ClockIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />}
         >
-          <ClockIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />
           History
-        </button>
+        </Button>
       </div>
 
       {/* Tab Content */}
@@ -457,32 +429,23 @@ export function GitView() {
               >
                 Version History
               </h2>
-              <button
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
                 onClick={checkAndLoadRepo}
                 disabled={isLoading}
-                style={{
-                  padding: '8px',
-                  borderRadius: '4px',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: isLoading ? 'not-allowed' : 'pointer',
-                  color: 'var(--hc-text-subtle)',
-                  opacity: isLoading ? 0.5 : 1,
-                }}
                 title="Refresh"
-                onMouseEnter={(e) => {
-                  if (!isLoading) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                }}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-              >
-                <ArrowPathIcon aria-hidden="true"
+                leftIcon={<ArrowPathIcon aria-hidden="true"
                   style={{
                     width: '20px',
                     height: '20px',
                     animation: isLoading ? 'spin 1s linear infinite' : 'none',
                   }}
-                />
-              </button>
+                />}
+                iconOnly
+                aria-label="Refresh"
+              />
             </div>
 
         {/* Branches */}
@@ -627,68 +590,40 @@ export function GitView() {
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                        <button
-                          onClick={() => handleTrackExtension(ext.extension, false)}
-                          disabled={processingExtension === ext.extension}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '6px 12px',
-                            fontSize: '12px',
-                            fontWeight: 500,
-                            backgroundColor: 'var(--hc-bg-subtle)',
-                            color: 'var(--hc-text)',
-                            border: '1px solid var(--hc-border)',
-                            borderRadius: '4px',
-                            cursor: processingExtension === ext.extension ? 'not-allowed' : 'pointer',
-                            opacity: processingExtension === ext.extension ? 0.6 : 1,
-                          }}
-                          title="Track as text file"
-                        >
-                          <CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
-                          Text
-                        </button>
+                        <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleTrackExtension(ext.extension, false)}
+                              disabled={processingExtension === ext.extension}
+                              title="Track as text file"
+                              leftIcon={<CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />}
+                            >
+                              Text
+                            </Button>
                         {lfsAvailable && (
-                          <button
-                            onClick={() => handleTrackExtension(ext.extension, true)}
-                            disabled={processingExtension === ext.extension}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '6px 12px',
-                              fontSize: '12px',
-                              fontWeight: 500,
-                              backgroundColor: ext.recommend_lfs ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
-                              color: ext.recommend_lfs ? 'white' : 'var(--hc-text)',
-                              border: ext.recommend_lfs ? 'none' : '1px solid var(--hc-border)',
-                              borderRadius: '4px',
-                              cursor: processingExtension === ext.extension ? 'not-allowed' : 'pointer',
-                              opacity: processingExtension === ext.extension ? 0.6 : 1,
-                            }}
-                            title="Track with Git LFS (for large/binary files)"
-                          >
-                            <CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
-                            LFS
-                          </button>
+                          <Button
+                                type="button"
+                                variant={ext.recommend_lfs ? "primary" : "secondary"}
+                                size="sm"
+                                onClick={() => handleTrackExtension(ext.extension, true)}
+                                disabled={processingExtension === ext.extension}
+                                title="Track with Git LFS (for large/binary files)"
+                                leftIcon={<CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />}
+                              >
+                                LFS
+                              </Button>
                         )}
-                        <button
-                          onClick={() => setUntrackedExtensions((prev) => prev.filter((e) => e.extension !== ext.extension))}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            padding: '6px',
-                            backgroundColor: 'transparent',
-                            color: 'var(--hc-text-subtle)',
-                            border: 'none',
-                            borderRadius: '4px',
-                            cursor: 'pointer',
-                          }}
-                          title="Dismiss"
-                        >
-                          <XMarkIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
-                        </button>
+                        <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setUntrackedExtensions((prev) => prev.filter((e) => e.extension !== ext.extension))}
+                              title="Dismiss"
+                              leftIcon={<XMarkIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />}
+                              iconOnly
+                              aria-label="Dismiss"
+                            />
                       </div>
                     </div>
                   ))}
@@ -724,20 +659,15 @@ export function GitView() {
               }}
             >
               <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
-              <button
-                onClick={loadCommitGraph}
-                style={{
-                  marginTop: '8px',
-                  color: 'var(--hc-primary)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  textDecoration: 'underline',
-                }}
-              >
-                Try again
-              </button>
+              <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={loadCommitGraph}
+                    style={{ marginTop: '8px' }}
+                  >
+                    Try again
+                  </Button>
             </div>
           ) : !commitGraph || commitGraph.commits.length === 0 ? (
             <div
@@ -964,23 +894,16 @@ export function GitView() {
                   >
                     {selectedCommit.id}
                   </code>
-                  <button
-                    onClick={() => copyCommitId(selectedCommit.id)}
-                    style={{
-                      padding: '6px',
-                      borderRadius: '4px',
-                      backgroundColor: 'var(--hc-bg)',
-                      border: '1px solid var(--hc-border)',
-                      cursor: 'pointer',
-                      color: 'var(--hc-text-subtle)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                    title="Copy SHA"
-                  >
-                    <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-                  </button>
+                  <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => copyCommitId(selectedCommit.id)}
+                        title="Copy SHA"
+                        leftIcon={<DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />}
+                        iconOnly
+                        aria-label="Copy SHA"
+                      />
                 </div>
               </div>
 
@@ -1116,50 +1039,27 @@ export function GitView() {
               gap: '8px',
             }}
           >
-            <button
-              onClick={() => setShowRestoreDialog(true)}
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '10px 16px',
-                fontSize: '14px',
-                fontWeight: 500,
-                border: '1px solid var(--hc-border)',
-                borderRadius: '6px',
-                backgroundColor: 'var(--hc-bg-card)',
-                color: 'var(--hc-text)',
-                cursor: 'pointer',
-              }}
-            >
-              <DocumentTextIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-              Restore Translations
-            </button>
-            <button
-              onClick={() => handleRollback(selectedCommit.id)}
-              disabled={isRollingBack}
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '10px 16px',
-                fontSize: '14px',
-                fontWeight: 500,
-                border: 'none',
-                borderRadius: '6px',
-                backgroundColor: 'var(--hc-warning)',
-                color: 'white',
-                cursor: isRollingBack ? 'not-allowed' : 'pointer',
-                opacity: isRollingBack ? 0.7 : 1,
-              }}
-            >
-              <ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-              {isRollingBack ? 'Rolling back...' : 'Rollback to this commit'}
-            </button>
+            <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowRestoreDialog(true)}
+                  style={{ flex: 1 }}
+                  leftIcon={<DocumentTextIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />}
+                >
+                  Restore Translations
+                </Button>
+            <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={() => handleRollback(selectedCommit.id)}
+                  disabled={isRollingBack}
+                  style={{ flex: 1 }}
+                  leftIcon={<ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />}
+                >
+                  {isRollingBack ? 'Rolling back...' : 'Rollback to this commit'}
+                </Button>
           </div>
         </div>
       )}

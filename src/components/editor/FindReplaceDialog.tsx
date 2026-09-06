@@ -11,6 +11,9 @@
 
 import { useState, useCallback, useEffect, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
+import { Checkbox } from '../ui/Checkbox';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { segmentApi } from '../../lib/api';
@@ -57,30 +60,6 @@ const modeToggleStyle: CSSProperties = {
   gap: '8px',
 };
 
-const modeButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '8px 16px',
-  fontSize: '14px',
-  borderRadius: '8px',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const modeButtonActiveStyle: CSSProperties = {
-  ...modeButtonStyle,
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-};
-
-const modeButtonInactiveStyle: CSSProperties = {
-  ...modeButtonStyle,
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text-muted)',
-};
-
 const errorContainerStyle: CSSProperties = {
   padding: '12px',
   backgroundColor: 'var(--hc-error-bg)',
@@ -98,53 +77,10 @@ const fieldsContainerStyle: CSSProperties = {
   gap: '12px',
 };
 
-const fieldLabelStyle: CSSProperties = {
-  display: 'block',
-  fontSize: '14px',
-  fontWeight: 500,
-  color: 'var(--hc-text)',
-  marginBottom: '4px',
-};
-
-const inputStyle: CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  boxSizing: 'border-box',
-};
-
 const optionsGridStyle: CSSProperties = {
   display: 'grid',
   gridTemplateColumns: '1fr 1fr',
   gap: '12px',
-};
-
-const checkboxLabelStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  cursor: 'pointer',
-};
-
-const checkboxStyle: CSSProperties = {
-  width: '16px',
-  height: '16px',
-  accentColor: 'var(--hc-primary)',
-};
-
-const checkboxTextStyle: CSSProperties = {
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-};
-
-const checkboxLabelFullStyle: CSSProperties = {
-  ...checkboxLabelStyle,
-  gridColumn: '1 / -1',
 };
 
 const resultsContainerStyle: CSSProperties = {
@@ -173,19 +109,6 @@ const successTextStyle: CSSProperties = {
   alignItems: 'center',
   gap: '8px',
   color: 'var(--hc-success)',
-};
-
-const nextButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '4px',
-  padding: '4px 8px',
-  fontSize: '14px',
-  color: 'var(--hc-primary)',
-  backgroundColor: 'transparent',
-  border: 'none',
-  borderRadius: '4px',
-  cursor: 'pointer',
 };
 
 const matchListStyle: CSSProperties = {
@@ -278,50 +201,6 @@ const actionsContainerStyle: CSSProperties = {
   gap: '12px',
   paddingTop: '16px',
   borderTop: '1px solid var(--hc-border)',
-};
-
-const cancelButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  backgroundColor: 'transparent',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const findButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '8px 16px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
-
-const replaceButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '8px 16px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  transition: 'opacity 0.15s',
-};
-
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
 };
 
 export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
@@ -419,40 +298,18 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
       <div style={containerStyle}>
         {/* Mode Toggle */}
         <div style={modeToggleStyle}>
-          <button
+          <Button variant={mode === "find" ? "primary" : "secondary"} aria-pressed={mode === "find"}
             onClick={() => setMode('find')}
-            style={mode === 'find' ? modeButtonActiveStyle : modeButtonInactiveStyle}
-            onMouseEnter={(e) => {
-              if (mode !== 'find') {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (mode !== 'find') {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-              }
-            }}
           >
-            <SearchOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            <SearchOutlinedIcon aria-hidden="true" size={18} />
             Find
-          </button>
-          <button
+          </Button>
+          <Button variant={mode === "replace" ? "primary" : "secondary"} aria-pressed={mode === "replace"}
             onClick={() => setMode('replace')}
-            style={mode === 'replace' ? modeButtonActiveStyle : modeButtonInactiveStyle}
-            onMouseEnter={(e) => {
-              if (mode !== 'replace') {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (mode !== 'replace') {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-              }
-            }}
           >
-            <FindReplaceOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            <FindReplaceOutlinedIcon aria-hidden="true" size={18} />
             Replace
-          </button>
+          </Button>
         </div>
 
         {/* Error */}
@@ -466,82 +323,40 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         {/* Search Fields */}
         <div style={fieldsContainerStyle}>
           <div>
-            <label style={fieldLabelStyle}>Find</label>
-            <input
+
+            <Input fullWidth
               type="text"
-              value={settings.find_text}
+              label="Find" value={settings.find_text}
               onChange={(e) => updateSetting('find_text', e.target.value)}
               placeholder="Enter text to find..."
-              style={inputStyle}
               autoFocus
             />
           </div>
 
           {mode === 'replace' && (
             <div>
-              <label style={fieldLabelStyle}>Replace with</label>
-              <input
+
+              <Input fullWidth
                 type="text"
-                value={settings.replace_text}
+                label="Replace with" value={settings.replace_text}
                 onChange={(e) => updateSetting('replace_text', e.target.value)}
                 placeholder="Enter replacement text..."
-                style={inputStyle}
-              />
+                />
             </div>
           )}
         </div>
 
         {/* Options */}
         <div style={optionsGridStyle}>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.use_regex}
-              onChange={(e) => updateSetting('use_regex', e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Regular expression</span>
-          </label>
+          <Checkbox label="Regular expression" checked={settings.use_regex} onChange={e => updateSetting('use_regex', e.target.checked)} />
 
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.case_sensitive}
-              onChange={(e) => updateSetting('case_sensitive', e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Case sensitive</span>
-          </label>
+          <Checkbox label="Case sensitive" checked={settings.case_sensitive} onChange={e => updateSetting('case_sensitive', e.target.checked)} />
 
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.search_in_source}
-              onChange={(e) => updateSetting('search_in_source', e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Search in source</span>
-          </label>
+          <Checkbox label="Search in source" checked={settings.search_in_source} onChange={e => updateSetting('search_in_source', e.target.checked)} />
 
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.search_in_target}
-              onChange={(e) => updateSetting('search_in_target', e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Search in target</span>
-          </label>
+          <Checkbox label="Search in target" checked={settings.search_in_target} onChange={e => updateSetting('search_in_target', e.target.checked)} />
 
-          <label style={checkboxLabelFullStyle}>
-            <input
-              type="checkbox"
-              checked={settings.only_untranslated}
-              onChange={(e) => updateSetting('only_untranslated', e.target.checked)}
-              style={checkboxStyle}
-            />
-            <span style={checkboxTextStyle}>Only untranslated segments</span>
-          </label>
+          <Checkbox label="Only untranslated segments" checked={settings.only_untranslated} onChange={e => updateSetting('only_untranslated', e.target.checked)} />
         </div>
 
         {/* Results */}
@@ -560,19 +375,12 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
                 )}
               </span>
               {state === 'results' && result.matches.length > 0 && (
-                <button
+                <Button variant="ghost"
                   onClick={nextMatch}
-                  style={nextButtonStyle}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-primary-subtle)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
                 >
-                  <NavigateNextOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+                  <NavigateNextOutlinedIcon aria-hidden="true" size={16} />
                   Next
-                </button>
+                </Button>
               )}
             </div>
 
@@ -580,40 +388,8 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
             {result.matches.length > 0 && state === 'results' && (
               <div style={matchListStyle}>
                 {result.matches.slice(0, 50).map((match, idx) => (
-                  <button
-                    key={`${match.segment_id}-${idx}`}
-                    onClick={() => {
-                      setSelectedMatch(idx);
-                      goToMatch(match);
-                    }}
-                    style={idx === selectedMatch ? matchItemActiveStyle : matchItemStyle}
-                    onMouseEnter={(e) => {
-                      if (idx !== selectedMatch) {
-                        e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (idx !== selectedMatch) {
-                        e.currentTarget.style.backgroundColor = 'transparent';
-                      }
-                    }}
-                  >
-                    <div style={matchHeaderStyle}>
-                      <span style={{...matchSegmentStyle, fontFamily: 'monospace', fontSize: '11px'}}>
-                        {Number.isFinite(match.segment_number) ? `#${match.segment_number + 1}` : match.segment_id.slice(0, 8)}
-                      </span>
-                      <span style={matchFieldBadgeStyle}>
-                        {match.field}
-                      </span>
-                    </div>
-                    <div style={matchTextStyle}>
-                      <span style={matchContextStyle}>{match.context_before}</span>
-                      <span style={matchHighlightStyle}>
-                        {match.match_text}
-                      </span>
-                      <span style={matchContextStyle}>{match.context_after}</span>
-                    </div>
-                  </button>
+                  <FindMatchRow key={`${match.segment_id}-${idx}`} match={match} selected={idx === selectedMatch}
+                    onSelect={() => { setSelectedMatch(idx); goToMatch(match); }} />
                 ))}
                 {result.matches.length > 50 && (
                   <div style={matchMoreStyle}>
@@ -649,61 +425,72 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
 
         {/* Actions */}
         <div style={actionsContainerStyle}>
-          <button
+          <Button variant="secondary"
             onClick={handleClose}
-            style={cancelButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent';
-            }}
           >
             {state === 'done' ? 'Close' : 'Cancel'}
-          </button>
+          </Button>
 
           {state !== 'done' && (
             <>
-              <button
+              <Button variant="secondary"
                 onClick={handleFind}
                 disabled={isDisabled}
-                style={isDisabled ? { ...findButtonStyle, ...disabledStyle } : findButtonStyle}
-                onMouseEnter={(e) => {
-                  if (!isDisabled) {
-                    e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-                }}
               >
-                <SearchOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+                <SearchOutlinedIcon aria-hidden="true" size={18} />
                 Find
-              </button>
+              </Button>
 
               {mode === 'replace' && (
-                <button
+                <Button variant="primary"
                   onClick={handleReplace}
                   disabled={isDisabled || state === 'replacing'}
-                  style={(isDisabled || state === 'replacing') ? { ...replaceButtonStyle, ...disabledStyle } : replaceButtonStyle}
-                  onMouseEnter={(e) => {
-                    if (!isDisabled && state !== 'replacing') {
-                      e.currentTarget.style.opacity = '0.9';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.opacity = (isDisabled || state === 'replacing') ? '0.5' : '1';
-                  }}
                 >
-                  <FindReplaceOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+                  <FindReplaceOutlinedIcon aria-hidden="true" size={18} />
                   Replace All
-                </button>
+                </Button>
               )}
             </>
           )}
         </div>
       </div>
     </Modal>
+  );
+}
+
+// A domain result row keeps its multiline match context and selection treatment.
+function FindMatchRow({ match, selected, onSelect }: { match: FindMatch; selected: boolean; onSelect: () => void }) {
+  return (
+                  <button
+                    onClick={onSelect}
+                    style={selected ? matchItemActiveStyle : matchItemStyle}
+                    onMouseEnter={(e) => {
+                      if (!selected) {
+                        e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                      }
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!selected) {
+                        e.currentTarget.style.backgroundColor = 'transparent';
+                      }
+                    }}
+                  >
+                    <div style={matchHeaderStyle}>
+                      <span style={{...matchSegmentStyle, fontFamily: 'monospace', fontSize: '11px'}}>
+                        {Number.isFinite(match.segment_number) ? `#${match.segment_number + 1}` : match.segment_id.slice(0, 8)}
+                      </span>
+                      <span style={matchFieldBadgeStyle}>
+                        {match.field}
+                      </span>
+                    </div>
+                    <div style={matchTextStyle}>
+                      <span style={matchContextStyle}>{match.context_before}</span>
+                      <span style={matchHighlightStyle}>
+                        {match.match_text}
+                      </span>
+                      <span style={matchContextStyle}>{match.context_after}</span>
+                    </div>
+                  </button>
   );
 }
 

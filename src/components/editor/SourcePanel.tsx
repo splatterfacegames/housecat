@@ -8,6 +8,7 @@
 import { useMemo, useRef, useCallback, useEffect } from 'react';
 import type { Segment } from '../../types';
 import { TagRenderer } from './TagRenderer';
+import { Button } from '../ui/Button';
 import { useEditorStore } from '../../stores/editorStore';
 
 // Icons
@@ -123,21 +124,10 @@ export function SourcePanel({ segment }: SourcePanelProps) {
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
+          <Button type="button" variant="ghost" size="xs" iconOnly leftIcon={<ContentCopyOutlinedIcon aria-hidden="true" size={16} />}
             onClick={handleCopySource}
-            style={{
-              padding: '6px',
-              borderRadius: '9999px',
-              border: 'none',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-text-subtle)',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-            }}
             title="Copy source to target (Ctrl+Shift+C)"
-          >
-            <ContentCopyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-          </button>
+          />
           <span
             style={{
               fontSize: '11px',

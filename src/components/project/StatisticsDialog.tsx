@@ -1,3 +1,4 @@
+import { Button } from '../ui';
 /**
  * Statistics Dialog
  *
@@ -61,19 +62,6 @@ const headerLeftStyle: CSSProperties = {
   fontSize: '14px',
 };
 
-const refreshButtonStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '8px',
-  padding: '6px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: 'none',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
 
 const errorContainerStyle: CSSProperties = {
   padding: '16px',
@@ -386,25 +374,17 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
             <BarChartOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             <span>{currentProject?.name || 'Project'}</span>
           </div>
-          <button
+          <Button variant="secondary"
             onClick={loadStats}
             disabled={isLoading}
-            style={{ ...refreshButtonStyle, opacity: isLoading ? 0.5 : 1 }}
-            onMouseEnter={(e) => {
-              if (!isLoading) {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-            }}
+
           >
             <RefreshOutlinedIcon aria-hidden="true"
               size={16}
               style={{ flexShrink: 0, ...(isLoading ? spinnerStyle : {}) }}
              />
             Refresh
-          </button>
+          </Button>
         </div>
 
         {/* Error state */}

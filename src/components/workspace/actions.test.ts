@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHousecatActions, housecatMenus, selectEditorFile } from './actions';
 import { registerEditorIntentDispatcher } from '../../lib/editorCommands';
+import { registerLogoutDispatcher } from '../../lib/sessionCommands';
+import { useAuthStore } from '../../stores/authStore';
+import { toast } from '../ui/Toast';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -66,4 +69,18 @@ describe('HouseCat action catalog', () => {
       ]);
     } finally { remove(); }
   });
+});
+
+it('keeps account authentication when the menu logout cannot release detached windows', async () => {
+  const report = vi.spyOn(toast, 'error').mockReturnValue('logout-error');
+  const logout = vi.spyOn(useAuthStore.getState(), 'logout').mockImplementation(() => {});
+  const save = vi.spyOn(useEditorStore.getState(), 'saveSegment').mockResolvedValue(true);
+  useEditorStore.setState({ isDirty: false });
+  const release = vi.fn(async () => { throw new Error('children remain'); });
+  const remove = registerLogoutDispatcher(release);
+  try {
+    await createHousecatActions().find(action => action.id === 'logout')!.onInvoke();
+    expect(release).toHaveBeenCalledOnce(); expect(logout).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith('children remain');
+  } finally { remove(); logout.mockRestore(); save.mockRestore(); report.mockRestore(); }
 });

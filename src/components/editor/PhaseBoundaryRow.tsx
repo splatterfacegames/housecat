@@ -20,7 +20,8 @@
  *   at a stale ordinal would move a phase transition to the wrong place.
  */
 
-import { useState, type CSSProperties } from 'react';
+import { type CSSProperties } from 'react';
+import { Button } from '../ui';
 import type { BoundaryStatus, CharacterPhase } from '../../types/voice';
 import { boundaryLabel } from '../../types/voice';
 
@@ -81,19 +82,6 @@ const pillStyle: CSSProperties = {
   backgroundColor: 'transparent',
 };
 
-const actionButtonStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '4px',
-  padding: '2px 10px',
-  fontSize: '11px',
-  fontWeight: 500,
-  border: '1px solid transparent',
-  borderRadius: 'var(--hc-radius-full)',
-  cursor: 'pointer',
-  backgroundColor: 'transparent',
-};
-
 interface PhaseBoundaryRowProps {
   status: BoundaryStatus;
   /** Display name of the character whose phase changes, if known. */
@@ -116,8 +104,6 @@ export function PhaseBoundaryRow({
   onClear,
   busy = false,
 }: PhaseBoundaryRowProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
   const { boundary, anchor } = status;
   const needsReanchor = anchor.status === 'needs_reanchor';
   const isAgent = boundary.decided_by === 'agent';
@@ -139,8 +125,6 @@ export function PhaseBoundaryRow({
 
   return (
     <div
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -201,45 +185,32 @@ export function PhaseBoundaryRow({
       <span style={{ flex: 1 }} />
 
       {isAgent && !needsReanchor && (
-        <button
+        <Button variant="outline" size="xs"
           type="button"
           disabled={busy}
           onClick={(e) => {
             e.stopPropagation();
             onConfirm(status);
           }}
-          style={{
-            ...actionButtonStyle,
-            color: accent,
-            borderColor: accent,
-            cursor: busy ? 'wait' : 'pointer',
-            opacity: busy ? 0.5 : 1,
-          }}
           title="Adopt this agent-proposed boundary as your own decision"
         >
           <CheckCircleOutlineIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
           Confirm
-        </button>
+        </Button>
       )}
 
-      <button
+      <Button variant="ghost" size="xs"
         type="button"
         disabled={busy}
         onClick={(e) => {
           e.stopPropagation();
           onClear(status);
         }}
-        style={{
-          ...actionButtonStyle,
-          color: 'var(--hc-red-700)',
-          opacity: busy ? 0.4 : isHovered ? 1 : 0,
-          cursor: busy ? 'wait' : 'pointer',
-        }}
         title="Remove this phase boundary and re-materialize the file"
       >
         <DeleteOutlineIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
         Remove
-      </button>
+      </Button>
     </div>
   );
 }

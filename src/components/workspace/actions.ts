@@ -1,9 +1,9 @@
 import type { ActionPresentation, MenuDefinition } from '@jethac/tools-frontend-stack/ui';
-import { useAuthStore } from '../../stores/authStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { runEditorIntent } from '../../lib/editorCommands';
+import { runLogout } from '../../lib/sessionCommands';
 import type { EditorIntent } from '../../lib/editorSession';
 import { toast } from '../ui/Toast';
 
@@ -66,9 +66,7 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
     })),
     { id: 'shortcuts', label: 'Keyboard shortcuts', aliases: ['help', 'keys'], group: 'Help', onInvoke: ui.openKeyboardShortcutsModal },
     { id: 'account', label: 'Account settings', group: 'Account', onInvoke: ui.openSettingsModal },
-    { id: 'logout', label: 'Log out', group: 'Account', onInvoke: async () => {
-      if (await useEditorStore.getState().saveSegment() && !useEditorStore.getState().isDirty) await useAuthStore.getState().logout();
-    } },
+    { id: 'logout', label: 'Log out', group: 'Account', onInvoke: runLogout },
   ];
   // Menu, palette and sidebar invokers may discard the returned promise.
   return actions.map(action => ({ ...action, onInvoke: async () => {
