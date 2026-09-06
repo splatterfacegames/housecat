@@ -387,7 +387,7 @@ export function WelcomeView() {
                         aria-label={`Open project ${project.name}`}
                         onClick={() => openProject(project.id)}
                         variant="ghost"
-                        style={{ justifyContent: 'flex-start', padding: 0, minWidth: 0 }}
+                        style={{ justifyContent: 'flex-start', padding: 0, minWidth: 0, fontWeight: 400 }}
                       >
                         <span style={nameCellStyle}>
                         <div style={avatarStyle}>

@@ -268,7 +268,7 @@ export const SegmentRow = memo(function SegmentRow({
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
-          padding: '0 8px 0 20px',
+          padding: '0 28px',
           borderRight: isSelected ? '1px solid rgba(66, 133, 244, 0.4)' : '1px solid var(--hc-border)',
         }}
         title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}

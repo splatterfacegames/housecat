@@ -49,3 +49,16 @@ Imported `fresh-import.xlf` through the native Open dialog, selected each row, t
 Evidence: `native-fresh-project.png`, `native-import-layout-fixed.png`, `native-fresh-translated.png`, `native-fresh-restarted.png`, exported XML, and `verify_roundtrip.py` in the ignored acceptance artifacts. The compact Import dialog has no horizontal clipping and its picker prompt is vertically arranged. Folder/toolbar icons render with shared Button. This run also exposed a file-tree horizontal overflow; a later sidebar fix still needs rebuilt visual confirmation.
 
 The final code audit found logout bypassing native release and remaining bespoke status/batch/search controls. Corrections are being integrated after this native run. This roundtrip does not certify those later changes, native 200% zoom, IME composition, or complete CSP diagnostics.
+
+## Residual-control native verification at 0c17b5b
+
+The clean consumer frontend and locked native build passed. The dependency pins and installed package were unchanged from the preceding clean npm ci. All 360 frontend tests in 58 files, TypeScript and lint pass. The earlier unrestricted run's two App timeouts did not recur with two workers.
+
+- Dark theme persisted after restart. At 1024 by 768 logical pixels, the file tree truncates names and no longer forces a horizontal scrollbar. Shared source/target and row actions render their icons.
+- The shared status menu opened with the current status disabled; Escape closed it and restored visible trigger focus (`native-shared-status-menu.png`).
+- Wide 1400 by 900 logical layout rendered the full editor and navigation (`native-final-wide-dark.png`).
+- Detached the workspace again. Main logout was refused with `Secondary windows or pending transfers remain`; both windows stayed alive (`native-logout-refused.png`). Returning the child restored the main editor. After dismissing the prior error, main logout succeeded and showed the login screen (`native-logout-after-return.png`).
+- Native stderr contains fixture database initialization only, without errors for this run. This log does not capture the full WebView console and is not comprehensive CSP certification. Shared styles visibly render, and the preexisting CSP was not relaxed.
+- The shared bookmark button needed more reserved space beside segment IDs. A two-line spacing/typography follow-up is being built after this run. Four relevant row/welcome tests pass.
+
+Review is published as draft Housecat PR19 against the actual foundation branch `shared-ui-foundation` (`9b47da4`). Remote master diverges from that foundation; this PR does not claim integration with master. Shared library PRs 6–8 remain open. Native 200% zoom and IME composition remain unverified; targeted zoom input did not alter visible WebView scale.
