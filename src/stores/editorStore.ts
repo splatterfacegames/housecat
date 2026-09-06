@@ -6,6 +6,7 @@
  */
 
 import { create } from 'zustand';
+import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi } from '../lib/api';
@@ -14,11 +15,30 @@ import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
 
+/** Reject acknowledgements from a workspace that has since been replaced. */
+let editorScopeGeneration = 0;
+let observingEditorScope = false;
+function captureMutationScope(): () => boolean {
+  // The project store imports this store, so subscribe only after initialization.
+  if (!observingEditorScope) {
+    observingEditorScope = true;
+    useProjectStore.subscribe((state, previous) => {
+      if (state.currentProject?.id !== previous.currentProject?.id ||
+          state.currentFile?.id !== previous.currentFile?.id ||
+          state.isTransitioning !== previous.isTransitioning) editorScopeGeneration += 1;
+    });
+  }
+  const scope = editorScopeGeneration;
+  const load = segmentsRequest;
+  return () => canEditEditor() && scope === editorScopeGeneration && load === segmentsRequest;
+}
+
 /** Coalesce project counter refreshes caused by rapid segment edits. */
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSave: Promise<boolean> | null = null;
 let completedSaveGeneration = 0;
 let segmentsRequest = 0;
+let committedRefreshRequest = 0;
 const scheduleStatsRefresh = (): void => {
   if (statsRefreshTimer) clearTimeout(statsRefreshTimer);
   statsRefreshTimer = setTimeout(() => {
@@ -51,6 +71,8 @@ const MAX_HISTORY_PER_SEGMENT = 50;
 
 /** Maximum navigation history length */
 const MAX_NAVIGATION_HISTORY = 100;
+/** Current history entry was removed before every surviving entry. */
+const HISTORY_BEFORE_FIRST = -2;
 
 interface EditorState {
   // State
@@ -62,6 +84,7 @@ interface EditorState {
   isDirty: boolean;
   isLoading: boolean;
   error: string | null;
+  committedConflict: string | null;
 
   // Filter state
   filterStatus: SegmentStatusFilter;
@@ -83,7 +106,7 @@ interface EditorState {
   
   // Navigation history state
   navigationHistory: number[];  // Array of segment indices
-  navigationHistoryIndex: number;  // Current position in history (-1 means at latest)
+  navigationHistoryIndex: number;  // -1: latest; -2: before the first surviving entry
   
   // Bookmark state
   bookmarkedSegments: Set<string>;  // Set of segment IDs that are bookmarked
@@ -91,6 +114,8 @@ interface EditorState {
   // Actions
   loadSegments: (fileId: string) => Promise<void>;
   loadProjectSegments: (projectId: string) => Promise<void>;
+  refreshCommittedSegments: () => Promise<void>;
+  discardConflictedDraft: () => Promise<boolean>;
   selectSegment: (index: number) => Promise<void>;
   selectSegmentById: (id: string) => Promise<void>;
   nextSegment: () => Promise<void>;
@@ -185,7 +210,7 @@ async function loadEditorSegments(
     const first = filtered[0] || null;
     set({ segments, filteredSegments: filtered, currentSegmentIndex: 0,
       currentSegment: first, editingTarget: first?.target || '', isDirty: false,
-      isLoading: false, segmentContext: null });
+      isLoading: false, segmentContext: null, committedConflict: null });
     if (withContext && first) {
       // Context is supplementary: its failure must not replace a newer error.
       try {
@@ -203,6 +228,88 @@ async function loadEditorSegments(
   }
 }
 
+function remapNavigationHistory(state: EditorState, filtered: Segment[]): Partial<EditorState> {
+  const positions = new Map(filtered.map((segment, index) => [segment.id, index]));
+  const navigationHistory: number[] = [];
+  let navigationHistoryIndex = -1;
+  state.navigationHistory.forEach((oldIndex, historyIndex) => {
+    const id = state.filteredSegments[oldIndex]?.id;
+    const nextIndex = id === undefined ? undefined : positions.get(id);
+    if (nextIndex === undefined) return;
+    navigationHistory.push(nextIndex);
+    if (state.navigationHistoryIndex >= 0 && historyIndex <= state.navigationHistoryIndex) {
+      navigationHistoryIndex = navigationHistory.length - 1;
+    }
+  });
+  if (navigationHistoryIndex === -1 && state.navigationHistoryIndex !== -1 && navigationHistory.length) {
+    navigationHistoryIndex = HISTORY_BEFORE_FIRST;
+  }
+  return { navigationHistory, navigationHistoryIndex };
+}
+
+async function reconcileCommittedSegments(
+  discard: boolean,
+  set: (state: Partial<EditorState>) => void,
+  get: () => EditorState,
+): Promise<boolean> {
+  const request = ++committedRefreshRequest;
+  const project = useProjectStore.getState();
+  if (!project.currentProject || project.isTransitioning || get().isLoading || pendingSave ||
+      (discard && !get().committedConflict)) return false;
+  const initial = get();
+  let draftChanged = false;
+  const unsubscribeDraft = discard ? useEditorStore.subscribe(state => {
+    if (state.currentSegment !== initial.currentSegment || state.editingTarget !== initial.editingTarget) draftChanged = true;
+  }) : () => {};
+  const loadGeneration = segmentsRequest;
+  const saveGeneration = completedSaveGeneration;
+  let contextChanged = false;
+  const unsubscribe = useProjectStore.subscribe(state => {
+    if (state.currentProject?.id !== project.currentProject?.id ||
+        state.currentFile?.id !== project.currentFile?.id || state.isTransitioning) contextChanged = true;
+  });
+  const isCurrent = () => request === committedRefreshRequest && !contextChanged &&
+    loadGeneration === segmentsRequest && saveGeneration === completedSaveGeneration && !pendingSave && !draftChanged && (!discard || canEditEditor());
+  try {
+    const segments = project.currentFile
+      ? await segmentApi.listByFile(project.currentFile.id)
+      : await segmentApi.listByProject(project.currentProject.id);
+    if (!isCurrent()) return false;
+    const state = get();
+    const byId = new Map(segments.map(segment => [segment.id, segment]));
+    const committed = state.currentSegment ? byId.get(state.currentSegment.id) ?? null : null;
+    const baseline = state.currentSegment;
+    const conflict = discard ? null : state.isDirty && baseline && (!committed ||
+      committed.revision !== baseline.revision || committed.target !== baseline.target)
+      ? 'Translation conflict: the committed segment changed or was removed. Your draft is preserved; copy it before discarding and reloading.'
+      : state.committedConflict;
+    const keepDraft = !discard && (state.isDirty || !!conflict);
+    const currentSegment = keepDraft ? baseline : committed;
+    const filteredSegments = applyFilters(segments, state.filterStatus, state.filterMatchType,
+      state.filterQaIssues, state.segmentsWithQaIssues, state.searchQuery);
+    set({
+      segments, filteredSegments, currentSegment,
+      ...remapNavigationHistory(state, filteredSegments),
+      currentSegmentIndex: currentSegment ? filteredSegments.findIndex(segment => segment.id === currentSegment.id) : -1,
+      editingTarget: keepDraft ? state.editingTarget : committed?.target ?? '',
+      isDirty: discard ? false : state.isDirty,
+      committedConflict: conflict,
+      error: discard ? null : conflict || state.error,
+      segmentContext: state.segmentContext && currentSegment
+        ? { ...state.segmentContext, current: currentSegment } : null,
+    });
+    return true;
+  } catch (error) {
+    if (isCurrent()) set({ error: get().committedConflict ||
+      (error instanceof Error ? error.message : 'Failed to refresh committed segments') });
+    return false;
+  } finally {
+    unsubscribe();
+    unsubscribeDraft();
+  }
+}
+
+
 export const useEditorStore = create<EditorState>()(
   devtools(
     (set, get) => ({
@@ -215,6 +322,7 @@ export const useEditorStore = create<EditorState>()(
       isDirty: false,
       isLoading: false,
       error: null,
+      committedConflict: null,
       filterStatus: 'all',
       filterMatchType: 'all',
       filterQaIssues: false,
@@ -244,15 +352,22 @@ export const useEditorStore = create<EditorState>()(
         await loadEditorSegments(() => segmentApi.listByProject(projectId), false, set, get);
       },
 
+      // Reconcile committed authority without replacing the local editing buffer.
+      refreshCommittedSegments: async () => {
+        await reconcileCommittedSegments(false, set, get);
+      },
+      discardConflictedDraft: async () => canEditEditor() ? reconcileCommittedSegments(true, set, get) : false,
+
       // Select segment by index
       selectSegment: async (index) => {
+        if (!canEditEditor()) return;
         const { filteredSegments, isDirty, navigationHistory, currentSegmentIndex } = get();
         
         if (index < 0 || index >= filteredSegments.length) return;
         
         // Auto-save if dirty
         if (isDirty || pendingSave) {
-          if (!await get().saveSegment() || get().isDirty) return;
+          if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
         const segment = get().filteredSegments.find(s => s.id === filteredSegments[index]?.id);
@@ -296,6 +411,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Select segment by ID
       selectSegmentById: async (id) => {
+        if (!canEditEditor()) return;
         const { filteredSegments } = get();
         const index = filteredSegments.findIndex((s) => s.id === id);
         if (index !== -1) {
@@ -305,6 +421,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next segment
       nextSegment: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         if (currentSegmentIndex < filteredSegments.length - 1) {
           await get().selectSegment(currentSegmentIndex + 1);
@@ -313,6 +430,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to previous segment
       previousSegment: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex } = get();
         if (currentSegmentIndex > 0) {
           await get().selectSegment(currentSegmentIndex - 1);
@@ -321,6 +439,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next untranslated segment
       nextUntranslated: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         const nextIndex = filteredSegments.findIndex(
           (s, i) => i > currentSegmentIndex && isUntranslated(s)
@@ -332,6 +451,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next translated segment (has content)
       nextTranslated: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         const nextIndex = filteredSegments.findIndex(
           (s, i) => i > currentSegmentIndex && s.target && s.target.trim() !== ''
@@ -343,6 +463,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to previous untranslated segment
       previousUntranslated: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         // Search backwards from current position
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
@@ -356,6 +477,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next segment with notes
       nextWithNote: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         const nextIndex = filteredSegments.findIndex(
           (s, i) => i > currentSegmentIndex && s.notes && s.notes.length > 0
@@ -367,6 +489,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to previous segment with notes
       previousWithNote: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         // Search backwards from current position
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
@@ -380,6 +503,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next unique segment (first occurrence of repeated source)
       nextUniqueSegment: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments } = get();
         
         // Build a set of source texts we've seen before current position
@@ -407,6 +531,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set editing target (called on every keystroke)
       setEditingTarget: (target) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         set({
           editingTarget: target,
@@ -416,6 +541,15 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: async () => {
+        if (!get().currentSegment || (!get().isDirty && !pendingSave)) return true;
+        if (!canSaveEditor()) {
+          set({ error: 'Cannot save: this window does not have editor ownership.' });
+          return false;
+        }
+        if (get().committedConflict) {
+          set({ error: get().committedConflict });
+          return false;
+        }
         if (pendingSave) return pendingSave;
         const { currentSegment, editingTarget, isDirty } = get();
         if (!currentSegment || !isDirty) return true;
@@ -471,13 +605,14 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm segment (mark as reviewed)
       confirmSegment: async () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
 
         try {
           // First save if dirty
           if (get().isDirty || pendingSave) {
-            if (!await get().saveSegment() || get().isDirty) return;
+            if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
           }
           if (get().currentSegment?.id !== currentSegment.id) return;
           
@@ -526,6 +661,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Copy source to target
       copySourceToTarget: () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment) {
           set({
@@ -537,6 +673,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert TM match into target
       insertMatch: (target) => {
+        if (!canEditEditor()) return;
         set({
           editingTarget: target,
           isDirty: true,
@@ -545,6 +682,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Cycle through case transformations: lower -> UPPER -> Title -> Sentence
       cycleCase: () => {
+        if (!canEditEditor()) return;
         const { editingTarget } = get();
         if (!editingTarget) return;
         
@@ -582,6 +720,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert all missing tags at the end of target
       insertAllMissingTags: () => {
+        if (!canEditEditor()) return;
         const { currentSegment, editingTarget } = get();
         if (!currentSegment) return;
         
@@ -599,12 +738,15 @@ export const useEditorStore = create<EditorState>()(
 
       // Lock/unlock segment
       lockSegment: async (locked) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
 
+        const isCurrent = captureMutationScope();
         try {
           await segmentApi.lock(currentSegment.id, locked);
           
+          if (!isCurrent()) return;
           set((state) => ({
             segments: state.segments.map((s) =>
               s.id === currentSegment.id ? { ...s, locked } : s
@@ -612,9 +754,11 @@ export const useEditorStore = create<EditorState>()(
             filteredSegments: state.filteredSegments.map((s) =>
               s.id === currentSegment.id ? { ...s, locked } : s
             ),
-            currentSegment: { ...currentSegment, locked },
+            currentSegment: state.currentSegment?.id === currentSegment.id
+              ? { ...state.currentSegment, locked } : state.currentSegment,
           }));
         } catch (error) {
+          if (!isCurrent()) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to lock segment',
           });
@@ -623,13 +767,16 @@ export const useEditorStore = create<EditorState>()(
 
       // Set segment status
       setSegmentStatus: async (segmentId, status) => {
-        const { segments, currentSegment } = get();
+        if (!canEditEditor()) return;
+        const { segments } = get();
         const segment = segments.find(s => s.id === segmentId);
         if (!segment) return;
 
+        const isCurrent = captureMutationScope();
         try {
           await segmentApi.updateTarget(segmentId, segment.target, status);
           
+          if (!isCurrent()) return;
           set((state) => ({
             segments: state.segments.map((s) =>
               s.id === segmentId ? { ...s, status } : s
@@ -637,11 +784,12 @@ export const useEditorStore = create<EditorState>()(
             filteredSegments: state.filteredSegments.map((s) =>
               s.id === segmentId ? { ...s, status } : s
             ),
-            currentSegment: currentSegment?.id === segmentId
-              ? { ...currentSegment, status }
-              : currentSegment,
+            currentSegment: state.currentSegment?.id === segmentId
+              ? { ...state.currentSegment, status }
+              : state.currentSegment,
           }));
         } catch (error) {
+          if (!isCurrent()) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to update segment status',
           });
@@ -650,6 +798,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter status
       setFilterStatus: (status) => {
+        if (!canEditEditor()) return;
         const { segments, searchQuery, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, status, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
@@ -661,6 +810,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set filter match type
       setFilterMatchType: (matchType) => {
+        if (!canEditEditor()) return;
         const { segments, filterStatus, searchQuery, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, filterStatus, matchType, filterQaIssues, segmentsWithQaIssues, searchQuery);
         set({
@@ -672,6 +822,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set search query
       setSearchQuery: (query) => {
+        if (!canEditEditor()) return;
         const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, query);
         set({
@@ -683,6 +834,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set QA issues filter
       setFilterQaIssues: (enabled) => {
+        if (!canEditEditor()) return;
         const { segments, filterStatus, filterMatchType, segmentsWithQaIssues, searchQuery } = get();
         const filtered = applyFilters(segments, filterStatus, filterMatchType, enabled, segmentsWithQaIssues, searchQuery);
         set({
@@ -727,7 +879,9 @@ export const useEditorStore = create<EditorState>()(
 
       // Propagate translation to identical segments
       propagateTranslation: async (fromSegmentId, toSegmentIds) => {
-        const { segments, currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        if (!canEditEditor()) return { sourceSegmentId: fromSegmentId, targetSegmentIds: [], translatedText: '', count: 0 };
+        const { segments } = get();
+        const isCurrent = captureMutationScope();
         const sourceSegment = segments.find(s => s.id === fromSegmentId);
         
         if (!sourceSegment || !sourceSegment.target) {
@@ -739,21 +893,26 @@ export const useEditorStore = create<EditorState>()(
 
         // Update each target segment
         const errors: string[] = [];
+        const updatedIds = new Set<string>();
         for (const targetId of toSegmentIds) {
           try {
+            if (!isCurrent()) break;
             await segmentApi.updateTarget(targetId, translatedText, targetStatus);
+            updatedIds.add(targetId);
           } catch {
             errors.push(`Failed to propagate to segment ${targetId}`);
           }
         }
 
+        if (!isCurrent()) return { sourceSegmentId: fromSegmentId, targetSegmentIds: [...updatedIds], translatedText, count: updatedIds.size };
         if (errors.length > 0) {
           set({ error: errors.join('; ') });
         }
 
-        // Update local state
-        const updatedSegments = segments.map(s => {
-          if (toSegmentIds.includes(s.id)) {
+        const { currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        // Merge acknowledgements into the live rows and selection.
+        const updatedSegments = get().segments.map(s => {
+          if (updatedIds.has(s.id)) {
             return { ...s, target: translatedText, status: targetStatus };
           }
           return s;
@@ -763,9 +922,9 @@ export const useEditorStore = create<EditorState>()(
         
         const result: PropagationResult = {
           sourceSegmentId: fromSegmentId,
-          targetSegmentIds: toSegmentIds,
+          targetSegmentIds: [...updatedIds],
           translatedText,
-          count: toSegmentIds.length - errors.length,
+          count: updatedIds.size,
         };
 
         set({
@@ -773,7 +932,7 @@ export const useEditorStore = create<EditorState>()(
           filteredSegments: filtered,
           lastPropagation: result,
           // Update current segment if it was one of the targets
-          currentSegment: currentSegment && toSegmentIds.includes(currentSegment.id)
+          currentSegment: currentSegment && updatedIds.has(currentSegment.id)
             ? { ...currentSegment, target: translatedText, status: targetStatus }
             : currentSegment,
         });
@@ -783,7 +942,9 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last propagation
       undoLastPropagation: async () => {
-        const { lastPropagation, segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
+        if (!canEditEditor()) return;
+        const { lastPropagation } = get();
+        const isCurrent = captureMutationScope();
         
         if (!lastPropagation) {
           throw new Error('No propagation to undo');
@@ -791,21 +952,26 @@ export const useEditorStore = create<EditorState>()(
 
         // Clear targets on propagated segments
         const errors: string[] = [];
+        const updatedIds = new Set<string>();
         for (const targetId of lastPropagation.targetSegmentIds) {
           try {
+            if (!isCurrent()) break;
             await segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS);
+            updatedIds.add(targetId);
           } catch {
             errors.push(`Failed to undo propagation on segment ${targetId}`);
           }
         }
 
+        if (!isCurrent()) return;
         if (errors.length > 0) {
           set({ error: errors.join('; ') });
         }
 
-        // Update local state
-        const updatedSegments = segments.map(s => {
-          if (lastPropagation.targetSegmentIds.includes(s.id)) {
+        const { currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        // Merge acknowledgements into the live rows and selection.
+        const updatedSegments = get().segments.map(s => {
+          if (updatedIds.has(s.id)) {
             return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
           return s;
@@ -816,8 +982,12 @@ export const useEditorStore = create<EditorState>()(
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          lastPropagation: null,
-          currentSegment: currentSegment && lastPropagation.targetSegmentIds.includes(currentSegment.id)
+          lastPropagation: lastPropagation.targetSegmentIds.every(id => updatedIds.has(id)) ? null : {
+            ...lastPropagation,
+            targetSegmentIds: lastPropagation.targetSegmentIds.filter(id => !updatedIds.has(id)),
+            count: lastPropagation.targetSegmentIds.filter(id => !updatedIds.has(id)).length,
+          },
+          currentSegment: currentSegment && updatedIds.has(currentSegment.id)
             ? { ...currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : currentSegment,
         });
@@ -825,7 +995,9 @@ export const useEditorStore = create<EditorState>()(
 
       // Batch propagate all identical segments in the project
       batchPropagate: async () => {
-        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        if (!canEditEditor()) return { propagated: 0, skipped: get().segments.length };
+        const { segments } = get();
+        const isCurrent = captureMutationScope();
         
         // Find all segments that have translations
         const translatedSegments = segments.filter(s => s.target && !s.locked);
@@ -869,6 +1041,7 @@ export const useEditorStore = create<EditorState>()(
             }
             
             try {
+              if (!isCurrent()) break;
               await segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft');
               updatedSegmentIds.add(targetSegment.id);
               propagated++;
@@ -878,11 +1051,13 @@ export const useEditorStore = create<EditorState>()(
           }
         }
         
+        if (!isCurrent()) return { propagated, skipped };
         if (errors.length > 0) {
           set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
         }
         
-        // Update local state
+        const { filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        // Merge acknowledgements into the live rows and selection.
         const translationMap = new Map<string, string>();
         for (const segment of translatedSegments) {
           const normalizedSource = segment.source.toLowerCase().trim();
@@ -891,7 +1066,7 @@ export const useEditorStore = create<EditorState>()(
           }
         }
         
-        const updatedSegments = segments.map(s => {
+        const updatedSegments = get().segments.map(s => {
           if (updatedSegmentIds.has(s.id)) {
             const normalizedSource = s.source.toLowerCase().trim();
             const translation = translationMap.get(normalizedSource);
@@ -914,7 +1089,9 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm all segments with translations
       confirmAllSegments: async () => {
-        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
+        if (!canEditEditor()) return { confirmed: 0, skipped: get().segments.length };
+        const { segments } = get();
+        const isCurrent = captureMutationScope();
         
         // Find all segments that have translations and are not already reviewed/approved
         const segmentsToConfirm = segments.filter(s => 
@@ -932,6 +1109,7 @@ export const useEditorStore = create<EditorState>()(
         
         for (const segment of segmentsToConfirm) {
           try {
+            if (!isCurrent()) break;
             await segmentApi.confirm(segment.id);
             confirmedIds.add(segment.id);
             confirmed++;
@@ -941,12 +1119,14 @@ export const useEditorStore = create<EditorState>()(
           }
         }
         
+        if (!isCurrent()) return { confirmed, skipped };
         if (errors.length > 0) {
           set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
         }
         
-        // Update local state
-        const updatedSegments = segments.map(s => {
+        const { currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        // Merge acknowledgements into the live rows and selection.
+        const updatedSegments = get().segments.map(s => {
           if (confirmedIds.has(s.id)) {
             return { ...s, status: 'reviewed' as SegmentStatus };
           }
@@ -968,7 +1148,9 @@ export const useEditorStore = create<EditorState>()(
 
       // Clear all targets (reset to empty)
       clearAllTargets: async () => {
-        const { segments, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery, currentSegment } = get();
+        if (!canEditEditor()) return { cleared: 0, skipped: get().segments.length };
+        const { segments } = get();
+        const isCurrent = captureMutationScope();
         
         // Find all segments that have translations and are not locked
         const segmentsToClear = segments.filter(s => 
@@ -984,6 +1166,7 @@ export const useEditorStore = create<EditorState>()(
         
         for (const segment of segmentsToClear) {
           try {
+            if (!isCurrent()) break;
             await segmentApi.updateTarget(segment.id, '', EMPTY_TARGET_STATUS);
             clearedIds.add(segment.id);
             cleared++;
@@ -993,12 +1176,14 @@ export const useEditorStore = create<EditorState>()(
           }
         }
         
+        if (!isCurrent()) return { cleared, skipped };
         if (errors.length > 0) {
           set({ error: errors.slice(0, 5).join('; ') + (errors.length > 5 ? ` and ${errors.length - 5} more...` : '') });
         }
         
-        // Update local state
-        const updatedSegments = segments.map(s => {
+        const { currentSegment, filterStatus, filterMatchType, filterQaIssues, segmentsWithQaIssues, searchQuery } = get();
+        // Merge acknowledgements into the live rows and selection.
+        const updatedSegments = get().segments.map(s => {
           if (clearedIds.has(s.id)) {
             return { ...s, target: '', status: EMPTY_TARGET_STATUS };
           }
@@ -1010,7 +1195,7 @@ export const useEditorStore = create<EditorState>()(
         set({
           segments: updatedSegments,
           filteredSegments: filtered,
-          editingTarget: currentSegment && clearedIds.has(currentSegment.id) ? '' : get().editingTarget,
+          editingTarget: currentSegment && clearedIds.has(currentSegment.id) && !get().isDirty ? '' : get().editingTarget,
           currentSegment: currentSegment && clearedIds.has(currentSegment.id)
             ? { ...currentSegment, target: '', status: EMPTY_TARGET_STATUS }
             : currentSegment,
@@ -1021,6 +1206,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Push to undo history (called when editing)
       pushHistory: (previousValue, newValue) => {
+        if (!canEditEditor()) return;
         const { currentSegment, undoStack } = get();
         if (!currentSegment || previousValue === newValue) return;
         
@@ -1042,6 +1228,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last change
       undo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (undoStack.length === 0 || !currentSegment) return;
@@ -1064,6 +1251,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Redo last undone change
       redo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (redoStack.length === 0 || !currentSegment) return;
@@ -1102,6 +1290,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate back in history
       historyBack: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistory.length === 0) return;
@@ -1120,7 +1309,7 @@ export const useEditorStore = create<EditorState>()(
         
         // Auto-save if dirty
         if (isDirty || pendingSave) {
-          if (!await get().saveSegment() || get().isDirty) return;
+          if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
         const segment = get().filteredSegments.find(s => s.id === filteredSegments[targetSegmentIndex]?.id);
@@ -1138,20 +1327,21 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate forward in history
       historyForward: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {
           return; // Already at the latest
         }
         
-        const newIdx = navigationHistoryIndex + 1;
+        const newIdx = navigationHistoryIndex === HISTORY_BEFORE_FIRST ? 0 : navigationHistoryIndex + 1;
         const targetSegmentIndex = navigationHistory[newIdx];
         
         if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
         
         // Auto-save if dirty
         if (isDirty || pendingSave) {
-          if (!await get().saveSegment() || get().isDirty) return;
+          if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
         const segment = get().filteredSegments.find(s => s.id === filteredSegments[targetSegmentIndex]?.id);
@@ -1183,11 +1373,12 @@ export const useEditorStore = create<EditorState>()(
       // Check if can go forward in history
       canHistoryForward: () => {
         const { navigationHistory, navigationHistoryIndex } = get();
-        return navigationHistoryIndex !== -1 && navigationHistoryIndex < navigationHistory.length - 1;
+        return navigationHistory.length > 0 && navigationHistoryIndex !== -1 && navigationHistoryIndex < navigationHistory.length - 1;
       },
 
       // Toggle bookmark on a segment (defaults to current segment)
       toggleBookmark: (segmentId?: string) => {
+        if (!canEditEditor()) return;
         const { currentSegment, bookmarkedSegments } = get();
         const targetId = segmentId || currentSegment?.id;
         if (!targetId) return;
@@ -1209,6 +1400,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to next bookmarked segment
       nextBookmark: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
         
         if (bookmarkedSegments.size === 0) return;
@@ -1218,7 +1410,7 @@ export const useEditorStore = create<EditorState>()(
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
             if (isDirty || pendingSave) {
-              if (!await get().saveSegment() || get().isDirty) return;
+              if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
             return;
@@ -1230,7 +1422,7 @@ export const useEditorStore = create<EditorState>()(
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
             if (isDirty || pendingSave) {
-              if (!await get().saveSegment() || get().isDirty) return;
+              if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
             return;
@@ -1240,6 +1432,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate to previous bookmarked segment
       previousBookmark: async () => {
+        if (!canEditEditor()) return;
         const { currentSegmentIndex, filteredSegments, bookmarkedSegments, isDirty } = get();
         
         if (bookmarkedSegments.size === 0) return;
@@ -1249,7 +1442,7 @@ export const useEditorStore = create<EditorState>()(
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
             if (isDirty || pendingSave) {
-              if (!await get().saveSegment() || get().isDirty) return;
+              if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
             return;
@@ -1261,7 +1454,7 @@ export const useEditorStore = create<EditorState>()(
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
             if (isDirty || pendingSave) {
-              if (!await get().saveSegment() || get().isDirty) return;
+              if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
             return;
@@ -1271,6 +1464,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Clear all bookmarks
       clearAllBookmarks: () => {
+        if (!canEditEditor()) return;
         set({ bookmarkedSegments: new Set<string>() });
       },
 

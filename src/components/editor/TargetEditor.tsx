@@ -10,6 +10,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useTmStore } from '../../stores/tmStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
 import { AutoComplete, useAutoComplete } from './AutoComplete';
+import { DraftConflictNotice } from './DraftConflictNotice';
 import type { Segment } from '../../types';
 import {
   Check as CheckIcon,
@@ -419,6 +420,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           </span>
         </div>
       </div>
+
+      <DraftConflictNotice />
 
       {/* Editor */}
       <div
