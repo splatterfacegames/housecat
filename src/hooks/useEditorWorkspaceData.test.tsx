@@ -41,3 +41,9 @@ it('does not query a new project using the previous project segment while its ro
   expect(useTmStore.getState().findMatches).not.toHaveBeenCalled();
   expect(useTmStore.getState().clearMatches).toHaveBeenCalled();
 });
+it('leaves native selection hydration to the session while loading tool context', () => {
+  renderHook(() => useEditorWorkspaceData(true, false));
+  expect(useEditorStore.getState().loadProjectSegments).not.toHaveBeenCalled();
+  expect(useTmStore.getState().findMatches).toHaveBeenCalled();
+  expect(useVoiceStore.getState().setProjectId).toHaveBeenCalledWith('p1');
+});

@@ -1,0 +1,215 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
+import type { EditorSessionMessage, EditorSessionTransport } from './editorSession';
+import { createNativeWorkspace, type NativeWorkspaceDomain } from './nativeWorkspace';
+
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+function fixture(secondary = false, owns = true) {
+  const callbacks = new Set<(ids: readonly string[]) => void>();
+  let ids: readonly string[] = owns ? ['housecat.workspace'] : [];
+  const host: WindowHostSession = {
+    identity: { appId: 'housecat', projectId: 'p1', sessionId: 's1', windowId: secondary ? 'child' : 'main', generation: 1, secondary, panelIds: ['housecat.workspace'] },
+    get ownedPanelIds() { return ids; }, persistenceScope: { workspaceId: 'housecat:p1', windowId: 'main' },
+    subscribeOwnedPanels: callback => { callbacks.add(callback); callback(ids); return () => { callbacks.delete(callback); }; },
+    subscribeReturnedPanels: () => () => {}, detachPanel: vi.fn(async () => {}), returnToMain: vi.fn(async () => {}),
+    acceptPanels: vi.fn(async () => {}), endSession: vi.fn(async () => {}), dispose: vi.fn(),
+  };
+  const subscribers = new Set<() => void>();
+  let snapshot = { projectId: secondary ? null : 'p1', transitioning: false, selection: { fileId: 'f1', segmentId: 'a' } };
+  const domain: NativeWorkspaceDomain = {
+    snapshot: () => snapshot, subscribe: listener => { subscribers.add(listener); return () => { subscribers.delete(listener); }; },
+    connectProject: vi.fn(async id => { snapshot = { ...snapshot, projectId: id }; }),
+    hydrateSelection: vi.fn(async () => {}), refreshCommitted: vi.fn(async () => {}), executeIntent: vi.fn(async () => {}),
+    flushDraft: vi.fn(async () => true), isDirty: () => false,
+    registerBeforeTransition: vi.fn(() => () => {}), registerAuthority: vi.fn(() => () => {}),
+  };
+  let receive: ((message: EditorSessionMessage) => void) | null = null;
+  const transport: EditorSessionTransport = { listen: vi.fn(async callback => { receive = callback; return () => { receive = null; }; }), send: vi.fn() };
+  const destroyWindow = vi.fn(async () => {});
+  const runtime = createNativeWorkspace({ panelIds: ['housecat.workspace'], secondary, search: '', createHost: async () => host,
+    domain, transport, destroyWindow, refreshIntervalMs: 100000 });
+  return { runtime, domain, host, transport, destroyWindow,
+    own(next: boolean) { ids = next ? ['housecat.workspace'] : []; callbacks.forEach(callback => callback(ids)); },
+    change(next: Partial<typeof snapshot>) { snapshot = { ...snapshot, ...next }; subscribers.forEach(callback => callback()); },
+    receive(message: EditorSessionMessage) { receive?.(message); },
+  };
+}
+describe('native workspace runtime', () => {
+  it('installs listeners and hydrates committed rows before accepting rendered ownership', async () => {
+    const f = fixture(); const hydrated = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => hydrated.promise);
+    const started = f.runtime.start();
+    await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalled());
+    expect(f.transport.listen).toHaveBeenCalledOnce(); expect(f.host.acceptPanels).not.toHaveBeenCalled();
+    const accepted = f.runtime.acknowledgeReady(); expect(f.runtime.getState().ready).toBe(false);
+    hydrated.resolve(); await started; await accepted;
+    expect(f.host.acceptPanels).toHaveBeenCalledOnce(); expect(f.runtime.getState()).toMatchObject({ ready: true, ownsWorkspace: true });
+    f.runtime.dispose();
+  });
+  it('freezes store edits before a deferred flush while continuing to answer selection requests', async () => {
+    const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+    const flushed = deferred<boolean>(); vi.mocked(f.domain.flushDraft).mockImplementation(() => flushed.promise);
+    const pending = f.runtime.getState().host!.detachPanel('housecat.workspace');
+    const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0];
+    expect(authority.canEdit()).toBe(false); expect(authority.canSave()).toBe(true);
+    f.receive({ appId: 'housecat', projectId: 'p1', sessionId: 's1', sender: { windowId: 'child', generation: 1 }, kind: 'selection-request', requestId: 'r1' });
+    await vi.waitFor(() => expect(f.transport.send).toHaveBeenCalledWith(expect.objectContaining({ kind: 'selection', requestId: 'r1' })));
+    flushed.resolve(false); await expect(pending).rejects.toThrow('draft');
+    expect(authority.canEdit()).toBe(true); expect(f.host.detachPanel).not.toHaveBeenCalled(); f.runtime.dispose();
+  });
+  it('hydrates a returning owner before allowing writes', async () => {
+    const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+    f.own(false); const hydrated = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => hydrated.promise);
+    f.own(true);
+    expect(f.runtime.getState().ready).toBe(false);
+    const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0]; expect(authority.canEdit()).toBe(false);
+    hydrated.resolve(); await vi.waitFor(() => expect(f.runtime.getState().ready).toBe(true)); f.runtime.dispose();
+  });
+  it('refuses main close with children and never destroys the window on failed release', async () => {
+    const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+    vi.mocked(f.host.endSession).mockRejectedValue(new Error('children remain'));
+    await expect(f.runtime.requestClose()).rejects.toThrow('children remain');
+    expect(f.destroyWindow).not.toHaveBeenCalled(); expect(f.runtime.getState().ready).toBe(true); f.runtime.dispose();
+  });
+  it('ignores late initialization and stops the host on dispose', async () => {
+    const f = fixture(); const hydrated = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => hydrated.promise);
+    const pending = f.runtime.start(); await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalled());
+    f.runtime.dispose(); hydrated.resolve(); await pending;
+    expect(f.host.acceptPanels).not.toHaveBeenCalled(); expect(f.host.dispose).toHaveBeenCalledOnce(); expect(f.runtime.getState().host).toBeNull();
+  });
+});
+
+it('allows the owner flush during a project transition while denying new edits', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  f.change({ transitioning: true });
+  const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0];
+  expect(authority.canEdit()).toBe(false); expect(authority.canSave()).toBe(true);
+  f.runtime.dispose();
+});
+
+it('hydrates a pending destination from its frozen owner before accepting workspace ownership', async () => {
+  const main = fixture(); const child = fixture(true, false);
+  vi.mocked(main.transport.send).mockImplementation(message => child.receive(message));
+  vi.mocked(child.transport.send).mockImplementation(message => main.receive(message));
+  await main.runtime.start(); await main.runtime.acknowledgeReady();
+  const transfer = deferred<void>(); vi.mocked(main.host.detachPanel).mockImplementation(() => transfer.promise);
+  const detach = main.runtime.getState().host!.detachPanel('housecat.workspace');
+  await vi.waitFor(() => expect(main.host.detachPanel).toHaveBeenCalled());
+  await child.runtime.start();
+  expect(child.domain.hydrateSelection).toHaveBeenCalledWith('p1', expect.objectContaining({ fileId: 'f1', segmentId: 'a' }), expect.any(Function));
+  expect(child.host.acceptPanels).not.toHaveBeenCalled();
+  vi.mocked(child.host.acceptPanels).mockImplementation(async () => { main.own(false); child.own(true); transfer.resolve(); });
+  await child.runtime.acknowledgeReady(); await detach;
+  expect(main.runtime.getState().ownsWorkspace).toBe(false); expect(child.runtime.getState()).toMatchObject({ ready: true, ownsWorkspace: true });
+  main.runtime.dispose(); child.runtime.dispose();
+});
+
+it('coalesces committed refreshes while a database read is pending', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  const refreshed = deferred<void>(); vi.mocked(f.domain.refreshCommitted).mockImplementation(() => refreshed.promise);
+  const first = f.runtime.refreshCommitted(); const second = f.runtime.refreshCommitted();
+  expect(f.domain.refreshCommitted).toHaveBeenCalledOnce();
+  refreshed.resolve(); await first; await second; f.runtime.dispose();
+});
+
+it('loads committed rows when the local owner changes file outside an editor panel mount', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  vi.mocked(f.domain.hydrateSelection).mockClear();
+  f.change({ selection: { fileId: 'new-file', segmentId: 'a' } });
+  await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalled());
+  f.runtime.dispose();
+});
+
+it('reconnects the same project after a create/delete failure released the previous session', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  f.change({ transitioning: true });
+  const transition = vi.mocked(f.domain.registerBeforeTransition).mock.calls[0]![0];
+  await transition({ fromProjectId: 'p1', toProjectId: null, kind: 'create' });
+  expect(f.runtime.getState()).toMatchObject({ host: null, ready: false });
+  f.change({ transitioning: false });
+  await vi.waitFor(() => expect(f.runtime.getState().host).not.toBeNull());
+  await f.runtime.acknowledgeReady();
+  expect(f.runtime.getState().ready).toBe(true); expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2); f.runtime.dispose();
+});
+
+it('keeps ownership unwritable when committed hydration fails on return', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady(); f.own(false);
+  vi.mocked(f.domain.hydrateSelection).mockRejectedValue(new Error('database unavailable')); f.own(true);
+  await vi.waitFor(() => expect(f.runtime.getState().error).toBe('database unavailable'));
+  const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0];
+  expect(authority.canEdit()).toBe(false); expect(f.runtime.getState().ready).toBe(false); f.runtime.dispose();
+});
+
+it('drains an older committed refresh before hydrating a returning owner', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  const refreshed = deferred<void>(); vi.mocked(f.domain.refreshCommitted).mockImplementation(() => refreshed.promise);
+  const refresh = f.runtime.refreshCommitted(); f.own(false); f.own(true);
+  expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(1);
+  refreshed.resolve(); await refresh;
+  await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2)); f.runtime.dispose();
+});
+
+it('refuses another host transfer while newly returned ownership is still hydrating', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady(); f.own(false);
+  const response = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => response.promise); f.own(true);
+  const transfer = f.runtime.getState().host!.detachPanel('housecat.workspace');
+  await expect(transfer).rejects.toThrow('hydrating'); expect(f.host.detachPanel).not.toHaveBeenCalled();
+  response.resolve(); f.runtime.dispose();
+});
+
+it('retries failed initialization without accepting before another rendered readiness signal', async () => {
+  const f = fixture(); vi.mocked(f.domain.hydrateSelection).mockRejectedValueOnce(new Error('database unavailable'));
+  await expect(f.runtime.start()).rejects.toThrow('database unavailable');
+  expect(f.runtime.getState().ready).toBe(false);
+  await f.runtime.retry();
+  expect(f.runtime.getState().error).toBeNull(); expect(f.host.acceptPanels).not.toHaveBeenCalled();
+  await f.runtime.acknowledgeReady(); expect(f.runtime.getState().ready).toBe(true); f.runtime.dispose();
+});
+
+it('can close a clean main window whose initial hydration failed', async () => {
+  const f = fixture(); vi.mocked(f.domain.hydrateSelection).mockRejectedValue(new Error('database unavailable'));
+  await expect(f.runtime.start()).rejects.toThrow('database unavailable');
+  await f.runtime.requestClose();
+  expect(f.host.endSession).toHaveBeenCalledOnce(); expect(f.destroyWindow).toHaveBeenCalledOnce();
+  expect(f.host.acceptPanels).not.toHaveBeenCalled(); f.runtime.dispose();
+});
+
+it('preserves a dirty draft when closing a failed startup', async () => {
+  const f = fixture(); vi.mocked(f.domain.hydrateSelection).mockRejectedValue(new Error('database unavailable'));
+  await expect(f.runtime.start()).rejects.toThrow('database unavailable');
+  f.domain.isDirty = () => true;
+  await expect(f.runtime.requestClose()).rejects.toThrow('draft');
+  expect(f.destroyWindow).not.toHaveBeenCalled(); expect(f.host.endSession).not.toHaveBeenCalled(); f.runtime.dispose();
+});
+
+it('closes an unaccepted secondary after selection transport startup fails', async () => {
+  const f = fixture(true, false); vi.mocked(f.transport.listen).mockRejectedValueOnce(new Error('listener failed'));
+  await expect(f.runtime.start()).rejects.toThrow('listener failed');
+  await f.runtime.requestClose();
+  expect(f.destroyWindow).toHaveBeenCalledOnce(); expect(f.host.returnToMain).not.toHaveBeenCalled();
+  expect(f.host.acceptPanels).not.toHaveBeenCalled(); expect(f.host.dispose).toHaveBeenCalledOnce();
+});
+
+it('retries a failed pending-destination selection request without replaying editor intents', async () => {
+  const f = fixture(true, false); vi.mocked(f.transport.send).mockImplementation(() => { throw new Error('transport unavailable'); });
+  await expect(f.runtime.start()).rejects.toThrow('transport unavailable');
+  vi.mocked(f.transport.send).mockImplementation(message => {
+    if (message.kind === 'selection-request') f.receive({ appId: 'housecat', projectId: 'p1', sessionId: 's1',
+      sender: { windowId: 'main', generation: 1 }, kind: 'selection', recipient: { windowId: 'child', generation: 1 },
+      requestId: message.requestId, selection: { fileId: 'f1', segmentId: 'a', sequence: 1, owner: { windowId: 'main', generation: 1 } } });
+  });
+  await f.runtime.retry();
+  expect(f.domain.hydrateSelection).toHaveBeenCalledOnce(); expect(f.domain.executeIntent).not.toHaveBeenCalled();
+  expect(f.host.acceptPanels).not.toHaveBeenCalled(); await f.runtime.acknowledgeReady();
+  expect(f.runtime.getState().ready).toBe(true); f.runtime.dispose();
+});
+
+it('preserves owner announcement sequence when retrying its committed hydration', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+  await Promise.resolve();
+  const announcements = () => vi.mocked(f.transport.send).mock.calls.map(([message]) => message).filter(message => message.kind === 'selection');
+  const previous = announcements().at(-1)!.selection.sequence;
+  await f.runtime.retry(); await f.runtime.acknowledgeReady();
+  expect(announcements().at(-1)!.selection.sequence).toBeGreaterThanOrEqual(previous);
+  f.runtime.dispose();
+});

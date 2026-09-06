@@ -5,18 +5,18 @@ import { useTmStore } from '../stores/tmStore';
 import { useVoiceStore } from '../stores/voiceStore';
 
 /** Selection-derived data belongs to the window session, not an editor panel mount. */
-export function useEditorWorkspaceData(enabled: boolean) {
+export function useEditorWorkspaceData(enabled: boolean, loadSelection = true) {
   const { currentProject: project, currentFile: file } = useProjectStore();
   const { currentSegment: segment, segmentContext: context } = useEditorStore();
   const projectId = project?.id;
   const fileId = file?.id;
   const tmIds = JSON.stringify(project?.settings.tm_ids ?? []);
   useEffect(() => {
-    if (!enabled || !projectId) return;
+    if (!enabled || !loadSelection || !projectId) return;
     const editor = useEditorStore.getState();
     if (fileId) void editor.loadSegments(fileId);
     else void editor.loadProjectSegments(projectId);
-  }, [enabled, projectId, fileId]);
+  }, [enabled, loadSelection, projectId, fileId]);
   useEffect(() => {
     if (enabled) void useVoiceStore.getState().setProjectId(projectId ?? null);
   }, [enabled, projectId]);

@@ -10,12 +10,31 @@ import { useUIStore } from '../stores/uiStore';
 import { useTmStore } from '../stores/tmStore';
 import { useMtStore } from '../stores/mtStore';
 import { useProjectStore } from '../stores/projectStore';
+import { runEditorIntent, type EditorCommandContext } from '../lib/editorCommands';
+import type { EditorIntent } from '../lib/editorSession';
+import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
+import { toast } from '../components/ui/Toast';
+
+function runCommand(intent: EditorIntent, expected?: EditorCommandContext, saveAfter = false) {
+  void (async () => {
+    if (saveAfter && !canSaveEditor()) throw new Error('Use the editor window for commands that also save the draft.');
+    await runEditorIntent(intent, expected);
+    if (saveAfter && !await useEditorStore.getState().saveSegment()) throw new Error(useEditorStore.getState().error ?? 'The draft could not be saved.');
+  })().catch(error => toast.error(error instanceof Error ? error.message : 'Editor command failed'));
+}
+
+
+function runLocal(action: () => unknown) {
+  if (!canEditEditor()) { toast.error('Use the editor window for this command.'); return; }
+  try {
+    const result = action();
+    if (result instanceof Promise) void result.catch(error => toast.error(error instanceof Error ? error.message : 'Editor command failed'));
+  } catch (error) { toast.error(error instanceof Error ? error.message : 'Editor command failed'); }
+}
+
 
 export function useKeyboardShortcuts() {
   const {
-    copySourceToTarget,
-    nextSegment,
-    previousSegment,
     nextUntranslated,
     nextTranslated,
     previousUntranslated,
@@ -23,7 +42,6 @@ export function useKeyboardShortcuts() {
     previousWithNote,
     nextUniqueSegment,
     saveSegment,
-    insertMatch,
     undo,
     redo,
     canUndo,
@@ -55,15 +73,13 @@ export function useKeyboardShortcuts() {
     openPretranslateModal,
     openFindReplaceModal,
     openKeyboardShortcutsModal,
-    toggleLeftPanel,
-    toggleRightPanel,
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
   } = useUIStore();
   
-  const { currentMatches, goToMatchSource } = useTmStore();
-  const { currentResult: mtResult } = useMtStore();
+  const { currentMatches, matchesContext, goToMatchSource } = useTmStore();
+  const { currentResult: mtResult, resultContext } = useMtStore();
   const { selectSegmentById } = useEditorStore();
   const { saveProjectFiles } = useProjectStore();
 
@@ -80,12 +96,48 @@ export function useKeyboardShortcuts() {
     // Ignore shortcuts when typing in input fields (except for specific ones)
     const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
 
+    if (isMod && e.key === 'Enter') {
+      e.preventDefault();
+      runCommand({ type: 'confirm' });
+      return;
+    }
+
     // Global shortcuts (work even in input fields)
     if (isMod && e.key === 's') {
       e.preventDefault();
-      saveSegment();
-      // Also save project files to disk
-      saveProjectFiles();
+      runLocal(async () => {
+        if (!await saveSegment()) throw new Error(useEditorStore.getState().error ?? 'The draft could not be saved.');
+        await saveProjectFiles();
+        if (useProjectStore.getState().error) throw new Error(useProjectStore.getState().error!);
+      });
+      return;
+    }
+
+    // Ctrl/Cmd + Shift + C: Copy source
+    if (isMod && e.shiftKey && e.key === 'C') {
+      e.preventDefault();
+      runCommand({ type: 'copy-source' });
+      return;
+    }
+
+    // Ctrl/Cmd + 1-9: Insert TM match
+    if (isMod && e.key >= '1' && e.key <= '9') {
+      e.preventDefault();
+      const matchIndex = parseInt(e.key) - 1;
+      if (currentMatches[matchIndex]) {
+        if (matchesContext) runCommand({ type: 'insert-text', text: currentMatches[matchIndex].tu.target }, matchesContext);
+        else toast.error('Refresh the translation memory matches for this segment.');
+      }
+      return;
+    }
+
+    // Ctrl/Cmd + M: Insert MT suggestion
+    if (isMod && !e.shiftKey && e.key === 'm') {
+      e.preventDefault();
+      if (mtResult) {
+        if (resultContext) runCommand({ type: 'insert-text', text: mtResult.translated_text }, resultContext);
+        else toast.error('Request a new translation for this segment.');
+      }
       return;
     }
 
@@ -95,62 +147,44 @@ export function useKeyboardShortcuts() {
       if (isMod && e.key === 'ArrowDown') {
         e.preventDefault();
         if (e.shiftKey) {
-          nextUntranslated();
+          runLocal(nextUntranslated);
         } else {
-          nextSegment();
+          runCommand({ type: 'navigate', direction: 'next' });
         }
         return;
       }
 
       if (isMod && e.key === 'ArrowUp') {
         e.preventDefault();
-        previousSegment();
-        return;
-      }
-
-      // Ctrl/Cmd + Shift + C: Copy source
-      if (isMod && e.shiftKey && e.key === 'C') {
-        e.preventDefault();
-        copySourceToTarget();
+        runCommand({ type: 'navigate', direction: 'previous' });
         return;
       }
 
       // Ctrl/Cmd + Shift + R: Replace with source (copy + save)
       if (isMod && e.shiftKey && e.key === 'R') {
         e.preventDefault();
-        copySourceToTarget();
-        saveSegment();
+        runCommand({ type: 'copy-source' }, undefined, true);
         return;
       }
 
       // Ctrl/Cmd + U: Next untranslated (alternative shortcut)
       if (isMod && !e.shiftKey && e.key === 'u') {
         e.preventDefault();
-        nextUntranslated();
+        runLocal(nextUntranslated);
         return;
       }
 
       // Ctrl/Cmd + Shift + U: Next translated segment
       if (isMod && e.shiftKey && e.key === 'U') {
         e.preventDefault();
-        nextTranslated();
+        runLocal(nextTranslated);
         return;
       }
 
       // Ctrl/Cmd + Alt + Up: Previous untranslated
       if (isMod && e.altKey && e.key === 'ArrowUp') {
         e.preventDefault();
-        previousUntranslated();
-        return;
-      }
-
-      // Ctrl/Cmd + 1-9: Insert TM match
-      if (isMod && e.key >= '1' && e.key <= '9') {
-        e.preventDefault();
-        const matchIndex = parseInt(e.key) - 1;
-        if (currentMatches[matchIndex]) {
-          insertMatch(currentMatches[matchIndex].tu.target);
-        }
+        runLocal(previousUntranslated);
         return;
       }
 
@@ -158,7 +192,7 @@ export function useKeyboardShortcuts() {
       if (isMod && !e.shiftKey && e.key === 'z') {
         if (canUndo()) {
           e.preventDefault();
-          undo();
+          runLocal(undo);
         }
         return;
       }
@@ -167,7 +201,7 @@ export function useKeyboardShortcuts() {
       if ((isMod && e.key === 'y') || (isMod && e.shiftKey && e.key === 'Z')) {
         if (canRedo()) {
           e.preventDefault();
-          redo();
+          runLocal(redo);
         }
         return;
       }
@@ -175,29 +209,29 @@ export function useKeyboardShortcuts() {
       // Ctrl/Cmd + Delete: Clear target
       if (isMod && e.key === 'Delete') {
         e.preventDefault();
-        setEditingTarget('');
+        runLocal(() => setEditingTarget(''));
         return;
       }
 
       // Ctrl/Cmd + Shift + X: Remove translation (clear + save)
       if (isMod && e.shiftKey && e.key === 'X') {
         e.preventDefault();
-        setEditingTarget('');
-        saveSegment();
+        runLocal(() => setEditingTarget(''));
+        runLocal(saveSegment);
         return;
       }
 
       // Shift + F3: Cycle case (lower -> UPPER -> Title -> Sentence)
       if (e.shiftKey && e.key === 'F3') {
         e.preventDefault();
-        cycleCase();
+        runLocal(cycleCase);
         return;
       }
 
       // Ctrl/Cmd + Shift + T: Insert all missing tags
       if (isMod && e.shiftKey && e.key === 'T') {
         e.preventDefault();
-        insertAllMissingTags();
+        runLocal(insertAllMissingTags);
         return;
       }
 
@@ -205,17 +239,8 @@ export function useKeyboardShortcuts() {
       if (isMod && !e.shiftKey && e.key === 'r') {
         e.preventDefault();
         if (currentMatches[0]) {
-          insertMatch(currentMatches[0].tu.target);
-          saveSegment();
-        }
-        return;
-      }
-
-      // Ctrl/Cmd + M: Insert MT suggestion
-      if (isMod && !e.shiftKey && e.key === 'm') {
-        e.preventDefault();
-        if (mtResult) {
-          insertMatch(mtResult.translated_text);
+          if (matchesContext) runCommand({ type: 'insert-text', text: currentMatches[0].tu.target }, matchesContext, true);
+          else toast.error('Refresh the translation memory matches for this segment.');
         }
         return;
       }
@@ -225,7 +250,7 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         const segmentId = goToMatchSource();
         if (segmentId) {
-          selectSegmentById(segmentId);
+          runLocal(() => selectSegmentById(segmentId));
         }
         // If no segment ID, the match is from external TM - no navigation possible
         return;
@@ -253,14 +278,14 @@ export function useKeyboardShortcuts() {
     // Ctrl/Cmd + U: Next untranslated
     if (isMod && !e.shiftKey && e.key === 'u') {
       e.preventDefault();
-      nextUntranslated();
+      runLocal(nextUntranslated);
       return;
     }
 
     // Ctrl/Cmd + Shift + U: Next translated
     if (isMod && e.shiftKey && e.key === 'U') {
       e.preventDefault();
-      nextTranslated();
+      runLocal(nextTranslated);
       return;
     }
 
@@ -331,15 +356,8 @@ export function useKeyboardShortcuts() {
     if (isMod && e.key === 'l') {
       e.preventDefault();
       if (currentSegment) {
-        lockSegment(!currentSegment.locked);
+        runLocal(() => lockSegment(!currentSegment.locked));
       }
-      return;
-    }
-
-    // Ctrl/Cmd + \: Toggle sidebar (changed from Ctrl+B)
-    if (isMod && e.key === '\\') {
-      e.preventDefault();
-      toggleLeftPanel();
       return;
     }
 
@@ -354,21 +372,21 @@ export function useKeyboardShortcuts() {
     // Ctrl/Cmd + Alt + N: Next segment with note
     if (isMod && e.altKey && e.key === 'n') {
       e.preventDefault();
-      nextWithNote();
+      runLocal(nextWithNote);
       return;
     }
 
     // Ctrl/Cmd + Alt + P: Previous segment with note
     if (isMod && e.altKey && e.key === 'p') {
       e.preventDefault();
-      previousWithNote();
+      runLocal(previousWithNote);
       return;
     }
 
     // Ctrl/Cmd + Shift + K: Next unique segment
     if (isMod && e.shiftKey && e.key === 'K') {
       e.preventDefault();
-      nextUniqueSegment();
+      runLocal(nextUniqueSegment);
       return;
     }
 
@@ -376,7 +394,7 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'P') {
       e.preventDefault();
       if (canHistoryBack()) {
-        historyBack();
+        runLocal(historyBack);
       }
       return;
     }
@@ -385,7 +403,7 @@ export function useKeyboardShortcuts() {
     if (isMod && e.shiftKey && e.key === 'N') {
       e.preventDefault();
       if (canHistoryForward()) {
-        historyForward();
+        runLocal(historyForward);
       }
       return;
     }
@@ -400,28 +418,28 @@ export function useKeyboardShortcuts() {
     // Ctrl/Cmd + B: Toggle bookmark on current segment
     if (isMod && !e.shiftKey && e.key === 'b') {
       e.preventDefault();
-      toggleBookmark();
+      runLocal(toggleBookmark);
       return;
     }
 
     // Alt + B: Next bookmark
     if (e.altKey && !e.shiftKey && e.key === 'b') {
       e.preventDefault();
-      nextBookmark();
+      runLocal(nextBookmark);
       return;
     }
 
     // Shift + Alt + B: Previous bookmark
     if (e.altKey && e.shiftKey && e.key === 'B') {
       e.preventDefault();
-      previousBookmark();
+      runLocal(previousBookmark);
       return;
     }
 
-    // Ctrl/Cmd + Shift + B: Toggle right panel
+    // Ctrl/Cmd + Shift + B: Reveal the current shared tool tab
     if (isMod && e.shiftKey && e.key === 'B') {
       e.preventDefault();
-      toggleRightPanel();
+      setActiveRightPanel(useUIStore.getState().activeRightPanel);
       return;
     }
 
@@ -481,11 +499,10 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // F7: Toggle right panel (QA focus)
+    // F7: Activate the shared QA tab
     if (e.key === 'F7') {
       e.preventDefault();
       setActiveRightPanel('qa');
-      toggleRightPanel();
       return;
     }
 
@@ -498,12 +515,12 @@ export function useKeyboardShortcuts() {
 
     // Arrow keys for navigation (when not in input)
     if (e.key === 'ArrowDown') {
-      nextSegment();
+      runCommand({ type: 'navigate', direction: 'next' });
       return;
     }
 
     if (e.key === 'ArrowUp') {
-      previousSegment();
+      runCommand({ type: 'navigate', direction: 'previous' });
       return;
     }
 
@@ -535,9 +552,6 @@ export function useKeyboardShortcuts() {
       return;
     }
   }, [
-    copySourceToTarget,
-    nextSegment,
-    previousSegment,
     nextUntranslated,
     nextTranslated,
     previousUntranslated,
@@ -545,7 +559,6 @@ export function useKeyboardShortcuts() {
     previousWithNote,
     nextUniqueSegment,
     saveSegment,
-    insertMatch,
     undo,
     redo,
     canUndo,
@@ -556,6 +569,8 @@ export function useKeyboardShortcuts() {
     cycleCase,
     insertAllMissingTags,
     currentMatches,
+    matchesContext,
+    resultContext,
     openSettingsModal,
     openNewProjectModal,
     openImportFileModal,
@@ -568,8 +583,6 @@ export function useKeyboardShortcuts() {
     openPretranslateModal,
     openFindReplaceModal,
     openKeyboardShortcutsModal,
-    toggleLeftPanel,
-    toggleRightPanel,
     setActiveRightPanel,
     openConcordanceSearch,
     openAddGlossaryTermModal,
@@ -609,10 +622,10 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + N', action: 'New project' },
   { keys: 'Ctrl/Cmd + I', action: 'Import file' },
   { keys: 'Ctrl/Cmd + ,', action: 'Open settings' },
-  { keys: 'Ctrl/Cmd + \\', action: 'Toggle sidebar' },
   { keys: 'Ctrl/Cmd + B', action: 'Toggle bookmark on current segment' },
   { keys: 'Alt + B', action: 'Next bookmark' },
   { keys: 'Shift + Alt + B', action: 'Previous bookmark' },
+  { keys: 'Ctrl/Cmd + Shift + B', action: 'Show current tool panel' },
   { keys: 'F1', action: 'TM panel' },
   { keys: 'F2', action: 'QA panel' },
   { keys: 'F3', action: 'Find next (or Glossary panel if no search)' },
@@ -620,7 +633,7 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'F4', action: 'MT panel' },
   { keys: 'F5', action: 'Notes panel' },
   { keys: 'F6', action: 'MT panel (alternative)' },
-  { keys: 'F7', action: 'Toggle QA panel' },
+  { keys: 'F7', action: 'QA panel' },
   { keys: 'Ctrl/Cmd + Shift + P', action: 'Propagate translation' },
   { keys: 'Ctrl/Cmd + J', action: 'Jump to segment by number' },
   { keys: 'Ctrl/Cmd + F', action: 'Search segments (with regex support)' },

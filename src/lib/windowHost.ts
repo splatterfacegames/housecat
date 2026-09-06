@@ -43,9 +43,9 @@ export function createHousecatWindowHost(options: HousecatWindowHostOptions) {
   };
   const fail = (error: unknown) => publish({ error: error instanceof Error ? error.message : String(error) });
   const createHost = options.createHost ?? ((config: WindowHostOptions) => createTauriWindowHost({ ...config, invoke }));
-  async function guarded(operation: (host: WindowHostSession) => Promise<void>): Promise<void> {
+  async function guarded(operation: (host: WindowHostSession) => Promise<void>, allowBeforeReady = false): Promise<void> {
     if (disposed || !raw) throw new Error('Window host is unavailable');
-    if (state.busy || !state.ready) throw new Error('Window host is not ready');
+    if (state.busy || (!allowBeforeReady && !state.ready)) throw new Error('Window host is not ready');
     const host = raw;
     publish({ busy: true, error: null });
     try {
@@ -150,6 +150,8 @@ export function createHousecatWindowHost(options: HousecatWindowHostOptions) {
   }
   return { getState: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     connect, acknowledgeReady, beforeProjectTransition,
+    // Failed domain bootstrap must not trap a clean main window; native release still refuses children.
+    endSessionForClose: () => guarded(release, true),
     detachPanel: (panelId: string) => guarded((host) => host.detachPanel(panelId)),
     returnToMain: () => guarded((host) => host.returnToMain()), dispose };
 }

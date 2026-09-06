@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHousecatActions, housecatMenus } from './actions';
+import { createHousecatActions, housecatMenus, selectEditorFile } from './actions';
+import { registerEditorIntentDispatcher } from '../../lib/editorCommands';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -47,5 +48,22 @@ describe('HouseCat action catalog', () => {
     for (const menu of housecatMenus) for (const item of menu.items) {
       if ('actionId' in item) expect(ids).toContain(item.actionId);
     }
+  });
+
+  it('routes editor menu commands and file selection through the active owner', async () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    const dispatch = vi.fn().mockResolvedValue(undefined);
+    const remove = registerEditorIntentDispatcher(dispatch);
+    try {
+      const actions = createHousecatActions();
+      for (const id of ['copy-source', 'confirm', 'next-segment', 'previous-segment']) {
+        await actions.find(action => action.id === id)?.onInvoke();
+      }
+      await selectEditorFile('file-2');
+      expect(dispatch.mock.calls.map(call => call[0])).toEqual([
+        { type: 'copy-source' }, { type: 'confirm' }, { type: 'navigate', direction: 'next' },
+        { type: 'navigate', direction: 'previous' }, { type: 'select-file', fileId: 'file-2' },
+      ]);
+    } finally { remove(); }
   });
 });

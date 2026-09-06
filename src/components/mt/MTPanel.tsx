@@ -13,6 +13,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useMtStore } from '../../stores/mtStore';
 import { mtApi, glossaryApi } from '../../lib/api';
+import { captureEditorContext, runEditorIntent } from '../../lib/editorCommands';
 import type { TranslationResponse, GlossaryHint, MtProvider } from '../../types';
 
 // Icons
@@ -39,6 +40,7 @@ export function MTPanel() {
   const {
     currentResult,
     lastTranslatedSource,
+    resultContext,
     isTranslating,
     error: mtError,
     provider,
@@ -49,6 +51,7 @@ export function MTPanel() {
   } = useMtStore();
 
   const [showSettings, setShowSettings] = useState(false);
+  const [insertError, setInsertError] = useState<string | null>(null);
 
   // Cloud keys come from the OS credential store (shared with Settings);
   // local-server settings shared with the Settings modal via localStorage
@@ -99,12 +102,13 @@ export function MTPanel() {
       .catch(err => console.error('Failed to save API key:', err));
   }, []);
 
-  const { currentSegment, insertMatch } = useEditorStore();
-  const { currentProject } = useProjectStore();
+  const { currentSegment } = useEditorStore();
+  const { currentProject, currentFile } = useProjectStore();
 
   const translate = useCallback(async () => {
     if (!currentSegment || !currentProject) return;
 
+    const context = captureEditorContext();
     setTranslating(true);
     setError(null);
 
@@ -204,7 +208,7 @@ export function MTPanel() {
           throw new Error(`Unknown provider: ${provider}`);
       }
 
-      setResult(response, currentSegment.source);
+      setResult(response, currentSegment.source, context);
       setTranslating(false);
     } catch (error) {
       setTranslating(false);
@@ -212,13 +216,23 @@ export function MTPanel() {
     }
   }, [currentSegment, currentProject, provider, apiKeys, setResult, setTranslating, setError]);
 
-  const handleInsert = useCallback(() => {
-    if (currentResult) {
-      insertMatch(currentResult.translated_text);
+  const insertText = useCallback(async (text: string) => {
+    setInsertError(null);
+    try {
+      if (!resultContext) throw new Error('Translate the current segment before inserting a result.');
+      await runEditorIntent({ type: 'insert-text', text }, resultContext);
+    } catch (error) {
+      setInsertError(error instanceof Error ? error.message : 'Unable to insert this translation.');
     }
-  }, [currentResult, insertMatch]);
+  }, [resultContext]);
 
-  const isStale = currentSegment?.source !== lastTranslatedSource;
+  const handleInsert = useCallback(() => {
+    if (currentResult) void insertText(currentResult.translated_text);
+  }, [currentResult, insertText]);
+
+  const isStale = currentSegment?.source !== lastTranslatedSource
+    || !resultContext || resultContext.projectId !== currentProject?.id
+    || resultContext.fileId !== (currentFile?.id ?? null) || resultContext.segmentId !== currentSegment?.id;
   const [resultHovered, setResultHovered] = useState(false);
 
   return (
@@ -579,6 +593,7 @@ export function MTPanel() {
 
       {/* Result / Error Display */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 16px' }}>
+        {insertError && <div role="alert" style={{ padding: '12px', color: 'var(--hc-error)' }}>{insertError}</div>}
         {mtError && (
           <div style={{
             display: 'flex',
@@ -772,7 +787,7 @@ export function MTPanel() {
                         key={idx}
                         onClick={(e) => {
                           e.stopPropagation();
-                          insertMatch(alt);
+                          void insertText(alt);
                         }}
                         style={{
                           display: 'block',

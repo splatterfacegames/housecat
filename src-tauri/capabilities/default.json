@@ -2,9 +2,10 @@
   "$schema": "https://schemas.tauri.app/capability/1.0.0.json",
   "identifier": "default",
   "description": "Default capabilities for HouseCat",
-  "windows": ["main"],
+  "windows": ["main", "host-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-destroy",
     "dialog:default",
     "dialog:allow-open",
     "dialog:allow-save",

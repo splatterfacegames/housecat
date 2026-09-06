@@ -163,3 +163,11 @@ it('can retry a failed readiness acknowledgement', async () => {
   await coordinator.acknowledgeReady();
   expect(coordinator.getState()).toMatchObject({ ready: true, error: null });
 });
+
+it('releases a main session before readiness when startup failed, still flushing first', async () => {
+  const { coordinator, dependencies, host } = setup();
+  await coordinator.connect('project-1');
+  await coordinator.endSessionForClose();
+  expect(dependencies.flushDraft).toHaveBeenCalledOnce(); expect(host.endSession).toHaveBeenCalledOnce();
+  expect(host.acceptPanels).not.toHaveBeenCalled(); expect(coordinator.getState().host).toBeNull();
+});

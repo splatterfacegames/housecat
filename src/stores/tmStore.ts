@@ -9,11 +9,13 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { TranslationMemory, TranslationUnit, TmMatch } from '../types';
 import { tmApi, fileApi } from '../lib/api';
+import { captureEditorContext, type EditorCommandContext } from '../lib/editorCommands';
 
 interface TmState {
   // State
   tms: TranslationMemory[];
   currentMatches: TmMatch[];
+  matchesContext: EditorCommandContext | null;
   selectedMatchIndex: number;  // Currently selected match (0-based)
   concordanceResults: TranslationUnit[];
   isLoading: boolean;
@@ -90,6 +92,7 @@ export const useTmStore = create<TmState>()(
       // Initial state
       tms: [],
       currentMatches: [],
+      matchesContext: null,
       selectedMatchIndex: 0,
       concordanceResults: [],
       isLoading: false,
@@ -163,8 +166,9 @@ export const useTmStore = create<TmState>()(
         }
 
         const request = ++matchRequest;
+        const context = { ...captureEditorContext(), projectId, ...(segmentId ? { segmentId } : {}) };
         findingMatches = true;
-        set({ currentMatches: [], selectedMatchIndex: 0, isSearching: true, error: null });
+        set({ currentMatches: [], matchesContext: null, selectedMatchIndex: 0, isSearching: true, error: null });
         try {
           const matches = await tmApi.findMatches(
             sourceText,
@@ -179,7 +183,7 @@ export const useTmStore = create<TmState>()(
           );
           if (request !== matchRequest) return;
           findingMatches = false;
-          set({ currentMatches: matches, isSearching: searchingConcordance });
+          set({ currentMatches: matches, matchesContext: context, isSearching: searchingConcordance });
         } catch (error) {
           if (request !== matchRequest) return;
           findingMatches = false;
@@ -194,7 +198,7 @@ export const useTmStore = create<TmState>()(
       clearMatches: () => {
         ++matchRequest;
         findingMatches = false;
-        set({ currentMatches: [], selectedMatchIndex: 0, isSearching: searchingConcordance });
+        set({ currentMatches: [], matchesContext: null, selectedMatchIndex: 0, isSearching: searchingConcordance });
       },
 
       // Select a match by index

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EditorView } from './EditorView';
+import { useEditorWorkspaceData } from '../../hooks/useEditorWorkspaceData';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
@@ -60,7 +61,12 @@ it('preserves the draft through every filter family', () => {
 });
 
 it('does not reload typed next-row work when delayed statistics replace project and file objects', async () => {
-  render(<EditorView />);
+  // Match App's session-owned data effect alongside the editor panel.
+  function EditorSession() {
+    useEditorWorkspaceData(true);
+    return <EditorView />;
+  }
+  render(<EditorSession />);
   expect(loadSegments).toHaveBeenCalledTimes(1);
   const next = { ...segment, id: 'next-row', segment_number: 2 };
   act(() => useEditorStore.setState({ currentSegment: next, editingTarget: 'Next row draft', isDirty: true }));

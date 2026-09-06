@@ -25,6 +25,27 @@ function peers() {
 }
 afterEach(() => vi.useRealTimers());
 describe('editor session', () => {
+  it('executes segment intents in project-wide mode while preserving its null file filter', async () => {
+    const wire = bus(); const execute = vi.fn(async () => {});
+    let segmentId: string | null = 'selected';
+    const base = { projectId: 'project', sessionId: 'session', transport: wire.transport, ready: () => true, timeoutMs: 100,
+      getSelection: () => ({ fileId: null, segmentId }) };
+    const owner = createEditorSession({ ...base, identity: { windowId: 'main', generation: 1 }, ownsWorkspace: () => true, executeIntent: execute });
+    const remote = createEditorSession({ ...base, identity: { windowId: 'tool', generation: 1 }, ownsWorkspace: () => false,
+      executeIntent: async () => { throw Error('Remote must not execute'); } });
+    await owner.start(); await remote.start(); await remote.requestSelection();
+    expect(remote.getSelection()).toMatchObject({ fileId: null, segmentId: 'selected' });
+    await remote.dispatchIntent({ type: 'insert-text', text: 'translation' });
+    await remote.dispatchIntent({ type: 'copy-source' });
+    await remote.dispatchIntent({ type: 'confirm' });
+    await remote.dispatchIntent({ type: 'navigate', direction: 'next' });
+    expect(execute).toHaveBeenCalledTimes(4);
+    expect(execute).toHaveBeenLastCalledWith({ type: 'navigate', direction: 'next' }, expect.objectContaining({ fileId: null, segmentId: 'selected' }));
+    segmentId = null; await owner.publishSelection();
+    await expect(remote.dispatchIntent({ type: 'confirm' })).rejects.toThrow(/No editor segment/i);
+    expect(execute).toHaveBeenCalledTimes(4);
+    owner.dispose(); remote.dispose();
+  });
   it('starts its listener before workspace readiness without requesting selection', async () => {
     vi.useFakeTimers(); const wire = bus(); let ready = false;
     const session = createEditorSession({ projectId: 'p', sessionId: 's', identity: { windowId: 'w', generation: 1 },

@@ -71,3 +71,14 @@ describe('shared HouseCat workspace', () => {
     expect(screen.getByRole('textbox', { name: 'Translation' })).toBeTruthy();
   });
 });
+
+it('uses authoritative native panel ownership and persistence scope', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const host = {
+    persistenceScope: { workspaceId: 'native-project', windowId: 'host-child' }, ownedPanelIds: [],
+    subscribeOwnedPanels: () => () => {}, detachPanel: vi.fn(),
+  };
+  render(<HousecatWorkspace theme="dark" navigation={null} windowHost={host}><textarea aria-label="Native draft" /></HousecatWorkspace>);
+  expect(screen.queryByRole('textbox', { name: 'Native draft' })).toBeNull();
+  cleanup(); vi.unstubAllGlobals();
+});

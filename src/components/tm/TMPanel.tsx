@@ -12,6 +12,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { generateFuzzyDiff } from '../../lib/diff';
+import { runEditorIntent } from '../../lib/editorCommands';
 import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
 
 // Icons
@@ -33,10 +34,20 @@ export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
   const concordanceInputRef = useRef<HTMLInputElement>(null);
 
-  const { currentMatches, concordanceResults, isSearching, concordanceSearch } = useTmStore();
-  const { insertMatch } = useEditorStore();
+  const { currentMatches, matchesContext, concordanceResults, isSearching, concordanceSearch } = useTmStore();
+  const [insertError, setInsertError] = useState<string | null>(null);
   const { currentProject } = useProjectStore();
   const { tmPanelTab, setTmPanelTab } = useUIStore();
+
+  const insertMatch = async (text: string) => {
+    setInsertError(null);
+    try {
+      if (!matchesContext) throw new Error('Search again for the current segment before inserting a result.');
+      await runEditorIntent({ type: 'insert-text', text }, matchesContext);
+    } catch (error) {
+      setInsertError(error instanceof Error ? error.message : 'Unable to insert this match.');
+    }
+  };
 
   // Focus concordance input when switching to concordance tab
   useEffect(() => {
@@ -108,6 +119,7 @@ export function TMPanel() {
       </div>
 
       {/* Content */}
+      {insertError && <div role="alert" style={{ padding: '12px', color: 'var(--hc-error)' }}>{insertError}</div>}
       <div style={{ flex: 1, overflow: 'hidden' }}>
         {tmPanelTab === 'matches' ? (
           <MatchList matches={currentMatches} onInsert={insertMatch} />

@@ -83,3 +83,160 @@ pinned to PR1 until the native host integration consumes PR2.
 
 No migration completion claim. Reusable changes must be filed as shared-library
 PRs per the user's explicit instruction; HouseCat domain behavior stays here.
+
+## Host integration continuation
+
+Committed the verified UI foundation as `17bf42f` without the unrelated pending
+B1 core/CLI/MCP edits. The shared-library ownership fix is published in PR #2 at
+`00e4dd56125a61e47f0035135cb1d624994d5319`: transferred content and toolbar
+components unmount, including their effects, while owned inactive tabs preserve
+state. Three regression failures were observed before the fix; all 24 docking
+tests, typecheck and diff checks passed. Independent lifecycle review cleared it.
+
+HouseCat now registers the native plugin and a main/host-* exchange capability.
+The initial Rust check against b1e6679 passed. npm and Cargo are being repinned
+to 00e4dd5 for the ownership fix; installation session18389 and Rust check97295
+must be polled to terminal before relying on them. No frontend host session is
+connected yet, and the default domain capability still applies only to main.
+
+Native fixtures can use the existing `--db PATH` startup option; startup.rs
+rejects malformed options rather than falling back to the personal database.
+Project transition guards are in progress in projectStore and its tests with
+agent project_transition_guards. ProjectSettingsView no longer unconditionally
+closes a project after a failed deletion.
+
+Remaining: finish transition/session coordination, split tool dock registrations,
+connect host with authoritative secondary identity, freeze/flush on transfers and
+close, committed-state synchronization, and full native/fresh-install acceptance.
+
+Disk exhaustion interrupted verification; automatic policy rejected compiler-cache
+removal. B: later had about 35GiB free, so work resumed without that deletion.
+Install18389 and Cargo check72183 completed successfully at shared revision
+00e4dd56125a61e47f0035135cb1d624994d5319. The earlier check97295 did not start
+because of ENOSPC despite the shell returning zero; do not cite it as passing.
+
+Project store now serializes transitions, flushes drafts, rejects newer dirty
+text, and offers registerBeforeProjectTransition with kind/from/to context.
+Open fetches the destination before releasing the current session. An explicit
+isTransitioning state freezes the workbench without unmounting draft content and
+blocks keyboard launchers. Failed create/delete after release still requires
+future host-adapter recovery. Stale project/file/stats responses are guarded;
+generic loading uses active counts so stale completions cannot leave it stuck.
+Observed regression failures before fixes, then 36 project/editor tests and five
+workspace tests passed. Agent full typecheck passed; independent review pending.
+Native host session wiring and acceptance remain unfinished.
+
+Native plugin wiring committed as cb73594 (10 files); only the plugin line from
+main.rs was staged, preserving the unrelated B1 command registration. npm and
+Cargo pins match 00e4dd5, both install and actual Rust check passed.
+Parent typecheck99268 also terminal exit0. Transition UI RED reproduced missing
+inert state, GREEN73795 passed five tests including draft node/value retention
+and blocked CtrlK; busy overlay consumes existing shared-theme alias.
+
+Independent review found stale refresh-versus-import ordering and Sidebar
+post-reimport loadSegments bypass. project_transition_guards is fixing shared
+file-list ordering and same-project open no-op (five new RED failures); focused
+GREEN97812 and typecheck57461 were last reported live. editor_load_guards owns
+Sidebar plus editorStore/tests to guard delayed segment loads and continuation
+callbacks without erasing newer drafts. Neither guard slice is committed yet.
+Portaled dialog operations and failed create/delete release recovery remain
+native adapter integration responsibilities. Full migration is not complete.
+
+## Dock tools and host coordinator
+
+Committed project transition guards32e96a1 and editor/host foundation561fdc1.
+Editor load boundaries now require active matching project/file context; project
+loads require no selected file. Sidebar and restore callbacks recheck live state.
+36 focused editor/sidebar/save tests passed. Coordinator exposes explicit
+bootstrap/readiness, validates role/app/route identity, guards draft transfers,
+serializes readiness, rejects stale shell callbacks and handles pending bootstrap.
+14 coordinator tests, typecheck/lint passed. Independent review cleared both.
+The coordinator is not yet connected to App, so native sessions remain incomplete.
+
+Published shared-library PR #3:
+https://github.com/jethac/tools-frontend-stack/pull/3
+Branch housecat-panel-activation, commit caed7bc3f245381ad02ea312a156926c3a837933,
+worktree B:\housecat\.worktrees\shared-ui-activation, stacked on PR2. Adds
+DockingRegistration.panelActivation {panelId,requestId}. 55 docking/shell tests,
+typecheck/diffcheck passed. Review's simultaneous-registration race reproduced
+and fixed by normalizing before activation. No merge performed.
+
+Pending consumer tool migration removes fixed EditorTools from EditorView and
+registers six real tool docks (TM/QA/glossary/MT/notes/chat), one workspace/editor,
+and navigation. Project layout preference version2 adds the tool group; welcome
+remains version1. uiStore issues increasing activation IDs for tool commands and
+concordance. New editorToolPanels integration test is RED against old shared pin:
+QA stays hidden after command. npm install50332 is running for caed7bc3; poll it
+to terminal, then run the integration test GREEN, typecheck/lint/build. Cargo
+check for the same pin was started separately; get current handle from tool log.
+Tool migration files are uncommitted. No actual new native acceptance yet.
+
+## Latest dock verification
+
+Install50332 and Rust check72122 terminal exit0 at caed7bc3. Consumer activation
+RED against olddependency then GREEN6tests passed. Typecheck/lint/build14500
+passed (normal877KB chunk warning). Tool dock migration committed0e51db1.
+Browser runtime reacquired a live browser and newdemo tab after oldbrowser vanished.
+At1024x768 rendered widths were176navigation/596workspace/240tools; document
+scrollWidth1024. Targettextarea529x78 after compactworkbench height reduction.
+Viewport override reset. Floatingcheck was interrupted by HMRprojectreset, so
+it is not acceptance evidence. Actual native detach/return still unverified.
+
+Native integration map is docs\implementation\NATIVE_SESSION_INTEGRATION.md,
+created read-only-audit-derived bynative_domain_sync. Host Rust handlesDestroyed,
+notCloseRequested; mainend refuseschildren safely. Coordinator is stillnotAppwired.
+
+Active followups: editor_load_guards owns committedrefresh/editorStore/newtests,
+including history remap and safe discardConflictedDraft() fetch-before-discard.
+Reviewed stickyconflict needs real UI; draft_conflict_ui owns newDraftConflictNotice
+andTargetEditor integration. editor_session_transport owns newlib/editorSession
+selection-ID/acknowledgedintent protocol andTauri eventadapter. Sourceownsworkspace
+must answer selection requests while frozenfordetach, butrejectwriteintentsuntil
+ready/notbusy. No dirtytext replication. Nativebeforeaccept hydration, ownership
+storeguards, committedinvalidations, CASdecision, Appwiring, OSclose andnative
+acceptance allremain. LegacyupdateTarget doesNOTincrementedit_revision; do not
+invent an ownsave-revisionconflict, but its nonCASwrite race is stillreal.
+
+## Session transport and tool data (2026-09-07)
+
+Committed9a6d59a adds editorSession transport, app-level useEditorWorkspaceData,
+and TM requestguards. Ten transport tests, fifteen TM deferred tests, four
+hook/App tests passed; scopedlint passed. Independent review cleared thisslice.
+Whole typecheck was blocked only by concurrentlymissing discardConflictedDraft;
+that store/UI slice remains uncommitted, so no claim currentwhole-treepasses.
+
+editorSession.start() installs listeners only; caller explicitlyrequests/publishes
+selection when hydrated. Remote messages contain selectionIDs, notdirtytext.
+Intent dedup uses senderincarnationUUID+sequence highwater and256recentresults;
+2050write regressionpasses andretiredduplicatescannotexecute. Notifications that
+fail after successful execution donot turn acknowledgedwrite into failure.
+Highwater state resets onreceiver recreation; parentintegration must preserve
+sessionlifetime andnotretry uncertainrequests. Ownership hints arenotauthority;
+receivingworkspaceowner rechecksready/busy/selection immediatelybeforeexecution.
+
+EditorView no longerowns segment/TM/voice loading. Apphook loads independently,
+passes segmentId toTM lookup, ignoresstats-onlychanges, andchecks segment.project_id
+before queryingTM. Nativeintegration must coordinate thislocal loading with
+remoteauthoritativeselection (notyetwired). TM requests independentlyinvalidate
+match/concordance results, clearoldselectablematches, andaggregate searchingstate.
+
+editor_load_guards is ACTIVE on two missing recoveryfixes: remaphistoryindices by
+ID andimplement discardConflictedDraft fetchbeforediscard. Prior send_message
+followups hadnottriggered idleagent; explicit followup_task nowconfirmedactive.
+DraftConflictNotice/UI done5tests plus10TargetEditorregressions; missingstoremethod
+was its onlytypecheckerror. Need review/retest thisslice thencommit. Nativeownership
+guards, committedinvalidations/CASdecision, Appwiring/OSclose andacceptanceremain.
+
+### 2026-09-07 native integration continuation
+
+- Commit 68d8d29 adds central editor ownership guards, post-await scope checks, committed-conflict recovery with copy/discard UI, and the editor command dispatcher. Focused final run: 79 tests across seven files passed. Independent review caught stale batch acknowledgements, discard after ownership loss, and silent command denial; these were corrected.
+- Native runtime and React adapter now join shared panel ownership to committed DB hydration and session intents. App passes the authoritative host to shared docking, acknowledges after rendering, freezes interaction (including portal input) during transfers, and shows runtime errors. Detached windows receive domain/event/native-close permissions. These integration edits are not yet committed.
+- TM/MT results retain request-time project/file/segment context; insertion routes through the owner and rejects stale results visibly. Keyboard/menu/file selection routing is being integrated with the same dispatcher.
+- Review identified project-wide null-file command rejection (fixed) and unrecoverable failed-startup windows (retry and safe close in progress). A retry control is outside the frozen input surface.
+- Initial full frontend run: 246 passed, 10 failed; it overlapped agent RED tests and suffered five timeout failures under unconstrained worker load. One actual outdated EditorView test was corrected to include the app-level data hook (4/4 focused pass). Final full run must use two workers after agents finish.
+- Latest parent native App checks pass (four tests across App and native App files); native shell/data/command checks passed 15 tests. Whole typecheck passed before retry additions. Cargo check is running for the capability change.
+- Native WebView acceptance, standalone/fresh-install validation, and the final spec audit remain open. Legacy unconditional writes still need an explicit final correctness decision versus the uncommitted revision-checked B1 adapter; do not claim CAS protection from periodic refresh.
+
+### Native integration verification checkpoint
+
+All 267 frontend tests across 38 files pass with two workers. Whole lint and TypeScript/production build pass. Cargo check passes with secondary-window capabilities. Native retry preserves session sequencing/deduplication; clean failed startup can close, while dirty drafts and active child ownership still block destructive release. Keyboard recovery focus/exemptions are covered by App tests. Desktop executable build and real native acceptance are next; no full migration completion claim yet.

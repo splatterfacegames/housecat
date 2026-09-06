@@ -158,7 +158,7 @@ export function createEditorSession(options: EditorSessionOptions) {
               const value = current();
               if (message.expected.sequence !== value.sequence || !sameIds(message.expected, value)) throw new Error('Stale editor selection; resync selection');
               const intent = cleanIntent(message.intent);
-              if (intent.type !== 'select-file' && (!value.fileId || !value.segmentId)) throw new Error('No editor segment selected');
+              if (intent.type !== 'select-file' && !value.segmentId) throw new Error('No editor segment selected');
               await options.executeIntent(intent, value);
               // A failed announcement must not turn a completed write into a failed write.
               await publishSelection().catch(() => {});

@@ -4,13 +4,13 @@
  * Clean Atlassian-style left navigation panel with VS Code-style file tree.
  */
 
-import { useState, useCallback, useMemo, useRef } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { fileApi } from '../../lib/api';
 import { buildFileTree, isFileInTreeFolder, type TreeNode } from '../../lib/fileTree';
-import { createHousecatActions } from '../workspace/actions';
+import { createHousecatActions, selectEditorFile } from '../workspace/actions';
 import type { ProjectFile } from '../../types';
 
 // Icons
@@ -220,8 +220,7 @@ function FileTreeItem({
 }
 
 export function Sidebar() {
-  const selectionRequest = useRef(0);
-  const { currentProject, files, currentFile, selectFile, reimportFile, refreshFiles } = useProjectStore();
+  const { currentProject, files, currentFile, reimportFile, refreshFiles } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const {
     currentView,
@@ -296,28 +295,10 @@ export function Sidebar() {
 
   // Handle file selection - acts as a narrowing filter for the editor
   const handleFileSelect = useCallback(async (file: ProjectFile) => {
-    const request = ++selectionRequest.current;
     const origin = useProjectStore.getState();
     if (origin.isTransitioning || origin.currentProject?.id !== file.project_id) return;
-    // No-op if already viewing this file
-    if (currentFile?.id === file.id) {
-      // Just ensure we're in editor view
-      if (currentView !== 'editor') {
-        setCurrentView('editor');
-      }
-      return;
-    }
-
-    if (!await useEditorStore.getState().saveSegment() || useEditorStore.getState().isDirty) return;
-    const latest = useProjectStore.getState();
-    if (request !== selectionRequest.current || latest.isTransitioning ||
-        latest.currentProject?.id !== origin.currentProject?.id ||
-        latest.currentFile?.id !== origin.currentFile?.id) return;
-    // Select the file, switch to editor, and load its segments
-    selectFile(file);
-    setCurrentView('editor');
-    await loadSegments(file.id);
-  }, [currentFile?.id, currentView, selectFile, setCurrentView, loadSegments]);
+    if (await selectEditorFile(file.id) && useProjectStore.getState().currentProject?.id === origin.currentProject?.id) setCurrentView('editor');
+  }, [setCurrentView]);
 
   const handleReimport = useCallback(async () => {
     if (!contextMenu) return;

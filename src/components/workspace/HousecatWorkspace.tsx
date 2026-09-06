@@ -1,5 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
-import { WorkspaceShell, createBrowserPreferenceAdapter, type DockLayout, type DockPanel, type ThemeName } from '@jethac/tools-frontend-stack/ui';
+import { WorkspaceShell, createBrowserPreferenceAdapter, type DockWindowHost, type DockLayout, type DockPanel, type ThemeName } from '@jethac/tools-frontend-stack/ui';
 import '@jethac/tools-frontend-stack/ui/styles.css';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -21,7 +21,11 @@ const defaultLayout: DockLayout = {
   floating: [],
 };
 
-export function HousecatWorkspace({ navigation, children, theme }: { navigation: ReactNode; children: ReactNode; theme: ThemeName }) {
+export function HousecatWorkspace({ navigation, children, theme, windowHost, onDockLayoutChange, frozen = false, headerTools }: {
+  navigation: ReactNode; children: ReactNode; theme: ThemeName;
+  windowHost?: DockWindowHost; onDockLayoutChange?: (layout: DockLayout) => void;
+  frozen?: boolean; headerTools?: ReactNode;
+}) {
   const { currentProject, currentFile, isTransitioning } = useProjectStore();
   const { currentSegment, filteredSegments } = useEditorStore();
   const { user } = useAuthStore();
@@ -29,13 +33,13 @@ export function HousecatWorkspace({ navigation, children, theme }: { navigation:
   const preferenceAdapter = useMemo(() => createBrowserPreferenceAdapter(), []);
   const actions = useMemo(() => createHousecatActions({ ...useProjectStore.getState(), currentProject, currentFile }), [currentProject, currentFile]);
   const docking = useMemo(() => ({
-    appId: 'housecat', workspaceId: currentProject?.id ?? 'welcome', windowId: 'main',
+    appId: 'housecat', ...(windowHost ? { windowHost } : { workspaceId: currentProject?.id ?? 'welcome', windowId: 'main' }),
     version: currentProject ? 2 : 1,
     ...(currentProject && rightPanelRequestId > 0 ? { panelActivation: { panelId: editorToolPanelId(activeRightPanel), requestId: rightPanelRequestId } } : {}),
     defaultLayout: currentProject ? defaultLayout : {
       version: 1 as const, root: { kind: 'tabs' as const, id: 'housecat-workspace-tabs', panels: ['housecat.workspace'], active: 'housecat.workspace' }, floating: [],
     }, preferenceAdapter,
-  }), [currentProject, preferenceAdapter, activeRightPanel, rightPanelRequestId]);
+  }), [currentProject, preferenceAdapter, activeRightPanel, rightPanelRequestId, windowHost]);
 
   // Each currently owned panel has one instance, including inactive tool tabs.
   const panels: DockPanel[] = [
@@ -45,17 +49,20 @@ export function HousecatWorkspace({ navigation, children, theme }: { navigation:
   ];
   useEffect(() => {
     const blockTransitionKeys = (event: KeyboardEvent) => {
-      if (!useProjectStore.getState().isTransitioning) return;
+      if (!frozen && !useProjectStore.getState().isTransitioning) return;
+      const recovery = document.querySelector<HTMLButtonElement>('[data-native-recovery]');
+      if (frozen && event.key === 'Tab' && recovery) { event.preventDefault(); event.stopPropagation(); recovery.focus(); return; }
+      if (frozen && event.target instanceof Element && event.target.closest('[data-native-recovery]')) return;
       event.preventDefault();
       event.stopPropagation();
     };
     window.addEventListener('keydown', blockTransitionKeys, true);
     return () => window.removeEventListener('keydown', blockTransitionKeys, true);
-  }, []);
+  }, [frozen]);
   const nonce = document.getElementById('housecat-bootstrap-style')?.nonce;
-  return <div className="relative h-full min-h-0 flex-1"><div className="h-full" inert={isTransitioning} aria-busy={isTransitioning}><WorkspaceShell title={currentProject ? `HouseCat · ${currentProject.name}` : 'HouseCat'} {...(nonce ? { nonce } : {})}
-    theme={theme} panels={panels} docking={docking} actions={actions} menus={housecatMenus}
-    headerTools={<button type="button" className="atelier-button" onClick={useUIStore.getState().openSettingsModal} title={user?.email ?? 'Account settings'}>Settings</button>}
+  return <div className="relative h-full min-h-0 flex-1"><div className="h-full" inert={isTransitioning || frozen} aria-busy={isTransitioning || frozen}><WorkspaceShell title={currentProject ? `HouseCat · ${currentProject.name}` : 'HouseCat'} {...(nonce ? { nonce } : {})}
+    theme={theme} {...(onDockLayoutChange ? { onDockLayoutChange } : {})} panels={panels} docking={docking} actions={actions} menus={housecatMenus}
+    headerTools={<>{headerTools}<button type="button" className="atelier-button" onClick={useUIStore.getState().openSettingsModal} title={user?.email ?? 'Account settings'}>Settings</button></>}
     status={<>
       <span>{currentProject ? 'Ready' : 'No project open'}</span>
       {currentProject && currentSegment && <span>Segment {currentSegment.segment_number + 1} of {filteredSegments.length} · {currentSegment.status}</span>}
