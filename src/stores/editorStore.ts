@@ -16,6 +16,8 @@ import { useSettingsStore } from './settingsStore';
 
 /** Coalesce project counter refreshes caused by rapid segment edits. */
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSave: Promise<boolean> | null = null;
+let completedSaveGeneration = 0;
 const scheduleStatsRefresh = (): void => {
   if (statsRefreshTimer) clearTimeout(statsRefreshTimer);
   statsRefreshTimer = setTimeout(() => {
@@ -101,7 +103,7 @@ interface EditorState {
   
   // Editing actions
   setEditingTarget: (target: string) => void;
-  saveSegment: () => Promise<void>;
+  saveSegment: () => Promise<boolean>;
   confirmSegment: () => Promise<void>;
   copySourceToTarget: () => void;
   insertMatch: (target: string) => void;
@@ -236,12 +238,13 @@ export const useEditorStore = create<EditorState>()(
         if (index < 0 || index >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty) {
-          await get().saveSegment();
+        if (isDirty || pendingSave) {
+          if (!await get().saveSegment() || get().isDirty) return;
         }
         
-        const segment = filteredSegments[index];
+        const segment = get().filteredSegments.find(s => s.id === filteredSegments[index]?.id);
         if (!segment) return;
+        const resolvedIndex = get().filteredSegments.findIndex(s => s.id === segment.id);
         
         // Push to navigation history (only if different from current)
         let newHistory = [...navigationHistory];
@@ -252,8 +255,8 @@ export const useEditorStore = create<EditorState>()(
           }
         }
         // Add the new position
-        if (newHistory.length === 0 || newHistory[newHistory.length - 1] !== index) {
-          newHistory.push(index);
+        if (newHistory.length === 0 || newHistory[newHistory.length - 1] !== resolvedIndex) {
+          newHistory.push(resolvedIndex);
         }
         // Trim history if too long
         if (newHistory.length > MAX_NAVIGATION_HISTORY) {
@@ -261,7 +264,7 @@ export const useEditorStore = create<EditorState>()(
         }
         
         set({
-          currentSegmentIndex: index,
+          currentSegmentIndex: resolvedIndex,
           currentSegment: segment,
           editingTarget: segment.target,
           isDirty: false,
@@ -400,60 +403,76 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: async () => {
+        if (pendingSave) return pendingSave;
         const { currentSegment, editingTarget, isDirty } = get();
-        if (!currentSegment || !isDirty) return;
+        if (!currentSegment || !isDirty) return true;
 
+        pendingSave = (async () => {
+          try {
+            const newStatus: SegmentStatus = 'draft';
+          
+            await segmentApi.updateTarget(
+              currentSegment.id,
+              editingTarget,
+              newStatus
+            );
+          
+            completedSaveGeneration += 1;
+            // Update local state
+            set((state) => ({
+              isDirty: state.currentSegment?.id === currentSegment.id
+                ? state.editingTarget !== editingTarget : state.isDirty,
+              error: null,
+              segments: state.segments.map((s) =>
+                s.id === currentSegment.id
+                  ? { ...s, target: editingTarget, status: newStatus }
+                  : s
+              ),
+              filteredSegments: state.filteredSegments.map((s) =>
+                s.id === currentSegment.id
+                  ? { ...s, target: editingTarget, status: newStatus }
+                  : s
+              ),
+              currentSegment: state.currentSegment?.id === currentSegment.id ? {
+                ...state.currentSegment,
+                target: editingTarget,
+                status: newStatus,
+              } : state.currentSegment,
+            }));
+
+            scheduleStatsRefresh();
+            return true;
+          } catch (error) {
+            set({
+              error: error instanceof Error ? error.message : 'Failed to save segment',
+            });
+            return false;
+          }
+        })();
         try {
-          const newStatus: SegmentStatus = 'draft';
-          
-          await segmentApi.updateTarget(
-            currentSegment.id,
-            editingTarget,
-            newStatus
-          );
-          
-          // Update local state
-          set((state) => ({
-            isDirty: false,
-            segments: state.segments.map((s) =>
-              s.id === currentSegment.id
-                ? { ...s, target: editingTarget, status: newStatus }
-                : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
-              s.id === currentSegment.id
-                ? { ...s, target: editingTarget, status: newStatus }
-                : s
-            ),
-            currentSegment: {
-              ...currentSegment,
-              target: editingTarget,
-              status: newStatus,
-            },
-          }));
-
-          scheduleStatsRefresh();
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to save segment',
-          });
+          return await pendingSave;
+        } finally {
+          pendingSave = null;
         }
       },
 
       // Confirm segment (mark as reviewed)
       confirmSegment: async () => {
-        const { currentSegment, editingTarget } = get();
+        const { currentSegment } = get();
         if (!currentSegment) return;
 
         try {
           // First save if dirty
-          if (get().isDirty) {
-            await get().saveSegment();
+          if (get().isDirty || pendingSave) {
+            if (!await get().saveSegment() || get().isDirty) return;
           }
+          if (get().currentSegment?.id !== currentSegment.id) return;
           
+          const confirmationGeneration = completedSaveGeneration;
           // Then confirm
           await segmentApi.confirm(currentSegment.id);
           
+          if (completedSaveGeneration !== confirmationGeneration) return;
           // Update local state
           set((state) => ({
             segments: state.segments.map((s) =>
@@ -466,14 +485,15 @@ export const useEditorStore = create<EditorState>()(
                 ? { ...s, status: 'reviewed' as SegmentStatus }
                 : s
             ),
-            currentSegment: {
-              ...currentSegment,
-              target: editingTarget,
+            currentSegment: state.currentSegment?.id === currentSegment.id ? {
+              ...state.currentSegment,
               status: 'reviewed' as SegmentStatus,
-            },
+            } : state.currentSegment,
           }));
 
           scheduleStatsRefresh();
+
+          if (get().isDirty || get().currentSegment?.id !== currentSegment.id) return;
 
           const goToUntranslated =
             useSettingsStore.getState().settings.go_to_next_untranslated_after_confirm;
@@ -1086,16 +1106,17 @@ export const useEditorStore = create<EditorState>()(
         if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty) {
-          await get().saveSegment();
+        if (isDirty || pendingSave) {
+          if (!await get().saveSegment() || get().isDirty) return;
         }
         
-        const segment = filteredSegments[targetSegmentIndex];
+        const segment = get().filteredSegments.find(s => s.id === filteredSegments[targetSegmentIndex]?.id);
         if (!segment) return;
+        const resolvedIndex = get().filteredSegments.findIndex(s => s.id === segment.id);
         
         set({
           navigationHistoryIndex: newIdx,
-          currentSegmentIndex: targetSegmentIndex,
+          currentSegmentIndex: resolvedIndex,
           currentSegment: segment,
           editingTarget: segment.target,
           isDirty: false,
@@ -1116,19 +1137,20 @@ export const useEditorStore = create<EditorState>()(
         if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty) {
-          await get().saveSegment();
+        if (isDirty || pendingSave) {
+          if (!await get().saveSegment() || get().isDirty) return;
         }
         
-        const segment = filteredSegments[targetSegmentIndex];
+        const segment = get().filteredSegments.find(s => s.id === filteredSegments[targetSegmentIndex]?.id);
         if (!segment) return;
+        const resolvedIndex = get().filteredSegments.findIndex(s => s.id === segment.id);
         
         // If we're at the end, reset to -1
         const finalIdx = newIdx === navigationHistory.length - 1 ? -1 : newIdx;
         
         set({
           navigationHistoryIndex: finalIdx,
-          currentSegmentIndex: targetSegmentIndex,
+          currentSegmentIndex: resolvedIndex,
           currentSegment: segment,
           editingTarget: segment.target,
           isDirty: false,
@@ -1182,10 +1204,10 @@ export const useEditorStore = create<EditorState>()(
         for (let i = currentSegmentIndex + 1; i < filteredSegments.length; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty) {
-              await get().saveSegment();
+            if (isDirty || pendingSave) {
+              if (!await get().saveSegment() || get().isDirty) return;
             }
-            await get().selectSegment(i);
+            await get().selectSegmentById(segment.id);
             return;
           }
         }
@@ -1194,10 +1216,10 @@ export const useEditorStore = create<EditorState>()(
         for (let i = 0; i < currentSegmentIndex; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty) {
-              await get().saveSegment();
+            if (isDirty || pendingSave) {
+              if (!await get().saveSegment() || get().isDirty) return;
             }
-            await get().selectSegment(i);
+            await get().selectSegmentById(segment.id);
             return;
           }
         }
@@ -1213,10 +1235,10 @@ export const useEditorStore = create<EditorState>()(
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty) {
-              await get().saveSegment();
+            if (isDirty || pendingSave) {
+              if (!await get().saveSegment() || get().isDirty) return;
             }
-            await get().selectSegment(i);
+            await get().selectSegmentById(segment.id);
             return;
           }
         }
@@ -1225,10 +1247,10 @@ export const useEditorStore = create<EditorState>()(
         for (let i = filteredSegments.length - 1; i > currentSegmentIndex; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty) {
-              await get().saveSegment();
+            if (isDirty || pendingSave) {
+              if (!await get().saveSegment() || get().isDirty) return;
             }
-            await get().selectSegment(i);
+            await get().selectSegmentById(segment.id);
             return;
           }
         }

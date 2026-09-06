@@ -130,3 +130,25 @@ This is a transaction primitive, not completed operation integrity. Existing
 segment mutation paths still need the shared edit service, revision checks,
 idempotent receipts and recoverable draft state. Schema v6 and its migration
 regressions are the next coordinated work; B1 remains incomplete.
+
+Schema v6 now adds operation receipts/change snapshots, draft generations,
+segment revision tokens and unique history versions. Existing history is never
+renumbered or deleted to force migration success. Migration tests first failed
+on missing v6, then passed 12/12. The extended public-migrate failure test passed
+1/1 and reopens the retained pre-v6 backup to compare duplicate legacy history.
+V6 DDL runs only through migrations, preserving non-mutating startup schema
+replay before validation. Direct Database constructors must run migrations before
+using operation APIs; production init_database already does so.
+
+Editor regressions reproduced failed-save navigation/confirmation, overlapping
+saves, typing during confirmation, history navigation failures, reverting to the
+old base while a write is pending, late confirmation after a newer successful
+save, and filter-induced destination shifts. Fourteen editor/navigation tests pass after
+pending-write guards, save coalescing, generation checks and destination
+revalidation, including bookmark IDs retained through filter changes. Full
+frontend verification passed 68 tests across 17 files, typecheck, lint and build.
+The subsequent bookmark correction passed all 14 affected tests, expanded
+typecheck, scoped lint and another production build (terminal exit 0). These
+changes retain drafts in memory; durable journal and shared edit-service adapter
+integration remain required. The operation service is under development in
+parallel with this reviewed schema/editor foundation.
