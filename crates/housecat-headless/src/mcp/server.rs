@@ -330,14 +330,18 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "segment_update",
-            "Update a segment's target translation",
+            "Update a segment using its caller-observed revision and a stable retry operation UUID",
             schema(
                 json!({
                     "id": p_str("Segment UUID"),
                     "target": p_str("Translated text"),
-                    "status": p_str("draft, translated, reviewed, approved"),
+                    "status": {"type": "string", "enum": ["draft", "translated", "reviewed", "approved", "rejected"],
+                        "description": "Segment status (default translated)"},
+                    "expected_revision": p_int("Revision returned by the segment read this edit is based on"),
+                    "operation_id": {"type": "string", "format": "uuid",
+                        "description": "Caller-generated UUID; reuse unchanged when retrying this exact edit"},
                 }),
-                &["id", "target"],
+                &["id", "target", "expected_revision", "operation_id"],
             ),
         ),
         Tool::new(
@@ -964,26 +968,49 @@ impl HousecatMcp {
     }
 
     async fn segment_update(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::db::SegmentRepository;
+        use housecat_core::models::{
+            ActorId, ApplyOutcome, EditSegmentRequest, FieldChange, OperationId,
+            RevisionToken, SegmentPatch, SegmentStatus,
+        };
+        use housecat_core::services::edit::apply_edit;
 
         let id = Uuid::parse_str(&req_str(params, "id")?).map_err(invalid)?;
+        let operation_id = OperationId(
+            Uuid::parse_str(&req_str(params, "operation_id")?).map_err(invalid)?,
+        );
+        let expected_revision = params.get("expected_revision")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("expected_revision must be a caller-supplied integer"))?;
         let target = params
             .get("target")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("missing required argument `target`"))?
             .to_string();
-        // Defaulting rather than requiring `status` keeps the common
-        // "write a translation" call to two arguments.
-        let status = match opt_str(params, "status") {
-            Some(raw) => parse_status(&raw)?,
-            None => housecat_core::models::SegmentStatus::Translated,
+        // Only omission defaults; explicit malformed values must never write.
+        let status = match params.get("status") {
+            Some(raw) => serde_json::from_value::<SegmentStatus>(raw.clone()).map_err(invalid)?,
+            None => SegmentStatus::Translated,
         };
 
-        SegmentRepository::new(&self.rt.db)
-            .update_segment_target(&id, &target, status)
-            .map_err(internal)?;
-
-        Self::json_response(json!({ "updated": id.to_string(), "status": status }))
+        let outcome = apply_edit(&self.rt.db, &EditSegmentRequest {
+            operation_id,
+            actor_id: ActorId("mcp:local".into()),
+            segment_id: id,
+            expected_revision: RevisionToken(expected_revision),
+            patch: SegmentPatch {
+                target: FieldChange::Set(target),
+                status: FieldChange::Set(status),
+                ..SegmentPatch::default()
+            },
+            draft_key: None,
+        }).map_err(internal)?;
+        let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+        let envelope = json!({"operation_id": operation_id, "outcome": outcome});
+        Ok(if applied {
+            CallToolResult::structured(envelope)
+        } else {
+            CallToolResult::structured_error(envelope)
+        }.into())
     }
 
     async fn segment_find(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
@@ -2217,6 +2244,103 @@ mod tests {
             .expect("list segments");
         segments.sort_by_key(|s| s.index);
         segments
+    }
+
+    async fn edit_fixture() -> (TempDir, HousecatMcp, Uuid, Uuid) {
+        let dir = TempDir::new("edit-contract");
+        let (mcp, project_id) = server_with_project(dir.path());
+        housecat_core::db::run_migrations(&mcp.rt.db).unwrap();
+        let file = dir.path().join("scene.vtt");
+        std::fs::write(&file, VTT_WITH_SPEAKERS).unwrap();
+        mcp.dispatch("file_import", &import_params(&project_id, &file)).await.unwrap();
+        let segment_id = imported_segments(&mcp, &project_id)[0].id;
+        (dir, mcp, project_id, segment_id)
+    }
+
+    fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {
+        json!({"id": segment_id, "target": "Updated translation", "status": "translated",
+            "operation_id": operation_id, "expected_revision": 0,
+            "actor_id": "untrusted-caller"}).as_object().unwrap().clone()
+    }
+
+    async fn edit_result(mcp: &HousecatMcp, params: &JsonObject) -> (bool, Value) {
+        let response = mcp.dispatch("segment_update", params).await.unwrap();
+        let CallToolResponse::Complete(result) = response else { panic!("expected completed tool") };
+        let wire = serde_json::to_value(&result).unwrap();
+        let body: Value = serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result.structured_content.as_ref(), Some(&body));
+        (result.is_error.unwrap_or(false), body)
+    }
+
+    #[tokio::test]
+    async fn mcp_edit_applies_and_replays_the_same_receipt_with_trusted_actor() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let operation_id = Uuid::new_v4();
+        let params = edit_params(segment_id, operation_id);
+        let (failed, first) = edit_result(&mcp, &params).await;
+        assert!(!failed);
+        assert_eq!(first["operation_id"], json!(operation_id));
+        assert_eq!(first["outcome"]["applied"]["value"]["segment"]["revision"], 1);
+        assert_eq!(first["outcome"]["applied"]["value"]["segment"]["modified_by"], "mcp:local");
+        assert_eq!(edit_result(&mcp, &params).await, (false, first));
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_edit_stale_revision_and_reused_id_are_structured_tool_errors() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let operation_id = Uuid::new_v4();
+        let params = edit_params(segment_id, operation_id);
+        let (_, applied) = edit_result(&mcp, &params).await;
+        let stale_id = Uuid::new_v4();
+        let mut stale = edit_params(segment_id, stale_id);
+        stale.insert("target".into(), json!("Must not overwrite"));
+        let (failed, conflict) = edit_result(&mcp, &stale).await;
+        assert!(failed);
+        assert_eq!(conflict["operation_id"], json!(stale_id));
+        assert_eq!(conflict["outcome"]["conflict"]["entity_ids"], json!([segment_id]));
+        assert_eq!(edit_result(&mcp, &stale).await, (true, conflict));
+        stale.insert("operation_id".into(), json!(operation_id));
+        let (failed, rejected) = edit_result(&mcp, &stale).await;
+        assert!(failed);
+        assert_eq!(rejected["operation_id"], json!(operation_id));
+        assert_eq!(rejected["outcome"]["rejected"]["code"], "operation_id_reused");
+        assert_eq!(edit_result(&mcp, &params).await, (false, applied));
+        let segments = imported_segments(&mcp, &project_id);
+        assert_eq!(segments[0].target, "Updated translation");
+        assert_eq!(segments[0].revision, 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_edit_rejects_malformed_status_and_missing_caller_revision_without_writes() {
+        let (_dir, mcp, project_id, segment_id) = edit_fixture().await;
+        let params = edit_params(segment_id, Uuid::new_v4());
+        for status in [json!("typo"), json!(""), json!(null), json!(42)] {
+            let mut malformed = params.clone();
+            malformed.insert("status".into(), status);
+            assert!(mcp.dispatch("segment_update", &malformed).await.is_err());
+        }
+        for key in ["expected_revision", "operation_id"] {
+            let mut missing = params.clone();
+            missing.remove(key);
+            assert!(mcp.dispatch("segment_update", &missing).await.is_err());
+        }
+        for revision in [json!("0"), json!(0.5), json!(null)] {
+            let mut malformed = params.clone();
+            malformed.insert("expected_revision".into(), revision);
+            assert!(mcp.dispatch("segment_update", &malformed).await.is_err());
+        }
+        assert_eq!(imported_segments(&mcp, &project_id)[0].revision, 0);
+    }
+
+    #[test]
+    fn mcp_edit_schema_requires_caller_revision_and_operation_identity() {
+        let catalogue = tools();
+        let tool = catalogue.iter().find(|t| t.name == "segment_update").unwrap();
+        let required = tool.input_schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("expected_revision")));
+        assert!(required.contains(&json!("operation_id")));
+        assert_eq!(tool.input_schema["properties"]["expected_revision"]["type"], "integer");
     }
 
     /// `file_import` used to build its segments inline, dropping `speaker` and
