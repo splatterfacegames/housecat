@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { HousecatWorkspace } from './HousecatWorkspace';
 import { Modal } from '../ui/Modal';
 import { useUIStore } from '../../stores/uiStore';
@@ -9,7 +9,7 @@ describe('shared HouseCat workspace', () => {
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     localStorage.clear();
-    useProjectStore.setState({ currentProject: null, currentFile: null });
+    useProjectStore.setState({ currentProject: null, currentFile: null, isTransitioning: false });
     useUIStore.setState({ settingsModalOpen: false, importFileModalOpen: false, exportFileModalOpen: false });
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -26,6 +26,21 @@ describe('shared HouseCat workspace', () => {
     fireEvent.click(screen.getByRole('option', { name: /^Settings/ }));
     expect(useUIStore.getState().settingsModalOpen).toBe(true);
     expect(screen.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('freezes interaction during a project transition without remounting the draft', () => {
+    mount();
+    const input = screen.getByRole('textbox', { name: 'Translation' });
+    fireEvent.change(input, { target: { value: 'Unsaved text' } });
+    act(() => useProjectStore.setState({ isTransitioning: true }));
+    expect(input.closest('[inert]')).not.toBeNull();
+    expect(screen.getByText('Changing project…')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    act(() => useProjectStore.setState({ isTransitioning: false }));
+    expect(screen.getByRole('textbox', { name: 'Translation' })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe('Unsaved text');
+    expect(input.closest('[inert]')).toBeNull();
   });
 
   it('uses the same guarded actions from shared menus', () => {

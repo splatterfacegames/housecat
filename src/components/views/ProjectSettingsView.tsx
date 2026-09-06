@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export function ProjectSettingsView() {
-  const { currentProject, updateProject, deleteProject, closeProject } = useProjectStore();
+  const { currentProject, updateProject, deleteProject } = useProjectStore();
   const { tms } = useTmStore();
   const { setCurrentView } = useUIStore();
 
@@ -511,7 +511,7 @@ export function ProjectSettingsView() {
                     setIsDeleting(true);
                     try {
                       await deleteProject(currentProject.id);
-                      closeProject();
+                      if (useProjectStore.getState().error) return;
                       setCurrentView('editor');
                     } catch (error) {
                       console.error('Failed to delete project:', error);
