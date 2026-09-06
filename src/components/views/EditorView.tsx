@@ -15,10 +15,6 @@ import { useVoiceStore } from '../../stores/voiceStore';
 import { SegmentGrid } from '../editor/SegmentGrid';
 import { SourcePanel } from '../editor/SourcePanel';
 import { TargetEditor } from '../editor/TargetEditor';
-import { TMPanel } from '../tm/TMPanel';
-import { QAPanel } from '../qa/QAPanel';
-import { GlossaryPanel } from '../glossary/GlossaryPanel';
-import { MTPanel } from '../mt/MTPanel';
 import { PropagationDialog } from '../editor/PropagationDialog';
 import { MarkPhaseBoundaryDialog } from '../editor/MarkPhaseBoundaryDialog';
 import { JumpToSegmentDialog } from '../editor/JumpToSegmentDialog';
@@ -27,11 +23,8 @@ import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
 import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
-import { NotesPanel } from '../notes/NotesPanel';
 import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 import { SegmentHistoryPanel } from '../editor/SegmentHistoryPanel';
-import { LLMChatPanel } from '../chat/LLMChatPanel';
-import { EditorTools } from '../editor/RightPanelToolbar';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
@@ -46,8 +39,6 @@ export function EditorView() {
     getIdenticalSegments,
   } = useEditorStore();
   const {
-    rightPanelWidth,
-    activeRightPanel,
     splitViewHorizontal,
     propagationModalOpen,
     closePropagationModal,
@@ -83,9 +74,7 @@ export function EditorView() {
     measure();
     return () => observer.disconnect();
   }, [currentFileId, currentProjectId, hasSegments]);
-  // Reserve 640px for text before docking a 280px tool panel plus its 44px rail.
-  const compactTools = workspaceWidth < 980;
-  const horizontalWorkbench = splitViewHorizontal && workspaceWidth >= (compactTools ? 700 : 980);
+  const horizontalWorkbench = splitViewHorizontal && workspaceWidth >= 700;
 
   useEffect(() => {
     if (currentFileId) {
@@ -120,17 +109,6 @@ export function EditorView() {
     }
   }, [currentSegment, currentProject, segmentContext, findMatches, clearMatches]);
 
-  const renderRightPanel = () => {
-    switch (activeRightPanel) {
-      case 'tm': return <TMPanel />;
-      case 'qa': return <QAPanel />;
-      case 'glossary': return <GlossaryPanel />;
-      case 'mt': return <MTPanel />;
-      case 'notes': return <NotesPanel />;
-      case 'chat': return <LLMChatPanel />;
-      default: return <TMPanel />;
-    }
-  };
 
   if (!hasSegments) {
     return (
@@ -210,8 +188,8 @@ export function EditorView() {
               borderRadius: '12px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              height: 'clamp(340px, 44%, 420px)',
-              minHeight: '340px',
+              height: 'clamp(280px, 40%, 380px)',
+              minHeight: '280px',
               flexShrink: 0,
             }}
           >
@@ -242,9 +220,6 @@ export function EditorView() {
         )}
       </div>
 
-      <EditorTools compact={compactTools} width={rightPanelWidth}>
-        {renderRightPanel()}
-      </EditorTools>
 
       {/* Propagation Dialog */}
       <PropagationDialog

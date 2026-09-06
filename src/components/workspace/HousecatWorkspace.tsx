@@ -6,13 +6,17 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useUIStore } from '../../stores/uiStore';
 import { createHousecatActions, housecatMenus } from './actions';
+import { createEditorToolPanels, editorToolIds, editorToolPanelId } from './editorToolPanels';
 
 const defaultLayout: DockLayout = {
   version: 1,
   root: {
-    kind: 'split', id: 'housecat-main-split', axis: 'horizontal', ratio: 0.21,
+    kind: 'split', id: 'housecat-main-split', axis: 'horizontal', ratio: 0.17,
     first: { kind: 'tabs', id: 'housecat-navigation-tabs', panels: ['housecat.navigation'], active: 'housecat.navigation' },
-    second: { kind: 'tabs', id: 'housecat-workspace-tabs', panels: ['housecat.workspace'], active: 'housecat.workspace' },
+    second: { kind: 'split', id: 'housecat-tools-split', axis: 'horizontal', ratio: 0.72,
+      first: { kind: 'tabs', id: 'housecat-workspace-tabs', panels: ['housecat.workspace'], active: 'housecat.workspace' },
+      second: { kind: 'tabs', id: 'housecat-tool-tabs', panels: editorToolIds.map(editorToolPanelId), active: editorToolPanelId('tm') },
+    },
   },
   floating: [],
 };
@@ -21,19 +25,23 @@ export function HousecatWorkspace({ navigation, children, theme }: { navigation:
   const { currentProject, currentFile, isTransitioning } = useProjectStore();
   const { currentSegment, filteredSegments } = useEditorStore();
   const { user } = useAuthStore();
+  const { activeRightPanel, rightPanelRequestId } = useUIStore();
   const preferenceAdapter = useMemo(() => createBrowserPreferenceAdapter(), []);
   const actions = useMemo(() => createHousecatActions({ ...useProjectStore.getState(), currentProject, currentFile }), [currentProject, currentFile]);
   const docking = useMemo(() => ({
     appId: 'housecat', workspaceId: currentProject?.id ?? 'welcome', windowId: 'main',
-    version: 1, defaultLayout: currentProject ? defaultLayout : {
+    version: currentProject ? 2 : 1,
+    ...(currentProject && rightPanelRequestId > 0 ? { panelActivation: { panelId: editorToolPanelId(activeRightPanel), requestId: rightPanelRequestId } } : {}),
+    defaultLayout: currentProject ? defaultLayout : {
       version: 1 as const, root: { kind: 'tabs' as const, id: 'housecat-workspace-tabs', panels: ['housecat.workspace'], active: 'housecat.workspace' }, floating: [],
     }, preferenceAdapter,
-  }), [currentProject, preferenceAdapter]);
+  }), [currentProject, preferenceAdapter, activeRightPanel, rightPanelRequestId]);
 
-  // The shared docking host keeps one instance of each registered panel alive.
+  // Each currently owned panel has one instance, including inactive tool tabs.
   const panels: DockPanel[] = [
     ...(currentProject ? [{ id: 'housecat.navigation', title: 'Project navigation', minWidth: 176, content: navigation }] : []),
     { id: 'housecat.workspace', title: currentFile?.filename ?? 'Workspace', minWidth: 320, content: <div className="h-full min-h-0 flex flex-col overflow-hidden">{children}</div> },
+    ...(currentProject ? createEditorToolPanels() : []),
   ];
   useEffect(() => {
     const blockTransitionKeys = (event: KeyboardEvent) => {

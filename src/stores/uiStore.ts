@@ -54,6 +54,7 @@ interface UIState {
   rightPanelOpen: boolean;
   rightPanelWidth: number;
   activeRightPanel: PanelType;
+  rightPanelRequestId: number;
   tmPanelTab: TmPanelTab;
   collapsedPanels: CollapsedPanels;
   
@@ -179,6 +180,7 @@ export const useUIStore = create<UIState>()(
         rightPanelOpen: true,
         rightPanelWidth: 320,
         activeRightPanel: 'tm',
+        rightPanelRequestId: 0,
         tmPanelTab: 'matches' as TmPanelTab,
         collapsedPanels: {
           tm: false,
@@ -227,13 +229,14 @@ export const useUIStore = create<UIState>()(
         setLeftPanelWidth: (width) => set({ leftPanelWidth: width }),
         toggleRightPanel: () => set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
         setRightPanelWidth: (width) => set({ rightPanelWidth: width }),
-        setActiveRightPanel: (panel) => set({ activeRightPanel: panel, rightPanelOpen: true }),
+        setActiveRightPanel: (panel) => set(state => ({ activeRightPanel: panel, rightPanelOpen: true, rightPanelRequestId: state.rightPanelRequestId + 1 })),
         setTmPanelTab: (tab) => set({ tmPanelTab: tab }),
-        openConcordanceSearch: () => set({ 
-          activeRightPanel: 'tm', 
-          rightPanelOpen: true, 
-          tmPanelTab: 'concordance' 
-        }),
+        openConcordanceSearch: () => set(state => ({
+          activeRightPanel: 'tm',
+          rightPanelRequestId: state.rightPanelRequestId + 1,
+          rightPanelOpen: true,
+          tmPanelTab: 'concordance'
+        })),
         togglePanelCollapsed: (panel: PanelType) => set((state) => ({
           collapsedPanels: {
             ...state.collapsedPanels,
