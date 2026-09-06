@@ -1,6 +1,6 @@
 //! Database migrations
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use thiserror::Error;
 
 use super::schema::SCHEMA_VERSION;
@@ -407,6 +407,108 @@ fn run_migration(conn: &mut Connection, version: i32) -> MigrationResult<()> {
             eprintln!("Migration 5: Successfully completed");
         },
 
+        // Version 6: Atomic edit operation foundation.
+        6 => {
+            eprintln!("Migration 6: Adding operation journal and edit revision tokens");
+
+            // A unique index is the durable backstop for history ordering. Do
+            // not guess how to repair pre-existing duplicates: choosing or
+            // renumbering a user revision would lose audit meaning. Report the
+            // first concrete conflict and let the surrounding transaction roll
+            // back every v6 schema statement.
+            let duplicate: Option<(String, i64, i64)> = tx
+                .query_row(
+                    r#"
+                    SELECT segment_id, version, COUNT(*)
+                    FROM segment_revisions
+                    GROUP BY segment_id, version
+                    HAVING COUNT(*) > 1
+                    ORDER BY segment_id, version
+                    LIMIT 1
+                    "#,
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+
+            if let Some((segment_id, revision_version, count)) = duplicate {
+                return Err(MigrationError::MigrationFailed(
+                    version,
+                    format!(
+                        "duplicate segment revision versions prevent v6 migration: \
+                         segment {segment_id} has version {revision_version} {count} times"
+                    ),
+                ));
+            }
+
+            tx.execute_batch(
+                r#"
+                ALTER TABLE segments
+                    ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0
+                    CHECK (edit_revision >= 0);
+
+                ALTER TABLE segment_revisions ADD COLUMN operation_id TEXT;
+                ALTER TABLE segment_revisions ADD COLUMN edit_revision INTEGER;
+
+                CREATE TABLE operations (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+                    request_sha256 TEXT NOT NULL,
+                    request_json TEXT NOT NULL,
+                    outcome_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    committed_at TEXT NOT NULL
+                );
+
+                CREATE TABLE operation_changes (
+                    operation_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+                    entity_kind TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    before_revision INTEGER CHECK (before_revision IS NULL OR before_revision >= 0),
+                    after_revision INTEGER CHECK (after_revision IS NULL OR after_revision >= 0),
+                    before_json TEXT,
+                    after_json TEXT,
+                    PRIMARY KEY (operation_id, ordinal),
+                    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE edit_drafts (
+                    client_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    segment_id TEXT NOT NULL,
+                    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+                    generation INTEGER NOT NULL CHECK (generation >= 0),
+                    latest_target TEXT NOT NULL,
+                    pending_operation_id TEXT,
+                    pending_generation INTEGER CHECK (
+                        pending_generation IS NULL OR pending_generation >= 0
+                    ),
+                    pending_request_json TEXT,
+                    state TEXT NOT NULL CHECK (
+                        state IN ('dirty', 'pending', 'failed', 'conflict')
+                    ),
+                    error_code TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (client_id, segment_id)
+                );
+
+                CREATE UNIQUE INDEX idx_sr_segment_version_unique
+                    ON segment_revisions(segment_id, version);
+                CREATE INDEX idx_sr_operation
+                    ON segment_revisions(operation_id);
+                CREATE INDEX idx_operation_changes_entity
+                    ON operation_changes(entity_kind, entity_id);
+                CREATE INDEX idx_edit_drafts_project
+                    ON edit_drafts(project_id);
+                "#,
+            )?;
+
+            eprintln!("Migration 6: Successfully completed");
+        },
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -460,6 +562,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 5,
         description: "Voice model: characters, character_phases, character_aliases, project_characters, character_phase_boundaries; speaker/phase columns on segments; voice scope keys on translation_units",
+        sql: "", // Multi-statement migration handled in run_migration()
+    },
+    Migration {
+        version: 6,
+        description: "Atomic edit operation journal, revision tokens, and recoverable drafts",
         sql: "", // Multi-statement migration handled in run_migration()
     },
 ];

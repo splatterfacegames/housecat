@@ -307,6 +307,16 @@ fn build_legacy_v4(conn: &mut Connection) {
     assert_eq!(get_version(conn).unwrap(), 4, "fixture must sit at v4");
 }
 
+/// A populated-schema-compatible database pinned immediately before the B1
+/// operation foundation. Building it through the frozen v2 fixture keeps the
+/// test independent of current `SCHEMA_SQL`.
+fn build_legacy_v5(conn: &mut Connection) {
+    build_legacy_v4(conn);
+    populate(conn);
+    migrations::migrate_to(conn, 5).expect("migrate legacy db to v5");
+    assert_eq!(get_version(conn).unwrap(), 5, "fixture must sit at v5");
+}
+
 /// A database created from the current `SCHEMA_SQL`, as `Database::new` does.
 fn build_fresh(conn: &mut Connection) {
     conn.execute_batch(SCHEMA_SQL).expect("apply SCHEMA_SQL");
@@ -737,18 +747,19 @@ fn migration_preserves_every_existing_row_byte_for_byte() {
         let new_rows = dump(&conn, table, old_cols);
         assert_rows_preserved(table, old_rows, &new_rows);
 
-        // Anything the migration added must be NULL on pre-existing rows.
+        // Nullable provenance columns remain NULL on legacy rows. The B1 CAS
+        // token is deliberately different: all legacy segments enter v6 at
+        // revision zero.
         let added: Vec<String> = new_cols[old_cols.len()..].to_vec();
         if !added.is_empty() && !old_rows.is_empty() {
             for row in dump(&conn, table, &added) {
                 for (col, val) in added.iter().zip(row.iter()) {
-                    assert_eq!(
-                        val,
-                        &Value::Null,
-                        "{}.{}: added column must be NULL on pre-existing rows",
-                        table,
-                        col
-                    );
+                    let expected = if table == "segments" && col == "edit_revision" {
+                        Value::Integer(0)
+                    } else {
+                        Value::Null
+                    };
+                    assert_eq!(val, &expected, "{}.{} has the wrong legacy value", table, col);
                 }
             }
         }
@@ -999,6 +1010,250 @@ fn v5_objects_exist_and_behave() {
         .unwrap();
     assert_eq!(ck, Value::Text("tokimeki-4/miyako".into()));
     assert_eq!(pk, Value::Text("p3-yandere".into()));
+}
+
+// ============================================================
+// B1 / schema v6 operation foundation
+// ============================================================
+
+#[test]
+fn v6_migration_preserves_v5_rows_and_initializes_revision_state() {
+    let dir = TempDir::new().unwrap();
+    let mut conn = open(dir.path(), "legacy-v5.db");
+    build_legacy_v4(&mut conn);
+    populate(&conn);
+    migrations::migrate_to(&mut conn, 5).unwrap();
+
+    let segment_columns = column_names(&conn, "segments");
+    let segment_rows = dump(&conn, "segments", &segment_columns);
+    let revision_columns = column_names(&conn, "segment_revisions");
+    let revision_rows = dump(&conn, "segment_revisions", &revision_columns);
+
+    migrations::migrate_to(&mut conn, 6).expect("v5 -> v6 migration must succeed");
+    assert_eq!(get_version(&conn).unwrap(), 6);
+
+    assert_rows_preserved(
+        "segments",
+        &segment_rows,
+        &dump(&conn, "segments", &segment_columns),
+    );
+    assert_rows_preserved(
+        "segment_revisions",
+        &revision_rows,
+        &dump(&conn, "segment_revisions", &revision_columns),
+    );
+
+    let tokens: Vec<Vec<Value>> = dump(&conn, "segments", &["edit_revision".to_string()]);
+    assert_eq!(
+        tokens,
+        vec![vec![Value::Integer(0)]; segment_rows.len()],
+        "every legacy segment must start from a deterministic revision token",
+    );
+
+    let provenance = dump(
+        &conn,
+        "segment_revisions",
+        &["operation_id".to_string(), "edit_revision".to_string()],
+    );
+    assert_eq!(
+        provenance,
+        vec![vec![Value::Null, Value::Null]; revision_rows.len()],
+        "legacy history must remain present without invented operation provenance",
+    );
+
+    for table in ["operations", "operation_changes", "edit_drafts"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table} must start empty after migration");
+    }
+}
+
+#[test]
+fn v6_operation_schema_enforces_identity_history_and_draft_constraints() {
+    let dir = TempDir::new().unwrap();
+    let mut conn = open(dir.path(), "legacy-v5.db");
+    build_legacy_v5(&mut conn);
+    migrations::migrate_to(&mut conn, 6).expect("v5 -> v6 migration must succeed");
+
+    conn.execute_batch(
+        r#"
+        INSERT INTO operations
+            (id, kind, actor_id, request_schema, request_sha256, request_json,
+             outcome_json, created_at, committed_at)
+        VALUES
+            ('op-1', 'edit_segment', 'desktop:local', 1, 'abc', '{}',
+             '{"applied":true}', '2026-09-06 00:00:00', '2026-09-06 00:00:01');
+
+        INSERT INTO operation_changes
+            (operation_id, ordinal, entity_kind, entity_id, before_revision,
+             after_revision, before_json, after_json)
+        VALUES
+            ('op-1', 0, 'segment', 'seg-1', 0, 1,
+             '{"target":"old"}', '{"target":"new"}');
+
+        INSERT INTO edit_drafts
+            (client_id, project_id, segment_id, base_revision, generation,
+             latest_target, pending_operation_id, pending_generation,
+             pending_request_json, state, updated_at)
+        VALUES
+            ('desktop-1', 'proj-1', 'missing-after-reimport', 3, 8,
+             'recover me', NULL, NULL, NULL, 'dirty', '2026-09-06 00:00:02');
+        "#,
+    )
+    .expect("valid operation, change, and recoverable dangling draft must insert");
+
+    assert!(
+        conn.execute(
+            "INSERT INTO operations
+             (id, kind, actor_id, request_schema, request_sha256, request_json,
+              outcome_json, created_at, committed_at)
+             VALUES ('op-1', 'edit_segment', 'cli:local', 1, 'def', '{}', '{}', 'x', 'x')",
+            [],
+        )
+        .is_err(),
+        "operation identity must be unique",
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO operation_changes
+             (operation_id, ordinal, entity_kind, entity_id)
+             VALUES ('op-1', 0, 'segment', 'seg-2')",
+            [],
+        )
+        .is_err(),
+        "one operation ordinal must identify exactly one change",
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO operation_changes
+             (operation_id, ordinal, entity_kind, entity_id)
+             VALUES ('missing-op', 0, 'segment', 'seg-1')",
+            [],
+        )
+        .is_err(),
+        "change history must belong to a durable operation",
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO edit_drafts
+             (client_id, project_id, segment_id, base_revision, generation,
+              latest_target, state, updated_at)
+             VALUES ('desktop-2', 'proj-1', 'seg-1', 0, 1, 'x', 'lost', 'x')",
+            [],
+        )
+        .is_err(),
+        "draft state must use the recovery state machine vocabulary",
+    );
+    assert!(
+        conn.execute("UPDATE segments SET edit_revision = -1 WHERE id = 'seg-1'", [])
+            .is_err(),
+        "revision tokens cannot become negative",
+    );
+
+    conn.execute(
+        "INSERT INTO segment_revisions
+         (id, segment_id, version, target_text, source_type, operation_id, edit_revision)
+         VALUES ('sr-v6', 'seg-1', 3, 'new', 'human', 'op-1', 1)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO segment_revisions
+             (id, segment_id, version, target_text, source_type)
+             VALUES ('sr-v6-duplicate', 'seg-1', 3, 'duplicate', 'human')",
+            [],
+        )
+        .is_err(),
+        "a segment revision version must be unique per segment",
+    );
+}
+
+#[test]
+fn v6_duplicate_legacy_revision_failure_rolls_back_every_schema_change() {
+    let dir = TempDir::new().unwrap();
+    let mut conn = open(dir.path(), "duplicate-v5.db");
+    build_legacy_v4(&mut conn);
+    populate(&conn);
+    migrations::migrate_to(&mut conn, 5).unwrap();
+    conn.execute(
+        "INSERT INTO segment_revisions
+         (id, segment_id, version, target_text, source_type)
+         VALUES ('sr-duplicate', 'seg-1', 2, 'duplicate legacy version', 'human')",
+        [],
+    )
+    .unwrap();
+
+    let before_schema = schema_objects(&conn);
+    let revision_columns = column_names(&conn, "segment_revisions");
+    let before_revisions = dump(&conn, "segment_revisions", &revision_columns);
+
+    let error = migrations::migrate(&mut conn)
+        .expect_err("duplicate legacy versions must stop migration");
+    let message = error.to_string();
+    assert!(
+        message.contains("segment")
+            && message.contains("seg-1")
+            && message.contains("version 2")
+            && message.contains("duplicate"),
+        "migration error must identify the repair needed: {message}",
+    );
+
+    assert_eq!(get_version(&conn).unwrap(), 5, "failed v6 must not be recorded");
+    assert_eq!(schema_objects(&conn), before_schema, "failed v6 changed the schema");
+    assert_eq!(
+        dump(
+            &conn,
+            "segment_revisions",
+            &revision_columns,
+        ),
+        before_revisions,
+        "failed v6 changed legacy revision rows",
+    );
+    assert!(!column_names(&conn, "segments").contains(&"edit_revision".to_string()));
+    for table in ["operations", "operation_changes", "edit_drafts"] {
+        assert!(table_info(&conn, table).is_empty(), "failed v6 left {table} behind");
+    }
+
+    let backups_dir = dir.path().join("backups");
+    let snapshots: Vec<_> = std::fs::read_dir(&backups_dir)
+        .expect("failed migration must retain a pre-v6 recovery snapshot")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("pre-v6-") && name.ends_with(".db"))
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 1, "expected one pre-v6 snapshot: {snapshots:?}");
+
+    let snapshot = Connection::open(&snapshots[0]).expect("reopen pre-v6 recovery snapshot");
+    assert_eq!(get_version(&snapshot).unwrap(), 5);
+    assert_eq!(
+        dump(&snapshot, "segment_revisions", &revision_columns),
+        before_revisions,
+        "recovery snapshot did not preserve duplicate legacy history",
+    );
+}
+
+#[test]
+fn current_schema_replay_does_not_mutate_a_v5_database_before_migration() {
+    let dir = TempDir::new().unwrap();
+    let mut conn = open(dir.path(), "startup-v5.db");
+    build_legacy_v5(&mut conn);
+    let before = schema_objects(&conn);
+
+    conn.execute_batch(SCHEMA_SQL)
+        .expect("startup schema replay must be safe before v6 migration");
+
+    assert_eq!(
+        schema_objects(&conn),
+        before,
+        "SCHEMA_SQL created v6 objects before the transactional migration",
+    );
+    assert_eq!(get_version(&conn).unwrap(), 5);
 }
 
 /// Risk 1: a versioned snapshot must exist before any schema change, and

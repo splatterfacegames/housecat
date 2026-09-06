@@ -1,6 +1,11 @@
 //! Database schema definitions
 
-/// SQL to create all tables
+/// Bootstrap SQL replayed before versioned migrations.
+///
+/// Callers that construct [`super::Database`] directly must call
+/// [`super::run_migrations`] before using current-version features. Production
+/// startup does this in `crate::init::init_database`; repository-only tests may
+/// intentionally use this bootstrap schema alone.
 pub const SCHEMA_SQL: &str = r#"
 -- ============================================================
 -- Translation Memories
@@ -530,6 +535,11 @@ CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project
 -- column yet. Migration 5 creates them after the ADD COLUMNs, and migrations
 -- always run on both fresh and upgraded databases, so both end up identical.
 
+-- The schema-v6 operation tables, edit_revision columns, and revision indexes
+-- likewise live only in migration 6. Database startup replays SCHEMA_SQL before
+-- migrations. Creating any v6 object here would mutate a v5 database before
+-- migration 6 can reject duplicate legacy revision versions and roll back.
+
 -- ============================================================
 -- Schema Version
 -- ============================================================
@@ -543,4 +553,4 @@ INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
