@@ -147,10 +147,18 @@ export const AutoComplete = memo(function AutoComplete({
       return;
     }
 
+    let cancelled = false;
     glossaryApi.findMatchingTerms(
       currentSegment.source,
       currentProject.settings.glossary_ids
-    ).then(setGlossaryTerms).catch(() => setGlossaryTerms([]));
+    ).then((terms) => {
+      if (!cancelled) setGlossaryTerms(terms);
+    }).catch(() => {
+      if (!cancelled) setGlossaryTerms([]);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [currentSegment, currentProject?.settings.glossary_ids]);
 
   // Build translation history from TM
