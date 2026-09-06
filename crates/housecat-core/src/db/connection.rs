@@ -46,7 +46,7 @@ impl Database {
                 // Enable WAL mode for better concurrency
                 conn.execute_batch(
                     "PRAGMA journal_mode = WAL;
-                     PRAGMA synchronous = NORMAL;
+                     PRAGMA synchronous = FULL;
                      PRAGMA foreign_keys = ON;
                      PRAGMA busy_timeout = 5000;
                      PRAGMA cache_size = -64000;", // 64MB cache
@@ -101,13 +101,15 @@ impl Database {
         &self.path
     }
 
-    /// Execute a transaction
+    /// Execute an atomic write operation, reserving the writer before reading.
+    /// All participating repository calls must use this transaction rather than
+    /// acquire another pooled connection. Return only after commit succeeds.
     pub fn transaction<F, T>(&self, f: F) -> DbResult<T>
     where
-        F: FnOnce(&rusqlite::Connection) -> DbResult<T>,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> DbResult<T>,
     {
         let mut conn = self.get()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = f(&tx)?;
         tx.commit()?;
         Ok(result)
@@ -201,6 +203,44 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let stats = db.stats().unwrap();
         assert!(stats.page_count > 0);
+    }
+
+    #[test]
+    fn file_pool_connections_use_full_commit_durability() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("durable.db")).unwrap();
+        let connections: Vec<_> = (0..8).map(|_| db.get().unwrap()).collect();
+        for conn in &connections {
+            let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |row| row.get(0)).unwrap();
+            assert_eq!(synchronous, 2, "every pooled writer must use FULL durability");
+        }
+    }
+
+    #[test]
+    fn transaction_reserves_writer_before_reading_and_rolls_back_failed_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("atomic.db")).unwrap();
+        let competitor = rusqlite::Connection::open(db.path()).unwrap();
+        competitor.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let result: DbResult<()> = db.transaction(|conn| {
+            let competing_write = competitor.execute_batch("BEGIN IMMEDIATE");
+            if competing_write.is_ok() {
+                competitor.execute_batch("ROLLBACK").unwrap();
+            }
+            assert!(matches!(competing_write,
+                Err(rusqlite::Error::SqliteFailure(ref error, _))
+                    if error.code == rusqlite::ErrorCode::DatabaseBusy),
+                "writer reservation must precede snapshot reads");
+            conn.execute("INSERT INTO app_settings (key, value) VALUES ('atomic', 'pending')", [])?;
+            conn.execute("INSERT INTO table_that_does_not_exist VALUES (1)", [])?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        let count: i64 = competitor.query_row(
+            "SELECT COUNT(*) FROM app_settings WHERE key = 'atomic'", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 0, "failed operation must roll back earlier writes");
+        competitor.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
     }
 
     #[test]

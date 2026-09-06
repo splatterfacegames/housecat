@@ -108,3 +108,25 @@ A final toolbar sizing correction was previewed in the live window and included
 in the subsequent normal build. The diagnostic process was closed and the normal
 binary restored. Full workspace regression execution passed: 392 tests, zero
 failures (`artifacts/rust-workspace-final.log`, terminal exit 0).
+
+## B1 transaction foundation
+
+The prior continuation made progress through commit `617a845` and native UI
+acceptance evidence. B1 now starts from the reviewed implementation brief.
+
+Two new regressions first failed against the existing connection behavior:
+file-backed pooled connections used `synchronous=NORMAL`, and a deferred
+transaction allowed a competing writer before its first snapshot read. Logs:
+`artifacts/b1-durability-red.log` and `artifacts/b1-transaction-red.log`.
+
+File connections now use `synchronous=FULL`. `Database::transaction` passes an
+explicit transaction and uses `BEGIN IMMEDIATE`, reserving the writer before
+service reads. The regression verifies a competing writer receives SQLITE_BUSY,
+an injected later SQL failure rolls back the earlier write, and the writer lock
+is released afterward. All four connection tests pass in
+`artifacts/b1-connection-green.log` (terminal exit 0).
+
+This is a transaction primitive, not completed operation integrity. Existing
+segment mutation paths still need the shared edit service, revision checks,
+idempotent receipts and recoverable draft state. Schema v6 and its migration
+regressions are the next coordinated work; B1 remains incomplete.
