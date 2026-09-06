@@ -6,6 +6,8 @@
  */
 
 import { useUIStore } from '../../stores/uiStore';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Modal } from '../ui/Modal';
 
 // MUI Icons
 import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
@@ -34,13 +36,20 @@ const panelButtons: PanelButton[] = [
   { id: 'chat', label: 'LLM Chat', icon: <ChatOutlinedIcon sx={{ fontSize: 20 }} /> },
 ];
 
-export function RightPanelToolbar() {
+interface ToolbarProps {
+  open?: boolean;
+  onSelect?: (panel: PanelType) => void;
+  onToggle?: () => void;
+}
+
+export function RightPanelToolbar({ open, onSelect, onToggle }: ToolbarProps = {}) {
   const {
     rightPanelOpen,
     toggleRightPanel,
     activeRightPanel,
     setActiveRightPanel,
   } = useUIStore();
+  const isOpen = open ?? rightPanelOpen;
 
   return (
     <div
@@ -57,12 +66,13 @@ export function RightPanelToolbar() {
     >
       {/* Panel toggle buttons */}
       {panelButtons.map((panel) => {
-        const isActive = rightPanelOpen && activeRightPanel === panel.id;
+        const isActive = isOpen && activeRightPanel === panel.id;
 
         return (
           <button
             key={panel.id}
             onClick={() => {
+              if (onSelect) { onSelect(panel.id); return; }
               if (rightPanelOpen && activeRightPanel === panel.id) {
                 toggleRightPanel();
               } else {
@@ -85,6 +95,9 @@ export function RightPanelToolbar() {
               transition: 'all 0.15s ease',
             }}
             title={panel.label}
+            aria-label={panel.label}
+            aria-expanded={isActive}
+            aria-controls="editor-tools-panel"
             onMouseEnter={(e) => {
               if (!isActive) {
                 e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
@@ -123,7 +136,7 @@ export function RightPanelToolbar() {
 
       {/* Toggle panel visibility */}
       <button
-        onClick={toggleRightPanel}
+        onClick={onToggle ?? toggleRightPanel}
         style={{
           width: '36px',
           height: '36px',
@@ -137,7 +150,10 @@ export function RightPanelToolbar() {
           cursor: 'pointer',
           transition: 'all 0.15s ease',
         }}
-        title={rightPanelOpen ? 'Hide panel' : 'Show panel'}
+        title={isOpen ? 'Hide panel' : 'Show panel'}
+        aria-label={isOpen ? 'Hide panel' : 'Show panel'}
+        aria-expanded={isOpen}
+        aria-controls="editor-tools-panel"
         onMouseEnter={(e) => {
           e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
           e.currentTarget.style.color = 'var(--hc-text)';
@@ -147,12 +163,40 @@ export function RightPanelToolbar() {
           e.currentTarget.style.color = 'var(--hc-text-subtle)';
         }}
       >
-        {rightPanelOpen ? (
+        {isOpen ? (
           <ChevronRightOutlinedIcon sx={{ fontSize: 20 }} />
         ) : (
           <ChevronLeftOutlinedIcon sx={{ fontSize: 20 }} />
         )}
       </button>
+    </div>
+  );
+}
+
+/** Dock tools on wide workspaces; narrow workspaces open them explicitly. */
+export function EditorTools({ compact, width, children }: { compact: boolean; width: number; children: ReactNode }) {
+  const desktopOpen = useUIStore(state => state.rightPanelOpen);
+  const activePanel = useUIStore(state => state.activeRightPanel);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  useEffect(() => { setDrawerOpen(false); }, [compact]);
+  const openDrawer = () => setDrawerOpen(true);
+  const label = panelButtons.find(panel => panel.id === activePanel)?.label ?? 'Editor tools';
+  return (
+    <div style={{ display: 'flex', flexShrink: 0, minHeight: 0 }}>
+      {!compact && desktopOpen && (
+        <section id="editor-tools-panel" aria-label={label} style={{ width: Math.min(280, Math.max(240, width)), minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', margin: '12px 0', border: '1px solid var(--hc-border)', borderRadius: '6px', backgroundColor: 'var(--hc-bg-card)' }}>
+          {children}
+        </section>
+      )}
+      {compact ? <RightPanelToolbar open={drawerOpen} onToggle={() => drawerOpen ? setDrawerOpen(false) : openDrawer()} onSelect={panel => {
+        // Selection must not alter the user's persisted desktop visibility.
+        useUIStore.setState({ activeRightPanel: panel });
+        openDrawer();
+      }} /> : <RightPanelToolbar />}
+      {compact && <Modal isOpen={drawerOpen} onClose={() => setDrawerOpen(false)} title={label} placement="right" size="sm">
+        <div id="editor-tools-panel" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'auto' }}>{children}</div>
+      </Modal>}
+
     </div>
   );
 }

@@ -53,7 +53,7 @@ pub async fn get_project(
 ) -> Result<Option<Project>, String> {
     let uuid = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
     let repo = ProjectRepository::new(&state.db);
-    repo.get_project(&uuid).map_err(|e| e.to_string())
+    repo.get_project_with_live_stats(&uuid).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -101,7 +101,7 @@ pub async fn get_project_stats(
     let uuid = Uuid::parse_str(&id).map_err(|e| e.to_string())?;
     let repo = ProjectRepository::new(&state.db);
     
-    let project = repo.get_project(&uuid)
+    let project = repo.get_project_with_live_stats(&uuid)
         .map_err(|e| e.to_string())?
         .ok_or("Project not found")?;
     

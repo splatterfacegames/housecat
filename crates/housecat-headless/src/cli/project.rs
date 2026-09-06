@@ -45,7 +45,9 @@ impl ProjectArgs {
             }
             ProjectCommand::Get { id } => {
                 let uuid = Uuid::parse_str(id)?;
-                let project = repo.get_project(&uuid).map_err(|e| anyhow::anyhow!("{}", e))?;
+                let project = repo
+                    .get_project_with_live_stats(&uuid)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}", serde_json::to_string_pretty(&project)?);
             }
             ProjectCommand::Create { name, source_lang, target_lang, path } => {
@@ -73,7 +75,7 @@ impl ProjectArgs {
             }
             ProjectCommand::Stats { id } => {
                 let uuid = Uuid::parse_str(id)?;
-                let project = repo.get_project(&uuid)
+                let project = repo.get_project_with_live_stats(&uuid)
                     .map_err(|e| anyhow::anyhow!("{}", e))?
                     .ok_or_else(|| anyhow::anyhow!("Project not found"))?;
                 println!("{}", serde_json::to_string_pretty(&project.stats)?);

@@ -9,6 +9,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { fileApi } from '../../lib/api';
+import { buildFileTree, isFileInTreeFolder, type TreeNode } from '../../lib/fileTree';
 import type { ProjectFile } from '../../types';
 
 // MUI Icons
@@ -29,96 +30,6 @@ import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
-
-// Tree node types for file tree structure
-interface FileTreeNode {
-  type: 'file';
-  file: ProjectFile;
-  name: string;
-}
-
-interface FolderTreeNode {
-  type: 'folder';
-  name: string;
-  path: string;
-  children: TreeNode[];
-}
-
-type TreeNode = FileTreeNode | FolderTreeNode;
-
-/**
- * Build a tree structure from flat file list based on relative_path
- */
-function buildFileTree(files: ProjectFile[]): TreeNode[] {
-  const root: TreeNode[] = [];
-  const folderMap = new Map<string, FolderTreeNode>();
-
-  // Sort files by path for consistent ordering (folders first, then alphabetically)
-  const sortedFiles = [...files].sort((a, b) => {
-    const aPath = a.relative_path || a.filename;
-    const bPath = b.relative_path || b.filename;
-    return aPath.localeCompare(bPath);
-  });
-
-  for (const file of sortedFiles) {
-    const relativePath = file.relative_path || file.filename;
-    // Normalize path separators to forward slash
-    const normalizedPath = relativePath.replace(/\\/g, '/');
-    const parts = normalizedPath.split('/');
-
-    if (parts.length === 1) {
-      // File is at root level
-      root.push({ type: 'file', file, name: file.filename });
-    } else {
-      // File is in a subfolder - ensure all parent folders exist
-      let currentPath = '';
-      let currentChildren: TreeNode[] = root;
-
-      for (let i = 0; i < parts.length - 1; i++) {
-        const folderName = parts[i]!; // Safe: length check above guarantees at least 2 elements
-        currentPath = currentPath ? `${currentPath}/${folderName}` : folderName;
-
-        let folder = folderMap.get(currentPath);
-        if (!folder) {
-          const newFolder: FolderTreeNode = {
-            type: 'folder',
-            name: folderName,
-            path: currentPath,
-            children: [],
-          };
-          folderMap.set(currentPath, newFolder);
-          currentChildren.push(newFolder);
-          folder = newFolder;
-        }
-        currentChildren = folder.children;
-      }
-
-      // Add the file to the deepest folder
-      currentChildren.push({ type: 'file', file, name: file.filename });
-    }
-  }
-
-  // Sort each level: folders first, then files, both alphabetically
-  const sortNodes = (nodes: TreeNode[]): TreeNode[] => {
-    return nodes.sort((a, b) => {
-      if (a.type !== b.type) {
-        return a.type === 'folder' ? -1 : 1;
-      }
-      return a.name.localeCompare(b.name);
-    });
-  };
-
-  const sortRecursive = (nodes: TreeNode[]): TreeNode[] => {
-    for (const node of nodes) {
-      if (node.type === 'folder') {
-        node.children = sortRecursive(sortNodes(node.children));
-      }
-    }
-    return sortNodes(nodes);
-  };
-
-  return sortRecursive(root);
-}
 
 interface FileContextMenuPosition {
   x: number;
@@ -238,6 +149,7 @@ function FileTreeItem({
         <button
           onClick={() => onFileSelect(file)}
           onContextMenu={(e) => onContextMenu(e, file)}
+          title={node.tooltip}
           style={{
             flex: 1,
             display: 'flex',
@@ -365,10 +277,7 @@ export function Sidebar() {
 
   // Collect all files under a folder path
   const getFilesInFolder = useCallback((folderPath: string): ProjectFile[] => {
-    return files.filter(f => {
-      const filePath = f.relative_path || f.filename;
-      return filePath.startsWith(folderPath + '/') || filePath.startsWith(folderPath + '\\');
-    });
+    return files.filter((file) => isFileInTreeFolder(file, folderPath));
   }, [files]);
 
   const handleFolderContextMenu = useCallback((e: React.MouseEvent, folderPath: string) => {

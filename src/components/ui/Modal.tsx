@@ -5,8 +5,26 @@
  * Follows accessibility best practices with focus trap and escape key handling.
  */
 
-import { useEffect, useRef, useCallback, type ReactNode, type MouseEvent, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useId, useCallback, type ReactNode, type MouseEvent, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+
+// Shared only by this component: nested dialogs own keyboard input and scroll locking.
+const openDialogs: HTMLDivElement[] = [];
+let bodyOverflow = '';
+
+function focusableElements(dialog: HTMLElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(
+    'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]'
+  )).filter(element => {
+    if (element.tabIndex < 0 || element.matches(':disabled') || element.closest('[hidden], [inert]')) return false;
+    for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+      const style = getComputedStyle(ancestor);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (ancestor === dialog) break;
+    }
+    return true;
+  });
+}
 
 // Size configurations (max-width values in pixels)
 const sizes: Record<string, string> = {
@@ -31,6 +49,8 @@ export interface ModalProps {
   children: ReactNode;
   /** Modal size */
   size?: keyof typeof sizes;
+  /** Right-aligned tool drawer; shares the standard dialog focus stack. */
+  placement?: 'center' | 'right';
   /** Whether to close on overlay click */
   closeOnOverlayClick?: boolean;
   /** Whether to close on Escape key */
@@ -76,12 +96,18 @@ const overlayStyle: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'center',
   padding: '16px',
+  overflowY: 'auto',
   backgroundColor: 'rgba(0, 0, 0, 0.5)',
   backdropFilter: 'blur(4px)',
 };
 
 const modalContainerStyle: CSSProperties = {
   width: '100%',
+  maxHeight: 'calc(100dvh - 32px)',
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  overflow: 'hidden',
   backgroundColor: 'var(--hc-bg-card)',
   borderRadius: '12px',
   boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
@@ -89,6 +115,7 @@ const modalContainerStyle: CSSProperties = {
 };
 
 const headerStyle: CSSProperties = {
+  flexShrink: 0,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
@@ -118,11 +145,14 @@ const closeButtonStyle: CSSProperties = {
 
 const contentStyle: CSSProperties = {
   padding: '16px 24px',
-  maxHeight: '60vh',
+  minHeight: 0,
+  flex: '1 1 auto',
   overflowY: 'auto',
 };
 
 const footerStyle: CSSProperties = {
+  flexShrink: 0,
+  flexWrap: 'wrap',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'flex-end',
@@ -143,79 +173,105 @@ export function Modal({
   title,
   children,
   size = 'md',
+  placement = 'center',
   closeOnOverlayClick = true,
   closeOnEscape = true,
   showCloseButton = true,
   footer,
 }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
-  const previousActiveElement = useRef<HTMLElement | null>(null);
-
-  // Handle escape key
-  const handleEscape = useCallback(
-    (event: KeyboardEvent) => {
-      if (closeOnEscape && event.key === 'Escape') {
-        onClose();
-      }
-    },
-    [closeOnEscape, onClose]
-  );
+  // Capture before children commit autofocus, and again when a mounted dialog reopens.
+  const [focusOrigin, setFocusOrigin] = useState(() => ({ isOpen, element: document.activeElement as HTMLElement | null }));
+  if (focusOrigin.isOpen !== isOpen) {
+    setFocusOrigin({ isOpen, element: document.activeElement as HTMLElement | null });
+  }
+  const titleId = useId();
+  const closeOptions = useRef({ closeOnEscape, onClose });
+  useEffect(() => { closeOptions.current = { closeOnEscape, onClose }; }, [closeOnEscape, onClose]);
 
   // Handle overlay click
   const handleOverlayClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      if (closeOnOverlayClick && event.target === event.currentTarget) {
+      if (openDialogs.at(-1) === modalRef.current && closeOnOverlayClick && event.target === event.currentTarget) {
         onClose();
       }
     },
     [closeOnOverlayClick, onClose]
   );
 
-  // Setup and cleanup
   useEffect(() => {
-    if (isOpen) {
-      // Store currently focused element
-      previousActiveElement.current = document.activeElement as HTMLElement;
-
-      // Add event listener
-      document.addEventListener('keydown', handleEscape);
-
-      // Prevent body scroll
-      document.body.style.overflow = 'hidden';
-
-      // Focus the modal
-      setTimeout(() => {
-        modalRef.current?.focus();
-      }, 0);
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-      document.body.style.overflow = '';
-
-      // Restore focus
-      if (previousActiveElement.current) {
-        previousActiveElement.current.focus();
+    const dialog = modalRef.current;
+    if (!isOpen || !dialog) return;
+    const previousActiveElement = focusOrigin.element;
+    if (openDialogs.length === 0) bodyOverflow = document.body.style.overflow;
+    openDialogs.push(dialog);
+    document.body.style.overflow = 'hidden';
+    const isTop = () => openDialogs.at(-1) === dialog;
+    const focusDialog = () => dialog.focus({ preventScroll: true });
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isTop()) return;
+      // Keep window-level editor shortcuts from acting behind the dialog.
+      event.stopPropagation();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (closeOptions.current.closeOnEscape) closeOptions.current.onClose();
+      } else if (event.key === 'Tab') {
+        const elements = focusableElements(dialog);
+        const first = elements[0];
+        const last = elements.at(-1);
+        if (!first || !last) {
+          event.preventDefault();
+          focusDialog();
+        } else if (!dialog.contains(document.activeElement) || document.activeElement === dialog) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-  }, [isOpen, handleEscape]);
+    const containFocus = (event: FocusEvent) => {
+      if (isTop() && event.target instanceof Node && !dialog.contains(event.target)) focusDialog();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('focusin', containFocus);
+    if (!dialog.contains(document.activeElement)) focusDialog();
+    return () => {
+      const wasTop = isTop();
+      openDialogs.splice(openDialogs.indexOf(dialog), 1);
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('focusin', containFocus);
+      if (openDialogs.length === 0) document.body.style.overflow = bodyOverflow;
+      if (wasTop) {
+        if (previousActiveElement?.isConnected) previousActiveElement.focus({ preventScroll: true });
+        else openDialogs.at(-1)?.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen, focusOrigin]);
 
   // Don't render if not open
   if (!isOpen) return null;
 
   const modal = (
     <div
-      style={overlayStyle}
+      style={{ ...overlayStyle, ...(placement === 'right' ? { alignItems: 'stretch', justifyContent: 'flex-end' } : {}) }}
       onClick={handleOverlayClick}
-      aria-modal="true"
-      role="dialog"
-      aria-labelledby={title ? 'modal-title' : undefined}
     >
       <div
         ref={modalRef}
+        aria-modal="true"
+        role="dialog"
+        aria-labelledby={title ? titleId : undefined}
         tabIndex={-1}
         style={{
           ...modalContainerStyle,
+          ...(placement === 'right' ? { height: 'calc(100dvh - 32px)' } : {}),
           maxWidth: sizes[size] || sizes.md,
         }}
       >
@@ -224,7 +280,7 @@ export function Modal({
           <div style={headerStyle}>
             {title && (
               <h2
-                id="modal-title"
+                id={titleId}
                 style={titleStyle}
               >
                 {title}
@@ -252,7 +308,7 @@ export function Modal({
         )}
 
         {/* Content */}
-        <div style={contentStyle}>
+        <div style={{ ...contentStyle, ...(placement === 'right' ? { padding: 0, display: 'flex', flexDirection: 'column' as const } : {}) }}>
           {children}
         </div>
 

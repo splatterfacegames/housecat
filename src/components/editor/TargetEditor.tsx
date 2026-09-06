@@ -166,6 +166,9 @@ export function TargetEditor({ segment }: TargetEditorProps) {
 
   // Keyboard shortcuts
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // IME Enter commits the current composition, not the segment.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+
     // Ctrl/Cmd + Enter: Confirm segment
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -180,8 +183,15 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       return;
     }
 
+    // Ctrl/Cmd + Shift + Down: Next untranslated
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'ArrowDown') {
+      e.preventDefault();
+      nextUntranslated();
+      return;
+    }
+
     // Ctrl/Cmd + Down: Next segment
-    if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowDown') {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'ArrowDown') {
       e.preventDefault();
       nextSegment();
       return;
@@ -191,13 +201,6 @@ export function TargetEditor({ segment }: TargetEditorProps) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowUp') {
       e.preventDefault();
       previousSegment();
-      return;
-    }
-
-    // Ctrl/Cmd + Shift + Down: Next untranslated
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'ArrowDown') {
-      e.preventDefault();
-      nextUntranslated();
       return;
     }
 
@@ -280,22 +283,22 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       .filter(w => w.length > 0).length;
     return cjkChars + westernWords;
   }, [editingTarget]);
-  const charCount = editingTarget.length;
+  // Match Rust's chars().count() (Unicode scalar values, not UTF-16 units).
+  const charCount = Array.from(editingTarget).length;
 
   // Max length check
   const maxLength = segment.metadata?.max_length;
-  const isOverLimit = maxLength !== undefined && charCount > maxLength;
+  const hasMaxLength = typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength >= 0;
+  const isOverLimit = hasMaxLength && charCount > maxLength;
 
   // Get status badge color
   const getStatusBadgeStyle = (status: string): React.CSSProperties => {
     let backgroundColor = 'var(--hc-text-subtle)';
     switch (status) {
-      case 'initial': backgroundColor = '#94a3b8'; break;
       case 'draft': backgroundColor = '#3b82f6'; break;
       case 'translated': backgroundColor = '#f59e0b'; break;
       case 'reviewed': backgroundColor = '#10b981'; break;
       case 'approved': backgroundColor = '#16a34a'; break;
-      case 'locked': backgroundColor = '#ef4444'; break;
     }
     return {
       padding: '2px 8px',
@@ -320,7 +323,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '6px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
           display: 'flex',
@@ -408,7 +411,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               fontWeight: isOverLimit ? 500 : 400,
             }}
           >
-            {wordCount} words · {charCount}{maxLength ? `/${maxLength}` : ''} chars
+            {wordCount} words · {charCount}{hasMaxLength ? `/${maxLength}` : ''} chars
             {isOverLimit && ' (over limit!)'}
           </span>
           <span style={getStatusBadgeStyle(segment.status)}>
@@ -423,7 +426,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           flex: 1,
           minHeight: 0,
           overflow: 'hidden',
-          padding: '16px',
+          padding: '10px 12px',
           backgroundColor: isOverLimit ? 'rgba(254, 202, 202, 0.2)' : undefined,
         }}
       >
@@ -484,7 +487,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '6px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderTop: '1px solid var(--hc-border)',
           display: 'flex',

@@ -31,6 +31,7 @@ import { ImportFileModal } from './components/modals/ImportFileModal';
 import { ExportFileModal } from './components/modals/ExportFileModal';
 import { BatchTranslationDialog } from './components/translation/BatchTranslationDialog';
 import { SetupWizard } from './components/modals/SetupWizard';
+import { KeyboardShortcutsDialog } from './components/help/KeyboardShortcutsDialog';
 
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
@@ -47,6 +48,8 @@ function App() {
     batchTranslationModalOpen,
     batchTranslationSelectedIds,
     closeBatchTranslationModal,
+    keyboardShortcutsModalOpen,
+    closeKeyboardShortcutsModal,
   } = useUIStore();
   const { settings, loadSettings, isLoading: settingsLoading } = useSettingsStore();
 
@@ -190,6 +193,7 @@ function App() {
       <StatusBar />
       
       {/* Modals */}
+      <KeyboardShortcutsDialog isOpen={keyboardShortcutsModalOpen} onClose={closeKeyboardShortcutsModal} />
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
       {importFileModalOpen && <ImportFileModal />}

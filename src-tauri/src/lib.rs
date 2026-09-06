@@ -16,3 +16,4 @@ pub mod commands;
 // Re-export commonly used types
 pub use housecat_core::db::Database;
 pub use housecat_core::state::AppState;
+pub mod startup;

@@ -163,7 +163,15 @@ export const projectApi = {
 
   getStats: async (id: string): Promise<ProjectStats> => {
     if (isTauri()) {
-      return invoke('get_project_stats', { id });
+      const stats = await invoke<DetailedProjectStats>('calculate_project_stats', { projectId: id });
+      return {
+        total_segments: stats.total_segments,
+        translated_segments: stats.translated_segments,
+        reviewed_segments: stats.reviewed_segments,
+        approved_segments: stats.approved_segments,
+        total_words: stats.total_source_words,
+        translated_words: stats.translated_source_words,
+      };
     }
     await delay();
     const project = mockState.getProject(id);

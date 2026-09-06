@@ -248,7 +248,7 @@ export function SegmentGrid() {
 
   const statuses = [
     { value: 'all', label: 'All Segments' },
-    { value: 'initial', label: 'Untranslated' },
+    { value: 'untranslated', label: 'Untranslated' },
     { value: 'draft', label: 'Draft' },
     { value: 'translated', label: 'Translated' },
     { value: 'reviewed', label: 'Reviewed' },
@@ -277,34 +277,38 @@ export function SegmentGrid() {
     <div
       style={{
         height: '100%',
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'var(--hc-bg)',
-        padding: '24px',
+        padding: '12px',
       }}
     >
       {/* Toolbar / Filter Bar */}
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '14px 20px',
+          alignItems: 'stretch',
+          flexDirection: 'column',
+          flexShrink: 0,
+          padding: '8px 10px',
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '16px',
+          borderRadius: '6px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
-          marginBottom: '20px',
+          marginBottom: '8px',
           flexWrap: 'wrap',
-          gap: '12px',
+          gap: '8px',
           minWidth: 0,
         }}
       >
 
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, flex: '0 1 auto' }}>
           <FilterListOutlinedIcon sx={{ fontSize: 22 }} style={{ color: 'var(--hc-primary)' }} />
           <select
+            aria-label="Segment status filter"
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
             style={{
@@ -312,8 +316,8 @@ export function SegmentGrid() {
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
               fontSize: '14px',
-              borderRadius: '9999px',
-              padding: '8px 16px',
+              borderRadius: '4px',
+              padding: '5px 8px',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -325,6 +329,7 @@ export function SegmentGrid() {
             ))}
           </select>
           <select
+            aria-label="Match type filter"
             value={filterMatchType}
             onChange={(e) => setFilterMatchType(e.target.value as typeof filterMatchType)}
             style={{
@@ -332,8 +337,8 @@ export function SegmentGrid() {
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
               fontSize: '14px',
-              borderRadius: '9999px',
-              padding: '8px 16px',
+              borderRadius: '4px',
+              padding: '5px 8px',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -359,9 +364,9 @@ export function SegmentGrid() {
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              padding: '8px 12px',
+              padding: '5px 8px',
               fontSize: '14px',
-              borderRadius: '9999px',
+              borderRadius: '4px',
               border: filterQaIssues ? '1px solid #f59e0b' : '1px solid var(--hc-border)',
               transition: 'all 0.15s',
               backgroundColor: filterQaIssues ? 'rgba(245, 158, 11, 0.15)' : 'var(--hc-bg-subtle)',
@@ -376,14 +381,156 @@ export function SegmentGrid() {
             {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
           </button>
 
+        </div>
+        {/* Right: Search */}
+        <div style={{ position: 'relative', flex: '1 1 180px', minWidth: '160px' }}>
+          <SearchOutlinedIcon
+            sx={{ fontSize: 20 }}
+            style={{
+              position: 'absolute',
+              left: '10px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--hc-text-subtle)',
+            }}
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search source or target"
+            placeholder="Search source or target..."
+            style={{
+              width: '100%',
+              paddingLeft: '34px',
+              paddingRight: '8px',
+              paddingTop: '5px',
+              paddingBottom: '5px',
+              fontSize: '14px',
+              backgroundColor: 'var(--hc-bg-subtle)',
+              border: '1px solid var(--hc-border)',
+              borderRadius: '4px',
+              color: 'var(--hc-text)',
+              outline: 'none',
+            }}
+          />
+        </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          {/* Batch Actions */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '12px',
-              marginLeft: '8px',
-              borderLeft: '1px solid var(--hc-border)',
-              paddingLeft: '16px',
+              gap: '4px',
+              marginLeft: 0,
+              borderLeft: 'none',
+              paddingLeft: 0,
+            }}
+          >
+            <button
+              onClick={() => openBatchTranslationModal()}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 8px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#8b5cf6',
+                backgroundColor: 'rgba(139, 92, 246, 0.1)',
+                border: 'none',
+                borderRadius: '4px',
+                transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
+                cursor: 'pointer',
+              }}
+              title="Batch translate with MT"
+            >
+              <TranslateOutlinedIcon sx={{ fontSize: 16 }} />
+              Batch MT
+            </button>
+            <button
+              onClick={handleBatchPropagate}
+              disabled={isPropagating}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 8px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: 'var(--hc-primary)',
+                backgroundColor: 'rgba(66, 133, 244, 0.1)',
+                border: 'none',
+                borderRadius: '4px',
+                transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
+                cursor: isPropagating ? 'not-allowed' : 'pointer',
+                opacity: isPropagating ? 0.5 : 1,
+              }}
+              title="Propagate all identical segments"
+            >
+              <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
+              {isPropagating ? '...' : 'Propagate'}
+            </button>
+            <button
+              onClick={handleConfirmAll}
+              disabled={isConfirming}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 8px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#16a34a',
+                backgroundColor: 'rgba(22, 163, 74, 0.1)',
+                border: 'none',
+                borderRadius: '4px',
+                transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
+                cursor: isConfirming ? 'not-allowed' : 'pointer',
+                opacity: isConfirming ? 0.5 : 1,
+              }}
+              title="Confirm all segments with translations"
+            >
+              <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              {isConfirming ? '...' : 'Confirm All'}
+            </button>
+            <button
+              onClick={handleClearAll}
+              disabled={isClearing}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 8px',
+                fontSize: '12px',
+                fontWeight: 500,
+                color: '#dc2626',
+                backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                border: 'none',
+                borderRadius: '4px',
+                transition: 'all 0.15s',
+                whiteSpace: 'nowrap',
+                cursor: isClearing ? 'not-allowed' : 'pointer',
+                opacity: isClearing ? 0.5 : 1,
+              }}
+              title="Clear all translations (cannot be undone)"
+            >
+              <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              {isClearing ? '...' : 'Clear All'}
+            </button>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginLeft: 0,
+              borderLeft: 'none',
+              paddingLeft: 0,
             }}
           >
             <span
@@ -401,7 +548,7 @@ export function SegmentGrid() {
                     width: '80px',
                     height: '6px',
                     backgroundColor: 'var(--hc-bg-subtle)',
-                    borderRadius: '9999px',
+                    borderRadius: '4px',
                     overflow: 'hidden',
                   }}
                 >
@@ -427,145 +574,6 @@ export function SegmentGrid() {
             )}
           </div>
 
-          {/* Batch Actions */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              marginLeft: '16px',
-              borderLeft: '1px solid var(--hc-border)',
-              paddingLeft: '16px',
-            }}
-          >
-            <button
-              onClick={() => openBatchTranslationModal()}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#8b5cf6',
-                backgroundColor: 'rgba(139, 92, 246, 0.1)',
-                border: 'none',
-                borderRadius: '9999px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-              }}
-              title="Batch translate with MT"
-            >
-              <TranslateOutlinedIcon sx={{ fontSize: 16 }} />
-              Batch MT
-            </button>
-            <button
-              onClick={handleBatchPropagate}
-              disabled={isPropagating}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: 'var(--hc-primary)',
-                backgroundColor: 'rgba(66, 133, 244, 0.1)',
-                border: 'none',
-                borderRadius: '9999px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isPropagating ? 'not-allowed' : 'pointer',
-                opacity: isPropagating ? 0.5 : 1,
-              }}
-              title="Propagate all identical segments"
-            >
-              <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
-              {isPropagating ? '...' : 'Propagate'}
-            </button>
-            <button
-              onClick={handleConfirmAll}
-              disabled={isConfirming}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#16a34a',
-                backgroundColor: 'rgba(22, 163, 74, 0.1)',
-                border: 'none',
-                borderRadius: '9999px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isConfirming ? 'not-allowed' : 'pointer',
-                opacity: isConfirming ? 0.5 : 1,
-              }}
-              title="Confirm all segments with translations"
-            >
-              <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
-              {isConfirming ? '...' : 'Confirm All'}
-            </button>
-            <button
-              onClick={handleClearAll}
-              disabled={isClearing}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#dc2626',
-                backgroundColor: 'rgba(220, 38, 38, 0.1)',
-                border: 'none',
-                borderRadius: '9999px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isClearing ? 'not-allowed' : 'pointer',
-                opacity: isClearing ? 0.5 : 1,
-              }}
-              title="Clear all translations (cannot be undone)"
-            >
-              <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
-              {isClearing ? '...' : 'Clear All'}
-            </button>
-          </div>
-        </div>
-
-        {/* Right: Search */}
-        <div style={{ position: 'relative', flex: '0 1 288px', minWidth: '160px' }}>
-          <SearchOutlinedIcon
-            sx={{ fontSize: 20 }}
-            style={{
-              position: 'absolute',
-              left: '16px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)',
-            }}
-          />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search source or target..."
-            style={{
-              width: '100%',
-              paddingLeft: '44px',
-              paddingRight: '16px',
-              paddingTop: '10px',
-              paddingBottom: '10px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-bg-subtle)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '9999px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-            }}
-          />
         </div>
       </div>
 
@@ -573,8 +581,9 @@ export function SegmentGrid() {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '24px',
+          borderRadius: '6px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           overflow: 'hidden',
@@ -587,7 +596,7 @@ export function SegmentGrid() {
           style={{
             display: 'flex',
             alignItems: 'center',
-            padding: '14px 0',
+            padding: '8px 0',
             paddingLeft: '4px', // Match row's 4px border-left
             paddingRight: '8px', // Account for scrollbar width
             backgroundColor: 'var(--hc-bg-subtle)',
@@ -610,7 +619,7 @@ export function SegmentGrid() {
         </div>
 
         {/* Virtualized Segment List */}
-        <div style={{ flex: 1 }}>
+        <div style={{ flex: 1, minHeight: 0 }}>
           {filteredSegments.length === 0 ? (
             <div
               style={{
@@ -620,11 +629,19 @@ export function SegmentGrid() {
                 justifyContent: 'center',
                 height: '100%',
                 color: 'var(--hc-text-subtle)',
-                padding: '80px 0',
+                padding: '12px',
+                gap: '8px',
+                overflowY: 'auto',
               }}
             >
-              <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} style={{ marginBottom: '16px' }} />
-              <p style={{ fontSize: '16px', fontWeight: 500 }}>No segments match your filter</p>
+              <SearchOffOutlinedIcon sx={{ fontSize: 24, opacity: 0.6 }} />
+              <p role="status" style={{ fontSize: '14px', fontWeight: 500 }}>No segments match your filters or search</p>
+              <button className="btn btn-secondary" onClick={() => {
+                setSearchQuery('');
+                setFilterStatus('all');
+                setFilterMatchType('all');
+                setFilterQaIssues(false);
+              }}>Reset filters and search</button>
             </div>
           ) : (
             <AutoSizer>

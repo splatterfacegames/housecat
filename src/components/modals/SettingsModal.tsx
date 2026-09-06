@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
+import { Modal } from '../ui/Modal';
 import CheckIcon from '@mui/icons-material/Check';
 import type { AppSettings, Theme } from '../../types';
 import { ALL_LANGUAGES } from '../../types/settings';
@@ -59,71 +59,32 @@ export function SettingsModal() {
   ] as const;
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={handleCancel}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(9, 30, 66, 0.54)',
-          zIndex: 100,
-        }}
-      />
-
-      {/* Modal */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: '100%',
-          maxWidth: '640px',
-          backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '3px',
-          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
-          zIndex: 101,
-          display: 'flex',
-          flexDirection: 'column',
-          maxHeight: '90vh',
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '20px 24px 16px',
-            borderBottom: '1px solid var(--hc-border)',
-          }}
-        >
-          <h2
-            style={{
-              fontSize: '20px',
-              fontWeight: 500,
-              color: 'var(--hc-text)',
-              margin: 0,
-            }}
-          >
-            Settings
-          </h2>
+    <Modal isOpen title="Settings" size="2xl" onClose={handleCancel}
+      footer={
+        <>
           <button
             onClick={handleCancel}
-            className="icon-btn"
-            style={{ width: '32px', height: '32px' }}
+            className="btn btn-secondary"
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            Cancel
           </button>
-        </div>
-
+          <button
+            onClick={handleSave}
+            disabled={isLoading}
+            className="btn btn-primary"
+            style={{ opacity: isLoading ? 0.5 : 1 }}
+          >
+            {isLoading ? 'Saving...' : 'Save changes'}
+          </button>
+        </>
+      }
+    >
         {/* Tabs */}
         <div
           style={{
             display: 'flex',
             borderBottom: '1px solid var(--hc-border)',
-            padding: '0 24px',
+            flexWrap: 'wrap',
           }}
         >
           {tabs.map((tab) => (
@@ -161,9 +122,8 @@ export function SettingsModal() {
         {/* Content */}
         <div
           style={{
-            padding: '24px',
-            overflowY: 'auto',
-            flex: 1,
+            padding: '16px 0',
+
           }}
         >
           {activeTab === 'general' && (
@@ -183,33 +143,7 @@ export function SettingsModal() {
           )}
         </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            padding: '16px 24px',
-            borderTop: '1px solid var(--hc-border)',
-          }}
-        >
-          <button
-            onClick={handleCancel}
-            className="btn btn-secondary"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={isLoading}
-            className="btn btn-primary"
-            style={{ opacity: isLoading ? 0.5 : 1 }}
-          >
-            {isLoading ? 'Saving...' : 'Save changes'}
-          </button>
-        </div>
-      </div>
-    </>
+    </Modal>
   );
 }
 

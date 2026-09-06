@@ -7,8 +7,7 @@
 
 import { useState, useEffect } from 'react';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
+import { Modal } from '../ui/Modal';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
 import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
@@ -147,86 +146,54 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
   };
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={onClose}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(9, 30, 66, 0.54)',
-          zIndex: 100,
-        }}
-      />
-
-      {/* Modal */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: '100%',
-          maxWidth: '520px',
-          backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '3px',
-          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
-          zIndex: 101,
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '20px 24px 16px',
-            borderBottom: '1px solid var(--hc-border)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div
-              style={{
-                padding: '8px',
-                backgroundColor: 'var(--hc-success-subtle)',
-                borderRadius: '3px',
-              }}
-            >
-              <FileDownloadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-success)' }} />
-            </div>
-            <div>
-              <h2
-                style={{
-                  fontSize: '20px',
-                  fontWeight: 500,
-                  color: 'var(--hc-text)',
-                  margin: 0,
-                }}
-              >
-                Export file
-              </h2>
-              <p
-                style={{
-                  fontSize: '14px',
-                  color: 'var(--hc-text-subtle)',
-                  margin: 0,
-                }}
-              >
-                Save translated content
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="icon-btn"
-            style={{ width: '32px', height: '32px' }}
-          >
-            <CloseIcon sx={{ fontSize: 20 }} />
+    <Modal isOpen title="Export file" size="lg" onClose={onClose}
+      footer={
+        <>
+          <button onClick={onClose} className="btn btn-secondary">
+            Cancel
           </button>
-        </div>
-
+          <button
+            onClick={handleExport}
+            disabled={isExporting}
+            className="btn btn-primary"
+            style={{ opacity: isExporting ? 0.5 : 1 }}
+          >
+            {isExporting ? (
+              <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <svg
+                  style={{
+                    animation: 'spin 1s linear infinite',
+                    width: '16px',
+                    height: '16px',
+                  }}
+                  viewBox="0 0 24 24"
+                >
+                  <circle
+                    style={{ opacity: 0.25 }}
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                    fill="none"
+                  />
+                  <path
+                    style={{ opacity: 0.75 }}
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  />
+                </svg>
+                Exporting...
+              </span>
+            ) : (
+              'Export'
+            )}
+          </button>
+        </>
+      }
+    >
         {/* Content */}
-        <div style={{ padding: '24px' }}>
+        <div>
           {/* Source file info */}
           <div
             style={{
@@ -416,59 +383,6 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
           </div>
         </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            padding: '16px 24px',
-            borderTop: '1px solid var(--hc-border)',
-            backgroundColor: 'var(--hc-n10)',
-          }}
-        >
-          <button onClick={onClose} className="btn btn-secondary">
-            Cancel
-          </button>
-          <button
-            onClick={handleExport}
-            disabled={isExporting}
-            className="btn btn-primary"
-            style={{ opacity: isExporting ? 0.5 : 1 }}
-          >
-            {isExporting ? (
-              <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <svg
-                  style={{
-                    animation: 'spin 1s linear infinite',
-                    width: '16px',
-                    height: '16px',
-                  }}
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    style={{ opacity: 0.25 }}
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                    fill="none"
-                  />
-                  <path
-                    style={{ opacity: 0.75 }}
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  />
-                </svg>
-                Exporting...
-              </span>
-            ) : (
-              'Export'
-            )}
-          </button>
-        </div>
-      </div>
-    </>
+    </Modal>
   );
 }

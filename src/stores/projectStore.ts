@@ -28,6 +28,7 @@ interface ProjectState {
     path: string
   ) => Promise<Project>;
   openProject: (id: string) => Promise<void>;
+  refreshStats: () => Promise<void>;
   closeProject: () => void;
   updateProject: (project: Project) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
@@ -169,6 +170,27 @@ export const useProjectStore = create<ProjectState>()(
         }
       },
 
+      // Re-read progress counters after editor mutations.
+      refreshStats: async () => {
+        const { currentProject } = get();
+        if (!currentProject) return;
+
+        try {
+          const stats = await projectApi.getStats(currentProject.id);
+          set((state) => ({
+            currentProject:
+              state.currentProject?.id === currentProject.id
+                ? { ...state.currentProject, stats }
+                : state.currentProject,
+            projects: state.projects.map((project) =>
+              project.id === currentProject.id ? { ...project, stats } : project
+            ),
+          }));
+        } catch {
+          // Keep the last known counters; the next edit or project load retries.
+        }
+      },
+
       // Import a file into current project
       importFile: async (filePath) => {
         const { currentProject } = get();
@@ -181,7 +203,18 @@ export const useProjectStore = create<ProjectState>()(
           const result = await fileApi.import(currentProject.id, filePath);
           // Refresh files list
           const files = await fileApi.list(currentProject.id);
-          set({ files, isLoading: false });
+          const importedFile = files.find((file) => file.id === result.file_id);
+          set((state) => ({
+            files: state.currentProject?.id === currentProject.id ? files : state.files,
+            currentFile:
+              state.currentProject?.id === currentProject.id && importedFile
+                ? importedFile
+                : state.currentFile,
+            isLoading: false,
+          }));
+          if (get().currentProject?.id === currentProject.id) {
+            await get().refreshStats();
+          }
           return result;
         } catch (error) {
           set({

@@ -9,7 +9,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ALL_LANGUAGES } from '../../types/settings';
-import CloseIcon from '@mui/icons-material/Close';
+import { Modal } from '../ui/Modal';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import { openDialog } from '../../lib/tauri';
 
@@ -89,68 +89,34 @@ export function NewProjectModal() {
   const isValid = name.trim() && path && sourceLang !== targetLang;
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={closeNewProjectModal}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(9, 30, 66, 0.54)',
-          zIndex: 100,
-        }}
-      />
-
-      {/* Modal */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: '100%',
-          maxWidth: '448px',
-          backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '3px',
-          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25), 0 0 0 1px rgba(9, 30, 66, 0.08)',
-          zIndex: 101,
-          display: 'flex',
-          flexDirection: 'column',
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '16px 24px',
-            borderBottom: '1px solid var(--hc-border)',
-          }}
-        >
-          <h2
-            style={{
-              fontSize: '18px',
-              fontWeight: 600,
-              color: 'var(--hc-text)',
-              margin: 0,
-            }}
-          >
-            Create project
-          </h2>
+    <Modal
+      isOpen
+      title="Create project"
+      size="md"
+      onClose={closeNewProjectModal}
+      footer={
+        <>
           <button
             onClick={closeNewProjectModal}
-            className="icon-btn"
-            style={{ width: '32px', height: '32px' }}
+            className="btn btn-secondary"
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            Cancel
           </button>
-        </div>
-
+          <button
+            onClick={handleCreate}
+            disabled={!isValid || isLoading}
+            className="btn btn-primary"
+            style={{ opacity: !isValid || isLoading ? 0.5 : 1 }}
+          >
+            {isLoading ? 'Creating...' : 'Create project'}
+          </button>
+        </>
+      }
+    >
         {/* Content */}
         <div
           style={{
-            padding: '24px',
+            padding: '8px 0',
             display: 'flex',
             flexDirection: 'column',
             gap: '20px',
@@ -174,8 +140,9 @@ export function NewProjectModal() {
 
           {/* Project name */}
           <div>
-            <label style={labelStyle}>Project Name</label>
+            <label htmlFor="project-name" style={labelStyle}>Project Name</label>
             <input
+              id="project-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -194,8 +161,9 @@ export function NewProjectModal() {
             }}
           >
             <div>
-              <label style={labelStyle}>Source Language</label>
+              <label htmlFor="project-source" style={labelStyle}>Source Language</label>
               <select
+                id="project-source"
                 value={sourceLang}
                 onChange={(e) => setSourceLang(e.target.value)}
                 style={selectStyle}
@@ -208,8 +176,9 @@ export function NewProjectModal() {
               </select>
             </div>
             <div>
-              <label style={labelStyle}>Target Language</label>
+              <label htmlFor="project-target" style={labelStyle}>Target Language</label>
               <select
+                id="project-target"
                 value={targetLang}
                 onChange={(e) => setTargetLang(e.target.value)}
                 style={selectStyle}
@@ -237,10 +206,11 @@ export function NewProjectModal() {
 
           {/* Project folder */}
           <div>
-            <label style={labelStyle}>Project Folder</label>
+            <label htmlFor="project-folder" style={labelStyle}>Project Folder</label>
             <div style={{ display: 'flex', gap: '8px' }}>
               <input
                 type="text"
+                id="project-folder"
                 value={path}
                 placeholder="Select a folder..."
                 style={{ ...inputStyle, flex: 1 }}
@@ -263,33 +233,6 @@ export function NewProjectModal() {
           </div>
         </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            padding: '16px 24px',
-            borderTop: '1px solid var(--hc-border)',
-            backgroundColor: 'var(--hc-n10)',
-          }}
-        >
-          <button
-            onClick={closeNewProjectModal}
-            className="btn btn-secondary"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleCreate}
-            disabled={!isValid || isLoading}
-            className="btn btn-primary"
-            style={{ opacity: !isValid || isLoading ? 0.5 : 1 }}
-          >
-            {isLoading ? 'Creating...' : 'Create project'}
-          </button>
-        </div>
-      </div>
-    </>
+    </Modal>
   );
 }

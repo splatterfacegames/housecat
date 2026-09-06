@@ -10,16 +10,14 @@ import { useUIStore } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
 
 // MUI Icons
-import AppsIcon from '@mui/icons-material/Apps';
-import SearchIcon from '@mui/icons-material/Search';
+import { CommandPalette } from './CommandPalette';
 import AddIcon from '@mui/icons-material/Add';
-import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
 import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
   const { currentProject } = useProjectStore();
-  const { openNewProjectModal, openSettingsModal } = useUIStore();
+  const { openNewProjectModal, openSettingsModal, openKeyboardShortcutsModal } = useUIStore();
   const { user, logout } = useAuthStore();
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -41,14 +39,6 @@ export function Header() {
     >
       {/* Left section - fixed width */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* App switcher */}
-        <button
-          className="icon-btn"
-          title="Apps"
-        >
-          <AppsIcon sx={{ fontSize: 22 }} />
-        </button>
-
         {/* Logo */}
         <div className="flex items-center gap-2 px-2">
           <div
@@ -86,43 +76,9 @@ export function Header() {
         )}
       </div>
 
-      {/* Center section - Search */}
+      {/* Command launcher */}
       <div style={{ flex: 1, display: 'flex', justifyContent: 'center', padding: '0 32px' }}>
-        <div style={{ position: 'relative', width: '100%', maxWidth: '400px' }}>
-          <SearchIcon
-            sx={{ fontSize: 18 }}
-            style={{
-              position: 'absolute',
-              left: '12px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-n200)',
-              pointerEvents: 'none',
-            }}
-          />
-          <input
-            type="text"
-            placeholder="Search"
-            style={{
-              width: '100%',
-              padding: '8px 12px 8px 38px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-n0)',
-              border: '1px solid var(--hc-n40)',
-              borderRadius: '4px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-            }}
-            onFocus={(e) => {
-              e.target.style.borderColor = 'var(--hc-primary)';
-              e.target.style.boxShadow = '0 0 0 1px var(--hc-primary)';
-            }}
-            onBlur={(e) => {
-              e.target.style.borderColor = 'var(--hc-n40)';
-              e.target.style.boxShadow = 'none';
-            }}
-          />
-        </div>
+        <CommandPalette />
       </div>
 
       {/* Right section - fixed width */}
@@ -136,13 +92,8 @@ export function Header() {
           <span>Create</span>
         </button>
 
-        {/* Notifications */}
-        <button className="icon-btn" title="Notifications">
-          <NotificationsNoneOutlinedIcon sx={{ fontSize: 22 }} />
-        </button>
-
         {/* Help */}
-        <button className="icon-btn" title="Help">
+        <button className="icon-btn" title="Help" onClick={openKeyboardShortcutsModal}>
           <HelpOutlineOutlinedIcon sx={{ fontSize: 22 }} />
         </button>
 

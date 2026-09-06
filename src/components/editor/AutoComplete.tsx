@@ -219,7 +219,7 @@ export const AutoComplete = memo(function AutoComplete({
 
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (!isOpen) return;
+    if (!isOpen || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
 
     switch (e.key) {
       case 'ArrowDown':
@@ -232,6 +232,7 @@ export const AutoComplete = memo(function AutoComplete({
         break;
       case 'Enter':
       case 'Tab':
+        if (e.ctrlKey || e.metaKey || e.altKey) break;
         if (suggestions[selectedIndex]) {
           e.preventDefault();
           onSelect(suggestions[selectedIndex].text);

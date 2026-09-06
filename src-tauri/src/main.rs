@@ -12,8 +12,15 @@ use std::sync::Arc;
 use housecat_lib::commands::{AppState, WatcherState};
 
 fn main() {
+    let database = match housecat_lib::startup::database_argument(std::env::args_os().skip(1)) {
+        Ok(database) => database,
+        Err(error) => {
+            eprintln!("{}", error);
+            std::process::exit(2);
+        }
+    };
     // Initialize the database
-    let db = match housecat_core::init::initialize_database(None) {
+    let db = match housecat_core::init::initialize_database(database) {
         Ok(db) => db,
         Err(e) => {
             eprintln!("Failed to initialize database: {}", e);

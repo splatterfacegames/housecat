@@ -1,6 +1,7 @@
 # HouseCat CI
 #
-# Two jobs: frontend (typecheck + lint + build) and backend (cargo test).
+# Frontend tests/build and all Rust workspace members. Native release
+# acceptance is recorded separately; these jobs do not certify the desktop UI.
 #
 # Runner expectations follow the splatterface/buildfarm policy ("use
 # explicit tags, do not rely on untagged runners"): both jobs target the
@@ -14,6 +15,21 @@ stages:
 
 variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
+
+benchmark-tooling:
+  stage: test
+  image: python:3.11
+  tags:
+    - unity-docker
+  script:
+    - python -m pip install -r benchmarks/requirements.txt
+    - python scripts/run_match_benchmarks.py --manifest benchmarks/manifest.json --output artifacts/benchmark-tooling
+  artifacts:
+    when: always
+    paths:
+      - artifacts/benchmark-tooling/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
 
 frontend:
   stage: test
@@ -30,22 +46,34 @@ frontend:
     - npm ci
     - npm run typecheck
     - npm run lint
+    - mkdir -p artifacts
+    - npm test -- --run --reporter=default --reporter=junit --outputFile=artifacts/frontend-tests.xml
     - npm run build
+  artifacts:
+    when: always
+    paths:
+      - artifacts/
+      - dist/
+    reports:
+      junit: artifacts/frontend-tests.xml
   rules:
     - if: $CI_PIPELINE_SOURCE == "push"
 
 backend:
   stage: test
+  needs:
+    - job: frontend
+      artifacts: true
   image: rust:1
   tags:
     - unity-docker
   cache:
     key:
       files:
-        - src-tauri/Cargo.toml
+        - Cargo.lock
     paths:
       - .cargo/
-      - src-tauri/target/
+      - target/
   before_script:
     - apt-get update -qq
     - >
@@ -53,7 +81,15 @@ backend:
       libwebkit2gtk-4.1-dev build-essential curl wget file
       libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
   script:
-    - cd src-tauri
-    - cargo test --locked
+    - mkdir -p artifacts
+    - >
+      if cargo test --workspace --locked > artifacts/rust-tests.log 2>&1;
+      then cat artifacts/rust-tests.log;
+      else cat artifacts/rust-tests.log; exit 1; fi
+    - cargo check --workspace --all-targets --locked
+  artifacts:
+    when: always
+    paths:
+      - artifacts/
   rules:
     - if: $CI_PIPELINE_SOURCE == "push"

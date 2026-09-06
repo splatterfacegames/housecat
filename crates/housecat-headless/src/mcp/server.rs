@@ -835,7 +835,7 @@ impl HousecatMcp {
         use housecat_core::db::ProjectRepository;
         let id = self.project_id(params, &["id", "project_id"]).await?;
         let project = ProjectRepository::new(&self.rt.db)
-            .get_project(&id)
+            .get_project_with_live_stats(&id)
             .map_err(internal)?;
         Self::ok(project)
     }

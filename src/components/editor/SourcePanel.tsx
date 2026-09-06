@@ -92,7 +92,7 @@ export function SourcePanel({ segment }: SourcePanelProps) {
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '4px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
           display: 'flex',
@@ -159,7 +159,7 @@ export function SourcePanel({ segment }: SourcePanelProps) {
           flex: 1,
           minHeight: 0,
           overflowY: 'auto',
-          padding: '16px',
+          padding: '8px 12px',
         }}
       >
         {/* Current segment */}
@@ -168,7 +168,8 @@ export function SourcePanel({ segment }: SourcePanelProps) {
           style={{
             fontSize: '16px',
             color: 'var(--hc-text)',
-            lineHeight: 1.625,
+            lineHeight: 1.5,
+            overflowWrap: 'anywhere',
             userSelect: 'text',
             outline: 'none',
             borderRadius: '4px',
@@ -183,8 +184,8 @@ export function SourcePanel({ segment }: SourcePanelProps) {
         {segment.metadata.resname && (
           <div
             style={{
-              marginTop: '16px',
-              paddingTop: '16px',
+              marginTop: '8px',
+              paddingTop: '8px',
               borderTop: '1px solid var(--hc-border)',
             }}
           >

@@ -51,3 +51,60 @@ review corrections with new execution evidence.
 A1 and A2 remain partial. Next: resolve native UI/review findings, complete local
 desktop lifecycle evidence, then continue the full plan's integrity and benchmark
 deliverables. No rival comparison or release certification is claimed.
+
+Reviewed A2 foundation committed locally as `d660260`. A1 follow-up now passes
+10 frontend tests, browser+Node TypeScript checks, lint and production build;
+live progress uses calculated segment statistics. The actual React setup-to-main
+regression passes, so no speculative startup fix was introduced. Native restart
+still exposed empty accessible groups; parent closed only the fixture application.
+Desktop rebuild against latest dist finished successfully (session 35265, exit 0).
+A1 independent reviewer is checking the follow-up. Added a CI benchmark-tooling
+job retaining manifest-run artifacts; external CI execution remains unverified.
+
+## Adversarial UI continuation
+
+User explicitly prioritized the UI audit and Cmd/Ctrl+K palette. These E1/E3
+corrections are progressing alongside A1; their independent display/interaction
+fixes do not waive B1–B6 integrity dependencies or certify full E1/E3.
+See `UI-native-evidence.md`, `UI-adversarial-audit.md` and
+`UI-interaction-review.md` for direct evidence, review and remaining issues.
+
+- Root cause proven: generated desktop CSP nonce blocked Emotion styles. Native
+  search icon changed from 388px to 18px after the nonce integration; illustration
+  from 1102.67px to 64px. Generated style nonce matches current policy.
+- Cmd/Ctrl+K palette implemented and opened in real Tauri WebView; New project
+  command opened the real form. Header removes inert Apps/Notifications and Help
+  opens keyboard help. Full command registry/remapping remains E1 work.
+- Consolidated focused UI tests: 34 passed across 6 files (log in artifacts).
+- Actual Settings/NewProject/Import/Export dialogs now use shared Modal; native
+  acceptance of the latest versions still pending.
+- Reviewed keyboard/IME fixes include exactly-once confirmation, correct shifted
+  navigation and blocking editor shortcuts from marked dialogs.
+- Native import exposed stale empty editor/stats and external-path tree problems.
+  a1_frontend is fixing import completion and external file presentation.
+- ui_adversarial_audit owns responsive workbench/grid/right-tool sheet correction
+  and the optional shared Modal right-placement extension. No full build yet.
+
+Latest source review resolves the statistics-triggered draft loss and filtered-empty
+draft loss. Four regressions cover draft retention and correct identity switching.
+The consolidated frontend run now passes 59 tests across 17 files, with TypeScript
+and lint passing. Production and normal native builds pass. The final toolbar flex
+correction also passes scoped lint and another production build.
+
+The intermediate native fixture completed create/import/edit/restart/export;
+the exported two-unit XLIFF retains the saved French target. See the parsed receipt
+and scope limits in `UI-native-evidence.md`. The live-stat repository restart test
+and three project repository tests pass; desktop/headless Cargo check passes.
+
+Diagnostic WebView port is 9237 with dedicated profile
+`artifacts/native-smoke/webview-cdp`. Normal build must replace the diagnostic
+binary before release. A1/E1/E3 remain partial pending broader native acceptance.
+B1's concrete transaction and draft-recovery brief is ready in `B1-brief.md`.
+
+Rebuilt native acceptance verified dashboard counts after restart, external-file
+grouping, target textarea heights of 153px/136px at real 1400×900/1024×768 window
+sizes, explicit compact tool drawer, empty-search recovery, and Cmd+K → Settings.
+A final toolbar sizing correction was previewed in the live window and included
+in the subsequent normal build. The diagnostic process was closed and the normal
+binary restored. Full workspace regression execution passed: 392 tests, zero
+failures (`artifacts/rust-workspace-final.log`, terminal exit 0).

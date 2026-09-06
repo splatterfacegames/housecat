@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@config "../tailwind.config.js";
 
 /**
  * HouseCat Design System
@@ -99,6 +100,40 @@
   --hc-text-inverse: var(--hc-n0);
   --hc-text-link: var(--hc-blue-800);
   --hc-text-link-hover: var(--hc-blue-900);
+
+  /* Shared component vocabulary resolves through the active semantic theme. */
+  --hc-bg: var(--hc-bg-page);
+  --hc-bg-surface: var(--hc-bg-card);
+  --hc-bg-secondary: var(--hc-bg-input);
+  --hc-bg-tertiary: var(--hc-bg-hover);
+  --hc-bg-subtle: var(--hc-bg-input);
+  --hc-text-muted: var(--hc-text-subtle);
+  --hc-text-disabled: var(--hc-text-subtlest);
+  --hc-error: var(--hc-danger);
+  --hc-error-bg: var(--hc-danger-subtle);
+  --hc-error-container: var(--hc-danger-subtle);
+  --hc-error-subtle: var(--hc-danger-subtle);
+  --hc-error-text: var(--hc-red-700);
+  --hc-info: var(--hc-text-link);
+  --hc-info-bg: var(--hc-primary-subtle);
+  --hc-info-container: var(--hc-primary-subtle);
+  --hc-info-text: var(--hc-text-link);
+  --hc-success-bg: var(--hc-success-subtle);
+  --hc-success-container: var(--hc-success-subtle);
+  --hc-success-text: var(--hc-green-700);
+  --hc-warning-bg: var(--hc-warning-subtle);
+  --hc-warning-container: var(--hc-warning-subtle);
+  --hc-warning-text: var(--hc-yellow-700);
+  --hc-secondary: var(--hc-purple-500);
+  --hc-secondary-600: var(--hc-purple-500);
+  --hc-secondary-700: var(--hc-purple-700);
+  --hc-secondary-subtle: var(--hc-purple-100);
+  --hc-primary-100: var(--hc-primary-subtle);
+  --hc-green-600: var(--hc-green-700);
+  --hc-match-100: var(--hc-success);
+  --hc-match-101: var(--hc-text-link);
+  --hc-match-102: var(--hc-secondary);
+  --hc-match-mt: var(--hc-text-subtle);
 
   /* Border colors */
   --hc-border: var(--hc-n40);
@@ -257,10 +292,12 @@
 }
 
 /* Base reset and defaults */
-*, *::before, *::after {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
 }
 
 html {
@@ -368,7 +405,7 @@ a:hover {
 
 .btn-subtle {
   background-color: transparent;
-  color: var(--hc-n400);
+  color: var(--hc-text-subtle);
 }
 
 .btn-subtle:hover:not(:disabled) {
@@ -568,7 +605,7 @@ a:hover {
   background: transparent;
   border: none;
   border-radius: var(--hc-radius-sm);
-  color: var(--hc-n400);
+  color: var(--hc-text-subtle);
   cursor: pointer;
   transition: background-color 0.1s ease, color 0.1s ease;
 }

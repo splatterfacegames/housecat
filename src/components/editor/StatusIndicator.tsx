@@ -15,7 +15,6 @@ import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import CheckOutlinedIcon from '@mui/icons-material/CheckOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import HourglassEmptyOutlinedIcon from '@mui/icons-material/HourglassEmptyOutlined';
-import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
 import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
 import BlockOutlinedIcon from '@mui/icons-material/BlockOutlined';
 
@@ -27,12 +26,6 @@ interface StatusIndicatorProps {
 }
 
 const STATUS_OPTIONS: { value: SegmentStatus; label: string; icon: React.ReactNode; color: string }[] = [
-  {
-    value: 'initial',
-    label: 'Untranslated',
-    icon: <RadioButtonUncheckedIcon sx={{ fontSize: 16 }} />,
-    color: 'var(--hc-text-subtle)'
-  },
   {
     value: 'draft',
     label: 'Draft',
@@ -319,7 +312,6 @@ function renderStatusIcon(status: SegmentStatus) {
           }}
         />
       );
-    case 'initial':
     default:
       return (
         <div

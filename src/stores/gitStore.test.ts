@@ -1,32 +1,61 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { gitApi } from '../lib/api';
-import { useGitStore } from './gitStore';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import { ChangesPanel } from '../components/git/ChangesPanel';
+import { gitApi, mtApi, watcherApi } from '../lib/api';
+import { useProjectStore } from './projectStore';
+import type { Project } from '../types';
 
-const summary = {
-  changes: [
-    { segment_id: 's1', file_id: 'f1', filename: 'a.xliff', segment_index: 0, source: 'Hello', old_target: '', new_target: 'Bonjour', staged: false },
-    { segment_id: 's2', file_id: 'f1', filename: 'a.xliff', segment_index: 1, source: 'Bye', old_target: 'Au revoir', new_target: 'Salut', staged: true },
-  ], files_changed: 1, segments_changed: 2,
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async () => () => undefined),
+}));
+
+const project: Project = {
+  id: 'p1',
+  name: 'Demo',
+  source_lang: 'en',
+  target_lang: 'fr',
+  path: '/demo',
+  created_at: '',
+  modified_at: '',
+  stats: { total_segments: 1, translated_segments: 1, reviewed_segments: 0, approved_segments: 0, total_words: 1, translated_words: 1 },
+  settings: { tm_ids: [], glossary_ids: [], mt_enabled: false, auto_propagate: false, match_threshold: 70 },
 };
 
-describe('git store', () => {
-  beforeEach(() => { useGitStore.setState({ summary: null, isLoading: false, error: null }); vi.restoreAllMocks(); });
-
-  it('loads the project change summary', async () => {
-    vi.spyOn(gitApi, 'getUncommittedChanges').mockResolvedValue(summary);
-    await useGitStore.getState().loadChanges('p1');
-    expect(useGitStore.getState().summary).toEqual(summary);
-    expect(useGitStore.getState().isLoading).toBe(false);
+describe('git checkpoint workflow', () => {
+  beforeEach(() => {
+    useProjectStore.setState({ currentProject: project });
+    vi.spyOn(mtApi, 'listOpenAICompatibleModels').mockResolvedValue([]);
+    vi.spyOn(watcherApi, 'startWatchingGit').mockResolvedValue();
+    vi.spyOn(watcherApi, 'stopWatchingGit').mockResolvedValue();
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 
-  it('checkpoints unstaged changes, then refreshes the summary', async () => {
-    const get = vi.spyOn(gitApi, 'getUncommittedChanges').mockResolvedValueOnce(summary).mockResolvedValueOnce({ ...summary, changes: [], files_changed: 0, segments_changed: 0 });
-    const stage = vi.spyOn(gitApi, 'stageSegments').mockResolvedValue(1);
-    const commit = vi.spyOn(gitApi, 'commitTranslationChanges').mockResolvedValue('abc123');
-    await useGitStore.getState().checkpoint('p1', 'Checkpoint');
-    expect(stage).toHaveBeenCalledWith(['s1']);
-    expect(commit).toHaveBeenCalledWith('p1', 'Checkpoint');
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(useGitStore.getState().summary?.changes).toEqual([]);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('commits all working changes and reloads the list', async () => {
+    const getWorkingChanges = vi.spyOn(gitApi, 'getWorkingChanges')
+      .mockResolvedValueOnce([{ path: 'messages.xlf', filename: 'messages.xlf', status: 'modified', staged: false }])
+      .mockResolvedValue([]);
+    const createCheckpoint = vi.spyOn(gitApi, 'createCheckpoint').mockResolvedValue('abc123');
+    const onCommitComplete = vi.fn();
+
+    render(createElement(ChangesPanel, { onCommitComplete }));
+    const openDialog = await screen.findByRole('button', { name: 'Commit All' });
+    await waitFor(() => expect((openDialog as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(openDialog);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Translate greeting' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+
+    await screen.findByText('No uncommitted changes');
+    await waitFor(() => {
+      expect(createCheckpoint).toHaveBeenCalledWith('/demo', 'Translate greeting');
+      expect(getWorkingChanges.mock.calls.length).toBeGreaterThan(1);
+      expect(onCommitComplete).toHaveBeenCalledOnce();
+    });
   });
 });

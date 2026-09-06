@@ -1,18 +1,38 @@
 # Releasing HouseCat
 
-The software-side release engineering (CI config, tests, backups, logging,
-secret storage, installers) is in place. The remaining activation steps
-depend on infrastructure and credentials only the operator holds. This is
-the runbook for each.
+Release readiness must be demonstrated on the candidate revision. CI
+configuration, installer settings and existing unit tests do not by themselves
+prove a usable release. Track current evidence and remaining work in
+`docs/implementation/MATCH_PROGRESS.md` and `MATCH_PLAN.md`.
 
 ## Quality gates (all must pass)
 
 ```bash
+npm ci
 npm run typecheck
 npm run lint
-cd src-tauri && cargo test     # 146 tests incl. parser round-trips
-npm run tauri:build            # produces MSI + NSIS bundles
+npm test -- --run
+npm run build
+cargo test --workspace --locked
+cargo check --workspace --all-targets --locked
+npm run tauri:build
 ```
+
+Run commands from the repository root. The Rust gate includes the core,
+desktop and headless crates. Record actual counts/results for the candidate;
+historical test counts are not release acceptance. CI retains frontend JUnit
+results and the Rust test log even on failure.
+
+Native acceptance additionally requires creating a project, importing a fixture,
+editing, restarting and exporting through the installed desktop app using an
+isolated database. Browser tests with mocked IPC do not establish this gate.
+Launch the desktop with `housecat --db ABSOLUTE_FIXTURE_DATABASE_PATH`; malformed
+startup arguments fail before any database is opened. The headless binary also
+supports `--db` and `HOUSECAT_DB`. Never test against the user's default corpus.
+
+Installer signing, offline installation, upgrades, recovery and each supported
+platform require their own recorded evidence. `npm run tauri:build` produces
+platform-specific bundles; it does not prove installation or signature validity.
 
 ## CI activation
 
@@ -20,16 +40,15 @@ npm run tauri:build            # produces MSI + NSIS bundles
 (`jetha-linux-unity-01`, tag `unity-docker`), per the buildfarm's
 explicit-tags policy. The pipeline runs once two things happen:
 
-1. **The Linux runner VM comes online.** Tracked in
-   `splatterface/buildfarm` (runner ID 2, currently `never_contacted`);
+1. **Verify the Linux runner is online.** Historical setup tracked this in
+   `splatterface/buildfarm` (runner ID 2);
    provisioning runbook: `docs/RUNNER_BOOTSTRAP.md` there.
 2. **The runner is enabled for this project.** Runners 1–2 are enabled on
    splatterface-group projects only. Either transfer `root/housecat` into
    the `splatterface` group (Settings → General → Advanced → Transfer),
    or enable runner 2 for this project from the runner's admin page.
-   Note: the repo currently lives under `root` because the dev machine's
-   SSH key authenticates as `@root`; transferring it to `splatterface/`
-   or `jethac/` also fixes web visibility for the `jethac` account.
+   Verify current project/runner ownership before making administrative changes;
+   the original setup notes do not establish current external state.
 
 If a general-purpose tag (e.g. `docker-linux`) is later added to the
 Linux runner, retag the jobs in `.gitlab-ci.yml`.
@@ -41,8 +60,9 @@ the variable plumbing (`set-gitlab-signing-variables.ps1`, currently in
 the "disabled baseline" state) — HouseCat should reuse the same
 certificate once acquired.
 
-1. Acquire a code-signing certificate (OV is sufficient; EV removes the
-   SmartScreen reputation ramp entirely).
+1. Provision an appropriate platform code-signing certificate. Signing does not
+   guarantee that Windows reputation checks will show no warning; verify the
+   actual signed installer on a clean test machine.
 2. Install it in the Windows cert store of the build machine and set its
    thumbprint in `src-tauri/tauri.conf.json`:
    ```json

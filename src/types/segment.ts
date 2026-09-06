@@ -37,13 +37,14 @@ export type AttributionSource = 'parser' | 'alias' | 'manual';
 export type PhaseSource = 'boundary' | 'default' | 'manual';
 
 export type SegmentStatus =
-  | 'initial'
   | 'draft'
   | 'translated'
   | 'reviewed'
   | 'approved'
-  | 'rejected'
-  | 'locked';
+  | 'rejected';
+
+/** `untranslated` is a derived filter for segments whose target is empty. */
+export type SegmentStatusFilter = SegmentStatus | 'all' | 'untranslated';
 
 export interface MatchInfo {
   match_type: MatchType;

@@ -13,7 +13,6 @@ import { useProjectStore } from '../stores/projectStore';
 
 export function useKeyboardShortcuts() {
   const {
-    confirmSegment,
     copySourceToTarget,
     nextSegment,
     previousSegment,
@@ -69,10 +68,16 @@ export function useKeyboardShortcuts() {
   const { saveProjectFiles } = useProjectStore();
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    // Let the focused control own handled keys, and never interpret IME
+    // composition keystrokes as application shortcuts.
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+
     const isMod = e.ctrlKey || e.metaKey;
     
-    // Ignore shortcuts when typing in input fields (except for specific ones)
     const target = e.target as HTMLElement;
+    // A modal owns keystrokes from its controls; do not mutate the editor behind it.
+    if (target.closest?.('[role="dialog"], [aria-modal="true"]')) return;
+    // Ignore shortcuts when typing in input fields (except for specific ones)
     const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
 
     // Global shortcuts (work even in input fields)
@@ -86,13 +91,6 @@ export function useKeyboardShortcuts() {
 
     // Shortcuts that work in input fields
     if (isInput) {
-      // Ctrl/Cmd + Enter: Confirm segment
-      if (isMod && e.key === 'Enter') {
-        e.preventDefault();
-        confirmSegment();
-        return;
-      }
-
       // Ctrl/Cmd + Arrow keys for navigation
       if (isMod && e.key === 'ArrowDown') {
         e.preventDefault();
@@ -537,7 +535,6 @@ export function useKeyboardShortcuts() {
       return;
     }
   }, [
-    confirmSegment,
     copySourceToTarget,
     nextSegment,
     previousSegment,

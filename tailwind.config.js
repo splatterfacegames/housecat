@@ -5,20 +5,21 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Primary - Google Blue
+        // Semantic control slots follow the active HouseCat theme. Retain the
+        // remaining numeric swatches for deliberate palette-based visuals.
         primary: {
-          DEFAULT: '#1A73E8',
-          dark: '#1557B0',
-          light: '#4285F4',
+          DEFAULT: 'var(--hc-primary)',
+          dark: 'var(--hc-primary-hover)',
+          light: 'var(--hc-text-link-hover)',
           50: '#E8F0FE',
           100: '#D2E3FC',
           200: '#AECBFA',
-          300: '#8AB4F8',
+          300: 'var(--hc-border-focused)',
           400: '#669DF6',
           500: '#4285F4',
-          600: '#1A73E8',
-          700: '#1557B0',
-          800: '#104085',
+          600: 'var(--hc-primary)',
+          700: 'var(--hc-primary-hover)',
+          800: 'var(--hc-primary-hover)',
           900: '#0A2855',
         },
         
@@ -39,29 +40,29 @@ export default {
           900: '#4A2800',
         },
 
-        // Surface colors (Google-style grays)
+        // Legacy numbered surface utilities are used as semantic control slots.
         surface: {
-          DEFAULT: '#FFFFFF',
-          dim: '#F1F3F4',
-          50: '#FFFFFF',
-          100: '#F8F9FA',
-          200: '#F1F3F4',
-          300: '#E8EAED',
-          400: '#DADCE0',
-          500: '#BDC1C6',
-          600: '#9AA0A6',
-          700: '#80868B',
-          800: '#5F6368',
-          900: '#202124',
+          DEFAULT: 'var(--hc-bg-card)',
+          dim: 'var(--hc-bg-page)',
+          50: 'var(--hc-bg-card)',
+          100: 'var(--hc-bg-input)',
+          200: 'var(--hc-bg-input-hover)',
+          300: 'var(--hc-bg-hover)',
+          400: 'var(--hc-border)',
+          500: 'var(--hc-border-bold)',
+          600: 'var(--hc-text-disabled)',
+          700: 'var(--hc-text-subtle)',
+          800: 'var(--hc-text)',
+          900: 'var(--hc-text)',
         },
 
         // HouseCat legacy theme mapping
         hc: {
-          surface: 'var(--bg-secondary)',
-          DEFAULT: 'var(--bg-primary)',
-          dark: 'var(--bg-tertiary)',
-          header: 'var(--bg-header)',
-          sidebar: 'var(--hc-sidebar)',
+          surface: 'var(--hc-bg-card)',
+          DEFAULT: 'var(--hc-bg-page)',
+          dark: 'var(--hc-bg-input)',
+          header: 'var(--hc-bg-header)',
+          sidebar: 'var(--hc-bg-sidebar)',
         },
 
         // Semantic colors for translation status
@@ -97,28 +98,28 @@ export default {
 
         // Error/Success/Warning/Info
         error: {
-          DEFAULT: '#D93025',
-          light: '#EA4335',
-          dark: '#B31412',
-          container: '#FCE8E6',
+          DEFAULT: 'var(--hc-danger)',
+          light: 'var(--hc-danger)',
+          dark: 'var(--hc-red-700)',
+          container: 'var(--hc-danger-subtle)',
         },
         success: {
-          DEFAULT: '#188038',
-          light: '#34A853',
-          dark: '#137333',
-          container: '#E6F4EA',
+          DEFAULT: 'var(--hc-success)',
+          light: 'var(--hc-success)',
+          dark: 'var(--hc-green-700)',
+          container: 'var(--hc-success-subtle)',
         },
         warning: {
-          DEFAULT: '#F9AB00',
-          light: '#FBBC04',
-          dark: '#E37400',
-          container: '#FEF3E0',
+          DEFAULT: 'var(--hc-warning)',
+          light: 'var(--hc-warning)',
+          dark: 'var(--hc-yellow-700)',
+          container: 'var(--hc-warning-subtle)',
         },
         info: {
-          DEFAULT: '#1A73E8',
-          light: '#4285F4',
-          dark: '#1557B0',
-          container: '#D2E3FC',
+          DEFAULT: 'var(--hc-text-link)',
+          light: 'var(--hc-text-link-hover)',
+          dark: 'var(--hc-text-link-hover)',
+          container: 'var(--hc-primary-subtle)',
         },
       },
 

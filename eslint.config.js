@@ -10,7 +10,7 @@ export default [
   },
   js.configs.recommended,
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}', 'tests/e2e/**/*.ts'],
     languageOptions: {
       parser: tsParser,
       parserOptions: {

@@ -25,13 +25,12 @@ describe('WelcomeView empty state', () => {
     render(<WelcomeView />);
 
     expect(screen.getByText(/Your files stay local/i)).toBeTruthy();
-    expect(screen.getByText(/Master TM/i)).toBeTruthy();
-    expect(screen.getByText(/Project TM/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Create project/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Import a file/i })).toBeTruthy();
+    expect(screen.getByText('Master TM + Project TM')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Create project/i })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /Import a file/i })).toHaveLength(2);
     expect(screen.getByRole('button', { name: /Set up Master TM/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Import a file/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Import a file/i })[0]!);
     fireEvent.click(screen.getByRole('button', { name: /Set up Master TM/i }));
     expect(openImportFileModal).toHaveBeenCalledOnce();
     expect(openNewTmModal).toHaveBeenCalledOnce();

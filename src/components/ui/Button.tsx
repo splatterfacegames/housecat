@@ -11,7 +11,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 // Variant styles
 const variants = {
   primary: `
-    bg-primary-600 text-white
+    bg-primary-600 text-[var(--hc-text-inverse)]
     hover:bg-primary-700 active:bg-primary-800
     focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2
     disabled:bg-surface-400 disabled:text-surface-600
@@ -35,13 +35,13 @@ const variants = {
     disabled:text-surface-400
   `,
   danger: `
-    bg-error text-white
+    bg-error text-[var(--hc-text-inverse)]
     hover:bg-error-dark active:bg-error-dark
     focus-visible:ring-2 focus-visible:ring-error focus-visible:ring-offset-2
     disabled:bg-surface-400 disabled:text-surface-600
   `,
   success: `
-    bg-success text-white
+    bg-success text-[var(--hc-text-inverse)]
     hover:bg-success-dark active:bg-success-dark
     focus-visible:ring-2 focus-visible:ring-success focus-visible:ring-offset-2
     disabled:bg-surface-400 disabled:text-surface-600

@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -27,25 +27,25 @@ import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
 import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
-import { KeyboardShortcutsDialog } from '../help/KeyboardShortcutsDialog';
 import { NotesPanel } from '../notes/NotesPanel';
 import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 import { SegmentHistoryPanel } from '../editor/SegmentHistoryPanel';
 import { LLMChatPanel } from '../chat/LLMChatPanel';
-import { RightPanelToolbar } from '../editor/RightPanelToolbar';
+import { EditorTools } from '../editor/RightPanelToolbar';
 
 export function EditorView() {
   const { currentProject, currentFile } = useProjectStore();
+  const currentProjectId = currentProject?.id;
+  const currentFileId = currentFile?.id;
   const {
     loadSegments,
     loadProjectSegments,
     currentSegment,
     segmentContext,
-    filteredSegments,
+    segments,
     getIdenticalSegments,
   } = useEditorStore();
   const {
-    rightPanelOpen,
     rightPanelWidth,
     activeRightPanel,
     splitViewHorizontal,
@@ -65,21 +65,35 @@ export function EditorView() {
     closePretranslateModal,
     findReplaceModalOpen,
     closeFindReplaceModal,
-    keyboardShortcutsModalOpen,
-    closeKeyboardShortcutsModal,
     addGlossaryTermModalOpen,
     closeAddGlossaryTermModal,
   } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
   const setVoiceProjectId = useVoiceStore((s) => s.setProjectId);
 
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const hasSegments = segments.length > 0;
   useEffect(() => {
-    if (currentFile) {
-      loadSegments(currentFile.id);
-    } else if (currentProject) {
-      loadProjectSegments(currentProject.id);
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const measure = () => setWorkspaceWidth(workspace.getBoundingClientRect().width);
+    const observer = new ResizeObserver(measure);
+    observer.observe(workspace);
+    measure();
+    return () => observer.disconnect();
+  }, [currentFileId, currentProjectId, hasSegments]);
+  // Reserve 640px for text before docking a 280px tool panel plus its 44px rail.
+  const compactTools = workspaceWidth < 980;
+  const horizontalWorkbench = splitViewHorizontal && workspaceWidth >= (compactTools ? 700 : 980);
+
+  useEffect(() => {
+    if (currentFileId) {
+      loadSegments(currentFileId);
+    } else if (currentProjectId) {
+      loadProjectSegments(currentProjectId);
     }
-  }, [currentFile, currentProject, loadSegments, loadProjectSegments]);
+  }, [currentFileId, currentProjectId, loadSegments, loadProjectSegments]);
 
   // The grid needs the character library and the project's phase boundaries in
   // order to draw speaker chips and divider rows at all. Loading it here rather
@@ -118,7 +132,7 @@ export function EditorView() {
     }
   };
 
-  if (filteredSegments.length === 0) {
+  if (!hasSegments) {
     return (
       <div
         style={{
@@ -141,7 +155,7 @@ export function EditorView() {
             No segments found
           </p>
           <p style={{ fontSize: '16px', marginTop: '8px' }}>
-            Check your filters or import a file
+            Import a file to start translating
           </p>
         </div>
       </div>
@@ -150,6 +164,7 @@ export function EditorView() {
 
   return (
     <div
+      ref={workspaceRef}
       style={{
         height: '100%',
         display: 'flex',
@@ -164,13 +179,16 @@ export function EditorView() {
           display: 'flex',
           flexDirection: 'column',
           minWidth: 0,
+          minHeight: 0,
+          overflowY: 'auto',
         }}
       >
 
         {/* Top: Segment Grid (Main Focus) */}
         <div
           style={{
-            flex: 1,
+            flex: '1 0 240px',
+            minHeight: '240px',
             overflow: 'hidden',
             position: 'relative',
             zIndex: 0,
@@ -187,23 +205,24 @@ export function EditorView() {
               boxShadow: '0 -4px 6px -1px rgba(0, 0, 0, 0.1)',
               zIndex: 10,
               display: 'flex',
-              flexDirection: splitViewHorizontal ? 'row' : 'column',
-              margin: '0 16px 16px 16px',
+              flexDirection: horizontalWorkbench ? 'row' : 'column',
+              margin: '0 12px 12px',
               borderRadius: '12px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              height: '35%',
-              minHeight: '200px',
+              height: 'clamp(340px, 44%, 420px)',
+              minHeight: '340px',
+              flexShrink: 0,
             }}
           >
             <div
               style={{
-                flex: 1,
+                flex: horizontalWorkbench ? '0 0 40%' : '0 0 104px',
                 overflow: 'hidden',
                 minHeight: 0,
-                width: splitViewHorizontal ? '50%' : undefined,
-                borderRight: splitViewHorizontal ? '1px solid var(--hc-border)' : undefined,
-                borderBottom: splitViewHorizontal ? undefined : '1px solid var(--hc-border)',
+                width: horizontalWorkbench ? '40%' : undefined,
+                borderRight: horizontalWorkbench ? '1px solid var(--hc-border)' : undefined,
+                borderBottom: horizontalWorkbench ? undefined : '1px solid var(--hc-border)',
               }}
             >
               <SourcePanel segment={currentSegment} />
@@ -214,7 +233,7 @@ export function EditorView() {
                 flex: 1,
                 overflow: 'hidden',
                 minHeight: 0,
-                width: splitViewHorizontal ? '50%' : undefined,
+                width: horizontalWorkbench ? '60%' : undefined,
               }}
             >
               <TargetEditor segment={currentSegment} />
@@ -223,33 +242,9 @@ export function EditorView() {
         )}
       </div>
 
-      {/* Right Sidebar (Tools) */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'row',
-          zIndex: 20,
-        }}
-      >
-        {rightPanelOpen && (
-          <div
-            style={{
-              backgroundColor: 'var(--hc-bg-surface)',
-              display: 'flex',
-              flexDirection: 'column',
-              boxShadow: '-4px 0 6px -1px rgba(0, 0, 0, 0.1)',
-              margin: '16px 0 16px 0',
-              borderRadius: '12px',
-              border: '1px solid var(--hc-border)',
-              overflow: 'hidden',
-              width: rightPanelWidth,
-            }}
-          >
-            {renderRightPanel()}
-          </div>
-        )}
-        <RightPanelToolbar />
-      </div>
+      <EditorTools compact={compactTools} width={rightPanelWidth}>
+        {renderRightPanel()}
+      </EditorTools>
 
       {/* Propagation Dialog */}
       <PropagationDialog
@@ -300,12 +295,6 @@ export function EditorView() {
       <FindReplaceDialog
         isOpen={findReplaceModalOpen}
         onClose={closeFindReplaceModal}
-      />
-
-      {/* Keyboard Shortcuts Dialog */}
-      <KeyboardShortcutsDialog
-        isOpen={keyboardShortcutsModalOpen}
-        onClose={closeKeyboardShortcutsModal}
       />
 
       {/* Add Glossary Term Dialog */}
