@@ -6031,6 +6031,24 @@
           "type": "string",
           "const": "shell:deny-stdin-write",
           "markdownDescription": "Denies the stdin_write command without any pre-configured scope."
+        },
+        {
+          "description": "Allow bounded binary window/panel ownership exchange.\n#### This default permission set includes:\n\n- `allow-exchange`",
+          "type": "string",
+          "const": "tools-frontend-host:default",
+          "markdownDescription": "Allow bounded binary window/panel ownership exchange.\n#### This default permission set includes:\n\n- `allow-exchange`"
+        },
+        {
+          "description": "Enables the exchange command without any pre-configured scope.",
+          "type": "string",
+          "const": "tools-frontend-host:allow-exchange",
+          "markdownDescription": "Enables the exchange command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the exchange command without any pre-configured scope.",
+          "type": "string",
+          "const": "tools-frontend-host:deny-exchange",
+          "markdownDescription": "Denies the exchange command without any pre-configured scope."
         }
       ]
     },

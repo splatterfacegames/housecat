@@ -48,6 +48,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tools_frontend_host_tauri::init())
         .manage(app_state)
         .manage(watcher_state)
         .invoke_handler(tauri::generate_handler![

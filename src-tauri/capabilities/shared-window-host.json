@@ -1,0 +1,7 @@
+{
+  "$schema": "https://schemas.tauri.app/capability/1.0.0.json",
+  "identifier": "shared-window-host",
+  "description": "Shared panel ownership and native window transfer for HouseCat",
+  "windows": ["main", "host-*"],
+  "permissions": ["tools-frontend-host:default"]
+}
