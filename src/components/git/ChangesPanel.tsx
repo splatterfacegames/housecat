@@ -5,6 +5,9 @@
  * staging checkboxes, and commit functionality.
  */
 
+import { Button } from '../ui/Button';
+import { Textarea } from '../ui/Input';
+
 import { useEffect, useState, useCallback } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi, secretsApi, watcherApi } from '../../lib/api';
@@ -386,26 +389,19 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
             </div>
           )}
         </div>
-        <button
+        <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Refresh"
           onClick={loadChanges}
           disabled={isLoading}
-          style={{
-            padding: '8px',
-            borderRadius: '4px',
-            backgroundColor: 'transparent',
-            border: 'none',
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-            color: 'var(--hc-text-subtle)',
-            opacity: isLoading ? 0.5 : 1,
-          }}
           title="Refresh"
         >
-          <ArrowPathIcon aria-hidden="true" style={{
-            width: '20px',
-            height: '20px',
-            animation: isLoading ? 'spin 1s linear infinite' : 'none',
-          }} />
-        </button>
+          <span className="inline-flex items-center gap-1.5">
+            <ArrowPathIcon aria-hidden="true" style={{
+              width: '20px',
+              height: '20px',
+              animation: isLoading ? 'spin 1s linear infinite' : 'none',
+            }} />
+          </span>
+        </Button>
       </div>
 
       {/* Toolbar */}
@@ -418,34 +414,23 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           gap: '12px',
           backgroundColor: 'var(--hc-bg-subtle)',
         }}>
-          <button
+          <Button type="button" size="sm" variant="secondary"
             onClick={handleSelectAll}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '13px',
-              fontWeight: 500,
-              backgroundColor: 'var(--hc-bg)',
-              color: 'var(--hc-text)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '4px',
-              cursor: 'pointer',
-            }}
           >
-            {selectedPaths.size === changes.length ? (
-              <>
-                <MinusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-                Deselect All
-              </>
-            ) : (
-              <>
-                <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-                Select All
-              </>
-            )}
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              {selectedPaths.size === changes.length ? (
+                <>
+                  <MinusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
+                  Deselect All
+                </>
+              ) : (
+                <>
+                  <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
+                  Select All
+                </>
+              )}
+            </span>
+          </Button>
 
           <div style={{ flex: 1 }} />
 
@@ -453,47 +438,25 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
             {selectedPaths.size} selected
           </span>
 
-          <button
+          <Button type="button" size="sm" variant="secondary"
             onClick={() => { setCommitMode('selected'); setShowCommitDialog(true); }}
             disabled={selectedPaths.size === 0}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '8px 16px',
-              fontSize: '13px',
-              fontWeight: 500,
-              backgroundColor: selectedPaths.size > 0 ? 'var(--hc-bg)' : 'var(--hc-bg-subtle)',
-              color: selectedPaths.size > 0 ? 'var(--hc-text)' : 'var(--hc-text-subtle)',
-              border: selectedPaths.size > 0 ? '1px solid var(--hc-border)' : '1px solid transparent',
-              borderRadius: '6px',
-              cursor: selectedPaths.size > 0 ? 'pointer' : 'not-allowed',
-            }}
           >
-            <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-            Commit Selected
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
+              Commit Selected
+            </span>
+          </Button>
 
-          <button
+          <Button type="button" size="sm" variant="primary"
             onClick={() => { setCommitMode('all'); setShowCommitDialog(true); }}
             disabled={changes.length === 0}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '8px 16px',
-              fontSize: '13px',
-              fontWeight: 500,
-              backgroundColor: changes.length > 0 ? 'var(--hc-primary)' : 'var(--hc-bg-subtle)',
-              color: changes.length > 0 ? 'white' : 'var(--hc-text-subtle)',
-              border: 'none',
-              borderRadius: '6px',
-              cursor: changes.length > 0 ? 'pointer' : 'not-allowed',
-            }}
           >
-            <PlusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-            Commit All
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <PlusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
+              Commit All
+            </span>
+          </Button>
         </div>
       )}
 
@@ -527,20 +490,13 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               color: 'var(--hc-text-subtle)',
             }}>
               <p style={{ color: 'var(--hc-danger)' }}>{error}</p>
-              <button
+              <Button type="button" size="sm" variant="secondary"
                 onClick={loadChanges}
-                style={{
-                  marginTop: '8px',
-                  color: 'var(--hc-primary)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  textDecoration: 'underline',
-                }}
-              >
-                Try again
-              </button>
+                style={{ marginTop: '8px' }}>
+                <span className="inline-flex items-center gap-1.5">
+                  Try again
+                </span>
+              </Button>
             </div>
           ) : changes.length === 0 ? (
             <div style={{
@@ -605,19 +561,13 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                     : 'Loading...'}
                 </div>
               </div>
-              <button
+              <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Close diff"
                 onClick={() => { setSelectedFile(null); setFileDiff(null); }}
-                style={{
-                  padding: '4px',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--hc-text-subtle)',
-                  borderRadius: '4px',
-                }}
               >
-                <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
-              </button>
+                <span className="inline-flex items-center gap-1.5">
+                  <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
+                </span>
+              </Button>
             </div>
 
             {/* Diff Content */}
@@ -693,35 +643,15 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button
+          <Button type="button" size="sm" variant="secondary"
             onClick={handleRevertSegment}
             disabled={isReverting}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              width: '100%',
-              padding: '10px 14px',
-              fontSize: '13px',
-              fontWeight: 500,
-              backgroundColor: 'transparent',
-              color: isReverting ? 'var(--hc-text-subtle)' : 'var(--hc-text)',
-              border: 'none',
-              cursor: isReverting ? 'not-allowed' : 'pointer',
-              textAlign: 'left',
-            }}
-            onMouseEnter={(e) => {
-              if (!isReverting) {
-                e.currentTarget.style.backgroundColor = 'var(--hc-bg-subtle)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent';
-            }}
-          >
-            <ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-            {isReverting ? 'Reverting...' : 'Revert Translation'}
-          </button>
+            style={{ width: '100%', textAlign: 'left' }}>
+            <span className="inline-flex items-center gap-1.5">
+              <ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
+              {isReverting ? 'Reverting...' : 'Revert Translation'}
+            </span>
+          </Button>
         </div>
       )}
 
@@ -792,7 +722,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   Commit Message
                 </label>
                 {llmConfig.available && (
-                  <button
+                  <Button type="button" size="sm" variant="secondary"
                     onClick={async () => {
                       if (changes.length === 0) return;
                       setIsGeneratingMessage(true);
@@ -805,16 +735,16 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
 
                         const message = llmConfig.protocol === 'ollama'
                           ? await mtApi.generateCommitMessage(
-                              summary,
-                              llmConfig.endpoint,
-                              llmConfig.model
-                            )
+                            summary,
+                            llmConfig.endpoint,
+                            llmConfig.model
+                          )
                           : await mtApi.generateCommitMessageOpenAICompatible(
-                              summary,
-                              llmConfig.endpoint,
-                              llmConfig.model,
-                              llmConfig.apiKey
-                            );
+                            summary,
+                            llmConfig.endpoint,
+                            llmConfig.model,
+                            llmConfig.apiKey
+                          );
                         setCommitMessage(message);
                       } catch (err) {
                         console.error('Failed to generate message:', err);
@@ -823,48 +753,24 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                       }
                     }}
                     disabled={isGeneratingMessage || changes.length === 0}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '6px 12px',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                      backgroundColor: isGeneratingMessage ? '#e5e7eb' : '#f3f4f6',
-                      color: isGeneratingMessage ? '#9ca3af' : '#4b5563',
-                      border: '1px solid #d1d5db',
-                      borderRadius: '6px',
-                      cursor: isGeneratingMessage || changes.length === 0 ? 'not-allowed' : 'pointer',
-                    }}
                   >
-                    <SparklesIcon aria-hidden="true" style={{
-                      width: '14px',
-                      height: '14px',
-                      animation: isGeneratingMessage ? 'pulse 1s ease-in-out infinite' : 'none',
-                    }} />
-                    {isGeneratingMessage ? 'Generating...' : 'Generate'}
-                  </button>
+                    <span className="inline-flex items-center gap-1.5">
+                      <SparklesIcon aria-hidden="true" style={{
+                        width: '14px',
+                        height: '14px',
+                        animation: isGeneratingMessage ? 'pulse 1s ease-in-out infinite' : 'none',
+                      }} />
+                      {isGeneratingMessage ? 'Generating...' : 'Generate'}
+                    </span>
+                  </Button>
                 )}
               </div>
-              <textarea
+              <Textarea fullWidth aria-label="Commit message"
                 value={commitMessage}
                 onChange={e => setCommitMessage(e.target.value)}
                 placeholder={llmConfig.available ? "Describe the changes or click Generate..." : "Describe the changes..."}
-                style={{
-                  width: '100%',
-                  height: '100px',
-                  padding: '12px',
-                  fontSize: '14px',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  resize: 'vertical',
-                  fontFamily: 'inherit',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  color: '#111827',
-                  boxSizing: 'border-box',
-                }}
                 autoFocus
-              />
+                style={{ width: '100%', height: '100px', resize: 'vertical' }} />
               {llmConfig.available && llmConfig.model && (
                 <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '6px' }}>
                   Using {llmConfig.model} via {llmConfig.label} for suggestions
@@ -881,38 +787,22 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               justifyContent: 'flex-end',
               gap: '12px',
             }}>
-              <button
+              <Button type="button" size="sm" variant="secondary"
                 onClick={() => setShowCommitDialog(false)}
                 disabled={isCommitting}
-                style={{
-                  padding: '10px 20px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  backgroundColor: 'var(--hc-bg-card)',
-                  color: '#374151',
-                  border: '1px solid #d1d5db',
-                  borderRadius: '6px',
-                  cursor: isCommitting ? 'not-allowed' : 'pointer',
-                }}
               >
-                Cancel
-              </button>
-              <button
+                <span className="inline-flex items-center gap-1.5">
+                  Cancel
+                </span>
+              </Button>
+              <Button type="button" size="sm" variant="primary"
                 onClick={handleCommit}
                 disabled={isCommitting || !commitMessage.trim()}
-                style={{
-                  padding: '10px 20px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  backgroundColor: isCommitting || !commitMessage.trim() ? '#9ca3af' : '#1a73e8',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '6px',
-                  cursor: isCommitting || !commitMessage.trim() ? 'not-allowed' : 'pointer',
-                }}
               >
-                {isCommitting ? 'Committing...' : 'Commit'}
-              </button>
+                <span className="inline-flex items-center gap-1.5">
+                  {isCommitting ? 'Committing...' : 'Commit'}
+                </span>
+              </Button>
             </div>
           </div>
         </div>

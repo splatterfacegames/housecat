@@ -10,12 +10,16 @@ import { usePromptStore } from '../../stores/promptStore';
 import type { TranslationPrompt, ModelTarget } from '../../types/prompt';
 import { MODEL_TARGET_LABELS } from '../../types/prompt';
 import { PromptEditor } from './PromptEditor';
+import { Modal, ConfirmModal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
+import { Select } from '../ui/Select';
+import { toast } from '../ui/Toast';
 
 import {
   Plus as PlusIcon,
   Trash2 as TrashIcon,
   Copy as DocumentDuplicateIcon,
-  Search as MagnifyingGlassIcon,
   Clock as ClockIcon,
 } from 'lucide-react';
 
@@ -24,6 +28,7 @@ export function PromptsView() {
     selectedPrompt,
     promptVersions,
     isLoading,
+    isSaving,
     loadPrompts,
     selectPrompt,
     deletePrompt,
@@ -39,6 +44,9 @@ export function PromptsView() {
   const [editingPrompt, setEditingPrompt] = useState<TranslationPrompt | null>(null);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
   const [duplicateName, setDuplicateName] = useState('');
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     loadPrompts();
@@ -59,25 +67,31 @@ export function PromptsView() {
     setEditingPrompt(null);
   }, []);
 
-  const handleDelete = useCallback(async (id: string) => {
-    if (confirm('Are you sure you want to delete this prompt and all its versions?')) {
-      await deletePrompt(id);
-    }
-  }, [deletePrompt]);
+  const handleDelete = useCallback((id: string) => setDeleteId(id), []);
+  const confirmDelete = useCallback(async () => {
+    if (!deleteId || deleting) return;
+    setDeleting(true);
+    try { await deletePrompt(deleteId); setDeleteId(null); }
+    catch (error) { toast.error(error instanceof Error ? error.message : 'Failed to delete prompt'); }
+    finally { setDeleting(false); }
+  }, [deleteId, deleting, deletePrompt]);
 
   const handleDuplicate = useCallback((prompt: TranslationPrompt) => {
     selectPrompt(prompt);
     setDuplicateName(`${prompt.name} (Copy)`);
+    setDuplicateError(null);
     setDuplicateModalOpen(true);
   }, [selectPrompt]);
 
   const confirmDuplicate = useCallback(async () => {
-    if (selectedPrompt && duplicateName.trim()) {
+    if (!selectedPrompt || !duplicateName.trim() || isSaving) return;
+    setDuplicateError(null);
+    try {
       await duplicatePrompt(selectedPrompt.id, duplicateName.trim());
       setDuplicateModalOpen(false);
       setDuplicateName('');
-    }
-  }, [selectedPrompt, duplicateName, duplicatePrompt]);
+    } catch (error) { setDuplicateError(error instanceof Error ? error.message : 'Failed to duplicate prompt'); }
+  }, [selectedPrompt, duplicateName, duplicatePrompt, isSaving]);
 
   const handleSelectPrompt = useCallback((prompt: TranslationPrompt) => {
     selectPrompt(selectedPrompt?.id === prompt.id ? null : prompt);
@@ -127,80 +141,18 @@ export function PromptsView() {
             >
               Translation Prompts
             </h2>
-            <button
+            <Button size="sm" variant="ghost"
               onClick={handleCreateNew}
-              style={{
-                padding: '8px',
-                borderRadius: '4px',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--hc-primary)',
-              }}
               title="Create new prompt"
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
               <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
-            </button>
+            </Button>
           </div>
 
-          {/* Search */}
-          <div style={{ position: 'relative', marginBottom: '12px' }}>
-            <MagnifyingGlassIcon aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: '12px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                width: '16px',
-                height: '16px',
-                color: 'var(--hc-text-subtle)',
-              }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search prompts..."
-              style={{
-                width: '100%',
-                paddingLeft: '36px',
-                paddingRight: '12px',
-                paddingTop: '8px',
-                paddingBottom: '8px',
-                backgroundColor: 'var(--hc-bg-input)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                outline: 'none',
-              }}
-            />
-          </div>
-
-          {/* Model Target Filter */}
-          <select
-            value={modelTargetFilter}
-            onChange={(e) => setModelTargetFilter(e.target.value as ModelTarget | 'all')}
-            style={{
-              width: '100%',
-              padding: '8px 12px',
-              backgroundColor: 'var(--hc-bg-input)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '4px',
-              fontSize: '14px',
-              color: 'var(--hc-text)',
-              cursor: 'pointer',
-              outline: 'none',
-            }}
-          >
-            {modelTargetOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <Input aria-label="Search prompts" fullWidth value={searchQuery}
+            onChange={event => setSearchQuery(event.target.value)} placeholder="Search prompts..." />
+          <Select aria-label="Filter by target model" fullWidth value={modelTargetFilter}
+            onChange={value => setModelTargetFilter(value as ModelTarget | 'all')} options={modelTargetOptions} />
         </div>
 
         {/* Prompt List */}
@@ -232,20 +184,11 @@ export function PromptsView() {
               }}
             >
               <p>No prompts found</p>
-              <button
+              <Button size="sm" variant="ghost"
                 onClick={handleCreateNew}
-                style={{
-                  marginTop: '8px',
-                  color: 'var(--hc-primary)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  textDecoration: 'underline',
-                }}
               >
                 Create one
-              </button>
+              </Button>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -303,70 +246,18 @@ export function PromptsView() {
         />
       )}
 
-      {/* Duplicate Modal */}
-      {duplicateModalOpen && (
-        <>
-          <div
-            onClick={() => setDuplicateModalOpen(false)}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(9, 30, 66, 0.54)',
-              zIndex: 100,
-            }}
-          />
-          <div
-            style={{
-              position: 'fixed',
-              top: '50%',
-              left: '50%',
-              transform: 'translate(-50%, -50%)',
-              width: '400px',
-              backgroundColor: 'var(--hc-bg-card)',
-              borderRadius: '8px',
-              boxShadow: '0 8px 16px rgba(9, 30, 66, 0.25)',
-              zIndex: 101,
-              padding: '24px',
-            }}
-          >
-            <h3 style={{ fontSize: '18px', fontWeight: 500, marginBottom: '16px', color: 'var(--hc-text)' }}>
-              Duplicate Prompt
-            </h3>
-            <input
-              type="text"
-              value={duplicateName}
-              onChange={(e) => setDuplicateName(e.target.value)}
-              placeholder="New prompt name"
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                backgroundColor: 'var(--hc-bg-input)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                marginBottom: '16px',
-              }}
-              autoFocus
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                onClick={() => setDuplicateModalOpen(false)}
-                className="btn btn-secondary"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmDuplicate}
-                disabled={!duplicateName.trim()}
-                className="btn btn-primary"
-              >
-                Duplicate
-              </button>
-            </div>
-          </div>
-        </>
-      )}
+      <Modal isOpen={duplicateModalOpen} onClose={() => { if (!isSaving) setDuplicateModalOpen(false); }}
+        title="Duplicate Prompt" size="md" closeOnEscape={!isSaving} closeOnOverlayClick={!isSaving}
+        footer={<><Button variant="secondary" onClick={() => setDuplicateModalOpen(false)} disabled={isSaving}>Cancel</Button>
+          <Button onClick={confirmDuplicate} disabled={!duplicateName.trim() || isSaving} loading={isSaving}>Duplicate</Button></>}>
+        {duplicateError && <p role="alert" style={{ color: 'var(--hc-danger)' }}>{duplicateError}</p>}
+        <Input label="New prompt name" fullWidth autoFocus disabled={isSaving} value={duplicateName}
+          onChange={event => setDuplicateName(event.target.value)} placeholder="New prompt name" />
+      </Modal>
+      <ConfirmModal isOpen={deleteId !== null} onClose={() => { if (!deleting) setDeleteId(null); }}
+        onConfirm={confirmDelete} title="Delete prompt" message="Delete this prompt and all its versions?"
+        confirmText="Delete" variant="danger" loading={deleting} />
+
     </div>
   );
 }
@@ -470,75 +361,30 @@ function PromptListItem({
         >
           {isBuiltin ? (
             // Built-in prompts: Only show Duplicate button
-            <button
+            <Button size="sm" variant="ghost"
               onClick={onDuplicate}
-              style={{
-                padding: '4px 8px',
-                fontSize: '12px',
-                backgroundColor: 'var(--hc-primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '3px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-              }}
             >
               <DocumentDuplicateIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
               Duplicate to Edit
-            </button>
+            </Button>
           ) : (
             // User prompts: Show Edit, Duplicate, Delete
             <>
-              <button
+              <Button size="sm" variant="ghost"
                 onClick={onEdit}
-                style={{
-                  padding: '4px 8px',
-                  fontSize: '12px',
-                  backgroundColor: 'var(--hc-primary)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '3px',
-                  cursor: 'pointer',
-                }}
               >
                 Edit
-              </button>
-              <button
+              </Button>
+              <Button size="sm" variant="ghost"
                 onClick={onDuplicate}
-                style={{
-                  padding: '4px 8px',
-                  fontSize: '12px',
-                  backgroundColor: 'var(--hc-n30)',
-                  color: 'var(--hc-text)',
-                  border: 'none',
-                  borderRadius: '3px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
               >
                 <DocumentDuplicateIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
-              </button>
-              <button
+              </Button>
+              <Button size="sm" variant="ghost"
                 onClick={onDelete}
-                style={{
-                  padding: '4px 8px',
-                  fontSize: '12px',
-                  backgroundColor: 'transparent',
-                  color: 'var(--hc-danger)',
-                  border: '1px solid var(--hc-danger)',
-                  borderRadius: '3px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
               >
                 <TrashIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
-              </button>
+              </Button>
             </>
           )}
         </div>
@@ -626,69 +472,32 @@ function PromptDetails({
         <div style={{ display: 'flex', gap: '8px' }}>
           {isBuiltin ? (
             // Built-in prompts: Only show Duplicate button
-            <button
+            <Button size="sm" variant="ghost"
               onClick={onDuplicate}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                fontSize: '14px',
-                backgroundColor: 'var(--hc-primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '4px',
-                cursor: 'pointer',
-              }}
             >
               <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Duplicate to Edit
-            </button>
+            </Button>
           ) : (
             // User prompts: Show Edit, Duplicate, Delete
             <>
-              <button
+              <Button
                 onClick={onEdit}
-                className="btn btn-primary"
               >
                 Edit
-              </button>
-              <button
+              </Button>
+              <Button size="sm" variant="ghost"
                 onClick={onDuplicate}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 12px',
-                  fontSize: '14px',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '4px',
-                  backgroundColor: 'transparent',
-                  color: 'var(--hc-text)',
-                  cursor: 'pointer',
-                }}
               >
                 <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Duplicate
-              </button>
-              <button
+              </Button>
+              <Button size="sm" variant="ghost"
                 onClick={onDelete}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 12px',
-                  fontSize: '14px',
-                  border: '1px solid var(--hc-danger)',
-                  borderRadius: '4px',
-                  backgroundColor: 'transparent',
-                  color: 'var(--hc-danger)',
-                  cursor: 'pointer',
-                }}
               >
                 <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Delete
-              </button>
+              </Button>
             </>
           )}
         </div>

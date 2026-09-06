@@ -5,6 +5,10 @@
  * Matches by source text to handle file format changes (e.g., XLIFF 1.2 -> 2.0).
  */
 
+import { Button } from '../ui/Button';
+import { Checkbox } from '../ui/Checkbox';
+import { Select } from '../ui/Select';
+
 import { useState, useEffect } from 'react';
 import { gitApi } from '../../lib/api';
 import { useProjectStore } from '../../stores/projectStore';
@@ -204,18 +208,13 @@ export function RestoreTranslationsDialog({
               From commit {commit.short_id}: {commit.message.split('\n')[0]}
             </p>
           </div>
-          <button
+          <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Close restore translations"
             onClick={onClose}
-            style={{
-              background: 'none',
-              border: 'none',
-              cursor: 'pointer',
-              padding: '4px',
-              color: 'var(--hc-text-subtle)',
-            }}
           >
-            <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
+            </span>
+          </Button>
         </div>
 
         {/* Content */}
@@ -288,25 +287,16 @@ export function RestoreTranslationsDialog({
                   </div>
                 </div>
               </div>
-              <button
+              <Button type="button" size="sm" variant="primary"
                 onClick={() => {
                   onComplete();
                   onClose();
                 }}
-                style={{
-                  marginTop: '20px',
-                  padding: '10px 24px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  backgroundColor: 'var(--hc-primary)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                }}
-              >
-                Done
-              </button>
+                style={{ marginTop: '20px' }}>
+                <span className="inline-flex items-center gap-1.5">
+                  Done
+                </span>
+              </Button>
             </div>
           ) : (
             <>
@@ -337,30 +327,14 @@ export function RestoreTranslationsDialog({
                     >
                       1. Select source file (from commit)
                     </label>
-                    <select
+                    <Select aria-label="Source file from commit" placeholder="Select a file..." options={[{ value: "", label: "Clear selection" }, ...changedFiles.map(file => ({ value: file.path, label: file.path }))]}
                       value={selectedSourceFile || ''}
-                      onChange={(e) => {
-                        setSelectedSourceFile(e.target.value || null);
+                      onChange={(value) => {
+                        setSelectedSourceFile(String(value) || null);
                         setSelectedTargetFile(null);
                         setResult(null);
                       }}
-                      style={{
-                        width: '100%',
-                        padding: '10px 12px',
-                        fontSize: '14px',
-                        border: '1px solid var(--hc-border)',
-                        borderRadius: '6px',
-                        backgroundColor: 'var(--hc-bg)',
-                        color: 'var(--hc-text)',
-                      }}
-                    >
-                      <option value="">Select a file...</option>
-                      {changedFiles.map((f) => (
-                        <option key={f.path} value={f.path}>
-                          {f.path}
-                        </option>
-                      ))}
-                    </select>
+                      style={{ width: '100%' }} />
                   </div>
 
                   {/* Show extraction status */}
@@ -446,29 +420,13 @@ export function RestoreTranslationsDialog({
                       >
                         2. Select target file (in current project)
                       </label>
-                      <select
+                      <Select aria-label="Target file in current project" placeholder="Select a file..." options={[{ value: "", label: "Clear selection" }, ...files.map(file => ({ value: file.id, label: file.relative_path.replace(/\\/g, "/") }))]}
                         value={selectedTargetFile?.id || ''}
-                        onChange={(e) => {
-                          const file = files.find((f) => f.id === e.target.value);
+                        onChange={(value) => {
+                          const file = files.find((f) => f.id === String(value));
                           setSelectedTargetFile(file || null);
                         }}
-                        style={{
-                          width: '100%',
-                          padding: '10px 12px',
-                          fontSize: '14px',
-                          border: '1px solid var(--hc-border)',
-                          borderRadius: '6px',
-                          backgroundColor: 'var(--hc-bg)',
-                          color: 'var(--hc-text)',
-                        }}
-                      >
-                        <option value="">Select a file...</option>
-                        {files.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.relative_path.replace(/\\/g, '/')}
-                          </option>
-                        ))}
-                      </select>
+                        style={{ width: '100%' }} />
                     </div>
                   )}
 
@@ -484,12 +442,10 @@ export function RestoreTranslationsDialog({
                           cursor: 'pointer',
                         }}
                       >
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={overwriteExisting}
                           onChange={(e) => setOverwriteExisting(e.target.checked)}
-                          style={{ width: '16px', height: '16px' }}
-                        />
+                          style={{ width: '16px', height: '16px' }} />
                         Overwrite existing translations
                       </label>
                       <p
@@ -534,49 +490,26 @@ export function RestoreTranslationsDialog({
               gap: '12px',
             }}
           >
-            <button
+            <Button type="button" size="sm" variant="secondary"
               onClick={onClose}
-              style={{
-                padding: '10px 20px',
-                fontSize: '14px',
-                fontWeight: 500,
-                backgroundColor: 'transparent',
-                color: 'var(--hc-text)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '6px',
-                cursor: 'pointer',
-              }}
             >
-              Cancel
-            </button>
-            <button
+              <span className="inline-flex items-center gap-1.5">
+                Cancel
+              </span>
+            </Button>
+            <Button type="button" size="sm" variant="primary"
               onClick={handleApply}
               disabled={!selectedTargetFile || !selectedExtracted || isApplying}
-              style={{
-                padding: '10px 20px',
-                fontSize: '14px',
-                fontWeight: 500,
-                backgroundColor: 'var(--hc-primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '6px',
-                cursor:
-                  !selectedTargetFile || !selectedExtracted || isApplying
-                    ? 'not-allowed'
-                    : 'pointer',
-                opacity: !selectedTargetFile || !selectedExtracted || isApplying ? 0.5 : 1,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
             >
-              {isApplying && (
-                <ArrowPathIcon aria-hidden="true"
-                  style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }}
-                />
-              )}
-              {isApplying ? 'Applying...' : 'Restore Translations'}
-            </button>
+              <span className="inline-flex items-center gap-1.5">
+                {isApplying && (
+                  <ArrowPathIcon aria-hidden="true"
+                    style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }}
+                  />
+                )}
+                {isApplying ? 'Applying...' : 'Restore Translations'}
+              </span>
+            </Button>
           </div>
         )}
       </div>

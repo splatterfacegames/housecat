@@ -5,6 +5,8 @@
  * Triggered by Ctrl+Shift+G keyboard shortcut.
  */
 
+import { Button, Select, Input } from '../ui';
+
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
@@ -31,30 +33,7 @@ const labelStyle: CSSProperties = {
   marginBottom: '8px',
 };
 
-const selectStyle: CSSProperties = {
-  width: '100%',
-  padding: '10px 16px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  outline: 'none',
-  boxSizing: 'border-box',
-};
 
-const inputStyle: CSSProperties = {
-  width: '100%',
-  padding: '10px 16px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '8px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  boxSizing: 'border-box',
-};
 
 const errorStyle: CSSProperties = {
   fontSize: '14px',
@@ -74,34 +53,8 @@ const helpTextStyle: CSSProperties = {
   margin: 0,
 };
 
-const closeButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-bg-secondary)',
-  color: 'var(--hc-text)',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
 
-const addButtonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '8px',
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-};
 
-const disabledStyle: CSSProperties = {
-  opacity: 0.5,
-  cursor: 'not-allowed',
-};
 
 export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialogProps) {
   const { currentProject } = useProjectStore();
@@ -115,19 +68,39 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
   const [success, setSuccess] = useState(false);
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
+  const sessionRef = useRef<object | null>(null);
+  const submissionRef = useRef<object | null>(null);
+  const draftVersion = useRef(0);
+  const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const successTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const projectId = currentProject?.id;
 
-  // Load glossaries when dialog opens
+  // Each opening/project owns its requests and timers; closing invalidates acknowledgements.
   useEffect(() => {
-    if (isOpen) {
-      loadGlossaries();
-      setError(null);
-      setSuccess(false);
-      // Pre-fill with selected text or empty
-      setSourceTerm('');
-      setTargetTerm('');
-      setTimeout(() => sourceInputRef.current?.focus(), 100);
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    const session = {};
+    sessionRef.current = session;
+    submissionRef.current = null;
+    setIsLoading(false);
+    setError(null);
+    setSuccess(false);
+    setSourceTerm('');
+    setTargetTerm('');
+    setSelectedGlossaryId('');
+    setGlossaries([]);
+    void glossaryApi.list().then(all => {
+      if (sessionRef.current === session) setGlossaries(all);
+    }).catch(err => {
+      if (sessionRef.current === session) setError(err instanceof Error ? err.message : 'Failed to load glossaries');
+    });
+    focusTimer.current = setTimeout(() => sourceInputRef.current?.focus(), 100);
+    return () => {
+      sessionRef.current = null;
+      submissionRef.current = null;
+      clearTimeout(focusTimer.current);
+      clearTimeout(successTimer.current);
+    };
+  }, [isOpen, projectId]);
 
   // Auto-select first glossary
   useEffect(() => {
@@ -139,16 +112,9 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
     }
   }, [glossaries, currentProject, selectedGlossaryId]);
 
-  const loadGlossaries = async () => {
-    try {
-      const all = await glossaryApi.list();
-      setGlossaries(all);
-    } catch (err) {
-      console.error('Failed to load glossaries:', err);
-    }
-  };
-
   const handleSubmit = async () => {
+    const session = sessionRef.current;
+    if (!isOpen || !session || submissionRef.current) return;
     if (!sourceTerm.trim() || !targetTerm.trim()) {
       setError('Please enter both source and target terms');
       return;
@@ -159,26 +125,32 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
       return;
     }
 
+    const submission = {};
+    submissionRef.current = submission;
+    const version = draftVersion.current;
+    const isCurrent = () => sessionRef.current === session &&
+      useProjectStore.getState().currentProject?.id === projectId;
     setIsLoading(true);
     setError(null);
 
     try {
       await glossaryApi.addEntry(selectedGlossaryId, sourceTerm.trim(), targetTerm.trim());
+      if (!isCurrent() || draftVersion.current !== version) return;
       setSuccess(true);
-      // Clear form for next entry
+      // Clear only the acknowledged draft, never typing that began during the write.
       setSourceTerm('');
       setTargetTerm('');
-      setTimeout(() => {
-        sourceInputRef.current?.focus();
-      }, 100);
-      // Auto-close after success
-      setTimeout(() => {
-        setSuccess(false);
-      }, 2000);
+      clearTimeout(focusTimer.current);
+      focusTimer.current = setTimeout(() => { if (isCurrent()) sourceInputRef.current?.focus(); }, 100);
+      clearTimeout(successTimer.current);
+      successTimer.current = setTimeout(() => { if (isCurrent()) setSuccess(false); }, 2000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add term');
+      if (isCurrent()) setError(err instanceof Error ? err.message : 'Failed to add term');
     } finally {
-      setIsLoading(false);
+      if (isCurrent() && submissionRef.current === submission) {
+        submissionRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -199,35 +171,19 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
       size="md"
       footer={
         <>
-          <button
+          <Button variant="outline"
             type="button"
             onClick={onClose}
-            style={closeButtonStyle}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
-            }}
           >
             Close
-          </button>
-          <button
+          </Button>
+          <Button variant="primary"
             type="button"
             onClick={handleSubmit}
             disabled={isDisabled}
-            style={isDisabled ? { ...addButtonStyle, ...disabledStyle } : addButtonStyle}
-            onMouseEnter={(e) => {
-              if (!isDisabled) {
-                e.currentTarget.style.opacity = '0.9';
-              }
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.opacity = isDisabled ? '0.5' : '1';
-            }}
           >
             {isLoading ? 'Adding...' : 'Add Term'}
-          </button>
+          </Button>
         </>
       }
     >
@@ -237,22 +193,14 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
           <label htmlFor="glossary-select" style={labelStyle}>
             Glossary
           </label>
-          <select
+          <Select
             id="glossary-select"
             value={selectedGlossaryId}
-            onChange={(e) => setSelectedGlossaryId(e.target.value)}
-            style={selectStyle}
-          >
-            {glossaries.length === 0 ? (
-              <option value="">No glossaries available</option>
-            ) : (
-              glossaries.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name} ({g.source_lang} → {g.target_lang})
-                </option>
-              ))
-            )}
-          </select>
+            onChange={(value) => { draftVersion.current += 1; setSelectedGlossaryId(String(value)); setSuccess(false); }}
+            options={glossaries.length === 0
+              ? [{ value: '', label: 'No glossaries available' }]
+              : glossaries.map(g => ({ value: g.id, label: g.name + ' (' + g.source_lang + ' → ' + g.target_lang + ')' }))}
+          />
         </div>
 
         {/* Source term */}
@@ -260,18 +208,18 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
           <label htmlFor="source-term" style={labelStyle}>
             Source Term ({currentProject?.source_lang || 'source'})
           </label>
-          <input
+          <Input
             ref={sourceInputRef}
             id="source-term"
             type="text"
             value={sourceTerm}
             onChange={(e) => {
+              draftVersion.current += 1;
               setSourceTerm(e.target.value);
               setError(null);
               setSuccess(false);
             }}
             placeholder="Enter source term..."
-            style={inputStyle}
           />
         </div>
 
@@ -280,17 +228,17 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
           <label htmlFor="target-term" style={labelStyle}>
             Target Term ({currentProject?.target_lang || 'target'})
           </label>
-          <input
+          <Input
             id="target-term"
             type="text"
             value={targetTerm}
             onChange={(e) => {
+              draftVersion.current += 1;
               setTargetTerm(e.target.value);
               setError(null);
               setSuccess(false);
             }}
             placeholder="Enter target term..."
-            style={inputStyle}
           />
         </div>
 

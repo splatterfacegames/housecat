@@ -240,3 +240,25 @@ guards, committedinvalidations/CASdecision, Appwiring/OSclose andacceptanceremai
 ### Native integration verification checkpoint
 
 All 267 frontend tests across 38 files pass with two workers. Whole lint and TypeScript/production build pass. Cargo check passes with secondary-window capabilities. Native retry preserves session sequencing/deduplication; clean failed startup can close, while dirty drafts and active child ownership still block destructive release. Keyboard recovery focus/exemptions are covered by App tests. Desktop executable build and real native acceptance are next; no full migration completion claim yet.
+
+### 2026-09-07 final integration continuation (01:52 JST)
+
+- Committed `3cccdbc`: native draft saves and confirmations use the revision-checked edit service and serialize confirmation with draft flushes. Fourteen core integrity tests, three desktop adapter tests, and focused editor regressions passed. This protects the normal editor path; legacy bulk/status/lock writers are not a completed global CAS migration.
+- Committed `686a9bd`: shared stack pin `84dae409`, Windows Ctrl K hint (shared PR4), compact navigation/editor controls, native error dismissal, committed file-list refresh, and settings-save session lifetime fix.
+- Committed `f5e0fc1`: autocomplete rejects stale asynchronous results after selection change/unmount. The preceding 284-test run had an unhandled teardown error; the corrected 289-test run passed without it.
+- Clean detached checkout `shared-stack-clean` at `686a9bd`: npm ci, production build and locked native cargo check passed. Later dependency patches need an updated clean-checkout validation before final acceptance.
+- Committed `13a9ed4`: patched Vite/Vitest and compatible dependencies, removed unused router/UUID/Dagre dependencies. npm ci, typecheck, lint and build passed; npm audit reports zero findings. Full frontend suite: 290 tests in 40 files, no unhandled errors.
+- Actual native editor entry and Confirm persisted the target and two durable operations; readonly SQLite inspection showed reviewed status and revision 2. Restart reopened the saved text. However, Confirm then navigating to the next row blanks the actual native UI. A real-component App regression with a mocked native bridge passes, so the native-only cause is still under investigation; do not mark acceptance complete.
+- Compact native acceptance also exposed wrapped grid text overlapping the next row. Resize-aware row measurement is in progress.
+- Native diagnostic entrypoint edits are temporary and must be removed before final commit. Remaining acceptance includes resolving the blank screen, Settings save, fresh create/import/export, enlarged-layout verification, and final clean consumer validation.
+
+### 2026-09-07 combined controls verification (02:33 JST)
+
+- The preceding native crash investigation is resolved by `45a6da7`: native QA wire normalization and warning-only rendering. `1bc5a47` fixes wrapped-row overlap. Both were verified in the rebuilt native application; temporary entrypoint diagnostics were removed.
+- Native Settings save followed by another successful revision-checked confirmation is verified. The fresh folder workflow remains incomplete because picker automation selected an unexpected fixture folder.
+- Generic controls across characters, voice, context, prompts, Git, chat, glossary, TM, QA, MT, notes, settings and file dialogs now consume the shared library. Local context menus, obsolete CollapsiblePanel, unused autosave/TM hooks and obsolete generic CSS were removed. Domain-specific tree rows and range sliders remain intentional.
+- Shared repository PR6 adds panel error containment; PR7 adds accessible context menus; PR8 corrects child-icon Buttons and label layout. JavaScript and Rust consumer pins match commit `03e947421f5f863dca22aec7ee77b8f0e296d1a8`. No PR was merged by this work.
+- Dialog save/delete operations now retain failed drafts, prevent duplicate submissions and guard dismissal while pending. Glossary submission completions cannot reset a newer dialog/project/draft; the glossary dialog lives at App scope so detached tools can open it.
+- Native auto-import exposed an initial hydration race. Only initial local hydration waits for imports and retries superseded clean reads; explicit handoff selections remain fixed and dirty drafts reject. Independent review found no blocker; native recheck remains pending.
+- Combined validation: 339 tests across 52 files pass, whole TypeScript and lint pass, and production build passes. Latest native executable build is in progress. The build retains a bundle-size warning; this is not a completed performance acceptance claim.
+- Responsive Import format cards and an explicit vertical picker prompt fix the compact modal overflow found in native acceptance. Current-source native geometry, final clean consumer installation, picker import/export, zoom and CSP diagnostics remain open. See the acceptance record for exact evidence and limits.

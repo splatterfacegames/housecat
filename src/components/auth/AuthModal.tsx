@@ -4,6 +4,7 @@
  * Clean Atlassian-style login/register modal.
  */
 
+import { Button, Input } from '../ui';
 import { useState } from 'react';
 import { useAuthStore } from '../../stores/authStore';
 
@@ -16,17 +17,6 @@ const labelStyle: React.CSSProperties = {
   marginBottom: '8px',
   textTransform: 'uppercase',
   letterSpacing: '0.04em',
-};
-
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-n0)',
-  border: '1px solid var(--hc-n40)',
-  borderRadius: '3px',
-  color: 'var(--hc-text)',
-  outline: 'none',
 };
 
 export function AuthModal() {
@@ -153,52 +143,54 @@ export function AuthModal() {
             >
               {mode === 'register' && (
                 <div>
-                  <label style={labelStyle}>Name</label>
-                  <input
+                  <label htmlFor="auth-name" style={labelStyle}>Name</label>
+                  <Input
+                    id="auth-name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Enter your name"
-                    style={inputStyle}
+                    fullWidth
                   />
                 </div>
               )}
 
               <div>
-                <label style={labelStyle}>Email</label>
-                <input
+                <label htmlFor="auth-email" style={labelStyle}>Email</label>
+                <Input
+                  id="auth-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="Enter email"
                   required
-                  style={inputStyle}
+                  fullWidth
                 />
               </div>
 
               <div>
-                <label style={labelStyle}>Password</label>
-                <input
+                <label htmlFor="auth-password" style={labelStyle}>Password</label>
+                <Input
+                  id="auth-password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password"
                   required
                   minLength={6}
-                  style={inputStyle}
+                  fullWidth
                 />
               </div>
             </div>
 
-            <button
+            <Button
               type="submit"
               disabled={isLoading}
-              className="btn btn-primary"
+              variant="primary"
+              fullWidth
+              loading={isLoading}
               style={{
-                width: '100%',
                 marginTop: '24px',
-                padding: '10px 16px',
-                opacity: isLoading ? 0.5 : 1,
               }}
             >
               {isLoading
@@ -206,7 +198,7 @@ export function AuthModal() {
                 : mode === 'login'
                 ? 'Log in'
                 : 'Sign up'}
-            </button>
+            </Button>
 
             <div
               style={{
@@ -220,27 +212,14 @@ export function AuthModal() {
               <span style={{ color: 'var(--hc-text-subtle)' }}>
                 {mode === 'login' ? "Don't have an account?" : 'Already have an account?'}{' '}
               </span>
-              <button
+              <Button
                 type="button"
                 onClick={switchMode}
-                style={{
-                  fontWeight: 500,
-                  color: 'var(--hc-text-link)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  padding: 0,
-                  textDecoration: 'none',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.textDecoration = 'underline';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.textDecoration = 'none';
-                }}
+                variant="ghost"
+                size="sm"
               >
                 {mode === 'login' ? 'Sign up' : 'Log in'}
-              </button>
+              </Button>
             </div>
           </form>
         </div>

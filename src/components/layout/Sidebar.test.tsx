@@ -22,10 +22,35 @@ beforeEach(() => {
   load = vi.fn().mockResolvedValue(undefined); useEditorStore.setState({ loadSegments: load });
 });
 afterEach(cleanup);
+it('exports the right-clicked file and closes its shared menu', () => {
+  render(<Sidebar />);
+  fireEvent.contextMenu(screen.getByText('two.txt'), { clientX: 40, clientY: 40 });
+  expect(screen.getByRole('menu', { name: 'File actions' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Export' }));
+  expect(useUIStore.getState().exportFileContext).toEqual({ fileId: 'g', filename: 'two.txt' });
+  expect(screen.queryByRole('menu')).toBeNull();
+});
+it('dismisses folder actions on Escape without reimporting', () => {
+  const batch = vi.spyOn(fileApi, 'batchReimport');
+  render(<Sidebar />);
+  fireEvent.contextMenu(screen.getByText('folder'), { clientX: 40, clientY: 40 });
+  fireEvent.keyDown(screen.getByRole('menu', { name: 'Folder actions' }), { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(batch).not.toHaveBeenCalled();
+});
+it('dismisses file actions on an outside pointer without invoking them', () => {
+  const reimport = vi.fn();
+  useProjectStore.setState({ reimportFile: reimport });
+  render(<Sidebar />);
+  fireEvent.contextMenu(screen.getByText('one.txt'), { clientX: 40, clientY: 40 });
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(reimport).not.toHaveBeenCalled();
+});
 it.each(['project', 'file'] as const)('does not reload a reimport after the %s changes', async change => {
   const pending = deferred<ImportResult>();
   useProjectStore.setState({ reimportFile: vi.fn().mockReturnValue(pending.promise) });
-  render(<Sidebar />); fireEvent.contextMenu(screen.getByText('one.txt')); fireEvent.click(screen.getByRole('button', { name: 'Reimport' }));
+  render(<Sidebar />); fireEvent.contextMenu(screen.getByText('one.txt')); fireEvent.click(screen.getByRole('menuitem', { name: 'Reimport' }));
   act(() => useProjectStore.setState(change === 'project' ? { currentProject: { ...mockProjects[0]!, id: 'new' }, currentFile: nextFile } : { currentFile: nextFile }));
   await act(async () => { pending.resolve(result); await pending.promise; });
   expect(load).not.toHaveBeenCalled();
@@ -34,7 +59,7 @@ it('does not refresh or reload a batch reimport after switching projects', async
   const pending = deferred<Awaited<ReturnType<typeof fileApi.batchReimport>>>();
   vi.spyOn(fileApi, 'batchReimport').mockReturnValue(pending.promise);
   const refresh = vi.fn().mockResolvedValue(undefined); useProjectStore.setState({ refreshFiles: refresh });
-  render(<Sidebar />); fireEvent.contextMenu(screen.getByText('folder')); fireEvent.click(screen.getByRole('button', { name: 'Reimport All (1)' }));
+  render(<Sidebar />); fireEvent.contextMenu(screen.getByText('folder')); fireEvent.click(screen.getByRole('menuitem', { name: 'Reimport All (1)' }));
   act(() => useProjectStore.setState({ currentProject: { ...mockProjects[0]!, id: 'new' }, currentFile: nextFile }));
   await act(async () => { pending.resolve({ successful: [result], failed: [], total: 1 }); await pending.promise; });
   expect(refresh).not.toHaveBeenCalled(); expect(load).not.toHaveBeenCalled();

@@ -10,7 +10,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 beforeEach(() => {
   useEditorStore.setState(useEditorStore.getInitialState(), true);
   const file = { id: 'f', project_id: 'p' } as ProjectFile;
-  useProjectStore.setState({ currentProject: { ...mockProjects[0]!, id: 'p' }, currentFile: file, files: [file], isTransitioning: false });
+  useProjectStore.setState({ currentProject: { ...mockProjects[0]!, id: 'p' }, currentFile: file, files: [file], isTransitioning: false, isLoading: false });
   vi.spyOn(fileApi, 'list').mockResolvedValue([file]);
   vi.spyOn(segmentApi, 'getWithContext').mockImplementation(async id => ({ current: row(id) }));
 });
@@ -90,4 +90,42 @@ it('keeps the latest file-list response when committed refreshes overlap', async
   const latest = [{ id: 'newest', project_id: 'p' } as ProjectFile];
   newer.resolve(latest); await second; older.resolve([]); await first;
   expect(useProjectStore.getState().files).toEqual(latest);
+});
+
+it('waits for late auto-import selection to settle and refetches only initial committed hydration', async () => {
+  const firstRows = deferred<Segment[]>();
+  const imported = { id: 'late-file', project_id: 'p' } as ProjectFile;
+  const importedRow = { ...row('late-row'), file_id: imported.id };
+  const list = vi.spyOn(segmentApi, 'listByFile').mockReturnValueOnce(firstRows.promise).mockResolvedValue([importedRow]);
+  vi.mocked(segmentApi.getWithContext).mockResolvedValue({ current: importedRow });
+  const pending = createStoreNativeWorkspaceDomain().hydrateSelection('p', null, () => true);
+  void pending.catch(() => {});
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  vi.mocked(fileApi.list).mockResolvedValue([imported]);
+  useProjectStore.setState({ currentFile: imported, files: [imported], isLoading: true });
+  firstRows.resolve([row('obsolete')]);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(list).toHaveBeenCalledOnce();
+  useProjectStore.setState({ isLoading: false }); await pending;
+  expect(list).toHaveBeenLastCalledWith(imported.id);
+  expect(useEditorStore.getState()).toMatchObject({ currentSegment: { id: importedRow.id }, editingTarget: 'Committed', isDirty: false });
+});
+
+it('never retries an initial hydration over a draft created during the read', async () => {
+  const firstRows = deferred<Segment[]>(); const list = vi.spyOn(segmentApi, 'listByFile').mockReturnValue(firstRows.promise);
+  const pending = createStoreNativeWorkspaceDomain().hydrateSelection('p', null, () => true);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  useEditorStore.setState({ isDirty: true, editingTarget: 'Preserve this draft' });
+  firstRows.resolve([row('obsolete')]); await expect(pending).rejects.toThrow('dirty');
+  expect(list).toHaveBeenCalledOnce(); expect(useEditorStore.getState().editingTarget).toBe('Preserve this draft');
+});
+
+it('preserves a newer clean segment choice when an initial read is superseded', async () => {
+  const firstRows = deferred<Segment[]>();
+  const list = vi.spyOn(segmentApi, 'listByFile').mockReturnValueOnce(firstRows.promise).mockResolvedValue([row('a'), row('b')]);
+  const pending = createStoreNativeWorkspaceDomain().hydrateSelection('p', null, () => true);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+  useEditorStore.setState({ currentSegment: row('b'), editingTarget: 'Committed' });
+  firstRows.resolve([row('a'), row('b')]); await pending;
+  expect(useEditorStore.getState().currentSegment?.id).toBe('b');
 });

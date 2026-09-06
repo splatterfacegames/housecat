@@ -5,6 +5,8 @@
  * browse, add, and remove term entries.
  */
 
+import { Button, Input } from '../ui';
+
 import { useEffect, useState, useCallback } from 'react';
 import { glossaryApi } from '../../lib/api';
 import type { Glossary, GlossaryEntry } from '../../types';
@@ -15,16 +17,6 @@ import {
   BookOpen as BookOpenIcon,
 } from 'lucide-react';
 
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  backgroundColor: 'var(--hc-bg-input)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '4px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-};
 
 export function GlossaryView() {
   const [glossaries, setGlossaries] = useState<Glossary[]>([]);
@@ -190,43 +182,23 @@ export function GlossaryView() {
             <h2 style={{ fontSize: '18px', fontWeight: 500, color: 'var(--hc-text)' }}>
               Glossaries
             </h2>
-            <button
+            <Button variant="ghost" type="button" iconOnly aria-label="Create new glossary"
               onClick={() => setCreateOpen(true)}
-              style={{
-                padding: '8px',
-                borderRadius: '4px',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--hc-primary)',
-              }}
               title="Create new glossary"
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
               <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
-            </button>
+            </Button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative' }}>
-            <MagnifyingGlassIcon aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: '12px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                width: '16px',
-                height: '16px',
-                color: 'var(--hc-text-subtle)',
-              }}
-            />
-            <input
+            <Input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search glossaries"
+              leftIcon={<MagnifyingGlassIcon aria-hidden="true" style={{ width: 16, height: 16 }} />}
               placeholder="Search glossaries..."
-              style={{ ...inputStyle, paddingLeft: '36px' }}
             />
           </div>
         </div>
@@ -241,20 +213,11 @@ export function GlossaryView() {
             <div style={{ textAlign: 'center', color: 'var(--hc-text-subtle)', padding: '32px 0' }}>
               <p>{searchQuery ? 'No glossaries match your search' : 'No glossaries'}</p>
               {!searchQuery && (
-                <button
+                <Button variant="ghost" type="button"
                   onClick={() => setCreateOpen(true)}
-                  style={{
-                    marginTop: '8px',
-                    color: 'var(--hc-primary)',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: '14px',
-                    textDecoration: 'underline',
-                  }}
                 >
                   Create one
-                </button>
+                </Button>
               )}
             </div>
           ) : (
@@ -301,26 +264,15 @@ export function GlossaryView() {
                     {glossary.entry_count === 1 ? 'term' : 'terms'}
                   </div>
                 </div>
-                <button
+                <Button variant="danger" type="button" iconOnly aria-label="Delete glossary"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleDeleteGlossary(glossary);
                   }}
-                  style={{
-                    padding: '6px',
-                    borderRadius: '4px',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    color: 'var(--hc-text-subtle)',
-                    flexShrink: 0,
-                  }}
                   title="Delete glossary"
-                  onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--hc-red-600, #dc2626)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--hc-text-subtle)')}
                 >
                   <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-                </button>
+                </Button>
               </div>
             ))
           )}
@@ -352,23 +304,13 @@ export function GlossaryView() {
               </div>
             </div>
             <div style={{ position: 'relative', width: '240px', flexShrink: 0 }}>
-              <MagnifyingGlassIcon aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: '12px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: '16px',
-                  height: '16px',
-                  color: 'var(--hc-text-subtle)',
-                }}
-              />
-              <input
+              <Input
                 type="text"
                 value={entrySearch}
                 onChange={(e) => setEntrySearch(e.target.value)}
-                placeholder="Search terms..."
-                style={{ ...inputStyle, paddingLeft: '36px' }}
+                aria-label="Search terms"
+              leftIcon={<MagnifyingGlassIcon aria-hidden="true" style={{ width: 16, height: 16 }} />}
+              placeholder="Search terms..."
               />
             </div>
           </div>
@@ -383,45 +325,26 @@ export function GlossaryView() {
               alignItems: 'center',
             }}
           >
-            <input
+            <Input containerClassName="flex-1 min-w-0"
               type="text"
               value={newSourceTerm}
               onChange={(e) => setNewSourceTerm(e.target.value)}
               placeholder={`Source term (${selected.source_lang})`}
-              style={{ ...inputStyle, flex: 1 }}
               onKeyDown={(e) => e.key === 'Enter' && handleAddEntry()}
             />
-            <input
+            <Input containerClassName="flex-1 min-w-0"
               type="text"
               value={newTargetTerm}
               onChange={(e) => setNewTargetTerm(e.target.value)}
               placeholder={`Target term (${selected.target_lang})`}
-              style={{ ...inputStyle, flex: 1 }}
               onKeyDown={(e) => e.key === 'Enter' && handleAddEntry()}
             />
-            <button
+            <Button variant="primary" type="button"
               onClick={handleAddEntry}
               disabled={isAddingEntry || !newSourceTerm.trim() || !newTargetTerm.trim()}
-              style={{
-                padding: '8px 16px',
-                fontSize: '14px',
-                fontWeight: 500,
-                backgroundColor: 'var(--hc-primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '4px',
-                cursor:
-                  isAddingEntry || !newSourceTerm.trim() || !newTargetTerm.trim()
-                    ? 'not-allowed'
-                    : 'pointer',
-                opacity:
-                  isAddingEntry || !newSourceTerm.trim() || !newTargetTerm.trim() ? 0.5 : 1,
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-              }}
             >
               {isAddingEntry ? 'Adding...' : 'Add term'}
-            </button>
+            </Button>
           </div>
 
           {/* Entries table */}
@@ -498,26 +421,12 @@ export function GlossaryView() {
                           textAlign: 'right',
                         }}
                       >
-                        <button
+                        <Button variant="danger" type="button" iconOnly aria-label="Delete term"
                           onClick={() => handleDeleteEntry(entry)}
-                          style={{
-                            padding: '4px',
-                            borderRadius: '4px',
-                            backgroundColor: 'transparent',
-                            border: 'none',
-                            cursor: 'pointer',
-                            color: 'var(--hc-text-subtle)',
-                          }}
                           title="Delete term"
-                          onMouseEnter={(e) =>
-                            (e.currentTarget.style.color = 'var(--hc-red-600, #dc2626)')
-                          }
-                          onMouseLeave={(e) =>
-                            (e.currentTarget.style.color = 'var(--hc-text-subtle)')
-                          }
                         >
                           <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
-                        </button>
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -595,70 +504,43 @@ export function GlossaryView() {
               New Glossary
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <input
+              <Input
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Glossary name"
-                style={inputStyle}
                 autoFocus
                 onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
               />
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                <input
+                <Input containerClassName="flex-1 min-w-0"
                   type="text"
                   value={newSourceLang}
                   onChange={(e) => setNewSourceLang(e.target.value)}
                   placeholder="Source (en)"
-                  style={{ ...inputStyle, flex: 1 }}
                 />
                 <span style={{ color: 'var(--hc-text-subtle)' }}>→</span>
-                <input
+                <Input containerClassName="flex-1 min-w-0"
                   type="text"
                   value={newTargetLang}
                   onChange={(e) => setNewTargetLang(e.target.value)}
                   placeholder="Target (ja)"
-                  style={{ ...inputStyle, flex: 1 }}
                   onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
                 />
               </div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '20px' }}>
-              <button
+              <Button variant="outline" type="button"
                 onClick={() => setCreateOpen(false)}
-                style={{
-                  padding: '8px 16px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  backgroundColor: 'transparent',
-                  color: 'var(--hc-text)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                }}
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button variant="primary" type="button"
                 onClick={handleCreate}
                 disabled={isCreating || !newName.trim() || !newTargetLang.trim()}
-                style={{
-                  padding: '8px 16px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  backgroundColor: 'var(--hc-primary)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '4px',
-                  cursor:
-                    isCreating || !newName.trim() || !newTargetLang.trim()
-                      ? 'not-allowed'
-                      : 'pointer',
-                  opacity: isCreating || !newName.trim() || !newTargetLang.trim() ? 0.5 : 1,
-                }}
               >
                 {isCreating ? 'Creating...' : 'Create'}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

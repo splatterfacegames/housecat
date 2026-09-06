@@ -5,15 +5,14 @@
  * Includes fields for name, group, voice profile, and example segments.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useCharacterCardStore } from '../../stores/characterCardStore';
 import type { CharacterCard, CharacterCardGroup, VoiceProfile } from '../../types/characterCard';
 
-// Icons
-import {
-  X as CloseIcon,
-  UserRound as PersonOutlineIcon,
-} from 'lucide-react';
+import { Modal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input, Textarea } from '../ui/Input';
+import { Select } from '../ui/Select';
 
 interface CharacterCardEditorProps {
   card: CharacterCard | null;
@@ -41,6 +40,11 @@ export function CharacterCardEditor({
   const [exampleSegmentIds, setExampleSegmentIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<'voice' | 'vocabulary' | 'examples'>('voice');
 
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState('');
+  const busy = saving || isLoading;
+  const close = () => { if (!savingRef.current) onClose(); };
   const isEditing = card !== null;
 
   useEffect(() => {
@@ -61,7 +65,10 @@ export function CharacterCardEditor({
   }, [card, selectedGroupId, groups]);
 
   const handleSave = async () => {
-    if (!name.trim() || !groupId) return;
+    if (savingRef.current || isLoading || !name.trim() || !groupId) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError('');
 
     const voiceProfile: VoiceProfile = {
       formality,
@@ -91,8 +98,11 @@ export function CharacterCardEditor({
         );
       }
       onClose();
-    } catch (error) {
-      console.error('Failed to save character card:', error);
+    } catch {
+      setSaveError('Could not save character. Your changes are still here. Try again.');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -106,22 +116,7 @@ export function CharacterCardEditor({
     letterSpacing: '0.04em',
   };
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '8px 12px',
-    fontSize: '14px',
-    backgroundColor: 'var(--hc-bg-input)',
-    border: '1px solid var(--hc-border)',
-    borderRadius: '4px',
-    color: 'var(--hc-text)',
-    outline: 'none',
-  };
-
-  const textareaStyle: React.CSSProperties = {
-    ...inputStyle,
-    resize: 'vertical',
-    minHeight: '80px',
-  };
+  const textareaStyle: React.CSSProperties = { resize: 'vertical', minHeight: '80px' };
 
   const tabs = [
     { id: 'voice', label: 'Voice Profile' },
@@ -130,95 +125,15 @@ export function CharacterCardEditor({
   ] as const;
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={onClose}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(9, 30, 66, 0.54)',
-          zIndex: 100,
-        }}
-      />
-
-      {/* Modal */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: '100%',
-          maxWidth: '640px',
-          maxHeight: '90vh',
-          backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '8px',
-          boxShadow: 'var(--hc-shadow-xl)',
-          zIndex: 101,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '20px 24px 16px',
-            borderBottom: '1px solid var(--hc-border)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div
-              style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--hc-primary-subtle)',
-                color: 'var(--hc-primary)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              {name ? (
-                <span style={{ fontSize: '18px', fontWeight: 600 }}>
-                  {name.charAt(0).toUpperCase()}
-                </span>
-              ) : (
-                <PersonOutlineIcon aria-hidden="true" size={24} style={{ flexShrink: 0 }} />
-              )}
-            </div>
-            <div>
-              <h2
-                style={{
-                  fontSize: '18px',
-                  fontWeight: 500,
-                  color: 'var(--hc-text)',
-                  margin: 0,
-                }}
-              >
-                {isEditing ? 'Edit Character' : 'New Character'}
-              </h2>
-              {name && (
-                <p style={{ margin: '2px 0 0', fontSize: '14px', color: 'var(--hc-text-subtle)' }}>
-                  {name}
-                </p>
-              )}
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="icon-btn"
-            style={{ width: '32px', height: '32px' }}
-          >
-            <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-          </button>
-        </div>
-
+    <Modal isOpen onClose={close} closeOnEscape={!saving} closeOnOverlayClick={!saving} showCloseButton={!saving} title={isEditing ? 'Edit Character' : 'New Character'} size="lg"
+      footer={<>
+        <Button variant="secondary" onClick={close} disabled={saving}>Cancel</Button>
+        <Button onClick={handleSave} disabled={busy || !name.trim() || !groupId} loading={saving}>
+          {saving ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Character'}
+        </Button>
+      </>}>
+        {saveError && <p role="alert">{saveError}</p>}
+        <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {/* Basic Info */}
         <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--hc-border)' }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
@@ -226,12 +141,11 @@ export function CharacterCardEditor({
               <label style={labelStyle}>
                 Character Name <span style={{ color: 'var(--hc-red-500)' }}>*</span>
               </label>
-              <input
+              <Input fullWidth
                 type="text"
-                value={name}
+                aria-label="Character Name" value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g., Sir Reginald"
-                style={inputStyle}
                 autoFocus
               />
             </div>
@@ -239,18 +153,8 @@ export function CharacterCardEditor({
               <label style={labelStyle}>
                 Group <span style={{ color: 'var(--hc-red-500)' }}>*</span>
               </label>
-              <select
-                value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
-                style={{ ...inputStyle, cursor: 'pointer' }}
-              >
-                <option value="">Select a group...</option>
-                {groups.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))}
-              </select>
+              <Select fullWidth aria-label="Group" value={groupId} onChange={value => setGroupId(String(value))}
+                options={[{ value: '', label: 'Select a group...' }, ...groups.map(group => ({ value: group.id, label: group.name }))]} />
             </div>
           </div>
         </div>
@@ -264,7 +168,7 @@ export function CharacterCardEditor({
           }}
         >
           {tabs.map((tab) => (
-            <button
+            <Button variant="ghost"
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               style={{
@@ -292,7 +196,7 @@ export function CharacterCardEditor({
               }}
             >
               {tab.label}
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -318,7 +222,7 @@ export function CharacterCardEditor({
                       { value: 'very_informal', label: 'Very Informal' },
                     ] as const
                   ).map((option) => (
-                    <button
+                    <Button variant="ghost"
                       key={option.value}
                       onClick={() => setFormality(option.value)}
                       style={{
@@ -338,7 +242,7 @@ export function CharacterCardEditor({
                       }}
                     >
                       {option.label}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </div>
@@ -346,20 +250,19 @@ export function CharacterCardEditor({
               {/* Pronouns */}
               <div>
                 <label style={labelStyle}>Pronouns</label>
-                <input
+                <Input fullWidth
                   type="text"
-                  value={pronouns}
+                  aria-label="Pronouns" value={pronouns}
                   onChange={(e) => setPronouns(e.target.value)}
                   placeholder="e.g., he/him, she/her, they/them"
-                  style={inputStyle}
-                />
+                  />
               </div>
 
               {/* Speech Patterns */}
               <div>
                 <label style={labelStyle}>Speech Patterns</label>
-                <textarea
-                  value={speechPatterns}
+                <Textarea fullWidth
+                  aria-label="Speech Patterns" value={speechPatterns}
                   onChange={(e) => setSpeechPatterns(e.target.value)}
                   placeholder="Describe how this character speaks. E.g., 'Uses archaic language, speaks in third person occasionally, formal tone'"
                   style={textareaStyle}
@@ -370,13 +273,12 @@ export function CharacterCardEditor({
               {/* Sentence Endings */}
               <div>
                 <label style={labelStyle}>Sentence Endings / Particles</label>
-                <input
+                <Input fullWidth
                   type="text"
-                  value={sentenceEndings}
+                  aria-label="Sentence Endings / Particles" value={sentenceEndings}
                   onChange={(e) => setSentenceEndings(e.target.value)}
                   placeholder="e.g., 'Often ends with indeed or verily' or specific particles for Japanese"
-                  style={inputStyle}
-                />
+                  />
                 <p
                   style={{
                     margin: '4px 0 0',
@@ -391,8 +293,8 @@ export function CharacterCardEditor({
               {/* Notes */}
               <div>
                 <label style={labelStyle}>Additional Notes</label>
-                <textarea
-                  value={notes}
+                <Textarea fullWidth
+                  aria-label="Additional Notes" value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Any other notes about this character's voice, personality, or speech style..."
                   style={textareaStyle}
@@ -405,8 +307,8 @@ export function CharacterCardEditor({
           {activeTab === 'vocabulary' && (
             <div>
               <label style={labelStyle}>Vocabulary Notes</label>
-              <textarea
-                value={vocabularyNotes}
+              <Textarea fullWidth
+                aria-label="Vocabulary Notes" value={vocabularyNotes}
                 onChange={(e) => setVocabularyNotes(e.target.value)}
                 placeholder="Notes about specific vocabulary for this character. E.g., 'Avoid modern slang. Use archaic terms like thee/thou sparingly for emphasis. Prefers formal greetings.'"
                 style={{ ...textareaStyle, minHeight: '200px' }}
@@ -486,7 +388,7 @@ export function CharacterCardEditor({
                       <span style={{ fontSize: '13px', color: 'var(--hc-text-subtle)' }}>
                         Segment: {segId}
                       </span>
-                      <button
+                      <Button variant="ghost"
                         onClick={() =>
                           setExampleSegmentIds((prev) => prev.filter((id) => id !== segId))
                         }
@@ -501,7 +403,7 @@ export function CharacterCardEditor({
                         }}
                       >
                         Remove
-                      </button>
+                      </Button>
                     </div>
                   ))}
                 </div>
@@ -510,29 +412,7 @@ export function CharacterCardEditor({
           )}
         </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            padding: '16px 24px',
-            borderTop: '1px solid var(--hc-border)',
-          }}
-        >
-          <button onClick={onClose} className="btn btn-secondary">
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={isLoading || !name.trim() || !groupId}
-            className="btn btn-primary"
-            style={{ opacity: isLoading || !name.trim() || !groupId ? 0.5 : 1 }}
-          >
-            {isLoading ? 'Saving...' : isEditing ? 'Save Changes' : 'Create Character'}
-          </button>
-        </div>
-      </div>
-    </>
+        </fieldset>
+    </Modal>
   );
 }

@@ -5,6 +5,7 @@
  */
 
 import { useState, useCallback, useMemo } from 'react';
+import { Button, ContextMenu } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -29,7 +30,6 @@ import {
   Download as FileDownloadOutlinedIcon,
   ChevronDown as KeyboardArrowDownIcon,
   ChevronRight as KeyboardArrowRightIcon,
-  RefreshCw as RefreshOutlinedIcon,
   Folder as FolderOutlinedIcon,
   FolderOpen as FolderOpenOutlinedIcon,
 } from 'lucide-react';
@@ -203,17 +203,18 @@ function FileTreeItem({
             {node.name}
           </span>
         </button>
-        <button
+        <Button type="button" variant="ghost" size="xs" iconOnly
           onClick={(e) => {
             e.stopPropagation();
             onExport(file.id, file.filename);
           }}
-          className="icon-btn opacity-0 group-hover:opacity-100 transition-opacity"
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
           style={{ width: '24px', height: '24px', marginRight: '4px' }}
           title="Export file"
+          aria-label={`Export ${file.filename}`}
         >
           <FileDownloadOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
-        </button>
+        </Button>
       </div>
     </li>
   );
@@ -555,14 +556,14 @@ export function Sidebar() {
             <KeyboardArrowDownIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
             <span>Files</span>
           </h2>
-          <button
+          <Button type="button" variant="ghost" size="xs" iconOnly
             onClick={openImportFileModal}
-            className="icon-btn"
             style={{ width: '24px', height: '24px' }}
             title="Import file"
+            aria-label="Import file"
           >
             <AddIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-          </button>
+          </Button>
         </div>
 
         {/* File List */}
@@ -586,22 +587,12 @@ export function Sidebar() {
               >
                 No files imported
               </p>
-              <button
+              <Button type="button" variant="ghost" size="sm"
                 onClick={openImportFileModal}
-                style={{
-                  marginTop: '8px',
-                  fontSize: '14px',
-                  color: 'var(--hc-text-link)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  textDecoration: 'none',
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.textDecoration = 'underline'}
-                onMouseLeave={(e) => e.currentTarget.style.textDecoration = 'none'}
+                style={{ marginTop: '8px' }}
               >
                 Import a file
-              </button>
+              </Button>
             </div>
           ) : (
             <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
@@ -679,141 +670,19 @@ export function Sidebar() {
         </div>
       </div>
 
-      {/* File Context Menu */}
-      {contextMenu && (
-        <>
-          {/* Backdrop */}
-          <div
-            onClick={closeContextMenu}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 100,
-            }}
-          />
-          {/* Menu */}
-          <div
-            style={{
-              position: 'fixed',
-              left: contextMenu.x,
-              top: contextMenu.y,
-              minWidth: '160px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '6px',
-              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-              zIndex: 101,
-              overflow: 'hidden',
-              padding: '4px 0',
-            }}
-          >
-            <button
-              onClick={handleReimport}
-              disabled={isReimporting}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 12px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: isReimporting ? 'wait' : 'pointer',
-                textAlign: 'left',
-                opacity: isReimporting ? 0.5 : 1,
-              }}
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-            >
-              <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-              {isReimporting ? 'Reimporting...' : 'Reimport'}
-            </button>
-            <button
-              onClick={() => {
-                openExportFileModal(contextMenu.file.id, contextMenu.file.filename);
-                closeContextMenu();
-              }}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 12px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                textAlign: 'left',
-              }}
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-            >
-              <FileDownloadOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-              Export
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* Folder Context Menu */}
-      {folderContextMenu && (
-        <>
-          {/* Backdrop */}
-          <div
-            onClick={closeFolderContextMenu}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 100,
-            }}
-          />
-          {/* Menu */}
-          <div
-            style={{
-              position: 'fixed',
-              left: folderContextMenu.x,
-              top: folderContextMenu.y,
-              minWidth: '180px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '6px',
-              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-              zIndex: 101,
-              overflow: 'hidden',
-              padding: '4px 0',
-            }}
-          >
-            <button
-              onClick={handleBatchReimport}
-              disabled={isBatchReimporting || folderContextMenu.files.length === 0}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 12px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: isBatchReimporting ? 'wait' : 'pointer',
-                textAlign: 'left',
-                opacity: isBatchReimporting || folderContextMenu.files.length === 0 ? 0.5 : 1,
-              }}
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-            >
-              <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-              {isBatchReimporting
-                ? 'Reimporting...'
-                : `Reimport All (${folderContextMenu.files.length})`}
-            </button>
-          </div>
-        </>
-      )}
+      <ContextMenu position={contextMenu} onClose={closeContextMenu} label="File actions"
+        items={[{ id: 'reimport', actionId: 'reimport' }, { id: 'export', actionId: 'export' }]}
+        actions={[
+          { id: 'reimport', label: isReimporting ? 'Reimporting...' : 'Reimport', disabled: isReimporting, onInvoke: handleReimport },
+          { id: 'export', label: 'Export', onInvoke: () => {
+            if (contextMenu) openExportFileModal(contextMenu.file.id, contextMenu.file.filename);
+            closeContextMenu();
+          } },
+        ]} />
+      <ContextMenu position={folderContextMenu} onClose={closeFolderContextMenu} label="Folder actions"
+        items={[{ id: 'reimport-all', actionId: 'reimport-all' }]}
+        actions={[{ id: 'reimport-all', label: isBatchReimporting ? 'Reimporting...' : `Reimport All (${folderContextMenu?.files.length ?? 0})`,
+          disabled: isBatchReimporting || !folderContextMenu?.files.length, onInvoke: handleBatchReimport }]} />
     </aside>
   );
 }

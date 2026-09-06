@@ -5,6 +5,7 @@
  * Supports Android XML (strings.xml), XLIFF, DOCX, JSON, and more.
  */
 
+import { Button } from '../ui';
 import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -172,46 +173,17 @@ export function ImportFileModal() {
       onClose={closeImportFileModal}
       footer={
         <>
-          <button onClick={closeImportFileModal} className="btn btn-secondary">
+          <Button onClick={closeImportFileModal} variant="secondary">
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             onClick={handleImport}
             disabled={!selectedFile || isLoading}
-            className="btn btn-primary"
-            style={{ opacity: !selectedFile || isLoading ? 0.5 : 1 }}
+            variant="primary"
+            loading={isLoading}
           >
-            {isLoading ? (
-              <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <svg
-                  style={{
-                    animation: 'spin 1s linear infinite',
-                    width: '16px',
-                    height: '16px',
-                  }}
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    style={{ opacity: 0.25 }}
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                    fill="none"
-                  />
-                  <path
-                    style={{ opacity: 0.75 }}
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  />
-                </svg>
-                Importing...
-              </span>
-            ) : (
-              'Import file'
-            )}
-          </button>
+            {isLoading ? 'Importing...' : 'Import file'}
+          </Button>
         </>
       }
     >
@@ -235,13 +207,18 @@ export function ImportFileModal() {
           )}
 
           {/* File drop zone */}
-          <div
+          <Button
+            variant="outline"
+            fullWidth
             onClick={handleSelectFile}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
             style={{
               position: 'relative',
+              height: 'auto',
+              minWidth: 0,
+              whiteSpace: 'normal',
               padding: '32px',
               border: `2px dashed ${isDragging ? 'var(--hc-primary)' : selectedFile ? 'var(--hc-success)' : 'var(--hc-n40)'}`,
               borderRadius: '3px',
@@ -256,8 +233,8 @@ export function ImportFileModal() {
             }}
           >
             {selectedFile ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                <div
+              <span style={{ display: 'flex', alignItems: 'center', gap: '16px', minWidth: 0, width: '100%' }}>
+                <span
                   style={{
                     padding: '12px',
                     borderRadius: '3px',
@@ -269,11 +246,11 @@ export function ImportFileModal() {
                   ) : (
                     <DescriptionOutlinedIcon aria-hidden="true" size={24} style={{ flexShrink: 0, color: 'white' }} />
                   )}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <p
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span
                     style={{
-                      fontSize: '14px',
+                      display: 'block', fontSize: '14px',
                       fontWeight: 500,
                       color: 'var(--hc-text)',
                       overflow: 'hidden',
@@ -283,48 +260,48 @@ export function ImportFileModal() {
                     }}
                   >
                     {filename}
-                  </p>
-                  <p
+                  </span>
+                  <span
                     style={{
-                      fontSize: '14px',
+                      display: 'block', fontSize: '14px',
                       color: 'var(--hc-text-subtle)',
                       margin: 0,
                     }}
                   >
                     {detectedFormat?.name || 'Unknown format'} - Click to change
-                  </p>
-                </div>
+                  </span>
+                </span>
                 <CheckCircleOutlineIcon aria-hidden="true"
                   size={24} style={{ color: 'var(--hc-success)', flexShrink: 0 }}
                 />
-              </div>
+              </span>
             ) : (
-              <div style={{ textAlign: 'center' }}>
+              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', minWidth: 0, width: '100%' }}>
                 <FolderOpenOutlinedIcon aria-hidden="true"
                   size={48} style={{ flexShrink: 0, color: 'var(--hc-n200)', marginBottom: '12px' }}
                 />
-                <p
+                <span
                   style={{
-                    fontSize: '14px',
+                    display: 'block', fontSize: '14px',
                     fontWeight: 500,
                     color: 'var(--hc-text)',
                     margin: 0,
                   }}
                 >
                   Click to select a file
-                </p>
-                <p
+                </span>
+                <span
                   style={{
-                    fontSize: '12px',
+                    display: 'block', fontSize: '12px',
                     color: 'var(--hc-text-subtle)',
                     marginTop: '4px',
                   }}
                 >
                   or drag and drop here
-                </p>
-              </div>
+                </span>
+              </span>
             )}
-          </div>
+          </Button>
 
           {/* Supported formats grid */}
           <div>
@@ -343,7 +320,8 @@ export function ImportFileModal() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))',
+                minWidth: 0,
                 gap: '8px',
               }}
             >
@@ -352,6 +330,7 @@ export function ImportFileModal() {
                   key={format.id}
                   style={{
                     display: 'flex',
+                    minWidth: 0,
                     alignItems: 'center',
                     gap: '12px',
                     padding: '12px',
@@ -367,6 +346,7 @@ export function ImportFileModal() {
                   <div
                     style={{
                       padding: '6px',
+                      flexShrink: 0,
                       borderRadius: '3px',
                       backgroundColor: format.color,
                     }}
@@ -379,9 +359,7 @@ export function ImportFileModal() {
                         fontSize: '14px',
                         fontWeight: 500,
                         color: 'var(--hc-text)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        overflowWrap: 'anywhere',
                         margin: 0,
                       }}
                     >
@@ -391,9 +369,7 @@ export function ImportFileModal() {
                       style={{
                         fontSize: '12px',
                         color: 'var(--hc-text-subtle)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        overflowWrap: 'anywhere',
                         margin: 0,
                       }}
                     >

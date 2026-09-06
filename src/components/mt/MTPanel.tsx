@@ -9,6 +9,7 @@
  */
 
 import { useState, useCallback, useEffect } from 'react';
+import { Button, Input } from '../ui';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useMtStore } from '../../stores/mtStore';
@@ -264,21 +265,12 @@ export function MTPanel() {
             Machine Translation
           </span>
         </div>
-        <button
+        <Button variant="ghost" size="sm"
           onClick={() => setShowSettings(!showSettings)}
-          style={{
-            padding: '6px',
-            borderRadius: '50%',
-            transition: 'all 0.15s ease',
-            backgroundColor: showSettings ? 'var(--hc-primary-100)' : 'transparent',
-            color: showSettings ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-            border: 'none',
-            cursor: 'pointer',
-          }}
           title="MT Settings"
         >
           <SettingsOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-        </button>
+        </Button>
       </div>
 
       {/* Settings panel (collapsible) */}
@@ -307,21 +299,11 @@ export function MTPanel() {
             <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
               DeepL API Key
             </label>
-            <input
+            <Input aria-label="DeepL API Key" fullWidth size="sm"
               type="password"
               value={apiKeys.deepl}
               onChange={(e) => saveCloudKey('deepl', e.target.value)}
               placeholder="Enter DeepL API key..."
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                fontSize: '14px',
-                backgroundColor: 'var(--hc-bg-card)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '8px',
-                color: 'var(--hc-text)',
-                outline: 'none',
-              }}
             />
           </div>
 
@@ -330,21 +312,11 @@ export function MTPanel() {
             <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
               OpenAI API Key
             </label>
-            <input
+            <Input aria-label="OpenAI API Key" fullWidth size="sm"
               type="password"
               value={apiKeys.openai}
               onChange={(e) => saveCloudKey('openai', e.target.value)}
               placeholder="Enter OpenAI API key..."
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                fontSize: '14px',
-                backgroundColor: 'var(--hc-bg-card)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '8px',
-                color: 'var(--hc-text)',
-                outline: 'none',
-              }}
             />
           </div>
 
@@ -354,42 +326,22 @@ export function MTPanel() {
               <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
                 Ollama Endpoint
               </label>
-              <input
+              <Input aria-label="Ollama Endpoint" fullWidth size="sm"
                 type="text"
                 value={apiKeys.ollamaEndpoint}
                 onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaEndpoint: e.target.value }))}
                 placeholder="http://localhost:11434"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
             <div>
               <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
                 Ollama Model
               </label>
-              <input
+              <Input aria-label="Ollama Model" fullWidth size="sm"
                 type="text"
                 value={apiKeys.ollamaModel}
                 onChange={(e) => setApiKeys(prev => ({ ...prev, ollamaModel: e.target.value }))}
                 placeholder="llama3.2"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
           </div>
@@ -400,7 +352,7 @@ export function MTPanel() {
               <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
                 LM Studio Endpoint
               </label>
-              <input
+              <Input aria-label="LM Studio Endpoint" fullWidth size="sm"
                 type="text"
                 value={apiKeys.lmstudioEndpoint}
                 onChange={(e) => {
@@ -409,23 +361,13 @@ export function MTPanel() {
                   localStorage.setItem('housecat_lmstudio_endpoint', v);
                 }}
                 placeholder="http://localhost:1234/v1"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
             <div>
               <label style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px', display: 'block' }}>
                 LM Studio Model
               </label>
-              <input
+              <Input aria-label="LM Studio Model" fullWidth size="sm"
                 type="text"
                 value={apiKeys.lmstudioModel}
                 onChange={(e) => {
@@ -434,16 +376,6 @@ export function MTPanel() {
                   localStorage.setItem('housecat_lmstudio_model', v);
                 }}
                 placeholder="(loaded model id)"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
           </div>
@@ -454,7 +386,7 @@ export function MTPanel() {
               Custom Endpoint (OpenAI-compatible)
             </label>
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '8px' }}>
-              <input
+              <Input aria-label="Custom endpoint" fullWidth size="sm"
                 type="text"
                 value={apiKeys.compatEndpoint}
                 onChange={(e) => {
@@ -463,18 +395,8 @@ export function MTPanel() {
                   localStorage.setItem('housecat_compat_endpoint', v);
                 }}
                 placeholder="https://server/v1"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
-              <input
+              <Input aria-label="Custom API key" fullWidth size="sm"
                 type="password"
                 value={apiKeys.compatApiKey}
                 onChange={(e) => {
@@ -487,18 +409,8 @@ export function MTPanel() {
                     .catch(err => console.error('Failed to save API key:', err));
                 }}
                 placeholder="API key (optional)"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
-              <input
+              <Input aria-label="Custom model" fullWidth size="sm"
                 type="text"
                 value={apiKeys.compatModel}
                 onChange={(e) => {
@@ -507,16 +419,6 @@ export function MTPanel() {
                   localStorage.setItem('housecat_compat_model', v);
                 }}
                 placeholder="model name"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '14px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '8px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
           </div>
@@ -528,54 +430,25 @@ export function MTPanel() {
         padding: '12px',
         borderBottom: '1px solid var(--hc-border)',
       }}>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           {PROVIDERS.map((p) => (
-            <button
+            <Button variant={provider === p.id ? "secondary" : "ghost"} size="sm" aria-pressed={provider === p.id}
               key={p.id}
               onClick={() => setProvider(p.id)}
-              style={{
-                flex: 1,
-                padding: '10px 12px',
-                borderRadius: '12px',
-                fontSize: '12px',
-                fontWeight: 500,
-                transition: 'all 0.15s ease',
-                backgroundColor: provider === p.id ? 'var(--hc-primary-100)' : 'var(--hc-bg-subtle)',
-                color: provider === p.id ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-                border: provider === p.id ? '1px solid var(--hc-primary)' : '1px solid transparent',
-                cursor: 'pointer',
-              }}
               title={p.description}
             >
               {p.icon && <span style={{ marginRight: '4px' }}>{p.icon}</span>}
               {p.name}
-            </button>
+            </Button>
           ))}
         </div>
       </div>
 
       {/* Translate Button */}
       <div style={{ padding: '16px' }}>
-        <button
+        <Button variant="primary" fullWidth
           onClick={translate}
           disabled={!currentSegment || isTranslating}
-          style={{
-            width: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            borderRadius: '9999px',
-            fontWeight: 500,
-            fontSize: '14px',
-            transition: 'all 0.15s ease',
-            backgroundColor: (!currentSegment || isTranslating) ? 'var(--hc-bg-subtle)' : 'var(--hc-primary)',
-            color: (!currentSegment || isTranslating) ? 'var(--hc-text-subtle)' : 'white',
-            border: 'none',
-            cursor: (!currentSegment || isTranslating) ? 'not-allowed' : 'pointer',
-            boxShadow: (!currentSegment || isTranslating) ? 'none' : '0 2px 8px rgba(0,0,0,0.15)',
-          }}
         >
           {isTranslating ? (
             <>
@@ -588,7 +461,7 @@ export function MTPanel() {
               Translate with {PROVIDERS.find(p => p.id === provider)?.name}
             </>
           )}
-        </button>
+        </Button>
       </div>
 
       {/* Result / Error Display */}
@@ -609,28 +482,13 @@ export function MTPanel() {
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 500, fontSize: '14px' }}>Translation failed</div>
               <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{mtError}</div>
-              <button
+              <Button variant="ghost" size="sm"
                 onClick={translate}
                 disabled={isTranslating}
-                style={{
-                  marginTop: '8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '6px 12px',
-                  fontSize: '12px',
-                  fontWeight: 500,
-                  backgroundColor: 'rgba(255,255,255,0.2)',
-                  border: 'none',
-                  borderRadius: '9999px',
-                  cursor: isTranslating ? 'not-allowed' : 'pointer',
-                  color: 'inherit',
-                  transition: 'background-color 0.15s ease',
-                }}
               >
                 <RefreshOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0, animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
                 Retry
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -691,16 +549,7 @@ export function MTPanel() {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 {isStale && (
-                  <button
-                    style={{
-                      color: 'var(--hc-primary)',
-                      padding: '4px',
-                      borderRadius: '50%',
-                      backgroundColor: 'transparent',
-                      border: 'none',
-                      cursor: isTranslating ? 'not-allowed' : 'pointer',
-                      transition: 'background-color 0.15s ease',
-                    }}
+                  <Button variant="ghost" size="sm"
                     title="Re-translate current segment"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -709,19 +558,9 @@ export function MTPanel() {
                     disabled={isTranslating}
                   >
                     <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0, animation: isTranslating ? 'spin 1s linear infinite' : 'none' }} />
-                  </button>
+                  </Button>
                 )}
-                <button
-                  style={{
-                    color: 'var(--hc-text-subtle)',
-                    opacity: resultHovered ? 1 : 0,
-                    transition: 'opacity 0.15s ease',
-                    padding: '4px',
-                    borderRadius: '50%',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
+                <Button variant="ghost" size="sm"
                   title="Insert (Ctrl+M)"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -729,7 +568,7 @@ export function MTPanel() {
                   }}
                 >
                   <ContentPasteOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -783,28 +622,15 @@ export function MTPanel() {
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     {currentResult.alternatives.map((alt: string, idx: number) => (
-                      <button
+                      <Button variant="ghost" size="sm"
                         key={idx}
                         onClick={(e) => {
                           e.stopPropagation();
                           void insertText(alt);
                         }}
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          fontSize: '12px',
-                          color: 'var(--hc-text-subtle)',
-                          padding: '6px 8px',
-                          borderRadius: '8px',
-                          backgroundColor: 'transparent',
-                          border: 'none',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                        }}
                       >
                         {alt}
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 </div>

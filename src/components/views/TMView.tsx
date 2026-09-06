@@ -4,6 +4,8 @@
  * Full-page view for managing translation memories.
  */
 
+import { Button, Input } from '../ui';
+
 import { useEffect, useState } from 'react';
 import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -79,55 +81,23 @@ export function TMView() {
             >
               Translation Memories
             </h2>
-            <button
+            <Button variant="ghost" type="button" iconOnly aria-label="Create new TM"
               onClick={openNewTmModal}
-              style={{
-                padding: '8px',
-                borderRadius: '4px',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--hc-primary)',
-              }}
               title="Create new TM"
-              onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-              onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
               <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
-            </button>
+            </Button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative' }}>
-            <MagnifyingGlassIcon aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: '12px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                width: '16px',
-                height: '16px',
-                color: 'var(--hc-text-subtle)',
-              }}
-            />
-            <input
+            <Input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search TMs"
+              leftIcon={<MagnifyingGlassIcon aria-hidden="true" style={{ width: 16, height: 16 }} />}
               placeholder="Search TMs..."
-              style={{
-                width: '100%',
-                paddingLeft: '36px',
-                paddingRight: '12px',
-                paddingTop: '8px',
-                paddingBottom: '8px',
-                backgroundColor: 'var(--hc-bg-input)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                outline: 'none',
-              }}
             />
           </div>
         </div>
@@ -161,51 +131,18 @@ export function TMView() {
               }}
             >
               <p>No translation memories</p>
-              <button
+              <Button variant="ghost" type="button"
                 onClick={openNewTmModal}
-                style={{
-                  marginTop: '8px',
-                  color: 'var(--hc-primary)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                  textDecoration: 'underline',
-                }}
               >
                 Create one
-              </button>
+              </Button>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               {filteredTms.map((tm) => (
-                <button
+                <Button variant="ghost" type="button" aria-pressed={selectedTm?.id === tm.id} style={{ display: "block", width: "100%", textAlign: "left", backgroundColor: selectedTm?.id === tm.id ? "var(--hc-primary-subtle)" : undefined }}
                   key={tm.id}
                   onClick={() => setSelectedTm(tm)}
-                  style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '12px',
-                    borderRadius: '4px',
-                    border: selectedTm?.id === tm.id
-                      ? '1px solid var(--hc-primary)'
-                      : '1px solid transparent',
-                    backgroundColor: selectedTm?.id === tm.id
-                      ? 'var(--hc-primary-subtle)'
-                      : 'transparent',
-                    cursor: 'pointer',
-                    transition: 'background-color 0.15s',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (selectedTm?.id !== tm.id) {
-                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (selectedTm?.id !== tm.id) {
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                    }
-                  }}
                 >
                   <div
                     style={{
@@ -256,7 +193,7 @@ export function TMView() {
                   >
                     {tm.entry_count.toLocaleString()} entries
                   </div>
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -296,67 +233,25 @@ export function TMView() {
               </div>
 
               <div style={{ display: 'flex', gap: '8px' }}>
-                <button
+                <Button variant="outline" type="button"
                   onClick={() => setImportModalOpen(true)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 12px',
-                    fontSize: '14px',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '4px',
-                    backgroundColor: 'transparent',
-                    color: 'var(--hc-text)',
-                    cursor: 'pointer',
-                  }}
                   title="Import TMX"
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
                   <ArrowDownTrayIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Import
-                </button>
-                <button
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 12px',
-                    fontSize: '14px',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '4px',
-                    backgroundColor: 'transparent',
-                    color: 'var(--hc-text)',
-                    cursor: 'pointer',
-                  }}
+                </Button>
+                <Button variant="outline" type="button"
                   title="Export TMX"
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
                   <ArrowUpTrayIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Export
-                </button>
-                <button
+                </Button>
+                <Button variant="danger" type="button"
                   onClick={() => handleDelete(selectedTm.id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 12px',
-                    fontSize: '14px',
-                    border: '1px solid var(--hc-danger)',
-                    borderRadius: '4px',
-                    backgroundColor: 'transparent',
-                    color: 'var(--hc-danger)',
-                    cursor: 'pointer',
-                  }}
-                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-danger-subtle)'}
-                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
                   <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Delete
-                </button>
+                </Button>
               </div>
             </div>
 

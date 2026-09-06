@@ -212,110 +212,6 @@ a:hover {
   color: var(--hc-n900);
 }
 
-/* Buttons */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 12px;
-  font-family: inherit;
-  font-size: var(--hc-text-base);
-  font-weight: 500;
-  line-height: 1.42857;
-  border: none;
-  border-radius: var(--hc-radius-sm);
-  cursor: pointer;
-  transition: background-color 0.1s ease, color 0.1s ease;
-  white-space: nowrap;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  background-color: var(--hc-primary);
-  color: var(--hc-text-inverse);
-}
-
-.btn-primary:hover:not(:disabled) {
-  background-color: var(--hc-primary-hover);
-}
-
-.btn-secondary {
-  background-color: var(--hc-n30);
-  color: var(--hc-text);
-}
-
-.btn-secondary:hover:not(:disabled) {
-  background-color: var(--hc-n40);
-}
-
-.btn-subtle {
-  background-color: transparent;
-  color: var(--hc-text-subtle);
-}
-
-.btn-subtle:hover:not(:disabled) {
-  background-color: var(--hc-bg-hover);
-  color: var(--hc-text);
-}
-
-.btn-link {
-  background-color: transparent;
-  color: var(--hc-text-link);
-  padding: 0;
-}
-
-.btn-link:hover:not(:disabled) {
-  color: var(--hc-text-link-hover);
-  text-decoration: underline;
-}
-
-/* Form inputs */
-.input {
-  width: 100%;
-  padding: 8px 10px;
-  font-family: inherit;
-  font-size: var(--hc-text-base);
-  line-height: 1.42857;
-  color: var(--hc-text);
-  background-color: var(--hc-bg-input);
-  border: 2px solid var(--hc-border);
-  border-radius: var(--hc-radius-sm);
-  transition: background-color 0.1s ease, border-color 0.1s ease;
-}
-
-.input::placeholder {
-  color: var(--hc-text-subtlest);
-}
-
-.input:hover:not(:disabled):not(:focus) {
-  background-color: var(--hc-bg-input-hover);
-}
-
-.input:focus {
-  background-color: var(--hc-n0);
-  border-color: var(--hc-border-focused);
-  outline: none;
-}
-
-.input:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* Select inputs */
-.select {
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236B778C' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  padding-right: 32px;
-}
-
 /* Labels */
 .label {
   display: block;
@@ -442,27 +338,6 @@ a:hover {
   color: var(--hc-text-subtle);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-/* Icon button */
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  background: transparent;
-  border: none;
-  border-radius: var(--hc-radius-sm);
-  color: var(--hc-text-subtle);
-  cursor: pointer;
-  transition: background-color 0.1s ease, color 0.1s ease;
-}
-
-.icon-btn:hover {
-  background-color: var(--hc-bg-hover);
-  color: var(--hc-text);
 }
 
 /* Tooltip-style section headers */

@@ -16,6 +16,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { PhaseTimeline } from './PhaseTimeline';
 import { UnattributedSpeakersPanel } from './UnattributedSpeakersPanel';
 import { toast } from '../ui/Toast';
+import { Button } from '../ui/Button';
 import { sortPhases } from '../../types/voice';
 
 import {
@@ -136,24 +137,26 @@ export function VoiceView() {
             Voice
           </h2>
           <div style={{ display: 'flex', gap: '4px' }}>
-            <button
+            <Button
               type="button"
-              className="icon-btn"
+              variant="ghost"
+              size="sm"
               onClick={() => void reload()}
               disabled={isLoading}
               title="Reload characters, phases and boundaries"
             >
               <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="icon-btn"
+              variant="ghost"
+              size="sm"
               onClick={() => void handleNewCharacter()}
               title="Create a character"
               style={{ color: 'var(--hc-primary)' }}
             >
               <AddIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -173,13 +176,16 @@ export function VoiceView() {
               const phaseCount = (phasesByCharacter[character.id] ?? []).length;
 
               return (
-                <button
+                <Button
                   key={character.id}
                   type="button"
+                  variant="ghost"
+                  fullWidth
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedId(character.id)}
                   style={{
                     width: '100%',
-                    display: 'flex',
+                    display: 'block',
                     alignItems: 'center',
                     gap: '8px',
                     padding: '10px 12px',
@@ -193,16 +199,11 @@ export function VoiceView() {
                     backgroundColor: isSelected ? 'var(--hc-bg-selected)' : 'transparent',
                     color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text)',
                   }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent';
-                  }}
                 >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}>
                   <PersonOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                   >
                     {character.name}
                   </span>
@@ -217,7 +218,8 @@ export function VoiceView() {
                   >
                     {phaseCount}
                   </span>
-                </button>
+                  </span>
+                </Button>
               );
             })
           )}
@@ -255,15 +257,15 @@ export function VoiceView() {
           />
           <span style={{ flex: 1 }} />
           {tab === 'phases' && selected && (
-            <button
+            <Button
               type="button"
-              className="btn btn-primary"
+              variant="primary"
               onClick={() => void handleNewPhase()}
               style={{ margin: '8px 0' }}
             >
               <AddIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               New phase
-            </button>
+            </Button>
           )}
         </div>
 
@@ -335,8 +337,11 @@ function TabButton({
   label: string;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      leftIcon={icon}
+      aria-pressed={active}
       onClick={onClick}
       style={{
         display: 'flex',
@@ -352,9 +357,8 @@ function TabButton({
         borderBottom: active ? '2px solid var(--hc-primary)' : '2px solid transparent',
       }}
     >
-      {icon}
       {label}
-    </button>
+    </Button>
   );
 }
 

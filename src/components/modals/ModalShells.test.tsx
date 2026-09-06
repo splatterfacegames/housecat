@@ -6,18 +6,19 @@ import { ImportFileModal } from './ImportFileModal';
 import { ExportFileModal } from './ExportFileModal';
 import { useSettingsStore } from '../../stores/settingsStore';
 
-const mocks = vi.hoisted(() => ({ close: vi.fn(), create: vi.fn(), importFile: vi.fn(), open: vi.fn() }));
+const mocks = vi.hoisted(() => ({ close: vi.fn(), create: vi.fn(), importFile: vi.fn(), open: vi.fn(), transitioning: false }));
 vi.mock('../../lib/tauri', () => ({ openDialog: mocks.open, saveDialog: mocks.open }));
 vi.mock('../../stores/uiStore', () => ({ useUIStore: () => ({
   closeNewProjectModal: mocks.close, closeSettingsModal: mocks.close,
   closeImportFileModal: mocks.close, addNotification: vi.fn(),
 }) }));
 vi.mock('../../stores/projectStore', () => ({ useProjectStore: () => ({
-  currentProject: { id: 'project' }, createProject: mocks.create, importFile: mocks.importFile, isLoading: false, error: null,
+  currentProject: { id: 'project' }, createProject: mocks.create, importFile: mocks.importFile, isLoading: false, isTransitioning: mocks.transitioning, error: null,
 }) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.transitioning = false;
   useSettingsStore.setState(state => ({ settings: { ...state.settings, theme: 'light', preferred_languages: ['en', 'de'] } }));
 });
 afterEach(cleanup);
@@ -59,6 +60,19 @@ describe('Actual application modal shells', () => {
     await screen.findByDisplayValue('C:/projects/example');
     fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
     expect(mocks.create).toHaveBeenCalledWith('Example', 'en', 'de', 'C:/projects/example');
+  });
+
+  it('prevents another creation from the modal while a project transition is pending', async () => {
+    mocks.transitioning = true;
+    mocks.open.mockResolvedValue('B:\\projects\\example');
+    render(<NewProjectModal />);
+    fireEvent.change(screen.getByLabelText('Project Name'), { target: { value: 'Example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Browse folders' }));
+    await screen.findByDisplayValue('B:\\projects\\example');
+    const create = screen.getByRole('button', { name: /Create project|Creating/ });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(create);
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it('cancels an actual Settings theme preview through Escape', () => {

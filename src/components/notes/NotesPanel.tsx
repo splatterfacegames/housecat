@@ -7,6 +7,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import { Button, Textarea } from '../ui';
 import { useEditorStore } from '../../stores/editorStore';
 import { segmentApi } from '../../lib/api';
 import { toast } from '../ui/Toast';
@@ -184,80 +185,42 @@ export function NotesPanel() {
         backgroundColor: 'var(--hc-bg-subtle)',
       }}>
         {/* Note type selector */}
-        <div style={{ display: 'flex', gap: '4px', marginBottom: '8px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
           {(Object.keys(NOTE_TYPE_CONFIG) as NoteType[]).map((type) => {
             const config = NOTE_TYPE_CONFIG[type];
             const Icon = config.icon;
             const isSelected = newNoteType === type;
 
             return (
-              <button
+              <Button variant={isSelected ? "secondary" : "ghost"} size="sm" aria-pressed={isSelected}
                 key={type}
                 onClick={() => setNewNoteType(type)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '4px 8px',
-                  fontSize: '12px',
-                  borderRadius: '9999px',
-                  transition: 'all 0.15s ease',
-                  backgroundColor: isSelected ? config.bgColor : 'transparent',
-                  color: isSelected ? config.color : 'var(--hc-text-subtle)',
-                  fontWeight: isSelected ? 500 : 400,
-                  border: 'none',
-                  cursor: 'pointer',
-                }}
                 title={config.label}
               >
                 <Icon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                 <span>{config.label}</span>
-              </button>
+              </Button>
             );
           })}
         </div>
 
         {/* Note input */}
-        <div style={{ position: 'relative' }}>
-          <textarea
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
+          <Textarea fullWidth size="sm" aria-label="New note"
             value={newNoteContent}
             onChange={(e) => setNewNoteContent(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Add a note... (Ctrl+Enter to submit)"
             rows={2}
-            style={{
-              width: '100%',
-              padding: '8px 40px 8px 12px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '12px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-              resize: 'none',
-              lineHeight: 1.5,
-            }}
           />
-          <button
+          <Button variant="primary" size="sm"
             onClick={handleAddNote}
             disabled={isAdding || !newNoteContent.trim()}
-            style={{
-              position: 'absolute',
-              right: '8px',
-              bottom: '8px',
-              padding: '6px',
-              borderRadius: '50%',
-              color: 'var(--hc-primary)',
-              backgroundColor: 'transparent',
-              border: 'none',
-              cursor: (isAdding || !newNoteContent.trim()) ? 'not-allowed' : 'pointer',
-              opacity: (isAdding || !newNoteContent.trim()) ? 0.3 : 1,
-              transition: 'all 0.15s ease',
-            }}
             title="Add note (Ctrl+Enter)"
           >
             <SendOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-          </button>
+            Add note
+          </Button>
         </div>
       </div>
     </div>

@@ -23,45 +23,45 @@ to `d4262e42eb4f54998a9f7d7b3294f09fa23640e8` initially.
 
 ## 1. Installed dependency and application shell
 
-- [ ] Pin the shared npm dependency in `package.json`, reconcile React peers,
+- [x] Pin the shared npm dependency in `package.json`, reconcile React peers,
   and install into this consumer. Verify package exports resolve from node_modules.
-- [ ] Add `src/components/workspace/HousecatWorkspace.tsx` consuming
+- [x] Add `src/components/workspace/HousecatWorkspace.tsx` consuming
   `WorkspaceShell`, with stable panel registrations, shared preference adapter,
   a common action catalog, theme, project title, and status.
-- [ ] Add `src/components/workspace/actions.ts` exporting application actions
+- [x] Add `src/components/workspace/actions.ts` exporting application actions
   and menu definitions; callbacks call existing stores with context guards.
-- [ ] Replace App's Header/Sidebar framing with the shared shell. Keep modals
+- [x] Replace App's Header/Sidebar framing with the shared shell. Keep modals
   and existing domain panels reachable; remove the duplicate palette listener.
-- [ ] Test rendered shared menus/palette, unavailable import/export, settings
+- [x] Test rendered shared menus/palette, unavailable import/export, settings
   action and project welcome after setup. Run focused tests and typecheck.
 
 ## 2. Common controls, theme and settings
 
-- [ ] Inventory imports of MUI, Emotion, Heroicons and local generic wrappers.
+- [x] Inventory imports of MUI, Emotion, Heroicons and local generic wrappers.
   Migrate each control consumer; extend the upstream library for reusable gaps.
-- [ ] Replace the theme table with shared token consumption and transitional
+- [x] Replace the theme table with shared token consumption and transitional
   aliases. Ensure portals and pre-auth/setup surfaces receive the same theme.
-- [ ] Register settings categories/fields with shared SettingsScreen and existing
+- [x] Register settings categories/fields with shared SettingsScreen and existing
   persistence callbacks, preserving provider and credential domain editors.
-- [ ] Remove obsolete Header, palette, runtime Emotion provider and dependencies
+- [x] Remove obsolete Header, palette, runtime Emotion provider and dependencies
   after their final consumers migrate. Adapt behavioral tests to shared UI.
 - [ ] Verify production assets and native token styles under unchanged CSP;
   resolve library nonce support upstream if required.
 
 ## 3. Domain workspaces and docking
 
-- [ ] Split editor tool panels from fixed wrappers into shared DockPanel
+- [x] Split editor tool panels from fixed wrappers into shared DockPanel
   registrations. Preserve one editor/save authority and draft-safe navigation.
-- [ ] Migrate project, context, TM, glossary, voice, prompts, Git and QA
+- [x] Migrate project, context, TM, glossary, voice, prompts, Git and QA
   presentation to shared controls; preserve all domain actions and error states.
 - [ ] Verify compact layout, persistence/reload, resizing, floating, keyboard
   panel movement, modal focus, IME and Space text entry.
 
 ## 4. Shared native host
 
-- [ ] Pin tools-frontend-host-tauri to the same published revision as npm in
+- [x] Pin tools-frontend-host-tauri to the same published revision as npm in
   `src-tauri/Cargo.toml`; register plugin and scoped main/host-* capability.
-- [ ] Create app-specific host adapter: connect to bootstrap project, register
+- [x] Create app-specific host adapter: connect to bootstrap project, register
   all panels, acknowledge only after ready, synchronize committed domain state,
   dispose polling on teardown, and report transfer/project-switch failures.
 - [ ] Exercise native secondary creation, same-project edit visibility, source

@@ -5,6 +5,10 @@
  * prompt crafting, character voice analysis, and terminology suggestions.
  */
 
+import { Button } from '../ui/Button';
+import { Input, Textarea } from '../ui/Input';
+import { Select } from '../ui/Select';
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useChatStore } from '../../stores/chatStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -227,25 +231,16 @@ export function LLMChatPanel() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           {/* Session selector */}
           <div style={{ position: 'relative' }}>
-            <button
+            <Button type="button" size="sm" variant="secondary"
+              aria-expanded={showSessionList}
               onClick={() => setShowSessionList(!showSessionList)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 8px',
-                fontSize: '12px',
-                backgroundColor: 'transparent',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                color: 'var(--hc-text-subtle)',
-                cursor: 'pointer',
-              }}
             >
-              <ArticleOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
-              {session?.name || 'No session'}
-              <ExpandMoreOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
-            </button>
+              <span className="inline-flex items-center gap-1.5">
+                <ArticleOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
+                {session?.name || 'No session'}
+                <ExpandMoreOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
+              </span>
+            </Button>
 
             {showSessionList && (
               <>
@@ -300,7 +295,7 @@ export function LLMChatPanel() {
                     ))}
                   </div>
                   <div style={{ borderTop: '1px solid var(--hc-border)', padding: '4px' }}>
-                    <button
+                    <Button type="button" size="sm" variant="secondary"
                       onClick={() => {
                         const context = currentProject ? {
                           projectId: currentProject.id,
@@ -310,23 +305,12 @@ export function LLMChatPanel() {
                         createSession(context);
                         setShowSessionList(false);
                       }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        width: '100%',
-                        padding: '8px 12px',
-                        fontSize: '13px',
-                        backgroundColor: 'transparent',
-                        color: 'var(--hc-primary)',
-                        border: 'none',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <AddOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                      New chat
-                    </button>
+                      style={{ width: '100%', textAlign: 'left' }}>
+                      <span className="inline-flex items-center gap-1.5">
+                        <AddOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+                        New chat
+                      </span>
+                    </Button>
                   </div>
                 </div>
               </>
@@ -334,36 +318,24 @@ export function LLMChatPanel() {
           </div>
 
           {/* Clear chat */}
-          <button
+          <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Clear chat"
             onClick={() => clearSession()}
-            style={{
-              padding: '6px',
-              borderRadius: '4px',
-              backgroundColor: 'transparent',
-              color: 'var(--hc-text-subtle)',
-              border: 'none',
-              cursor: 'pointer',
-            }}
             title="Clear chat"
           >
-            <DeleteOutlineOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <DeleteOutlineOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            </span>
+          </Button>
 
           {/* Settings */}
-          <button
+          <Button type="button" size="sm" variant={showSettings ? "primary" : "ghost"} iconOnly aria-label="Chat settings" aria-pressed={showSettings}
             onClick={() => setShowSettings(!showSettings)}
-            style={{
-              padding: '6px',
-              borderRadius: '4px',
-              backgroundColor: showSettings ? 'var(--hc-primary-subtle)' : 'transparent',
-              color: showSettings ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-              border: 'none',
-              cursor: 'pointer',
-            }}
             title="Chat settings"
           >
-            <SettingsOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <SettingsOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            </span>
+          </Button>
         </div>
       </div>
 
@@ -391,27 +363,15 @@ export function LLMChatPanel() {
               >
                 API protocol
               </label>
-              <select
+              <Select aria-label="API protocol" options={[{ value: "openai_compatible", label: "OpenAI-compatible (LM Studio, vLLM, llama.cpp, OpenRouter…)" }, { value: "ollama", label: "Ollama native API" }]}
                 value={protocol}
-                onChange={(event) => {
-                  const next = event.target.value as 'openai_compatible' | 'ollama';
+                onChange={(value) => {
+                  const next = String(value) as 'openai_compatible' | 'ollama';
                   setProtocol(next);
                   setEndpoint(next === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1');
                   setModel('');
                 }}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '13px',
-                  backgroundColor: 'var(--hc-bg-card)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '6px',
-                  color: 'var(--hc-text)',
-                }}
-              >
-                <option value="openai_compatible">OpenAI-compatible (LM Studio, vLLM, llama.cpp, OpenRouter…)</option>
-                <option value="ollama">Ollama native API</option>
-              </select>
+                style={{ width: '100%' }} />
             </div>
 
             {/* Endpoint */}
@@ -430,38 +390,22 @@ export function LLMChatPanel() {
                 API endpoint
               </label>
               <div style={{ display: 'flex', gap: '8px' }}>
-                <input
+                <Input containerClassName="flex-1 min-w-0" aria-label="API endpoint"
                   type="text"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
                   placeholder={protocol === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234/v1'}
-                  style={{
-                    flex: 1,
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    backgroundColor: 'var(--hc-bg-card)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '6px',
-                    color: 'var(--hc-text)',
-                    outline: 'none',
-                  }}
-                />
-                <button
+                  style={{ flex: 1 }} />
+                <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Test connection"
                   onClick={() => checkConnection().then(connected => {
                     if (connected) loadModels();
                   })}
-                  style={{
-                    padding: '8px',
-                    backgroundColor: 'var(--hc-bg-card)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '6px',
-                    color: 'var(--hc-text-subtle)',
-                    cursor: 'pointer',
-                  }}
                   title="Test connection"
                 >
-                  <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-                </button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+                  </span>
+                </Button>
               </div>
             </div>
 
@@ -480,7 +424,7 @@ export function LLMChatPanel() {
                 >
                   API key (optional)
                 </label>
-                <input
+                <Input fullWidth aria-label="API key (optional)"
                   type="password"
                   value={apiKey}
                   onChange={(event) => setApiKey(event.target.value)}
@@ -491,17 +435,7 @@ export function LLMChatPanel() {
                   }}
                   placeholder="Not required for most local servers"
                   autoComplete="off"
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    backgroundColor: 'var(--hc-bg-card)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '6px',
-                    color: 'var(--hc-text)',
-                    boxSizing: 'border-box',
-                  }}
-                />
+                  style={{ width: '100%' }} />
               </div>
             )}
 
@@ -521,26 +455,14 @@ export function LLMChatPanel() {
                 Model
               </label>
               <div style={{ position: 'relative' }}>
-                <button
+                <Button type="button" size="sm" variant="secondary"
+                  aria-label="Model"
+                  aria-expanded={showModelDropdown}
+                  rightIcon={<ExpandMoreOutlinedIcon aria-hidden="true" size={18} />}
                   onClick={() => setShowModelDropdown(!showModelDropdown)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    width: '100%',
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    backgroundColor: 'var(--hc-bg-card)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '6px',
-                    color: 'var(--hc-text)',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  <span>{model}</span>
-                  <ExpandMoreOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-                </button>
+                  style={{ justifyContent: 'space-between', width: '100%', textAlign: 'left' }}>
+                  {model}
+                </Button>
 
                 {showModelDropdown && (
                   <>
@@ -623,18 +545,13 @@ export function LLMChatPanel() {
           }}
         >
           <span>{session.context.segmentIds.length} segment(s) in context</span>
-          <button
+          <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Clear segment context"
             onClick={() => useChatStore.getState().clearContext()}
-            style={{
-              padding: '2px',
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: 'var(--hc-primary)',
-              cursor: 'pointer',
-            }}
           >
-            <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
+            </span>
+          </Button>
         </div>
       )}
 
@@ -649,30 +566,16 @@ export function LLMChatPanel() {
         }}
       >
         {quickActions.map(action => (
-          <button
+          <Button type="button" size="sm" variant="secondary"
             key={action.id}
             onClick={() => handleQuickAction(action.prompt)}
             disabled={!currentSegment}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: 500,
-              backgroundColor: 'var(--hc-bg-subtle)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '9999px',
-              color: currentSegment ? 'var(--hc-text)' : 'var(--hc-text-subtle)',
-              cursor: currentSegment ? 'pointer' : 'not-allowed',
-              whiteSpace: 'nowrap',
-              opacity: currentSegment ? 1 : 0.5,
-              transition: 'all 0.15s ease',
-            }}
-          >
-            {action.icon}
-            {action.label}
-          </button>
+            style={{ whiteSpace: 'nowrap' }}>
+            <span className="inline-flex items-center gap-1.5">
+              {action.icon}
+              {action.label}
+            </span>
+          </Button>
         ))}
       </div>
 
@@ -690,18 +593,13 @@ export function LLMChatPanel() {
           }}
         >
           <span>{error}</span>
-          <button
+          <Button type="button" size="sm" variant="ghost" iconOnly aria-label="Dismiss chat error"
             onClick={clearError}
-            style={{
-              padding: '2px',
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: 'var(--hc-danger)',
-              cursor: 'pointer',
-            }}
           >
-            <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
+            </span>
+          </Button>
         </div>
       )}
 
@@ -763,63 +661,35 @@ export function LLMChatPanel() {
             alignItems: 'flex-end',
           }}
         >
-          <textarea
+          <Textarea containerClassName="flex-1 min-w-0" aria-label="Chat message"
             ref={inputRef}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Ask about translation, prompts, terminology..."
             rows={1}
-            style={{
-              flex: 1,
-              padding: '10px 14px',
-              fontSize: '14px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '12px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-              resize: 'none',
-              minHeight: '40px',
-              maxHeight: '120px',
-              lineHeight: 1.4,
-              fontFamily: 'inherit',
-            }}
             onInput={(e) => {
               // Auto-resize
               const target = e.target as HTMLTextAreaElement;
               target.style.height = 'auto';
               target.style.height = `${Math.min(target.scrollHeight, 120)}px`;
             }}
-          />
-          <button
+            style={{ flex: 1, resize: 'none', minHeight: '40px', maxHeight: '120px' }} />
+          <Button type="button" size="sm" variant="primary" iconOnly aria-label="Send message (Enter)"
             onClick={handleSend}
             disabled={!inputValue.trim() || isLoading || isStreaming}
-            style={{
-              padding: '10px',
-              backgroundColor: (!inputValue.trim() || isLoading || isStreaming)
-                ? 'var(--hc-bg-subtle)'
-                : 'var(--hc-primary)',
-              color: (!inputValue.trim() || isLoading || isStreaming)
-                ? 'var(--hc-text-subtle)'
-                : 'white',
-              border: 'none',
-              borderRadius: '12px',
-              cursor: (!inputValue.trim() || isLoading || isStreaming)
-                ? 'not-allowed'
-                : 'pointer',
-              transition: 'all 0.15s ease',
-            }}
             title="Send message (Enter)"
           >
-            {isLoading || isStreaming ? (
-              <RefreshOutlinedIcon aria-hidden="true"
-                size={20} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }}
-              />
-            ) : (
-              <SendOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            )}
-          </button>
+            <span className="inline-flex items-center gap-1.5">
+              {isLoading || isStreaming ? (
+                <RefreshOutlinedIcon aria-hidden="true"
+                  size={20} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }}
+                />
+              ) : (
+                <SendOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
+              )}
+            </span>
+          </Button>
         </div>
         <div
           style={{

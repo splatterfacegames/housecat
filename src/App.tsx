@@ -36,6 +36,7 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 import { BatchTranslationDialog } from './components/translation/BatchTranslationDialog';
 import { SetupWizard } from './components/modals/SetupWizard';
 import { KeyboardShortcutsDialog } from './components/help/KeyboardShortcutsDialog';
+import { AddGlossaryTermDialog } from './components/glossary/AddGlossaryTermDialog';
 
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
@@ -54,6 +55,8 @@ function App() {
     closeBatchTranslationModal,
     keyboardShortcutsModalOpen,
     closeKeyboardShortcutsModal,
+    addGlossaryTermModalOpen,
+    closeAddGlossaryTermModal,
   } = useUIStore();
   const { settings, loadSettings, isLoading: settingsLoading } = useSettingsStore();
 
@@ -183,6 +186,7 @@ function App() {
       </HousecatWorkspace>}
       
       <div inert={nativeFrozen || undefined}>{/* Modals */}
+      <AddGlossaryTermDialog isOpen={addGlossaryTermModalOpen} onClose={closeAddGlossaryTermModal} />
       <KeyboardShortcutsDialog isOpen={keyboardShortcutsModalOpen} onClose={closeKeyboardShortcutsModal} />
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}

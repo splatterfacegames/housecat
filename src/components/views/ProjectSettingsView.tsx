@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { Button, Input, Checkbox } from '../ui';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -125,20 +126,11 @@ export function ProjectSettingsView() {
               >
                 Project Name
               </label>
-              <input
+              <Input fullWidth
                 type="text"
+                aria-label="Project Name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--hc-bg-input)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '4px',
-                  fontSize: '14px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                }}
               />
             </div>
 
@@ -161,21 +153,11 @@ export function ProjectSettingsView() {
                 >
                   Source Language
                 </label>
-                <input
+                <Input fullWidth
                   type="text"
+                  aria-label="Source Language"
                   value={currentProject.source_lang}
                   disabled
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    backgroundColor: 'var(--hc-bg-input)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '4px',
-                    fontSize: '14px',
-                    color: 'var(--hc-text)',
-                    opacity: 0.5,
-                    cursor: 'not-allowed',
-                  }}
                 />
               </div>
               <div>
@@ -190,21 +172,11 @@ export function ProjectSettingsView() {
                 >
                   Target Language
                 </label>
-                <input
+                <Input fullWidth
                   type="text"
+                  aria-label="Target Language"
                   value={currentProject.target_lang}
                   disabled
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    backgroundColor: 'var(--hc-bg-input)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '4px',
-                    fontSize: '14px',
-                    color: 'var(--hc-text)',
-                    opacity: 0.5,
-                    cursor: 'not-allowed',
-                  }}
                 />
               </div>
             </div>
@@ -262,15 +234,9 @@ export function ProjectSettingsView() {
                       onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
                       onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-card)'}
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={selectedTms.includes(tm.id)}
                         onChange={() => toggleTm(tm.id)}
-                        style={{
-                          width: '16px',
-                          height: '16px',
-                          cursor: 'pointer',
-                        }}
                       />
                       <div style={{ flex: 1 }}>
                         <div
@@ -325,6 +291,7 @@ export function ProjectSettingsView() {
               </label>
               <input
                 type="range"
+                aria-label={`Fuzzy Match Threshold: ${matchThreshold}%`}
                 min="50"
                 max="99"
                 value={matchThreshold}
@@ -344,15 +311,9 @@ export function ProjectSettingsView() {
                 cursor: 'pointer',
               }}
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={autoPropagate}
                 onChange={(e) => setAutoPropagate(e.target.checked)}
-                style={{
-                  width: '16px',
-                  height: '16px',
-                  cursor: 'pointer',
-                }}
               />
               <span
                 style={{
@@ -368,24 +329,11 @@ export function ProjectSettingsView() {
 
         {/* Save button */}
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button
+          <Button
             onClick={handleSave}
-            style={{
-              padding: '8px 16px',
-              backgroundColor: 'var(--hc-primary)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              fontSize: '14px',
-              fontWeight: 500,
-              cursor: 'pointer',
-              transition: 'opacity 0.15s',
-            }}
-            onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
-            onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
           >
             Save Changes
-          </button>
+          </Button>
         </div>
 
         {/* Danger Zone */}
@@ -423,34 +371,12 @@ export function ProjectSettingsView() {
           </p>
 
           {!showDeleteConfirm ? (
-            <button
+            <Button variant="danger"
               onClick={() => setShowDeleteConfirm(true)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 16px',
-                backgroundColor: 'transparent',
-                color: 'var(--hc-red-600)',
-                border: '1px solid var(--hc-red-300)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                fontWeight: 500,
-                cursor: 'pointer',
-                transition: 'all 0.15s',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--hc-red-100)';
-                e.currentTarget.style.borderColor = 'var(--hc-red-400)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent';
-                e.currentTarget.style.borderColor = 'var(--hc-red-300)';
-              }}
             >
               <DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               Delete Project
-            </button>
+            </Button>
           ) : (
             <div
               style={{
@@ -469,43 +395,25 @@ export function ProjectSettingsView() {
               >
                 To confirm deletion, type <strong>{currentProject.name}</strong> below:
               </p>
-              <input
+              <Input fullWidth
                 type="text"
+                aria-label="Confirm project name"
                 value={deleteConfirmText}
                 onChange={(e) => setDeleteConfirmText(e.target.value)}
                 placeholder="Type project name to confirm"
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--hc-bg-input)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '4px',
-                  fontSize: '14px',
-                  color: 'var(--hc-text)',
-                  outline: 'none',
-                  marginBottom: '12px',
-                }}
                 autoFocus
               />
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                <button
+                <Button variant="outline"
                   onClick={() => {
                     setShowDeleteConfirm(false);
                     setDeleteConfirmText('');
                   }}
-                  style={{
-                    padding: '8px 16px',
-                    backgroundColor: 'transparent',
-                    color: 'var(--hc-text)',
-                    border: '1px solid var(--hc-border)',
-                    borderRadius: '4px',
-                    fontSize: '14px',
-                    cursor: 'pointer',
-                  }}
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button variant="danger"
+                  loading={isDeleting}
                   onClick={async () => {
                     if (deleteConfirmText !== currentProject.name) return;
                     setIsDeleting(true);
@@ -521,26 +429,10 @@ export function ProjectSettingsView() {
                     }
                   }}
                   disabled={deleteConfirmText !== currentProject.name || isDeleting}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '8px 16px',
-                    backgroundColor: deleteConfirmText === currentProject.name
-                      ? 'var(--hc-red-500)'
-                      : 'var(--hc-red-200)',
-                    color: 'white',
-                    border: 'none',
-                    borderRadius: '4px',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    cursor: deleteConfirmText === currentProject.name ? 'pointer' : 'not-allowed',
-                    opacity: isDeleting ? 0.7 : 1,
-                  }}
                 >
                   <DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   {isDeleting ? 'Deleting...' : 'Delete Project'}
-                </button>
+                </Button>
               </div>
             </div>
           )}

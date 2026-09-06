@@ -7,7 +7,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
-import { SettingsScreen } from '@jethac/tools-frontend-stack/ui';
+import { Button, Input, Select, SettingsScreen } from '@jethac/tools-frontend-stack/ui';
 import { createHousecatSettingsRegistration, persistHousecatSettings } from '../../lib/settingsRegistration';
 import {
   Check as CheckIcon,
@@ -47,7 +47,7 @@ export function SettingsModal() {
   return <SettingsScreen registration={registration} initialValues={initialValues} open onOpenChange={open => { if (!open) requestClose(); }} extensionSections={[
     { id: 'languages', label: 'Languages', description: 'Choose your preferred working languages. Save languages here before closing Settings.', content: <>
       <LanguageSettings settings={localSettings} updateSetting={updateSetting} />
-      <button type="button" className="btn btn-primary" disabled={isLoading} onClick={() => void saveLanguages()}>Save languages</button>
+      <Button type="button" variant="primary" disabled={isLoading} onClick={() => void saveLanguages()}>Save languages</Button>
       {languageStatus && <p role={languageStatus.error ? 'alert' : 'status'}>{languageStatus.message}</p>}
     </> },
     { id: 'backup', label: 'Backups', description: 'Database backups and data recovery.', content: <BackupSettings /> },
@@ -103,23 +103,13 @@ function BackupSettings() {
           (the 10 most recent backups are kept).
         </p>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button
+          <Button
             onClick={handleBackupNow}
             disabled={backupState.busy}
-            style={{
-              padding: '8px 16px',
-              fontSize: '13px',
-              fontWeight: 500,
-              backgroundColor: 'var(--hc-bg-card)',
-              color: 'var(--hc-text)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '4px',
-              cursor: backupState.busy ? 'wait' : 'pointer',
-              opacity: backupState.busy ? 0.6 : 1,
-            }}
+            variant="secondary"
           >
             {backupState.busy ? 'Backing up...' : 'Back up now'}
-          </button>
+          </Button>
           {backupState.message && (
             <span
               style={{
@@ -181,79 +171,19 @@ function LanguageSettings({ settings, updateSetting }: SettingsTabProps) {
             {ALL_LANGUAGES.map((lang) => {
               const isSelected = selectedLanguages.includes(lang.code);
               return (
-                <button
+                <Button
                   key={lang.code}
                   aria-pressed={isSelected}
                   onClick={() => toggleLanguage(lang.code)}
                   type="button"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '8px 10px',
-                    borderRadius: '4px',
-                    border: isSelected
-                      ? '2px solid var(--hc-primary)'
-                      : '2px solid transparent',
-                    backgroundColor: isSelected
-                      ? 'var(--hc-primary-subtle)'
-                      : 'transparent',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    transition: 'all 0.15s',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = 'transparent';
-                    }
-                  }}
+                  variant={isSelected ? 'secondary' : 'ghost'}
+                  size="sm"
+                  fullWidth
+                  leftIcon={isSelected ? <CheckIcon size={14} /> : undefined}
+                  style={{ justifyContent: 'flex-start', textAlign: 'left' }}
                 >
-                  <div
-                    style={{
-                      width: '18px',
-                      height: '18px',
-                      borderRadius: '3px',
-                      border: isSelected ? 'none' : '2px solid var(--hc-border)',
-                      backgroundColor: isSelected ? 'var(--hc-primary)' : 'transparent',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {isSelected && (
-                      <CheckIcon aria-hidden="true" size={12} style={{ flexShrink: 0, color: 'white' }} />
-                    )}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontSize: '13px',
-                        fontWeight: 500,
-                        color: 'var(--hc-text)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {lang.name}
-                    </div>
-                  </div>
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      color: 'var(--hc-text-subtlest)',
-                      fontFamily: 'monospace',
-                    }}
-                  >
-                    {lang.code}
-                  </span>
-                </button>
+                  {lang.name} <span style={{ fontFamily: 'monospace', color: 'var(--hc-text-subtle)' }}>{lang.code}</span>
+                </Button>
               );
             })}
           </div>
@@ -473,17 +403,6 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
     detectOllama();
   }, []);
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '8px 12px',
-    fontSize: '14px',
-    backgroundColor: 'var(--hc-bg-input)',
-    border: '1px solid var(--hc-border)',
-    borderRadius: '3px',
-    color: 'var(--hc-text)',
-    outline: 'none',
-  };
-
   const cardStyle: React.CSSProperties = {
     padding: '16px',
     backgroundColor: 'var(--hc-bg-subtle)',
@@ -507,7 +426,7 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
 
       {Object.values(credentials.errors).some(Boolean) && <div role="alert">
         {Object.entries(credentials.errors).map(([provider, message]) => message && <p key={provider}>{message}</p>)}
-        {credentials.hasUnsaved() && <button type="button" onClick={() => void credentials.flushAll()}>Retry credential saves</button>}
+        {credentials.hasUnsaved() && <Button type="button" variant="secondary" onClick={() => void credentials.flushAll()}>Retry credential saves</Button>}
       </div>}
 
       {/* Ollama native API (optional) */}
@@ -560,27 +479,15 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Translation Model */}
             <div>
-              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
-                Translation Model
-              </label>
-              <select
+              <Select fullWidth label="Ollama translation model"
                 value={ollamaStatus.translationModel}
-                onChange={(e) => {
-                  const model = e.target.value;
+                options={ollamaStatus.models.map(model => ({ value: model.name, label: model.name }))}
+                onChange={(model) => {
+                  if (typeof model !== 'string') return;
                   setOllamaStatus(prev => ({ ...prev, translationModel: model }));
                   localStorage.setItem('housecat_ollama_translation_model', model);
                 }}
-                style={{
-                  ...inputStyle,
-                  cursor: 'pointer',
-                }}
-              >
-                {ollamaStatus.models.map((model) => (
-                  <option key={model.name} value={model.name}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
+              />
               <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
                 Used for auto-translation (recommended: translategemma:12b)
               </p>
@@ -588,27 +495,15 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
 
             {/* Commit Message Model */}
             <div>
-              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
-                Commit Message Model
-              </label>
-              <select
+              <Select fullWidth label="Ollama commit message model"
                 value={ollamaStatus.commitModel}
-                onChange={(e) => {
-                  const model = e.target.value;
+                options={ollamaStatus.models.map(model => ({ value: model.name, label: model.name }))}
+                onChange={(model) => {
+                  if (typeof model !== 'string') return;
                   setOllamaStatus(prev => ({ ...prev, commitModel: model }));
                   localStorage.setItem('housecat_ollama_commit_model', model);
                 }}
-                style={{
-                  ...inputStyle,
-                  cursor: 'pointer',
-                }}
-              >
-                {ollamaStatus.models.map((model) => (
-                  <option key={model.name} value={model.name}>
-                    {model.name}
-                  </option>
-                ))}
-              </select>
+              />
               <p style={{ fontSize: '11px', color: '#9ca3af', marginTop: '4px' }}>
                 Used for generating commit messages (recommended: gemma4:e4b)
               </p>
@@ -679,27 +574,15 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
         {lmStudioStatus.running && lmStudioStatus.models.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '6px' }}>
-                Translation Model
-              </label>
-              <select
+              <Select fullWidth label="LM Studio translation model"
                 value={lmStudioStatus.model}
-                onChange={(e) => {
-                  const model = e.target.value;
+                options={lmStudioStatus.models.map(model => ({ value: model.id, label: model.id }))}
+                onChange={(model) => {
+                  if (typeof model !== 'string') return;
                   setLmStudioStatus(prev => ({ ...prev, model }));
                   localStorage.setItem('housecat_lmstudio_model', model);
                 }}
-                style={{
-                  ...inputStyle,
-                  cursor: 'pointer',
-                }}
-              >
-                {lmStudioStatus.models.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.id}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
             <p style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
               Endpoint: {lmStudioStatus.endpoint} • {lmStudioStatus.models.length} models available
@@ -735,8 +618,9 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
           vLLM, llama.cpp, LiteLLM, OpenRouter, or any server speaking the OpenAI API.
         </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <input
+          <Input fullWidth
             type="text"
+            label="Custom endpoint URL"
             placeholder="API root, e.g. https://openrouter.ai/api/v1"
             value={customCompat.endpoint}
             onChange={(e) => {
@@ -744,10 +628,9 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
               setCustomCompat(prev => ({ ...prev, endpoint: v, testResult: null }));
               localStorage.setItem('housecat_compat_endpoint', v);
             }}
-            style={inputStyle}
           />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-            <input
+            <Input fullWidth
               type="password"
               placeholder="API key (optional for local servers)"
               aria-label="OpenAI-compatible API key"
@@ -758,10 +641,10 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
                 credentials.update('openai_compatible', v);
                 setCustomCompat(prev => ({ ...prev, testResult: null }));
               }}
-              style={inputStyle}
             />
-            <input
+            <Input fullWidth
               type="text"
+              label="Custom endpoint model"
               placeholder="Model name"
               value={customCompat.model}
               onChange={(e) => {
@@ -769,27 +652,16 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
                 setCustomCompat(prev => ({ ...prev, model: v }));
                 localStorage.setItem('housecat_compat_model', v);
               }}
-              style={inputStyle}
             />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <button
+            <Button
               onClick={testCustomEndpoint}
               disabled={customCompat.testing || !customCompat.endpoint.trim()}
-              style={{
-                padding: '8px 16px',
-                fontSize: '13px',
-                fontWeight: 500,
-                backgroundColor: 'var(--hc-bg-card)',
-                color: 'var(--hc-text)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                cursor: customCompat.testing || !customCompat.endpoint.trim() ? 'not-allowed' : 'pointer',
-                opacity: customCompat.testing || !customCompat.endpoint.trim() ? 0.5 : 1,
-              }}
+              variant="secondary"
             >
               {customCompat.testing ? 'Testing...' : 'Test Connection'}
-            </button>
+            </Button>
             {customCompat.testResult === true && (
               <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 500 }}>
                 ✓ Connected
@@ -815,14 +687,13 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
         >
           DeepL
         </h4>
-        <input
+        <Input fullWidth
           type="password"
           placeholder={credentials.loaded ? 'API Key' : 'Loading...'}
           aria-label="DeepL API key"
           value={credentials.drafts.deepl}
           onChange={(e) => credentials.update('deepl', e.target.value)}
           disabled={!credentials.loaded}
-          style={inputStyle}
         />
         <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>
           Stored in the system credential store.
@@ -840,14 +711,13 @@ function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredent
         >
           OpenAI
         </h4>
-        <input
+        <Input fullWidth
           type="password"
           placeholder={credentials.loaded ? 'API Key' : 'Loading...'}
           aria-label="OpenAI API key"
           value={credentials.drafts.openai}
           onChange={(e) => credentials.update('openai', e.target.value)}
           disabled={!credentials.loaded}
-          style={inputStyle}
         />
         <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>
           Stored in the system credential store.

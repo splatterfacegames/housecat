@@ -4,6 +4,7 @@
  * Clean Atlassian-style dialog for creating a new translation project.
  */
 
+import { Button, Input, Select } from '../ui';
 import { useState, useMemo } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -26,24 +27,9 @@ const labelStyle: React.CSSProperties = {
   letterSpacing: '0.04em',
 };
 
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-n0)',
-  border: '1px solid var(--hc-n40)',
-  borderRadius: '3px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-};
-
-const selectStyle: React.CSSProperties = {
-  ...inputStyle,
-  cursor: 'pointer',
-};
-
 export function NewProjectModal() {
-  const { createProject, isLoading, error } = useProjectStore();
+  const { createProject, isLoading, isTransitioning, error } = useProjectStore();
+  const isBusy = isLoading || isTransitioning;
   const { closeNewProjectModal } = useUIStore();
   const { settings } = useSettingsStore();
 
@@ -98,20 +84,20 @@ export function NewProjectModal() {
       onClose={closeNewProjectModal}
       footer={
         <>
-          <button
+          <Button
             onClick={closeNewProjectModal}
-            className="btn btn-secondary"
+            variant="secondary"
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             onClick={handleCreate}
-            disabled={!isValid || isLoading}
-            className="btn btn-primary"
-            style={{ opacity: !isValid || isLoading ? 0.5 : 1 }}
+            disabled={!isValid || isBusy}
+            variant="primary"
+            loading={isBusy}
           >
-            {isLoading ? 'Creating...' : 'Create project'}
-          </button>
+            {isBusy ? 'Creating...' : 'Create project'}
+          </Button>
         </>
       }
     >
@@ -143,13 +129,13 @@ export function NewProjectModal() {
           {/* Project name */}
           <div>
             <label htmlFor="project-name" style={labelStyle}>Project Name</label>
-            <input
+            <Input
               id="project-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="My Translation Project"
-              style={inputStyle}
+              fullWidth
               autoFocus
             />
           </div>
@@ -164,33 +150,11 @@ export function NewProjectModal() {
           >
             <div>
               <label htmlFor="project-source" style={labelStyle}>Source Language</label>
-              <select
-                id="project-source"
-                value={sourceLang}
-                onChange={(e) => setSourceLang(e.target.value)}
-                style={selectStyle}
-              >
-                {preferredLanguages.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.name} ({lang.code})
-                  </option>
-                ))}
-              </select>
+              <Select id="project-source" value={sourceLang} onChange={(value) => setSourceLang(String(value))} options={preferredLanguages.map((lang) => ({ value: lang.code, label: `${lang.name} (${lang.code})` }))} fullWidth />
             </div>
             <div>
               <label htmlFor="project-target" style={labelStyle}>Target Language</label>
-              <select
-                id="project-target"
-                value={targetLang}
-                onChange={(e) => setTargetLang(e.target.value)}
-                style={selectStyle}
-              >
-                {preferredLanguages.map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.name} ({lang.code})
-                  </option>
-                ))}
-              </select>
+              <Select id="project-target" value={targetLang} onChange={(value) => setTargetLang(String(value))} options={preferredLanguages.map((lang) => ({ value: lang.code, label: `${lang.name} (${lang.code})` }))} fullWidth />
             </div>
           </div>
 
@@ -210,27 +174,23 @@ export function NewProjectModal() {
           <div>
             <label htmlFor="project-folder" style={labelStyle}>Project Folder</label>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <input
+              <Input
                 type="text"
                 id="project-folder"
                 value={path}
                 placeholder="Select a folder..."
-                style={{ ...inputStyle, flex: 1 }}
+                containerClassName="flex-1"
                 readOnly
               />
-              <button
+              <Button
                 onClick={handleSelectPath}
-                className="btn btn-secondary"
+                variant="secondary"
                 title="Browse folders"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '8px 12px',
-                }}
+                aria-label="Browse folders"
+                iconOnly
               >
                 <FolderOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-              </button>
+              </Button>
             </div>
           </div>
         </div>

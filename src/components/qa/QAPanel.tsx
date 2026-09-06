@@ -6,10 +6,11 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { Button } from '../ui';
 import { useEditorStore } from '../../stores/editorStore';
 import { qaApi } from '../../lib/api';
 import type { QaResult, QaIssue } from '../../types';
-import { CollapsiblePanel } from '../common/CollapsiblePanel';
+import { Toolbar } from '@jethac/tools-frontend-stack/ui';
 
 // Icons
 import {
@@ -20,7 +21,6 @@ import {
   RefreshCw as RefreshOutlinedIcon,
   EyeOff as VisibilityOffOutlinedIcon,
   Eye as VisibilityOutlinedIcon,
-  ListChecks as FactCheckOutlinedIcon,
 } from 'lucide-react';
 
 // Global store for ignored QA issues (keyed by segment ID + rule type + message hash)
@@ -101,38 +101,14 @@ export function QAPanel() {
   }
 
   return (
-    <CollapsiblePanel
-      panelType="qa"
-      title="QA Check"
-      icon={<FactCheckOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />}
-      badge={qaResult && qaResult.issues.length > 0 && (
-        <SeveritySummary issues={qaResult.issues} />
-      )}
-      headerActions={
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            runQaCheck();
-          }}
-          disabled={isLoading}
-          style={{
-            color: 'var(--hc-text-subtle)',
-            padding: '6px',
-            borderRadius: '50%',
-            backgroundColor: 'transparent',
-            border: 'none',
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-            opacity: isLoading ? 0.5 : 1,
-            transition: 'all 0.15s ease',
-          }}
-          title="Re-run QA"
-        >
-          <RefreshOutlinedIcon aria-hidden="true"
-            size={18} style={{ flexShrink: 0, animation: isLoading ? 'spin 1s linear infinite' : 'none', }}
-          />
-        </button>
-      }
-    >
+    <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <Toolbar label="QA actions">
+        {qaResult && qaResult.issues.length > 0 && <SeveritySummary issues={qaResult.issues} />}
+        <Button variant="ghost" size="sm" onClick={() => void runQaCheck()} disabled={isLoading} title="Re-run QA">
+          <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ animation: isLoading ? 'spin 1s linear infinite' : 'none' }} />
+          Re-run QA
+        </Button>
+      </Toolbar>
       {/* Content */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px' }}>
         {isLoading ? (
@@ -182,19 +158,8 @@ export function QAPanel() {
                 })()}
               </div>
               {qaResult.issues.some(i => isIssueIgnored(i)) && (
-                <button
+                <Button variant="ghost" size="sm"
                   onClick={() => setShowIgnored(!showIgnored)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontSize: '12px',
-                    color: 'var(--hc-text-subtle)',
-                    backgroundColor: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    transition: 'color 0.15s ease',
-                  }}
                   title={showIgnored ? 'Hide ignored issues' : 'Show ignored issues'}
                 >
                   {showIgnored ? (
@@ -203,7 +168,7 @@ export function QAPanel() {
                     <VisibilityOffOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   )}
                   {showIgnored ? 'Hide ignored' : 'Show all'}
-                </button>
+                </Button>
               )}
             </div>
             {qaResult.issues
@@ -230,7 +195,7 @@ export function QAPanel() {
           </div>
         )}
       </div>
-    </CollapsiblePanel>
+    </div>
   );
 }
 
@@ -299,7 +264,6 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
   isIgnored?: boolean;
   onToggleIgnore?: () => void;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
 
   const getIcon = () => {
     switch (issue.severity) {
@@ -335,8 +299,6 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
         backgroundColor: getBgColor(),
         opacity: isIgnored ? 0.5 : 1,
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
         <div style={{ marginTop: '2px', flexShrink: 0 }}>{getIcon()}</div>
@@ -351,19 +313,8 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
               {issue.message}
             </div>
             {onToggleIgnore && (
-              <button
+              <Button variant="ghost" size="sm"
                 onClick={onToggleIgnore}
-                style={{
-                  flexShrink: 0,
-                  padding: '4px',
-                  borderRadius: '50%',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  color: isIgnored ? 'var(--hc-text-subtle)' : 'var(--hc-text-subtlest)',
-                  opacity: isIgnored ? 1 : (isHovered ? 1 : 0),
-                }}
                 title={isIgnored ? 'Show this warning' : 'Ignore this warning'}
               >
                 {isIgnored ? (
@@ -371,7 +322,7 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
                 ) : (
                   <VisibilityOffOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 )}
-              </button>
+              </Button>
             )}
           </div>
           <div style={{

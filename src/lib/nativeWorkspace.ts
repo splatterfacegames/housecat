@@ -30,6 +30,9 @@ export interface NativeWorkspaceState {
   host: WindowHostSession | null; ready: boolean; busy: boolean; error: string | null; ownsWorkspace: boolean;
 }
 const sameSelection = (a: EditorSelectionIds, b: EditorSelectionIds) => a.fileId === b.fileId && a.segmentId === b.segmentId;
+class CommittedHydrationChanged extends Error {
+  constructor() { super('Editor context changed during committed hydration'); }
+}
 
 /** DB-only hydration: no authority bypass is opened while requests are in flight. */
 export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
@@ -41,13 +44,32 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
         segmentId: segment?.project_id === project.currentProject?.id ? segment?.id ?? null : null } };
   };
   async function hydrateSelection(projectId: string, selection: EditorSelectionIds | null, current: () => boolean) {
+    if (selection !== null) return hydrateSelectionOnce(projectId, selection, current);
+    // Initial local selection follows auto-import completion. Explicit remote IDs never do.
+    const deadline = Date.now() + 10000;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      while (current() && snapshot().projectId === projectId &&
+        (useProjectStore.getState().isLoading || snapshot().transitioning)) {
+        if (useEditorStore.getState().isDirty) throw new Error('Committed hydration cannot replace a dirty draft');
+        if (Date.now() >= deadline) throw new Error('Project initialization has not settled; retry when imports finish');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      if (!current()) return;
+      try { await hydrateSelectionOnce(projectId, null, current); return; }
+      catch (error) {
+        if (!(error instanceof CommittedHydrationChanged) || snapshot().projectId !== projectId || attempt === 3) throw error;
+      }
+    }
+  }
+  async function hydrateSelectionOnce(projectId: string, selection: EditorSelectionIds | null, current: () => boolean) {
     const initial = snapshot();
     const initialSegment = useEditorStore.getState().currentSegment;
     const valid = () => {
       if (!current()) return false;
       if (useEditorStore.getState().isDirty) throw new Error('Committed hydration cannot replace a dirty draft');
-      if (snapshot().projectId !== projectId || snapshot().transitioning || !sameSelection(initial.selection, snapshot().selection)
-        || useEditorStore.getState().currentSegment !== initialSegment) throw new Error('Editor context changed during committed hydration');
+      if (snapshot().projectId !== projectId || snapshot().transitioning || (selection === null && useProjectStore.getState().isLoading)
+        || !sameSelection(initial.selection, snapshot().selection)
+        || useEditorStore.getState().currentSegment !== initialSegment) throw new CommittedHydrationChanged();
       return true;
     };
     if (!valid()) return;
@@ -60,7 +82,8 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     const rows = fileId ? await segmentApi.listByFile(fileId) : await segmentApi.listByProject(projectId);
     if (!valid()) return;
     if (rows.some(row => row.project_id !== projectId || (fileId && row.file_id !== fileId))) throw new Error('Committed editor rows belong to another project or file');
-    const selected = selection ? rows.find(row => row.id === selection.segmentId) ?? null : rows[0] ?? null;
+    const selected = selection ? rows.find(row => row.id === selection.segmentId) ?? null
+      : rows.find(row => row.id === initial.selection.segmentId) ?? rows[0] ?? null;
     if (selection?.segmentId && !selected) throw new Error('Selected segment is no longer available');
     const context = selected ? await segmentApi.getWithContext(selected.id) : null;
     if (!valid()) return;

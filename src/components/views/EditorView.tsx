@@ -21,7 +21,6 @@ import { BatchQaDialog } from '../qa/BatchQaDialog';
 import { StatisticsDialog } from '../project/StatisticsDialog';
 import { PreTranslationDialog } from '../project/PreTranslationDialog';
 import { FindReplaceDialog } from '../editor/FindReplaceDialog';
-import { AddGlossaryTermDialog } from '../glossary/AddGlossaryTermDialog';
 import { SegmentHistoryPanel } from '../editor/SegmentHistoryPanel';
 
 export function EditorView() {
@@ -51,8 +50,6 @@ export function EditorView() {
     closePretranslateModal,
     findReplaceModalOpen,
     closeFindReplaceModal,
-    addGlossaryTermModalOpen,
-    closeAddGlossaryTermModal,
   } = useUIStore();
 
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -229,12 +226,6 @@ export function EditorView() {
       <FindReplaceDialog
         isOpen={findReplaceModalOpen}
         onClose={closeFindReplaceModal}
-      />
-
-      {/* Add Glossary Term Dialog */}
-      <AddGlossaryTermDialog
-        isOpen={addGlossaryTermModalOpen}
-        onClose={closeAddGlossaryTermModal}
       />
 
       {/* Segment History Panel */}

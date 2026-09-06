@@ -128,6 +128,10 @@ export const AutoComplete = memo(function AutoComplete({
   const { currentSegment } = useEditorStore();
   const { currentMatches } = useTmStore();
   const { currentProject } = useProjectStore();
+  const projectId = currentProject?.id;
+  const segmentId = currentSegment?.id;
+  const source = currentSegment?.source;
+  const glossaryKey = JSON.stringify(currentProject?.settings.glossary_ids ?? []);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [glossaryTerms, setGlossaryTerms] = useState<GlossaryEntry[]>([]);
@@ -142,15 +146,14 @@ export const AutoComplete = memo(function AutoComplete({
 
   // Load glossary terms when source segment changes
   useEffect(() => {
-    if (!currentSegment || !currentProject?.settings.glossary_ids?.length) {
-      setGlossaryTerms([]);
-      return;
-    }
+    const glossaryIds: string[] = JSON.parse(glossaryKey);
+    setGlossaryTerms([]);
+    if (!projectId || !segmentId || source === undefined || !glossaryIds.length) return;
 
     let cancelled = false;
     glossaryApi.findMatchingTerms(
-      currentSegment.source,
-      currentProject.settings.glossary_ids
+      source,
+      glossaryIds
     ).then((terms) => {
       if (!cancelled) setGlossaryTerms(terms);
     }).catch(() => {
@@ -159,7 +162,7 @@ export const AutoComplete = memo(function AutoComplete({
     return () => {
       cancelled = true;
     };
-  }, [currentSegment, currentProject?.settings.glossary_ids]);
+  }, [projectId, segmentId, source, glossaryKey]);
 
   // Build translation history from TM
   useEffect(() => {

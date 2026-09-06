@@ -60,6 +60,20 @@ it('preserves the draft through every filter family', () => {
   }
 });
 
+it('applies the toolbar select values and exposes the active QA filter', () => {
+  useEditorStore.setState({ loadQaResults: vi.fn() });
+  render(<EditorView />);
+  fireEvent.change(screen.getByLabelText('Segment status filter'), { target: { value: 'approved' } });
+  expect(useEditorStore.getState().filterStatus).toBe('approved');
+  fireEvent.change(screen.getByLabelText('Match type filter'), { target: { value: 'exact' } });
+  expect(useEditorStore.getState().filterMatchType).toBe('exact');
+  fireEvent.click(screen.getByRole('button', { name: 'QA' }));
+  expect(screen.getByRole('button', { name: 'QA Issues (0)' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filters and search' }));
+  expect(screen.getByRole('button', { name: 'QA' }).getAttribute('aria-pressed')).toBe('false');
+  expect(useEditorStore.getState().editingTarget).toBe('Unfinished translation');
+});
+
 it('does not reload typed next-row work when delayed statistics replace project and file objects', async () => {
   // Match App's session-owned data effect alongside the editor panel.
   function EditorSession() {

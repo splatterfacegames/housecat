@@ -7,6 +7,7 @@
  */
 
 import { useState, useMemo, useEffect, useRef } from 'react';
+import { Button, Input } from '../ui';
 import { useTmStore } from '../../stores/tmStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -86,7 +87,7 @@ export function TMPanel() {
         textTransform: 'uppercase',
         letterSpacing: '0.05em',
       }}>
-        <button
+        <Button variant="ghost"
           onClick={() => setTmPanelTab('matches')}
           style={{
             flex: 1,
@@ -100,8 +101,8 @@ export function TMPanel() {
           }}
         >
           Matches ({currentMatches.length})
-        </button>
-        <button
+        </Button>
+        <Button variant="ghost"
           onClick={() => setTmPanelTab('concordance')}
           style={{
             flex: 1,
@@ -115,7 +116,7 @@ export function TMPanel() {
           }}
         >
           Concordance
-        </button>
+        </Button>
       </div>
 
       {/* Content */}
@@ -280,17 +281,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
             </span>
           )}
         </div>
-        <button
-          style={{
-            color: 'var(--hc-text-subtle)',
-            opacity: isHovered ? 1 : 0,
-            transition: 'opacity 0.15s ease',
-            padding: '4px',
-            borderRadius: '50%',
-            backgroundColor: 'transparent',
-            border: 'none',
-            cursor: 'pointer',
-          }}
+        <Button variant="ghost" iconOnly size="xs"
           title="Insert (Ctrl+Num)"
           onClick={(e) => {
             e.stopPropagation();
@@ -298,7 +289,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
           }}
         >
           <ContentPasteOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-        </button>
+        </Button>
       </div>
 
       <div style={{ padding: '16px', fontSize: '14px' }}>
@@ -545,33 +536,15 @@ function ConcordancePanel({
         backgroundColor: 'var(--hc-bg-subtle)',
       }}>
         <div style={{ position: 'relative' }}>
-          <SearchOutlinedIcon aria-hidden="true"
-            size={18} style={{ flexShrink: 0, position: 'absolute',
-              left: '12px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)', }}
-          />
-          <input
+          <Input fullWidth
+            leftIcon={<SearchOutlinedIcon aria-hidden="true" size={18} />}
+            aria-label="Search translation memory"
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Search TM..."
-            style={{
-              width: '100%',
-              paddingLeft: '40px',
-              paddingRight: '16px',
-              paddingTop: '10px',
-              paddingBottom: '10px',
-              backgroundColor: 'var(--hc-bg-card)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '9999px',
-              fontSize: '14px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-            }}
           />
         </div>
       </div>

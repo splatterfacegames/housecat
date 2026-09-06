@@ -6,6 +6,8 @@
  * information about the game/project being translated.
  */
 
+import { Button, Input, Textarea } from '../ui';
+
 import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { projectContextApi } from '../../lib/projectContextApi';
@@ -94,24 +96,7 @@ const labelHintStyle: CSSProperties = {
   marginLeft: '8px',
 };
 
-const inputStyle: CSSProperties = {
-  padding: '10px 12px',
-  backgroundColor: 'var(--hc-bg-input)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '6px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  transition: 'border-color 0.15s',
-};
 
-const textareaStyle: CSSProperties = {
-  ...inputStyle,
-  minHeight: '100px',
-  resize: 'vertical',
-  fontFamily: 'inherit',
-  lineHeight: '1.5',
-};
 
 const rowStyle: CSSProperties = {
   display: 'grid',
@@ -119,24 +104,7 @@ const rowStyle: CSSProperties = {
   gap: '16px',
 };
 
-const buttonStyle: CSSProperties = {
-  padding: '8px 16px',
-  fontSize: '14px',
-  fontWeight: 500,
-  borderRadius: '6px',
-  cursor: 'pointer',
-  display: 'flex',
-  alignItems: 'center',
-  gap: '6px',
-  transition: 'opacity 0.15s',
-};
 
-const primaryButtonStyle: CSSProperties = {
-  ...buttonStyle,
-  backgroundColor: 'var(--hc-primary)',
-  color: 'white',
-  border: 'none',
-};
 
 const statusStyle: CSSProperties = {
   display: 'flex',
@@ -265,17 +233,12 @@ export function ProjectContextView() {
           )}
 
           {/* Save button */}
-          <button
+          <Button variant="primary" type="button"
             onClick={handleSave}
             disabled={isSaving || !hasChanges}
-            style={{
-              ...primaryButtonStyle,
-              opacity: isSaving || !hasChanges ? 0.5 : 1,
-              cursor: isSaving || !hasChanges ? 'not-allowed' : 'pointer',
-            }}
           >
             {isSaving ? 'Saving...' : 'Save Changes'}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -305,42 +268,40 @@ export function ProjectContextView() {
             <div style={sectionTitleStyle}>Basic Information</div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-title" style={labelStyle}>
                 Project Title
                 <span style={labelHintStyle}>The name of the game or project</span>
               </label>
-              <input
+              <Input
                 type="text"
-                value={context.title}
+                id="project-context-title" value={context.title}
                 onChange={(e) => updateField('title', e.target.value)}
                 placeholder="e.g., Dark Knights Chronicle"
-                style={inputStyle}
               />
             </div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-description" style={labelStyle}>
                 Description
                 <span style={labelHintStyle}>Brief overview of the project</span>
               </label>
-              <textarea
-                value={context.description}
+              <Textarea
+                id="project-context-description" value={context.description}
                 onChange={(e) => updateField('description', e.target.value)}
                 placeholder="e.g., A dark fantasy RPG about a half-demon knight commander..."
-                style={textareaStyle}
+                 style={{ minHeight: 100 }}
               />
             </div>
 
             <div style={rowStyle}>
               <div style={fieldStyle}>
-                <label style={labelStyle}>Genre</label>
-                <input
+                <label htmlFor="project-context-genre" style={labelStyle}>Genre</label>
+                <Input
                   type="text"
-                  value={context.genre}
+                  id="project-context-genre" value={context.genre}
                   onChange={(e) => updateField('genre', e.target.value)}
                   placeholder="e.g., Dark Fantasy RPG"
                   list="genre-suggestions"
-                  style={inputStyle}
                 />
                 <datalist id="genre-suggestions">
                   {GENRE_SUGGESTIONS.map((genre) => (
@@ -350,14 +311,13 @@ export function ProjectContextView() {
               </div>
 
               <div style={fieldStyle}>
-                <label style={labelStyle}>Target Audience</label>
-                <input
+                <label htmlFor="project-context-targetAudience" style={labelStyle}>Target Audience</label>
+                <Input
                   type="text"
-                  value={context.targetAudience}
+                  id="project-context-targetAudience" value={context.targetAudience}
                   onChange={(e) => updateField('targetAudience', e.target.value)}
                   placeholder="e.g., Mature 17+ (M)"
                   list="audience-suggestions"
-                  style={inputStyle}
                 />
                 <datalist id="audience-suggestions">
                   {AUDIENCE_SUGGESTIONS.map((audience) => (
@@ -373,15 +333,15 @@ export function ProjectContextView() {
             <div style={sectionTitleStyle}>World & Setting</div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-setting" style={labelStyle}>
                 Setting
                 <span style={labelHintStyle}>The world and time period</span>
               </label>
-              <textarea
-                value={context.setting}
+              <Textarea
+                id="project-context-setting" value={context.setting}
                 onChange={(e) => updateField('setting', e.target.value)}
                 placeholder="e.g., A medieval dark fantasy world where humans and demons coexist uneasily. The Demon Lord's Army maintains a fragile peace..."
-                style={textareaStyle}
+                 style={{ minHeight: 100 }}
               />
             </div>
           </div>
@@ -391,15 +351,15 @@ export function ProjectContextView() {
             <div style={sectionTitleStyle}>Style & Tone</div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-tone" style={labelStyle}>
                 Tone & Style Guidelines
                 <span style={labelHintStyle}>Overall mood and writing style</span>
               </label>
-              <textarea
-                value={context.tone}
+              <Textarea
+                id="project-context-tone" value={context.tone}
                 onChange={(e) => updateField('tone', e.target.value)}
                 placeholder="e.g., Serious and dramatic with occasional dark humor. Formal speech for nobility, casual for commoners. Action scenes should be visceral and impactful."
-                style={textareaStyle}
+                 style={{ minHeight: 100 }}
               />
             </div>
           </div>
@@ -409,28 +369,28 @@ export function ProjectContextView() {
             <div style={sectionTitleStyle}>Terminology & Localization</div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-terminologyNotes" style={labelStyle}>
                 Special Terminology
                 <span style={labelHintStyle}>In-world terms, proper nouns, things to keep consistent</span>
               </label>
-              <textarea
-                value={context.terminologyNotes}
+              <Textarea
+                id="project-context-terminologyNotes" value={context.terminologyNotes}
                 onChange={(e) => updateField('terminologyNotes', e.target.value)}
                 placeholder="e.g., 'Dark Knights' - elite demon soldiers (not evil); 'The Pact' - treaty between humans and demons; Character uses 'Ore' (masculine first-person pronoun)"
-                style={{ ...textareaStyle, minHeight: '120px' }}
+                 style={{ minHeight: 120 }}
               />
             </div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-localizationNotes" style={labelStyle}>
                 Localization Guidelines
                 <span style={labelHintStyle}>Specific instructions for translators</span>
               </label>
-              <textarea
-                value={context.localizationNotes}
+              <Textarea
+                id="project-context-localizationNotes" value={context.localizationNotes}
                 onChange={(e) => updateField('localizationNotes', e.target.value)}
                 placeholder="e.g., Preserve Japanese honorifics (-san, -sama). Keep attack names in Japanese with English subtitle. Adapt jokes for Western audience while keeping the spirit."
-                style={{ ...textareaStyle, minHeight: '120px' }}
+                 style={{ minHeight: 120 }}
               />
             </div>
           </div>
@@ -440,15 +400,15 @@ export function ProjectContextView() {
             <div style={sectionTitleStyle}>Additional Notes</div>
 
             <div style={fieldStyle}>
-              <label style={labelStyle}>
+              <label htmlFor="project-context-additionalNotes" style={labelStyle}>
                 Other Information
                 <span style={labelHintStyle}>Anything else translators or LLMs should know</span>
               </label>
-              <textarea
-                value={context.additionalNotes}
+              <Textarea
+                id="project-context-additionalNotes" value={context.additionalNotes}
                 onChange={(e) => updateField('additionalNotes', e.target.value)}
                 placeholder="e.g., This is a sequel to 'Dawn Knights' - references to events from the first game should be consistent. The protagonist's personality evolves throughout the story."
-                style={{ ...textareaStyle, minHeight: '100px' }}
+                 style={{ minHeight: 100 }}
               />
             </div>
           </div>

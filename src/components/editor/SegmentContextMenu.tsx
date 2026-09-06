@@ -1,283 +1,50 @@
-/**
- * Segment Context Menu Component
- *
- * Right-click context menu for segment operations.
- */
+import { ContextMenu, type ActionPresentation, type ContextMenuItem } from '@jethac/tools-frontend-stack/ui';
 
-import { useEffect, useRef, useCallback, type CSSProperties } from 'react';
-import { createPortal } from 'react-dom';
-
-// Icons
-import {
-  Copy as ContentCopyOutlinedIcon,
-  GitFork as CallSplitOutlinedIcon,
-  Lock as LockOutlinedIcon,
-  LockOpen as LockOpenOutlinedIcon,
-  CircleCheck as CheckCircleOutlineIcon,
-  Trash2 as DeleteOutlineIcon,
-  Languages as TranslateOutlinedIcon,
-  Route as AltRouteOutlinedIcon,
-} from 'lucide-react';
-
-export interface ContextMenuPosition {
-  x: number;
-  y: number;
-}
+export interface ContextMenuPosition { x: number; y: number }
 
 interface SegmentContextMenuProps {
-  /** Position of the context menu */
   position: ContextMenuPosition | null;
-  /** Whether the segment has a translation */
   hasTranslation: boolean;
-  /** Whether the segment is locked */
   isLocked: boolean;
-  /** Number of identical segments available for propagation */
   identicalCount: number;
-  /** Called when menu should close */
   onClose: () => void;
-  /** Copy source to target */
   onCopySource: () => void;
-  /** Propagate to identical segments */
   onPropagate: () => void;
-  /** Toggle segment lock */
   onToggleLock: () => void;
-  /** Confirm/approve segment */
   onConfirm: () => void;
-  /** Clear target translation */
   onClearTarget: () => void;
-  /** Batch translate with MT */
   onBatchTranslate: () => void;
-  /**
-   * Open the dialog that marks a narrative phase boundary starting at this
-   * segment. Restamps a range, so it never runs straight from the menu.
-   */
   onMarkPhaseBoundary: () => void;
 }
 
-interface MenuItemProps {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  variant?: 'default' | 'danger';
-  shortcut?: string;
-}
+const items: ContextMenuItem[] = [
+  { id: 'copy', actionId: 'copy' },
+  { id: 'propagate', actionId: 'propagate' },
+  { id: 'translate', actionId: 'translate' },
+  { id: 'phase-separator', kind: 'separator' },
+  { id: 'phase', actionId: 'phase' },
+  { id: 'status-separator', kind: 'separator' },
+  { id: 'confirm', actionId: 'confirm' },
+  { id: 'lock', actionId: 'lock' },
+  { id: 'clear-separator', kind: 'separator' },
+  { id: 'clear', actionId: 'clear' },
+];
 
-// Styles
-const menuContainerStyle: CSSProperties = {
-  position: 'fixed',
-  zIndex: 100,
-  minWidth: '200px',
-  backgroundColor: 'var(--hc-bg-card)',
-  borderRadius: '12px',
-  boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
-  border: '1px solid var(--hc-border)',
-  padding: '8px 4px',
-};
-
-const menuItemStyle: CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '12px',
-  width: '100%',
-  padding: '8px 12px',
-  fontSize: '14px',
-  borderRadius: '8px',
-  transition: 'background-color 150ms',
-  border: 'none',
-  backgroundColor: 'transparent',
-  textAlign: 'left',
-};
-
-const iconContainerStyle: CSSProperties = {
-  width: '20px',
-  height: '20px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  opacity: 0.7,
-};
-
-const labelStyle: CSSProperties = {
-  flex: 1,
-  textAlign: 'left',
-};
-
-const shortcutStyle: CSSProperties = {
-  fontSize: '12px',
-  color: 'var(--hc-text-muted)',
-  opacity: 0.6,
-};
-
-const dividerStyle: CSSProperties = {
-  margin: '4px 0',
-  borderTop: '1px solid var(--hc-border)',
-};
-
-function MenuItem({ icon, label, onClick, disabled, variant = 'default', shortcut }: MenuItemProps) {
-  const getMenuItemStyle = (): CSSProperties => ({
-    ...menuItemStyle,
-    color: variant === 'danger' ? 'var(--hc-error)' : 'var(--hc-text)',
-    opacity: disabled ? 0.5 : 1,
-    cursor: disabled ? 'not-allowed' : 'pointer',
-  });
-
-  const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (!disabled) {
-      e.currentTarget.style.backgroundColor = variant === 'danger'
-        ? 'rgba(239, 68, 68, 0.1)'
-        : 'var(--hc-bg-hover)';
-    }
-  };
-
-  const handleMouseLeave = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.currentTarget.style.backgroundColor = 'transparent';
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
-      style={getMenuItemStyle()}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      <span style={iconContainerStyle}>
-        {icon}
-      </span>
-      <span style={labelStyle}>{label}</span>
-      {shortcut && (
-        <span style={shortcutStyle}>
-          {shortcut}
-        </span>
-      )}
-    </button>
-  );
-}
-
-function MenuDivider() {
-  return <div style={dividerStyle} />;
-}
-
-export function SegmentContextMenu({
-  position,
-  hasTranslation,
-  isLocked,
-  identicalCount,
-  onClose,
-  onCopySource,
-  onPropagate,
-  onToggleLock,
-  onConfirm,
-  onClearTarget,
-  onBatchTranslate,
-  onMarkPhaseBoundary,
-}: SegmentContextMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  // Close on click outside
-  const handleClickOutside = useCallback((e: MouseEvent) => {
-    if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-      onClose();
-    }
-  }, [onClose]);
-
-  // Close on escape
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onClose();
-    }
-  }, [onClose]);
-
-  useEffect(() => {
-    if (position) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [position, handleClickOutside, handleKeyDown]);
-
-  // Adjust position to stay within viewport
-  const adjustedPosition = position ? {
-    x: Math.min(position.x, window.innerWidth - 220),
-    y: Math.min(position.y, window.innerHeight - 330),
-  } : null;
-
-  if (!adjustedPosition) return null;
-
-  const menu = (
-    <div
-      ref={menuRef}
-      style={{
-        ...menuContainerStyle,
-        left: adjustedPosition.x,
-        top: adjustedPosition.y,
-      }}
-    >
-      <MenuItem
-        icon={<ContentCopyOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label="Copy source to target"
-        onClick={() => { onCopySource(); onClose(); }}
-        shortcut="Ctrl+Shift+C"
-      />
-
-      <MenuItem
-        icon={<CallSplitOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label={`Propagate to ${identicalCount} identical`}
-        onClick={() => { onPropagate(); onClose(); }}
-        disabled={!hasTranslation || identicalCount === 0}
-        shortcut="Ctrl+Shift+P"
-      />
-
-      <MenuItem
-        icon={<TranslateOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label="Batch Translate (MT)"
-        onClick={() => { onBatchTranslate(); onClose(); }}
-      />
-
-      <MenuDivider />
-
-      {/* Marks a narrative phase transition from this segment onward. Opens a
-          dialog because it restamps a range and must never be a stray click. */}
-      <MenuItem
-        icon={<AltRouteOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label="Mark phase boundary here…"
-        onClick={() => { onMarkPhaseBoundary(); onClose(); }}
-      />
-
-      <MenuDivider />
-
-      <MenuItem
-        icon={<CheckCircleOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label="Confirm segment"
-        onClick={() => { onConfirm(); onClose(); }}
-        disabled={!hasTranslation}
-        shortcut="Ctrl+Enter"
-      />
-
-      <MenuItem
-        icon={isLocked ? <LockOpenOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} /> : <LockOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label={isLocked ? "Unlock segment" : "Lock segment"}
-        onClick={() => { onToggleLock(); onClose(); }}
-      />
-
-      <MenuDivider />
-
-      <MenuItem
-        icon={<DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
-        label="Clear target"
-        onClick={() => { onClearTarget(); onClose(); }}
-        disabled={!hasTranslation}
-        variant="danger"
-      />
-    </div>
-  );
-
-  return createPortal(menu, document.body);
+/** HouseCat supplies domain commands; the shared menu owns popup interaction. */
+export function SegmentContextMenu({ position, hasTranslation, isLocked, identicalCount,
+  onClose, onCopySource, onPropagate, onToggleLock, onConfirm, onClearTarget,
+  onBatchTranslate, onMarkPhaseBoundary }: SegmentContextMenuProps) {
+  const actions: ActionPresentation[] = [
+    { id: 'copy', label: 'Copy source to target', shortcut: 'Ctrl+Shift+C', onInvoke: onCopySource },
+    { id: 'propagate', label: `Propagate to ${identicalCount} identical`, shortcut: 'Ctrl+Shift+P',
+      disabled: !hasTranslation || identicalCount === 0, onInvoke: onPropagate },
+    { id: 'translate', label: 'Batch Translate (MT)', onInvoke: onBatchTranslate },
+    { id: 'phase', label: 'Mark phase boundary here…', onInvoke: onMarkPhaseBoundary },
+    { id: 'confirm', label: 'Confirm segment', shortcut: 'Ctrl+Enter', disabled: !hasTranslation, onInvoke: onConfirm },
+    { id: 'lock', label: isLocked ? 'Unlock segment' : 'Lock segment', onInvoke: onToggleLock },
+    { id: 'clear', label: 'Clear target', disabled: !hasTranslation, onInvoke: onClearTarget },
+  ];
+  return <ContextMenu position={position} onClose={onClose} label="Segment actions" items={items} actions={actions} />;
 }
 
 export default SegmentContextMenu;

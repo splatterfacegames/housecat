@@ -39,6 +39,16 @@ describe('autocomplete glossary request lifecycle', () => {
     cleanup();
     vi.restoreAllMocks();
   });
+  it('does not refetch for equivalent committed rows and glossary settings', async () => {
+    const find = vi.spyOn(glossaryApi, 'findMatchingTerms').mockResolvedValue([latestEntry]);
+    renderAutocomplete(); await act(async () => {});
+    act(() => {
+      useEditorStore.setState({ currentSegment: { ...mockSegments[0]!, revision: 20 } });
+      useProjectStore.setState({ currentProject: { ...mockProjects[0]!, settings: { ...mockProjects[0]!.settings, glossary_ids: [...mockProjects[0]!.settings.glossary_ids!] } } });
+    });
+    await act(async () => {});
+    expect(find).toHaveBeenCalledOnce(); expect(screen.getByText('Latest suggestion')).toBeTruthy();
+  });
 
   it.each(['resolve', 'reject'] as const)('ignores an obsolete request that settles with %s after the next segment', async (outcome) => {
     const stale = deferred();

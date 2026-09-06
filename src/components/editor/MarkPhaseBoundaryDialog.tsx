@@ -18,6 +18,9 @@
 import { useEffect, useState } from 'react';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
+import { Button } from '../ui/Button';
+import { Select } from '../ui/Select';
+import { Textarea } from '../ui/Input';
 import { useVoiceStore } from '../../stores/voiceStore';
 import type { Segment } from '../../types/segment';
 import type { BoundaryResult } from '../../types/voice';
@@ -154,22 +157,22 @@ export function MarkPhaseBoundaryDialog({
       size="2xl"
       footer={
         result ? (
-          <button type="button" className="btn btn-primary" onClick={onClose}>
+          <Button type="button" variant="primary" onClick={onClose}>
             Done
-          </button>
+          </Button>
         ) : (
           <>
-            <button
+            <Button
               type="button"
-              className="btn btn-secondary"
+              variant="secondary"
               onClick={onClose}
               disabled={submitting}
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="btn btn-primary"
+              variant="primary"
               onClick={handleSubmit}
               disabled={!canSubmit}
               title={
@@ -179,7 +182,7 @@ export function MarkPhaseBoundaryDialog({
               }
             >
               {submitting ? 'Marking…' : 'Mark boundary'}
-            </button>
+            </Button>
           </>
         )
       }
@@ -225,23 +228,17 @@ export function MarkPhaseBoundaryDialog({
             <label style={labelStyle} htmlFor="phase-boundary-character">
               Character (required)
             </label>
-            <select
+            <Select
               id="phase-boundary-character"
-              className="input select"
+              fullWidth
+              placeholder="Choose a character…"
+              options={characters.map(c => ({ value: c.id, label: `${c.name}${c.series ? ` (${c.series})` : ''}` }))}
               value={characterId}
-              onChange={(e) => {
-                setCharacterId(e.target.value);
+              onChange={(value) => {
+                setCharacterId(String(value));
                 setPhaseId('');
               }}
-            >
-              <option value="">Choose a character…</option>
-              {characters.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {c.series ? ` (${c.series})` : ''}
-                </option>
-              ))}
-            </select>
+            />
             {characters.length === 0 && (
               <div style={helpStyle}>
                 No characters in this project yet. Create one in the Voice view first —
@@ -255,22 +252,15 @@ export function MarkPhaseBoundaryDialog({
             <label style={labelStyle} htmlFor="phase-boundary-phase">
               Phase that starts here (required)
             </label>
-            <select
+            <Select
               id="phase-boundary-phase"
-              className="input select"
+              fullWidth
+              placeholder={characterId ? 'Choose a phase…' : 'Choose a character first'}
+              options={phases.map(p => ({ value: p.id, label: `Phase ${p.phase_index + 1} — ${p.name}` }))}
               value={phaseId}
-              onChange={(e) => setPhaseId(e.target.value)}
+              onChange={(value) => setPhaseId(String(value))}
               disabled={!characterId}
-            >
-              <option value="">
-                {characterId ? 'Choose a phase…' : 'Choose a character first'}
-              </option>
-              {phases.map((p) => (
-                <option key={p.id} value={p.id}>
-                  Phase {p.phase_index + 1} — {p.name}
-                </option>
-              ))}
-            </select>
+            />
             {characterId && phases.length === 0 && (
               <div style={helpStyle}>
                 This character has no phases yet. Add one in the Voice view.
@@ -283,9 +273,9 @@ export function MarkPhaseBoundaryDialog({
             <label style={labelStyle} htmlFor="phase-boundary-note">
               Note
             </label>
-            <textarea
+            <Textarea
               id="phase-boundary-note"
-              className="input"
+              fullWidth
               rows={3}
               value={note}
               onChange={(e) => setNote(e.target.value)}

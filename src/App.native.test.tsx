@@ -22,6 +22,7 @@ vi.mock('./hooks/useNativeWorkspace', () => ({ useNativeWorkspace: (enabled: boo
 import App from './App';
 
 beforeEach(() => {
+  useUIStore.setState({ addGlossaryTermModalOpen: false });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   bridge.state = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
   bridge.acknowledgeReady.mockClear();
@@ -39,12 +40,16 @@ it('opens Add Term from a glossary-only secondary without mounting the editor', 
   vi.spyOn(api.glossaryApi, 'list').mockResolvedValue([]);
   bridge.state = { host: { identity: { secondary: true }, persistenceScope: { workspaceId: 'p1', windowId: 'glossary-child' },
     ownedPanelIds: ['housecat.tool.glossary'], subscribeOwnedPanels: () => () => {}, detachPanel: vi.fn() }, ready: true, busy: false, error: null, ownsWorkspace: false };
-  render(<App />);
+  const view = render(<App />);
   expect(screen.queryByPlaceholderText('Enter translation...')).toBeNull();
   fireEvent.click(screen.getByTitle('Add new term (Ctrl+Shift+G)'));
   expect(await screen.findByRole('dialog', { name: /Add.*Term/i })).toBeTruthy();
   expect(screen.queryByPlaceholderText('Enter translation...')).toBeNull();
-  useUIStore.setState({ addGlossaryTermModalOpen: false });
+  bridge.state = { ...bridge.state, busy: true }; view.rerender(<App />);
+  const dialog = screen.getByRole('dialog', { name: /Add.*Term/i });
+  expect(fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))).toBe(false);
+  expect(useUIStore.getState().addGlossaryTermModalOpen).toBe(true);
+  act(() => useUIStore.setState({ addGlossaryTermModalOpen: false }));
 });
 it('keeps the project workspace unavailable until native authority connects', () => {
   render(<App />);

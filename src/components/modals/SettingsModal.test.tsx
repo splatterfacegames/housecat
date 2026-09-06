@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsModal } from './SettingsModal';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { mtApi } from '../../lib/api';
 
 const mocks = vi.hoisted(() => ({ close: vi.fn(), save: vi.fn(), backup: vi.fn(), secret: vi.fn() }));
 vi.mock('../../stores/uiStore', () => ({ useUIStore: () => ({ closeSettingsModal: mocks.close }) }));
@@ -19,6 +20,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('HouseCat shared settings', () => {
+  it('keeps connected provider model selection and endpoint edits through shared fields', async () => {
+    vi.mocked(mtApi.detectLmStudio).mockResolvedValueOnce({ running: true, endpoint: 'http://localhost:1234', models: [{ id: 'model-a' }, { id: 'model-b' }] });
+    render(<SettingsModal />);
+    fireEvent.click(screen.getByRole('button', { name: 'Machine Translation' }));
+    const models = await screen.findByLabelText('LM Studio translation model');
+    fireEvent.change(models, { target: { value: 'model-b' } });
+    expect(localStorage.getItem('housecat_lmstudio_model')).toBe('model-b');
+    fireEvent.change(screen.getByLabelText('Custom endpoint URL'), { target: { value: 'http://localhost:9000/v1' } });
+    expect(localStorage.getItem('housecat_compat_endpoint')).toBe('http://localhost:9000/v1');
+  });
   it('saves rapid edits to both cloud providers and flushes when leaving the section', async () => {
     render(<SettingsModal />);
     fireEvent.click(screen.getByRole('button', { name: 'Machine Translation' }));

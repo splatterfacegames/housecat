@@ -6,11 +6,14 @@
  * a main area showing cards in a grid layout.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useCharacterCardStore } from '../../stores/characterCardStore';
 import { useProjectStore } from '../../stores/projectStore';
 import type { CharacterCard, CharacterCardGroup } from '../../types/characterCard';
 import { CharacterCardEditor } from './CharacterCardEditor';
+import { Modal, ConfirmModal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input, Textarea } from '../ui/Input';
 
 // Icons
 import {
@@ -46,6 +49,10 @@ export function CharacterCardsView() {
   const [showNewGroupModal, setShowNewGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDescription, setNewGroupDescription] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'group' | 'card'; id: string; name: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Set project ID when project changes - this triggers loading groups and cards
   useEffect(() => {
@@ -64,15 +71,30 @@ export function CharacterCardsView() {
     });
   };
 
-  const handleDeleteGroup = async (group: CharacterCardGroup) => {
-    if (confirm(`Delete group "${group.name}" and all its character cards?`)) {
-      await deleteGroup(group.id);
-    }
+  const handleDeleteGroup = (group: CharacterCardGroup) => {
+    setDeleteError('');
+    setDeleteTarget({ kind: 'group', id: group.id, name: group.name });
   };
 
-  const handleDeleteCard = async (card: CharacterCard) => {
-    if (confirm(`Delete character card "${card.name}"?`)) {
-      await deleteCard(card.id);
+  const handleDeleteCard = (card: CharacterCard) => {
+    setDeleteError('');
+    setDeleteTarget({ kind: 'card', id: card.id, name: card.name });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      if (deleteTarget.kind === 'group') await deleteGroup(deleteTarget.id);
+      else await deleteCard(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch {
+      setDeleteError('Could not delete. Try again.');
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
   };
 
@@ -156,57 +178,18 @@ export function CharacterCardsView() {
             >
               Character Cards
             </h2>
-            <button
+            <Button size="sm" variant="ghost" iconOnly aria-label="Create new group"
               onClick={() => setShowNewGroupModal(true)}
-              style={{
-                padding: '6px',
-                borderRadius: '4px',
-                backgroundColor: 'transparent',
-                border: 'none',
-                cursor: 'pointer',
-                color: 'var(--hc-primary)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
               title="Create new group"
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
-              <AddIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            </button>
+              <AddIcon aria-hidden="true" size={20} />
+            </Button>
           </div>
 
-          {/* Search */}
-          <div style={{ position: 'relative' }}>
-            <SearchIcon aria-hidden="true"
-              size={16} style={{ flexShrink: 0, position: 'absolute',
-                left: '10px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--hc-text-subtle)', }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search characters..."
-              style={{
-                width: '100%',
-                paddingLeft: '32px',
-                paddingRight: '12px',
-                paddingTop: '8px',
-                paddingBottom: '8px',
-                backgroundColor: 'var(--hc-bg-input)',
-                border: '1px solid var(--hc-border)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                color: 'var(--hc-text)',
-                outline: 'none',
-              }}
-            />
-          </div>
-        </div>
+          <Input size="sm" fullWidth aria-label="Search characters" value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)} placeholder="Search characters..."
+            leftIcon={<SearchIcon aria-hidden="true" size={16} />} />
+      </div>
 
         {/* Groups List */}
         <div
@@ -280,19 +263,11 @@ export function CharacterCardsView() {
             >
               <FolderOutlinedIcon aria-hidden="true" size={32} style={{ flexShrink: 0, marginBottom: '8px', opacity: 0.5 }} />
               <p style={{ margin: 0, fontSize: '14px' }}>No groups yet</p>
-              <button
+              <Button size="sm" variant="ghost"
                 onClick={() => setShowNewGroupModal(true)}
-                style={{
-                  marginTop: '8px',
-                  color: 'var(--hc-primary)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '14px',
-                }}
               >
                 Create a group
-              </button>
+              </Button>
             </div>
           ) : (
             groups.map((group) => {
@@ -376,30 +351,12 @@ export function CharacterCardsView() {
                         {groupCards.length}
                       </span>
                     </button>
-                    <button
+                    <Button size="sm" variant="danger" iconOnly aria-label="Delete group"
                       onClick={() => handleDeleteGroup(group)}
-                      style={{
-                        padding: '6px',
-                        backgroundColor: 'transparent',
-                        border: 'none',
-                        cursor: 'pointer',
-                        color: 'var(--hc-text-subtle)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        opacity: 0.6,
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.color = 'var(--hc-danger)';
-                        e.currentTarget.style.opacity = '1';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.color = 'var(--hc-text-subtle)';
-                        e.currentTarget.style.opacity = '0.6';
-                      }}
                       title="Delete group"
                     >
-                      <DeleteOutlineIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                    </button>
+                      <DeleteOutlineIcon aria-hidden="true" size={16} />
+                    </Button>
                   </div>
 
                   {/* Collapsed card previews */}
@@ -474,14 +431,13 @@ export function CharacterCardsView() {
               {filteredCards.length} character{filteredCards.length !== 1 ? 's' : ''}
             </p>
           </div>
-          <button
+          <Button size="sm" variant="primary"
             onClick={() => openEditor()}
-            className="btn btn-primary"
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+
           >
-            <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            <AddIcon aria-hidden="true" size={18} />
             New Character
-          </button>
+          </Button>
         </div>
 
         {/* Cards Grid */}
@@ -508,9 +464,9 @@ export function CharacterCardsView() {
               <p style={{ fontSize: '14px', margin: '8px 0 16px' }}>
                 Create character cards to maintain consistent voices in your translations.
               </p>
-              <button onClick={() => openEditor()} className="btn btn-primary">
+              <Button size="sm" variant="primary" onClick={() => openEditor()}>
                 Create your first character
-              </button>
+              </Button>
             </div>
           ) : (
             <div
@@ -584,54 +540,24 @@ export function CharacterCardsView() {
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: '4px' }}>
-                      <button
+                      <Button size="sm" variant="ghost" iconOnly aria-label="Edit"
                         onClick={(e) => {
                           e.stopPropagation();
                           openEditor(card);
                         }}
-                        style={{
-                          padding: '6px',
-                          backgroundColor: 'transparent',
-                          border: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--hc-text-subtle)',
-                          borderRadius: '4px',
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.backgroundColor = 'transparent';
-                        }}
                         title="Edit"
                       >
-                        <EditOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                      </button>
-                      <button
+                        <EditOutlinedIcon aria-hidden="true" size={16} />
+                      </Button>
+                      <Button size="sm" variant="danger" iconOnly aria-label="Delete"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteCard(card);
                         }}
-                        style={{
-                          padding: '6px',
-                          backgroundColor: 'transparent',
-                          border: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--hc-text-subtle)',
-                          borderRadius: '4px',
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.backgroundColor = 'var(--hc-danger-subtle)';
-                          e.currentTarget.style.color = 'var(--hc-danger)';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.backgroundColor = 'transparent';
-                          e.currentTarget.style.color = 'var(--hc-text-subtle)';
-                        }}
                         title="Delete"
                       >
-                        <DeleteOutlineIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                      </button>
+                        <DeleteOutlineIcon aria-hidden="true" size={16} />
+                      </Button>
                     </div>
                   </div>
 
@@ -695,6 +621,14 @@ export function CharacterCardsView() {
         </div>
       </div>
 
+      <ConfirmModal isOpen={deleteTarget !== null}
+        onClose={() => { if (!deletingRef.current) setDeleteTarget(null); }} onConfirm={() => { void confirmDelete(); }}
+        title={deleteTarget?.kind === 'group' ? 'Delete group?' : 'Delete character?'}
+        confirmText={deleteTarget?.kind === 'group' ? 'Delete group' : 'Delete character'} variant="danger" loading={deleting}
+        message={<>
+          <p>{deleteTarget?.kind === 'group' ? `Delete group "${deleteTarget.name}" and all its character cards?` : `Delete character card "${deleteTarget?.name}"?`}</p>
+          {deleteError && <p role="alert">{deleteError}</p>}
+        </>} />
       {/* Editor Modal */}
       {editorOpen && (
         <CharacterCardEditor
@@ -705,93 +639,18 @@ export function CharacterCardsView() {
         />
       )}
 
-      {/* New Group Modal */}
-      {showNewGroupModal && (
-        <>
-          <div
-            onClick={() => setShowNewGroupModal(false)}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(9, 30, 66, 0.54)',
-              zIndex: 100,
-            }}
-          />
-          <div
-            style={{
-              position: 'fixed',
-              top: '50%',
-              left: '50%',
-              transform: 'translate(-50%, -50%)',
-              width: '100%',
-              maxWidth: '400px',
-              backgroundColor: 'var(--hc-bg-card)',
-              borderRadius: '8px',
-              boxShadow: 'var(--hc-shadow-xl)',
-              zIndex: 101,
-              padding: '24px',
-            }}
-          >
-            <h3 style={{ margin: '0 0 16px', fontSize: '18px', fontWeight: 500, color: 'var(--hc-text)' }}>
-              Create New Group
-            </h3>
-            <div style={{ marginBottom: '16px' }}>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  color: 'var(--hc-text-subtle)',
-                  marginBottom: '6px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                Group Name
-              </label>
-              <input
-                type="text"
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                placeholder="e.g., Fantasy RPG Project"
-                className="input"
-                autoFocus
-              />
-            </div>
-            <div style={{ marginBottom: '24px' }}>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  color: 'var(--hc-text-subtle)',
-                  marginBottom: '6px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                Description
-              </label>
-              <textarea
-                value={newGroupDescription}
-                onChange={(e) => setNewGroupDescription(e.target.value)}
-                placeholder="Optional description for this group..."
-                className="input"
-                rows={3}
-                style={{ resize: 'vertical' }}
-              />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button onClick={() => setShowNewGroupModal(false)} className="btn btn-secondary">
-                Cancel
-              </button>
-              <button onClick={handleCreateGroup} className="btn btn-primary" disabled={!newGroupName.trim()}>
-                Create Group
-              </button>
-            </div>
-          </div>
-        </>
-      )}
+      <Modal isOpen={showNewGroupModal} onClose={() => setShowNewGroupModal(false)} title="Create New Group" size="sm"
+        footer={<>
+          <Button variant="secondary" onClick={() => setShowNewGroupModal(false)}>Cancel</Button>
+          <Button onClick={handleCreateGroup} disabled={!newGroupName.trim() || isLoading} loading={isLoading}>Create Group</Button>
+        </>}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Input label="Group Name" fullWidth value={newGroupName} onChange={e => setNewGroupName(e.target.value)}
+            placeholder="e.g., Fantasy RPG Project" autoFocus />
+          <Textarea label="Description" fullWidth value={newGroupDescription} onChange={e => setNewGroupDescription(e.target.value)}
+            placeholder="Optional description for this group..." rows={3} style={{ resize: 'vertical' }} />
+        </div>
+      </Modal>
     </div>
   );
 }

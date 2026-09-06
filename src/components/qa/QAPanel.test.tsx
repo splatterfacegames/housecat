@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QAPanel } from './QAPanel';
 import { qaApi } from '../../lib/api';
@@ -24,4 +24,16 @@ it('shows success when QA returns no issues', async () => {
   vi.spyOn(qaApi, 'runCheck').mockResolvedValue({ segment_id: 'qa-segment', passed: true, issues: [] });
   render(<QAPanel />);
   expect(await screen.findByText('All checks passed')).toBeTruthy();
+});
+
+it('reruns checks from the tool toolbar without a second collapsible panel', async () => {
+  vi.spyOn(qaApi, 'runCheck')
+    .mockResolvedValueOnce({ segment_id: 'qa-segment', passed: true, issues: [] })
+    .mockResolvedValueOnce({ segment_id: 'qa-segment', passed: true, issues: [{ rule_type: 'untranslated', severity: 'warning', message: 'Review this translation' }] });
+  render(<QAPanel />);
+  await screen.findByText('All checks passed');
+  fireEvent.click(screen.getByRole('button', { name: 'Re-run QA' }));
+  expect(await screen.findByText('Review this translation')).toBeTruthy();
+  expect(screen.getByRole('toolbar', { name: 'QA actions' })).toBeTruthy();
+  expect(screen.queryByText('QA Check')).toBeNull();
 });

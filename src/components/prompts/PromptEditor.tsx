@@ -11,15 +11,18 @@
  * - Version history sidebar when editing
  */
 
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useId } from 'react';
 import { usePromptStore } from '../../stores/promptStore';
 import { useProjectStore } from '../../stores/projectStore';
 import type { TranslationPrompt, ModelTarget } from '../../types/prompt';
 import { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from '../../types/prompt';
 import { characterCardApi } from '../../lib/characterCardApi';
+import { Modal } from '../ui/Modal';
+import { Button } from '../ui/Button';
+import { Input, Textarea } from '../ui/Input';
+import { Select } from '../ui/Select';
 import type { CharacterCard } from '../../types/characterCard';
 import {
-  X as CloseIcon,
   Info as InfoOutlinedIcon,
   History as HistoryIcon,
 } from 'lucide-react';
@@ -45,6 +48,9 @@ const SAMPLE_DATA = {
 export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
   const { createPrompt, updatePrompt, promptVersions, isSaving } = usePromptStore();
   const { currentProject } = useProjectStore();
+
+  const fieldId = useId();
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Form state
   const [name, setName] = useState(prompt?.name || '');
@@ -108,7 +114,8 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
 
   // Handle save
   const handleSave = useCallback(async () => {
-    if (!isValid) return;
+    if (!isValid || isSaving) return;
+    setSaveError(null);
 
     try {
       if (prompt) {
@@ -127,10 +134,11 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
       }
       onSave();
     } catch (error) {
-      console.error('Failed to save prompt:', error);
+      setSaveError(error instanceof Error ? error.message : 'Failed to save prompt');
     }
   }, [
     isValid,
+    isSaving,
     prompt,
     name,
     modelTarget,
@@ -158,94 +166,23 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
   };
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={onClose}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(9, 30, 66, 0.54)',
-          zIndex: 100,
-        }}
-      />
-
-      {/* Modal */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          width: '100%',
-          maxWidth: '1000px',
-          maxHeight: '90vh',
-          backgroundColor: 'var(--hc-bg-card)',
-          borderRadius: '8px',
-          boxShadow: '0 8px 16px -4px rgba(9, 30, 66, 0.25)',
-          zIndex: 101,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '20px 24px 16px',
-            borderBottom: '1px solid var(--hc-border)',
-          }}
-        >
-          <h2
-            style={{
-              fontSize: '20px',
-              fontWeight: 500,
-              color: 'var(--hc-text)',
-              margin: 0,
-            }}
-          >
-            {prompt ? 'Edit Prompt' : 'Create New Prompt'}
-          </h2>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {prompt && (
-              <button
-                onClick={() => setShowHistory(!showHistory)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '6px 12px',
-                  fontSize: '13px',
-                  backgroundColor: showHistory ? 'var(--hc-primary-subtle)' : 'transparent',
-                  color: showHistory ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-                  border: '1px solid var(--hc-border)',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                }}
-              >
-                <HistoryIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
-                History
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              className="icon-btn"
-              style={{ width: '32px', height: '32px' }}
-            >
-              <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-            </button>
-          </div>
-        </div>
-
+    <Modal isOpen onClose={() => { if (!isSaving) onClose(); }} title={prompt ? 'Edit Prompt' : 'Create New Prompt'} size="4xl"
+      closeOnEscape={!isSaving} closeOnOverlayClick={!isSaving}
+      footer={<><Button variant="secondary" onClick={onClose} disabled={isSaving}>Cancel</Button>
+        <Button onClick={handleSave} disabled={!isValid || isSaving} loading={isSaving}>
+          {prompt ? 'Save New Version' : 'Create Prompt'}
+        </Button></>}>
+      {saveError && <p role="alert" style={{ color: 'var(--hc-danger)', marginBottom: 12 }}>{saveError}</p>}
+      {prompt && <Button size="sm" variant="ghost" onClick={() => setShowHistory(!showHistory)} aria-pressed={showHistory}>
+        <HistoryIcon aria-hidden="true" size={16} /> History
+      </Button>}
         {/* Content */}
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' }}>
           {/* Main Editor */}
           <div
             style={{
               flex: 1,
+              minWidth: 'min(100%, 320px)',
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -259,42 +196,14 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                 padding: '0 24px',
               }}
             >
-              <button
-                onClick={() => setActiveTab('edit')}
-                style={{
-                  padding: '12px 16px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  color: activeTab === 'edit' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  borderBottom:
-                    activeTab === 'edit' ? '2px solid var(--hc-primary)' : '2px solid transparent',
-                  marginBottom: '-1px',
-                  cursor: 'pointer',
-                }}
+              <Button size="sm" variant={activeTab === 'edit' ? 'secondary' : 'ghost'} aria-pressed={activeTab === 'edit'} onClick={() => setActiveTab('edit')}
               >
                 Edit
-              </button>
-              <button
-                onClick={() => setActiveTab('preview')}
-                style={{
-                  padding: '12px 16px',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  color: activeTab === 'preview' ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-                  backgroundColor: 'transparent',
-                  border: 'none',
-                  borderBottom:
-                    activeTab === 'preview'
-                      ? '2px solid var(--hc-primary)'
-                      : '2px solid transparent',
-                  marginBottom: '-1px',
-                  cursor: 'pointer',
-                }}
+              </Button>
+              <Button size="sm" variant={activeTab === 'preview' ? 'secondary' : 'ghost'} aria-pressed={activeTab === 'preview'} onClick={() => setActiveTab('preview')}
               >
                 Preview
-              </button>
+              </Button>
             </div>
 
             {/* Tab Content */}
@@ -308,61 +217,47 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
               {activeTab === 'edit' ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   {/* Name and Model Target Row */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '16px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '16px' }}>
                     {/* Name */}
                     <div>
-                      <label style={labelStyle}>Prompt Name</label>
-                      <input
+
+                      <Input
+                        label="Prompt Name" fullWidth autoFocus
+                        disabled={isSaving}
                         type="text"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         placeholder="e.g., Creative Translation"
-                        style={inputStyle}
                       />
                     </div>
 
                     {/* Model Target */}
                     <div>
-                      <label style={labelStyle}>Target Model</label>
-                      <select
-                        value={modelTarget}
-                        onChange={(e) => setModelTarget(e.target.value as ModelTarget)}
-                        style={inputStyle}
-                      >
-                        <option value="any">{MODEL_TARGET_LABELS.any}</option>
-                        <option value="translategemma">{MODEL_TARGET_LABELS.translategemma}</option>
-                        <option value="gemma4">{MODEL_TARGET_LABELS.gemma4}</option>
-                      </select>
+                      <Select label="Target Model" fullWidth value={modelTarget}
+                        disabled={isSaving}
+                        onChange={value => setModelTarget(value as ModelTarget)}
+                        options={Object.entries(MODEL_TARGET_LABELS).map(([value, label]) => ({ value, label }))} />
                     </div>
                   </div>
 
                   {/* System Prompt */}
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <label style={labelStyle}>System Prompt (Optional)</label>
-                      <button
+                      <label htmlFor={`${fieldId}-system`} style={labelStyle}>System Prompt (Optional)</label>
+                      <Button size="sm" variant="ghost"
                         onClick={() => setShowPlaceholders(!showPlaceholders)}
-                        style={{
-                          fontSize: '12px',
-                          color: 'var(--hc-text-link)',
-                          backgroundColor: 'transparent',
-                          border: 'none',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
                       >
                         <InfoOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                         {showPlaceholders ? 'Hide' : 'Show'} Placeholders
-                      </button>
+                      </Button>
                     </div>
-                    <textarea
+                    <Textarea id={`${fieldId}-system`} fullWidth
+                      disabled={isSaving}
                       value={systemPrompt}
                       onChange={(e) => setSystemPrompt(e.target.value)}
                       placeholder="Instructions for the AI model..."
                       style={{
-                        ...textareaStyle,
+                        fontFamily: 'var(--hc-font-mono)',
                         height: '100px',
                       }}
                     />
@@ -370,13 +265,14 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
 
                   {/* User Template */}
                   <div>
-                    <label style={labelStyle}>User Template</label>
-                    <textarea
+
+                    <Textarea label="User Template" fullWidth
+                      disabled={isSaving}
                       value={userTemplate}
                       onChange={(e) => setUserTemplate(e.target.value)}
                       placeholder="Template with {placeholders}..."
                       style={{
-                        ...textareaStyle,
+                        fontFamily: 'var(--hc-font-mono)',
                         height: '200px',
                       }}
                     />
@@ -407,7 +303,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(2, 1fr)',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
                           gap: '8px',
                         }}
                       >
@@ -420,22 +316,11 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                               gap: '8px',
                             }}
                           >
-                            <button
+                            <Button size="sm" variant="ghost" disabled={isSaving}
                               onClick={() => insertPlaceholder(ph.key, 'user')}
-                              style={{
-                                padding: '4px 8px',
-                                fontSize: '12px',
-                                fontFamily: 'var(--hc-font-mono)',
-                                backgroundColor: 'var(--hc-primary-subtle)',
-                                color: 'var(--hc-primary)',
-                                border: 'none',
-                                borderRadius: '4px',
-                                cursor: 'pointer',
-                                fontWeight: 500,
-                              }}
                             >
                               {ph.key}
-                            </button>
+                            </Button>
                             <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>
                               {ph.description}
                             </span>
@@ -461,26 +346,11 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                         {availableCharacterCards.map((card) => {
                           const isSelected = characterCardIds.includes(card.id);
                           return (
-                            <button
-                              key={card.id}
+                            <Button size="sm" variant={isSelected ? 'secondary' : 'ghost'} disabled={isSaving} aria-pressed={isSelected} key={card.id}
                               onClick={() => toggleCharacterCard(card.id)}
-                              style={{
-                                padding: '8px 16px',
-                                fontSize: '14px',
-                                backgroundColor: isSelected
-                                  ? 'var(--hc-purple-100)'
-                                  : 'var(--hc-n20)',
-                                color: isSelected ? 'var(--hc-purple-700)' : 'var(--hc-text)',
-                                border: isSelected
-                                  ? '2px solid var(--hc-purple-400)'
-                                  : '1px solid var(--hc-border)',
-                                borderRadius: '4px',
-                                cursor: 'pointer',
-                                fontWeight: isSelected ? 500 : 400,
-                              }}
                             >
                               {card.name}
-                            </button>
+                            </Button>
                           );
                         })}
                       </div>
@@ -581,6 +451,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
             <div
               style={{
                 width: '280px',
+                maxWidth: '100%',
                 borderLeft: '1px solid var(--hc-border)',
                 backgroundColor: 'var(--hc-n10)',
                 display: 'flex',
@@ -646,30 +517,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
           )}
         </div>
 
-        {/* Footer */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            padding: '16px 24px',
-            borderTop: '1px solid var(--hc-border)',
-          }}
-        >
-          <button onClick={onClose} className="btn btn-secondary">
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={!isValid || isSaving}
-            className="btn btn-primary"
-            style={{ opacity: !isValid || isSaving ? 0.5 : 1 }}
-          >
-            {isSaving ? 'Saving...' : prompt ? 'Save New Version' : 'Create Prompt'}
-          </button>
-        </div>
-      </div>
-    </>
+    </Modal>
   );
 }
 
@@ -682,31 +530,6 @@ const labelStyle: React.CSSProperties = {
   marginBottom: '8px',
   textTransform: 'uppercase',
   letterSpacing: '0.04em',
-};
-
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '10px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-bg-input)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '4px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-};
-
-const textareaStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '12px',
-  fontSize: '14px',
-  fontFamily: 'var(--hc-font-mono)',
-  backgroundColor: 'var(--hc-bg-input)',
-  border: '1px solid var(--hc-border)',
-  borderRadius: '4px',
-  color: 'var(--hc-text)',
-  outline: 'none',
-  resize: 'vertical',
-  lineHeight: '1.6',
 };
 
 const previewLabelStyle: React.CSSProperties = {

@@ -15,6 +15,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useVoiceStore } from '../../stores/voiceStore';
 import { toast } from '../ui/Toast';
+import { Button } from '../ui/Button';
+import { Select } from '../ui/Select';
+import { Checkbox } from '../ui/Checkbox';
 
 import {
   UserRoundSearch as PersonSearchOutlinedIcon,
@@ -95,16 +98,16 @@ export function UnattributedSpeakersPanel() {
             across {totalSegments} segment{totalSegments === 1 ? '' : 's'}
           </div>
         </div>
-        <button
+        <Button
           type="button"
-          className="btn btn-subtle"
+          variant="ghost"
           onClick={() => void loadUnattributed()}
           disabled={isLoading}
           title="Re-read the work queue"
         >
           <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
           Refresh
-        </button>
+        </Button>
       </div>
 
       {/* Alias scope */}
@@ -120,8 +123,7 @@ export function UnattributedSpeakersPanel() {
           cursor: 'pointer',
         }}
       >
-        <input
-          type="checkbox"
+        <Checkbox
           checked={projectOnly}
           onChange={(e) => setProjectOnly(e.target.checked)}
         />
@@ -196,27 +198,23 @@ export function UnattributedSpeakersPanel() {
                   {item.count} segment{item.count === 1 ? '' : 's'}
                 </span>
 
-                <select
-                  className="input select"
-                  style={{ flex: 1, minWidth: '180px', maxWidth: '320px' }}
+                <div style={{ flex: 1, minWidth: '180px', maxWidth: '320px' }}>
+                <Select
+                  fullWidth
+                  aria-label={`Character for ${item.speaker_raw}`}
+                  placeholder="Map to character…"
+                  options={characters.map(c => ({ value: c.id, label: `${c.name}${c.is_placeholder ? ' (placeholder)' : ''}` }))}
                   value={chosen}
-                  onChange={(e) =>
-                    setSelection((prev) => ({ ...prev, [item.speaker_raw]: e.target.value }))
+                  onChange={(value) =>
+                    setSelection((prev) => ({ ...prev, [item.speaker_raw]: String(value) }))
                   }
                   disabled={busy}
-                >
-                  <option value="">Map to character…</option>
-                  {characters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                      {c.is_placeholder ? ' (placeholder)' : ''}
-                    </option>
-                  ))}
-                </select>
+                />
+                </div>
 
-                <button
+                <Button
                   type="button"
-                  className="btn btn-primary"
+                  variant="primary"
                   disabled={!chosen || busy}
                   onClick={() => void handleMap(item.speaker_raw)}
                   title={
@@ -226,7 +224,7 @@ export function UnattributedSpeakersPanel() {
                   }
                 >
                   {busy ? 'Mapping…' : `Map ${item.count}`}
-                </button>
+                </Button>
               </div>
             );
           })

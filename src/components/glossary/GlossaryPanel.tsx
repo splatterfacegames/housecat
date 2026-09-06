@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -27,34 +27,37 @@ export function GlossaryPanel() {
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<GlossaryEntry[]>([]);
-
-  const findMatchingTerms = useCallback(async () => {
-    if (!currentSegment || !currentProject?.settings.glossary_ids?.length) return;
-
-    setIsLoading(true);
-    try {
-      const terms = await glossaryApi.findMatchingTerms(
-        currentSegment.source,
-        currentProject.settings.glossary_ids
-      );
-      setMatchingTerms(terms);
-    } catch (error) {
-      console.error('Failed to find matching terms:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentProject?.settings.glossary_ids, currentSegment]);
+  const projectId = currentProject?.id;
+  const segmentId = currentSegment?.id;
+  const source = currentSegment?.source;
+  const glossaryKey = JSON.stringify(currentProject?.settings.glossary_ids ?? []);
+  const searchRequest = useRef({ sequence: 0 });
 
   useEffect(() => {
-    if (currentSegment && currentProject?.settings.glossary_ids?.length) {
-      void findMatchingTerms();
-    } else {
-      setMatchingTerms([]);
-    }
-  }, [currentProject?.settings.glossary_ids, currentSegment, findMatchingTerms]);
+    let cancelled = false;
+    const glossaryIds: string[] = JSON.parse(glossaryKey);
+    setMatchingTerms([]);
+    if (!projectId || !segmentId || source === undefined || !glossaryIds.length) { setIsLoading(false); return; }
+    setIsLoading(true);
+    void glossaryApi.findMatchingTerms(source, glossaryIds).then(terms => {
+      if (!cancelled) setMatchingTerms(terms);
+    }).catch(error => {
+      if (!cancelled) console.error('Failed to find matching terms:', error);
+    }).finally(() => { if (!cancelled) setIsLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, segmentId, source, glossaryKey]);
+
+  useEffect(() => {
+    const requests = searchRequest.current;
+    requests.sequence++;
+    setSearchResults([]);
+    return () => { requests.sequence++; };
+  }, [projectId, glossaryKey, searchQuery]);
 
   const handleSearch = async () => {
-    if (!searchQuery.trim() || !currentProject?.settings.glossary_ids?.length) {
+    const request = ++searchRequest.current.sequence;
+    const glossaryIds: string[] = JSON.parse(glossaryKey);
+    if (!searchQuery.trim() || !projectId || !glossaryIds.length) {
       setSearchResults([]);
       return;
     }
@@ -62,11 +65,11 @@ export function GlossaryPanel() {
     try {
       const terms = await glossaryApi.findMatchingTerms(
         searchQuery,
-        currentProject.settings.glossary_ids
+        glossaryIds
       );
-      setSearchResults(terms);
+      if (request === searchRequest.current.sequence) setSearchResults(terms);
     } catch (error) {
-      console.error('Search failed:', error);
+      if (request === searchRequest.current.sequence) console.error('Search failed:', error);
     }
   };
 

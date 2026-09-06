@@ -31,6 +31,9 @@ import {
 import { useUIStore } from '../../stores/uiStore';
 
 import { toast } from '../ui/Toast';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/Input';
+import { Select } from '../ui/Select';
 
 // Estimated row height (for initial render, before measurement)
 const ESTIMATED_ROW_HEIGHT = 80;
@@ -313,51 +316,13 @@ export function SegmentGrid() {
         {/* Left: Filters */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', minWidth: 0, flex: '0 1 auto' }}>
           <FilterListOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
-          <select
-            aria-label="Segment status filter"
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
-            style={{
-              backgroundColor: 'var(--hc-bg-subtle)',
-              border: '1px solid var(--hc-border)',
-              color: 'var(--hc-text)',
-              fontSize: '12px',
-              borderRadius: '4px',
-              padding: '4px 6px',
-              outline: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            {statuses.map((status) => (
-              <option key={status.value} value={status.value}>
-                {status.label}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Match type filter"
-            value={filterMatchType}
-            onChange={(e) => setFilterMatchType(e.target.value as typeof filterMatchType)}
-            style={{
-              backgroundColor: 'var(--hc-bg-subtle)',
-              border: '1px solid var(--hc-border)',
-              color: 'var(--hc-text)',
-              fontSize: '12px',
-              borderRadius: '4px',
-              padding: '4px 6px',
-              outline: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            {matchTypes.map((matchType) => (
-              <option key={matchType.value} value={matchType.value}>
-                {matchType.label}
-              </option>
-            ))}
-          </select>
+          <Select size="sm" aria-label="Segment status filter" value={filterStatus}
+            options={statuses} onChange={value => setFilterStatus(value as typeof filterStatus)} />
+          <Select size="sm" aria-label="Match type filter" value={filterMatchType}
+            options={matchTypes} onChange={value => setFilterMatchType(value as typeof filterMatchType)} />
 
           {/* QA Filter Toggle */}
-          <button
+          <Button size="xs" variant={filterQaIssues ? "primary" : "secondary"} aria-pressed={filterQaIssues}
             onClick={() => {
               if (!filterQaIssues && currentProject?.id) {
                 // Load QA results when enabling filter
@@ -366,57 +331,18 @@ export function SegmentGrid() {
               setFilterQaIssues(!filterQaIssues);
             }}
             disabled={qaLoading}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px 6px',
-              fontSize: '12px',
-              borderRadius: '4px',
-              border: filterQaIssues ? '1px solid #f59e0b' : '1px solid var(--hc-border)',
-              transition: 'all 0.15s',
-              backgroundColor: filterQaIssues ? 'rgba(245, 158, 11, 0.15)' : 'var(--hc-bg-subtle)',
-              color: filterQaIssues ? '#f59e0b' : 'var(--hc-text-subtle)',
-              fontWeight: filterQaIssues ? 500 : 400,
-              cursor: qaLoading ? 'wait' : 'pointer',
-              opacity: qaLoading ? 0.5 : 1,
-            }}
             title={filterQaIssues ? 'Show all segments' : 'Show only segments with QA issues'}
           >
-            <ReportProblemOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            <ReportProblemOutlinedIcon aria-hidden="true" size={18} />
             {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
-          </button>
+          </Button>
 
         </div>
         {/* Right: Search */}
         <div style={{ position: 'relative', flex: '1 1 120px', minWidth: '120px' }}>
-          <SearchOutlinedIcon aria-hidden="true"
-            size={20} style={{ flexShrink: 0, position: 'absolute',
-              left: '10px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)', }}
-          />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="Search source or target"
-            placeholder="Search source or target..."
-            style={{
-              width: '100%',
-              paddingLeft: '34px',
-              paddingRight: '8px',
-              paddingTop: '4px',
-              paddingBottom: '4px',
-              fontSize: '12px',
-              backgroundColor: 'var(--hc-bg-subtle)',
-              border: '1px solid var(--hc-border)',
-              borderRadius: '4px',
-              color: 'var(--hc-text)',
-              outline: 'none',
-            }}
-          />
+          <Input size="sm" fullWidth type="text" value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)} aria-label="Search source or target"
+            placeholder="Search source or target..." leftIcon={<SearchOutlinedIcon aria-hidden="true" size={16} />} />
         </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap' }}>
@@ -432,100 +358,37 @@ export function SegmentGrid() {
               paddingLeft: 0,
             }}
           >
-            <button
+            <Button size="xs" variant="secondary"
               onClick={() => openBatchTranslationModal()}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#8b5cf6',
-                backgroundColor: 'rgba(139, 92, 246, 0.1)',
-                border: 'none',
-                borderRadius: '4px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-              }}
               title="Batch translate with MT"
             >
-              <TranslateOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+              <TranslateOutlinedIcon aria-hidden="true" size={16} />
               Batch MT
-            </button>
-            <button
+            </Button>
+            <Button size="xs" variant="secondary"
               onClick={handleBatchPropagate}
               disabled={isPropagating}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: 'var(--hc-primary)',
-                backgroundColor: 'rgba(66, 133, 244, 0.1)',
-                border: 'none',
-                borderRadius: '4px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isPropagating ? 'not-allowed' : 'pointer',
-                opacity: isPropagating ? 0.5 : 1,
-              }}
               title="Propagate all identical segments"
             >
-              <CallSplitOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+              <CallSplitOutlinedIcon aria-hidden="true" size={16} />
               {isPropagating ? '...' : 'Propagate'}
-            </button>
-            <button
+            </Button>
+            <Button size="xs" variant="success"
               onClick={handleConfirmAll}
               disabled={isConfirming}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#16a34a',
-                backgroundColor: 'rgba(22, 163, 74, 0.1)',
-                border: 'none',
-                borderRadius: '4px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isConfirming ? 'not-allowed' : 'pointer',
-                opacity: isConfirming ? 0.5 : 1,
-              }}
               title="Confirm all segments with translations"
             >
-              <CheckCircleOutlineOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+              <CheckCircleOutlineOutlinedIcon aria-hidden="true" size={16} />
               {isConfirming ? '...' : 'Confirm All'}
-            </button>
-            <button
+            </Button>
+            <Button size="xs" variant="danger"
               onClick={handleClearAll}
               disabled={isClearing}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 6px',
-                fontSize: '12px',
-                fontWeight: 500,
-                color: '#dc2626',
-                backgroundColor: 'rgba(220, 38, 38, 0.1)',
-                border: 'none',
-                borderRadius: '4px',
-                transition: 'all 0.15s',
-                whiteSpace: 'nowrap',
-                cursor: isClearing ? 'not-allowed' : 'pointer',
-                opacity: isClearing ? 0.5 : 1,
-              }}
               title="Clear all translations (cannot be undone)"
             >
-              <DeleteOutlineOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
+              <DeleteOutlineOutlinedIcon aria-hidden="true" size={16} />
               {isClearing ? '...' : 'Clear All'}
-            </button>
+            </Button>
           </div>
           <div
             style={{
@@ -640,12 +503,12 @@ export function SegmentGrid() {
             >
               <SearchOffOutlinedIcon aria-hidden="true" size={24} style={{ flexShrink: 0, opacity: 0.6 }} />
               <p role="status" style={{ fontSize: '14px', fontWeight: 500 }}>No segments match your filters or search</p>
-              <button className="btn btn-secondary" onClick={() => {
+              <Button size="sm" variant="secondary" onClick={() => {
                 setSearchQuery('');
                 setFilterStatus('all');
                 setFilterMatchType('all');
                 setFilterQaIssues(false);
-              }}>Reset filters and search</button>
+              }}>Reset filters and search</Button>
             </div>
           ) : (
             <AutoSizer>
