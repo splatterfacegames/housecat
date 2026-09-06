@@ -9,8 +9,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import { useTmStore } from '../../stores/tmStore';
-import { useVoiceStore } from '../../stores/voiceStore';
 
 import { SegmentGrid } from '../editor/SegmentGrid';
 import { SourcePanel } from '../editor/SourcePanel';
@@ -31,10 +29,7 @@ export function EditorView() {
   const currentProjectId = currentProject?.id;
   const currentFileId = currentFile?.id;
   const {
-    loadSegments,
-    loadProjectSegments,
     currentSegment,
-    segmentContext,
     segments,
     getIdenticalSegments,
   } = useEditorStore();
@@ -59,8 +54,6 @@ export function EditorView() {
     addGlossaryTermModalOpen,
     closeAddGlossaryTermModal,
   } = useUIStore();
-  const { findMatches, clearMatches } = useTmStore();
-  const setVoiceProjectId = useVoiceStore((s) => s.setProjectId);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
@@ -75,40 +68,6 @@ export function EditorView() {
     return () => observer.disconnect();
   }, [currentFileId, currentProjectId, hasSegments]);
   const horizontalWorkbench = splitViewHorizontal && workspaceWidth >= 700;
-
-  useEffect(() => {
-    if (currentFileId) {
-      loadSegments(currentFileId);
-    } else if (currentProjectId) {
-      loadProjectSegments(currentProjectId);
-    }
-  }, [currentFileId, currentProjectId, loadSegments, loadProjectSegments]);
-
-  // The grid needs the character library and the project's phase boundaries in
-  // order to draw speaker chips and divider rows at all. Loading it here rather
-  // than in the Voice view means the editor never shows a segment attributed to
-  // a character it cannot name.
-  useEffect(() => {
-    setVoiceProjectId(currentProject?.id ?? null);
-  }, [currentProject?.id, setVoiceProjectId]);
-
-  useEffect(() => {
-    if (currentSegment && currentProject) {
-      const tmIds = currentProject.settings.tm_ids || [];
-      findMatches(
-        currentSegment.source,
-        currentProject.source_lang,
-        currentProject.target_lang,
-        tmIds,
-        currentProject.id,
-        segmentContext?.previous?.source,
-        segmentContext?.next?.source
-      );
-    } else {
-      clearMatches();
-    }
-  }, [currentSegment, currentProject, segmentContext, findMatches, clearMatches]);
-
 
   if (!hasSegments) {
     return (

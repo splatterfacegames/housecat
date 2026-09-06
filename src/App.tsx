@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useAppTheme } from './hooks/useAppTheme';
+import { useEditorWorkspaceData } from './hooks/useEditorWorkspaceData';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
@@ -56,6 +57,8 @@ function App() {
   const effectiveTheme = useAppTheme();
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
+
+  useEditorWorkspaceData(isAuthenticated && settings.setup_completed);
 
   // Enable global keyboard shortcuts (only when authenticated)
   useKeyboardShortcuts();

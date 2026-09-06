@@ -79,7 +79,14 @@ interface TmState {
 
 export const useTmStore = create<TmState>()(
   devtools(
-    (set, get) => ({
+    (set, get) => {
+      // Clearing or replacing a search invalidates its outstanding response.
+      // Match lookup and concordance have independent lifetimes.
+      let matchRequest = 0;
+      let concordanceRequest = 0;
+      let findingMatches = false;
+      let searchingConcordance = false;
+      return ({
       // Initial state
       tms: [],
       currentMatches: [],
@@ -151,11 +158,13 @@ export const useTmStore = create<TmState>()(
         segmentId
       ) => {
         if (!sourceText.trim()) {
-          set({ currentMatches: [] });
+          get().clearMatches();
           return;
         }
 
-        set({ isSearching: true, error: null });
+        const request = ++matchRequest;
+        findingMatches = true;
+        set({ currentMatches: [], selectedMatchIndex: 0, isSearching: true, error: null });
         try {
           const matches = await tmApi.findMatches(
             sourceText,
@@ -168,18 +177,24 @@ export const useTmStore = create<TmState>()(
             undefined,
             segmentId
           );
-          set({ currentMatches: matches, isSearching: false });
+          if (request !== matchRequest) return;
+          findingMatches = false;
+          set({ currentMatches: matches, isSearching: searchingConcordance });
         } catch (error) {
+          if (request !== matchRequest) return;
+          findingMatches = false;
           set({
             error: error instanceof Error ? error.message : 'Failed to find matches',
-            isSearching: false,
+            isSearching: searchingConcordance,
           });
         }
       },
 
       // Clear current matches
       clearMatches: () => {
-        set({ currentMatches: [], selectedMatchIndex: 0 });
+        ++matchRequest;
+        findingMatches = false;
+        set({ currentMatches: [], selectedMatchIndex: 0, isSearching: searchingConcordance });
       },
 
       // Select a match by index
@@ -199,10 +214,12 @@ export const useTmStore = create<TmState>()(
       // Concordance search
       concordanceSearch: async (query, sourceLang, targetLang, tmIds) => {
         if (!query.trim()) {
-          set({ concordanceResults: [] });
+          get().clearConcordance();
           return;
         }
 
+        const request = ++concordanceRequest;
+        searchingConcordance = true;
         set({ isSearching: true, error: null });
         try {
           const results = await tmApi.concordanceSearch(
@@ -212,18 +229,24 @@ export const useTmStore = create<TmState>()(
             tmIds,
             50
           );
-          set({ concordanceResults: results, isSearching: false });
+          if (request !== concordanceRequest) return;
+          searchingConcordance = false;
+          set({ concordanceResults: results, isSearching: findingMatches });
         } catch (error) {
+          if (request !== concordanceRequest) return;
+          searchingConcordance = false;
           set({
             error: error instanceof Error ? error.message : 'Concordance search failed',
-            isSearching: false,
+            isSearching: findingMatches,
           });
         }
       },
 
       // Clear concordance results
       clearConcordance: () => {
-        set({ concordanceResults: [] });
+        ++concordanceRequest;
+        searchingConcordance = false;
+        set({ concordanceResults: [], isSearching: findingMatches });
       },
 
       // Import TMX file
@@ -320,7 +343,8 @@ export const useTmStore = create<TmState>()(
       clearError: () => {
         set({ error: null });
       },
-    }),
+      });
+    },
     { name: 'tm-store' }
   )
 );
