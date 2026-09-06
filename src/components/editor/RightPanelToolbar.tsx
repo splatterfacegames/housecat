@@ -9,15 +9,17 @@ import { useUIStore } from '../../stores/uiStore';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Modal } from '../ui/Modal';
 
-// MUI Icons
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import VerifiedUserOutlinedIcon from '@mui/icons-material/VerifiedUserOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
-import ChatOutlinedIcon from '@mui/icons-material/ChatOutlined';
-import ChevronRightOutlinedIcon from '@mui/icons-material/ChevronRightOutlined';
-import ChevronLeftOutlinedIcon from '@mui/icons-material/ChevronLeftOutlined';
+// Icons
+import {
+  Languages as TranslateOutlinedIcon,
+  BookOpen as MenuBookOutlinedIcon,
+  ShieldCheck as VerifiedUserOutlinedIcon,
+  Bot as SmartToyOutlinedIcon,
+  NotebookText as NotesOutlinedIcon,
+  MessagesSquare as ChatOutlinedIcon,
+  ChevronRight as ChevronRightOutlinedIcon,
+  ChevronLeft as ChevronLeftOutlinedIcon,
+} from 'lucide-react';
 
 type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes' | 'chat';
 
@@ -28,12 +30,12 @@ interface PanelButton {
 }
 
 const panelButtons: PanelButton[] = [
-  { id: 'tm', label: 'TM Matches', icon: <TranslateOutlinedIcon sx={{ fontSize: 20 }} /> },
-  { id: 'glossary', label: 'Glossary', icon: <MenuBookOutlinedIcon sx={{ fontSize: 20 }} /> },
-  { id: 'qa', label: 'QA Check', icon: <VerifiedUserOutlinedIcon sx={{ fontSize: 20 }} /> },
-  { id: 'mt', label: 'MT', icon: <SmartToyOutlinedIcon sx={{ fontSize: 20 }} /> },
-  { id: 'notes', label: 'Notes', icon: <NotesOutlinedIcon sx={{ fontSize: 20 }} /> },
-  { id: 'chat', label: 'LLM Chat', icon: <ChatOutlinedIcon sx={{ fontSize: 20 }} /> },
+  { id: 'tm', label: 'TM Matches', icon: <TranslateOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
+  { id: 'glossary', label: 'Glossary', icon: <MenuBookOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
+  { id: 'qa', label: 'QA Check', icon: <VerifiedUserOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
+  { id: 'mt', label: 'MT', icon: <SmartToyOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
+  { id: 'notes', label: 'Notes', icon: <NotesOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
+  { id: 'chat', label: 'LLM Chat', icon: <ChatOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} /> },
 ];
 
 interface ToolbarProps {
@@ -164,9 +166,9 @@ export function RightPanelToolbar({ open, onSelect, onToggle }: ToolbarProps = {
         }}
       >
         {isOpen ? (
-          <ChevronRightOutlinedIcon sx={{ fontSize: 20 }} />
+          <ChevronRightOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
         ) : (
-          <ChevronLeftOutlinedIcon sx={{ fontSize: 20 }} />
+          <ChevronLeftOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
         )}
       </button>
     </div>

@@ -16,10 +16,12 @@ import { useVoiceStore } from '../../stores/voiceStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { sortPhases, type BoundaryStatus, type CharacterPhase } from '../../types/voice';
 
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import ErrorOutlineOutlinedIcon from '@mui/icons-material/ErrorOutlineOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import {
+  Bot as SmartToyOutlinedIcon,
+  UserRound as PersonOutlineIcon,
+  CircleAlert as ErrorOutlineOutlinedIcon,
+  FileText as DescriptionOutlinedIcon,
+} from 'lucide-react';
 
 const RAIL_LEFT = '15px';
 
@@ -236,7 +238,7 @@ function BoundaryLine({
         color: 'var(--hc-text-subtle)',
       }}
     >
-      <DescriptionOutlinedIcon sx={{ fontSize: 13 }} />
+      <DescriptionOutlinedIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
       <span style={{ fontFamily: 'var(--hc-font-mono)' }}>{fileName(boundary.file_id)}</span>
       <span style={{ color: 'var(--hc-text)' }}>from segment #{idx + 1}</span>
 
@@ -248,7 +250,7 @@ function BoundaryLine({
           color: accent,
         }}
       >
-        {isAgent ? <SmartToyOutlinedIcon sx={{ fontSize: 10 }} /> : <PersonOutlineIcon sx={{ fontSize: 10 }} />}
+        {isAgent ? <SmartToyOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0 }} /> : <PersonOutlineIcon aria-hidden="true" size={10} style={{ flexShrink: 0 }} />}
         {isAgent ? 'Agent' : 'Human'}
       </span>
 
@@ -257,7 +259,7 @@ function BoundaryLine({
           style={{ ...pillStyle, backgroundColor: 'var(--hc-danger-subtle)', color: 'var(--hc-red-700)' }}
           title="The anchor segment is gone, so this boundary is excluded from materialization until a human re-marks it"
         >
-          <ErrorOutlineOutlinedIcon sx={{ fontSize: 10 }} />
+          <ErrorOutlineOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0 }} />
           Needs re-anchoring
         </span>
       )}

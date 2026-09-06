@@ -16,15 +16,17 @@ import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
 import type { Segment, GlossaryEntry } from '../../types';
 
-// MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
-import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
-import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
-import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
+// Icons
+import {
+  Search as SearchOutlinedIcon,
+  ListFilter as FilterListOutlinedIcon,
+  SearchX as SearchOffOutlinedIcon,
+  GitFork as CallSplitOutlinedIcon,
+  CircleCheck as CheckCircleOutlineOutlinedIcon,
+  Trash2 as DeleteOutlineOutlinedIcon,
+  TriangleAlert as ReportProblemOutlinedIcon,
+  Languages as TranslateOutlinedIcon,
+} from 'lucide-react';
 
 import { useUIStore } from '../../stores/uiStore';
 
@@ -306,7 +308,7 @@ export function SegmentGrid() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         {/* Left: Filters */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, flex: '0 1 auto' }}>
-          <FilterListOutlinedIcon sx={{ fontSize: 22 }} style={{ color: 'var(--hc-primary)' }} />
+          <FilterListOutlinedIcon aria-hidden="true" size={22} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
           <select
             aria-label="Segment status filter"
             value={filterStatus}
@@ -377,22 +379,19 @@ export function SegmentGrid() {
             }}
             title={filterQaIssues ? 'Show all segments' : 'Show only segments with QA issues'}
           >
-            <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />
+            <ReportProblemOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
           </button>
 
         </div>
         {/* Right: Search */}
         <div style={{ position: 'relative', flex: '1 1 180px', minWidth: '160px' }}>
-          <SearchOutlinedIcon
-            sx={{ fontSize: 20 }}
-            style={{
-              position: 'absolute',
+          <SearchOutlinedIcon aria-hidden="true"
+            size={20} style={{ flexShrink: 0, position: 'absolute',
               left: '10px',
               top: '50%',
               transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)',
-            }}
+              color: 'var(--hc-text-subtle)', }}
           />
           <input
             type="text"
@@ -447,7 +446,7 @@ export function SegmentGrid() {
               }}
               title="Batch translate with MT"
             >
-              <TranslateOutlinedIcon sx={{ fontSize: 16 }} />
+              <TranslateOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               Batch MT
             </button>
             <button
@@ -471,7 +470,7 @@ export function SegmentGrid() {
               }}
               title="Propagate all identical segments"
             >
-              <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
+              <CallSplitOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               {isPropagating ? '...' : 'Propagate'}
             </button>
             <button
@@ -495,7 +494,7 @@ export function SegmentGrid() {
               }}
               title="Confirm all segments with translations"
             >
-              <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              <CheckCircleOutlineOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               {isConfirming ? '...' : 'Confirm All'}
             </button>
             <button
@@ -519,7 +518,7 @@ export function SegmentGrid() {
               }}
               title="Clear all translations (cannot be undone)"
             >
-              <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              <DeleteOutlineOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               {isClearing ? '...' : 'Clear All'}
             </button>
           </div>
@@ -634,7 +633,7 @@ export function SegmentGrid() {
                 overflowY: 'auto',
               }}
             >
-              <SearchOffOutlinedIcon sx={{ fontSize: 24, opacity: 0.6 }} />
+              <SearchOffOutlinedIcon aria-hidden="true" size={24} style={{ flexShrink: 0, opacity: 0.6 }} />
               <p role="status" style={{ fontSize: '14px', fontWeight: 500 }}>No segments match your filters or search</p>
               <button className="btn btn-secondary" onClick={() => {
                 setSearchQuery('');

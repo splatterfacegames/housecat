@@ -12,12 +12,12 @@ import { MODEL_TARGET_LABELS } from '../../types/prompt';
 import { PromptEditor } from './PromptEditor';
 
 import {
-  PlusIcon,
-  TrashIcon,
-  DocumentDuplicateIcon,
-  MagnifyingGlassIcon,
-  ClockIcon,
-} from '@heroicons/react/24/outline';
+  Plus as PlusIcon,
+  Trash2 as TrashIcon,
+  Copy as DocumentDuplicateIcon,
+  Search as MagnifyingGlassIcon,
+  Clock as ClockIcon,
+} from 'lucide-react';
 
 export function PromptsView() {
   const {
@@ -141,13 +141,13 @@ export function PromptsView() {
               onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
               onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
-              <PlusIcon style={{ width: '20px', height: '20px' }} />
+              <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
             </button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative', marginBottom: '12px' }}>
-            <MagnifyingGlassIcon
+            <MagnifyingGlassIcon aria-hidden="true"
               style={{
                 position: 'absolute',
                 left: '12px',
@@ -485,7 +485,7 @@ function PromptListItem({
                 gap: '4px',
               }}
             >
-              <DocumentDuplicateIcon style={{ width: '12px', height: '12px' }} />
+              <DocumentDuplicateIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
               Duplicate to Edit
             </button>
           ) : (
@@ -520,7 +520,7 @@ function PromptListItem({
                   gap: '4px',
                 }}
               >
-                <DocumentDuplicateIcon style={{ width: '12px', height: '12px' }} />
+                <DocumentDuplicateIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
               </button>
               <button
                 onClick={onDelete}
@@ -537,7 +537,7 @@ function PromptListItem({
                   gap: '4px',
                 }}
               >
-                <TrashIcon style={{ width: '12px', height: '12px' }} />
+                <TrashIcon aria-hidden="true" style={{ width: '12px', height: '12px' }} />
               </button>
             </>
           )}
@@ -641,7 +641,7 @@ function PromptDetails({
                 cursor: 'pointer',
               }}
             >
-              <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+              <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Duplicate to Edit
             </button>
           ) : (
@@ -668,7 +668,7 @@ function PromptDetails({
                   cursor: 'pointer',
                 }}
               >
-                <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+                <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Duplicate
               </button>
               <button
@@ -686,7 +686,7 @@ function PromptDetails({
                   cursor: 'pointer',
                 }}
               >
-                <TrashIcon style={{ width: '16px', height: '16px' }} />
+                <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Delete
               </button>
             </>
@@ -808,7 +808,7 @@ function PromptDetails({
               gap: '6px',
             }}
           >
-            <ClockIcon style={{ width: '14px', height: '14px' }} />
+            <ClockIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
             Version History
           </h3>
           <div

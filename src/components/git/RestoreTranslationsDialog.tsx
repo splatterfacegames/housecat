@@ -16,12 +16,12 @@ import type {
   ProjectFile,
 } from '../../types';
 import {
-  XMarkIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  DocumentTextIcon,
-} from '@heroicons/react/24/outline';
+  X as XMarkIcon,
+  RefreshCw as ArrowPathIcon,
+  CircleCheck as CheckCircleIcon,
+  TriangleAlert as ExclamationTriangleIcon,
+  FileText as DocumentTextIcon,
+} from 'lucide-react';
 
 interface RestoreTranslationsDialogProps {
   commit: CommitInfo;
@@ -208,7 +208,7 @@ export function RestoreTranslationsDialog({
               color: 'var(--hc-text-subtle)',
             }}
           >
-            <XMarkIcon style={{ width: '20px', height: '20px' }} />
+            <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
           </button>
         </div>
 
@@ -217,7 +217,7 @@ export function RestoreTranslationsDialog({
           {result ? (
             // Show result
             <div style={{ textAlign: 'center', padding: '20px' }}>
-              <CheckCircleIcon
+              <CheckCircleIcon aria-hidden="true"
                 style={{
                   width: '48px',
                   height: '48px',
@@ -306,14 +306,14 @@ export function RestoreTranslationsDialog({
             <>
               {isLoadingFiles ? (
                 <div style={{ textAlign: 'center', padding: '40px', color: 'var(--hc-text-subtle)' }}>
-                  <ArrowPathIcon
+                  <ArrowPathIcon aria-hidden="true"
                     style={{ width: '32px', height: '32px', animation: 'spin 1s linear infinite' }}
                   />
                   <p style={{ marginTop: '12px' }}>Loading files...</p>
                 </div>
               ) : changedFiles.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '40px', color: 'var(--hc-text-subtle)' }}>
-                  <DocumentTextIcon style={{ width: '48px', height: '48px', margin: '0 auto 12px' }} />
+                  <DocumentTextIcon aria-hidden="true" style={{ width: '48px', height: '48px', margin: '0 auto 12px' }} />
                   <p>No translation files found in this commit</p>
                 </div>
               ) : (
@@ -371,7 +371,7 @@ export function RestoreTranslationsDialog({
                             gap: '12px',
                           }}
                         >
-                          <ArrowPathIcon
+                          <ArrowPathIcon aria-hidden="true"
                             style={{
                               width: '20px',
                               height: '20px',
@@ -418,7 +418,7 @@ export function RestoreTranslationsDialog({
                               gap: '12px',
                             }}
                           >
-                            <ExclamationTriangleIcon style={{ width: '20px', height: '20px' }} />
+                            <ExclamationTriangleIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
                             {changedFiles.find((f) => f.path === selectedSourceFile)?.error}
                           </div>
                         )
@@ -565,7 +565,7 @@ export function RestoreTranslationsDialog({
               }}
             >
               {isApplying && (
-                <ArrowPathIcon
+                <ArrowPathIcon aria-hidden="true"
                   style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }}
                 />
               )}

@@ -1,107 +1,77 @@
 @import "tailwindcss";
 @config "../tailwind.config.js";
 
-/**
- * HouseCat Design System
- * Based on Atlassian Design System
- *
- * Key principles:
- * - Clean, light backgrounds with high contrast
- * - Consistent 8px spacing grid
- * - Subtle 3px border radius
- * - System font stack
- * - Blue (#0052CC) as primary action color
- */
-
+/* HouseCat domain vocabulary aliases the shared semantic theme.
+ * Purple/teal swatches distinguish translation provenance, not generic UI. */
 :root {
-  /* Primary - Atlassian Blue */
-  --hc-blue-900: #0747A6;
-  --hc-blue-800: #0052CC;
-  --hc-blue-700: #0065FF;
-  --hc-blue-600: #2684FF;
-  --hc-blue-500: #4C9AFF;
-  --hc-blue-400: #79B8FF;
-  --hc-blue-200: #B3D4FF;
-  --hc-blue-100: #DEEBFF;
-
-  /* Neutrals - The N scale */
-  --hc-n900: #091E42;
-  --hc-n800: #172B4D;
-  --hc-n700: #253858;
-  --hc-n600: #344563;
-  --hc-n500: #42526E;
-  --hc-n400: #505F79;
-  --hc-n300: #5E6C84;
-  --hc-n200: #6B778C;
-  --hc-n100: #7A869A;
-  --hc-n90: #8993A4;
-  --hc-n80: #97A0AF;
-  --hc-n70: #A5ADBA;
-  --hc-n60: #B3BAC5;
-  --hc-n50: #C1C7D0;
-  --hc-n40: #DFE1E6;
-  --hc-n30: #EBECF0;
-  --hc-n20: #F4F5F7;
-  --hc-n10: #FAFBFC;
-  --hc-n0: #FFFFFF;
-
-  /* Semantic colors */
-  --hc-green-700: #006644;
-  --hc-green-500: #00875A;
-  --hc-green-400: #36B37E;
-  --hc-green-100: #E3FCEF;
-
-  --hc-yellow-700: #FF8B00;
-  --hc-yellow-500: #FF991F;
-  --hc-yellow-400: #FFAB00;
-  --hc-yellow-100: #FFFAE6;
-
-  --hc-red-700: #BF2600;
-  --hc-red-500: #DE350B;
-  --hc-red-400: #FF5630;
-  --hc-red-100: #FFEBE6;
-
+  --hc-blue-900: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-800: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-700: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-600: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-500: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-400: color-mix(in srgb, var(--atelier-color-accent) 100%, var(--atelier-color-surface));
+  --hc-blue-200: color-mix(in srgb, var(--atelier-color-accent) 30%, var(--atelier-color-surface));
+  --hc-blue-100: color-mix(in srgb, var(--atelier-color-accent) 15%, var(--atelier-color-surface));
+  --hc-n900: var(--atelier-color-text);
+  --hc-n800: var(--atelier-color-text);
+  --hc-n700: var(--atelier-color-text);
+  --hc-n600: var(--atelier-color-text-muted);
+  --hc-n500: var(--atelier-color-text-muted);
+  --hc-n400: var(--atelier-color-text-muted);
+  --hc-n300: var(--atelier-color-text-muted);
+  --hc-n200: var(--atelier-color-text-muted);
+  --hc-n100: var(--atelier-color-text-muted);
+  --hc-n90: var(--atelier-color-border-strong);
+  --hc-n80: var(--atelier-color-border-strong);
+  --hc-n70: var(--atelier-color-border-strong);
+  --hc-n60: var(--atelier-color-border-strong);
+  --hc-n50: var(--atelier-color-border-strong);
+  --hc-n40: var(--atelier-color-border);
+  --hc-n30: var(--atelier-color-surface-hover);
+  --hc-n20: var(--atelier-color-canvas);
+  --hc-n10: var(--atelier-color-surface-raised);
+  --hc-n0: var(--atelier-color-surface);
+  --hc-green-700: color-mix(in srgb, var(--atelier-color-success) 100%, var(--atelier-color-surface));
+  --hc-green-500: color-mix(in srgb, var(--atelier-color-success) 100%, var(--atelier-color-surface));
+  --hc-green-400: color-mix(in srgb, var(--atelier-color-success) 100%, var(--atelier-color-surface));
+  --hc-green-100: color-mix(in srgb, var(--atelier-color-success) 15%, var(--atelier-color-surface));
+  --hc-yellow-700: color-mix(in srgb, var(--atelier-color-warning) 100%, var(--atelier-color-surface));
+  --hc-yellow-500: color-mix(in srgb, var(--atelier-color-warning) 100%, var(--atelier-color-surface));
+  --hc-yellow-400: color-mix(in srgb, var(--atelier-color-warning) 100%, var(--atelier-color-surface));
+  --hc-yellow-100: color-mix(in srgb, var(--atelier-color-warning) 15%, var(--atelier-color-surface));
+  --hc-red-700: color-mix(in srgb, var(--atelier-color-danger) 100%, var(--atelier-color-surface));
+  --hc-red-500: color-mix(in srgb, var(--atelier-color-danger) 100%, var(--atelier-color-surface));
+  --hc-red-400: color-mix(in srgb, var(--atelier-color-danger) 100%, var(--atelier-color-surface));
+  --hc-red-100: color-mix(in srgb, var(--atelier-color-danger) 15%, var(--atelier-color-surface));
   --hc-purple-700: #403294;
   --hc-purple-500: #6554C0;
   --hc-purple-400: #8777D9;
   --hc-purple-100: #EAE6FF;
-
   --hc-teal-500: #00B8D9;
   --hc-teal-100: #E6FCFF;
-
-  /* Semantic mappings */
-  --hc-primary: var(--hc-blue-800);
-  --hc-primary-hover: var(--hc-blue-900);
-  --hc-primary-subtle: var(--hc-blue-100);
-
-  --hc-success: var(--hc-green-500);
-  --hc-success-subtle: var(--hc-green-100);
-
-  --hc-warning: var(--hc-yellow-500);
-  --hc-warning-subtle: var(--hc-yellow-100);
-
-  --hc-danger: var(--hc-red-500);
-  --hc-danger-subtle: var(--hc-red-100);
-
-  /* Background colors */
-  --hc-bg-page: var(--hc-n20);
-  --hc-bg-card: var(--hc-n0);
-  --hc-bg-sidebar: var(--hc-n0);
-  --hc-bg-header: var(--hc-n0);
-  --hc-bg-input: var(--hc-n10);
-  --hc-bg-input-hover: var(--hc-n30);
-  --hc-bg-hover: var(--hc-n20);
-  --hc-bg-selected: var(--hc-blue-100);
-
-  /* Text colors */
-  --hc-text: var(--hc-n800);
-  --hc-text-subtle: var(--hc-n200);
-  --hc-text-subtlest: var(--hc-n100);
-  --hc-text-inverse: var(--hc-n0);
-  --hc-text-link: var(--hc-blue-800);
-  --hc-text-link-hover: var(--hc-blue-900);
-
-  /* Shared component vocabulary resolves through the active semantic theme. */
+  --hc-primary: var(--atelier-color-accent);
+  --hc-primary-hover: var(--atelier-color-accent);
+  --hc-primary-subtle: var(--atelier-color-accent-subtle);
+  --hc-success: var(--atelier-color-success);
+  --hc-success-subtle: color-mix(in srgb, var(--atelier-color-success) 15%, var(--atelier-color-surface));
+  --hc-warning: var(--atelier-color-warning);
+  --hc-warning-subtle: color-mix(in srgb, var(--atelier-color-warning) 15%, var(--atelier-color-surface));
+  --hc-danger: var(--atelier-color-danger);
+  --hc-danger-subtle: color-mix(in srgb, var(--atelier-color-danger) 15%, var(--atelier-color-surface));
+  --hc-bg-page: var(--atelier-color-canvas);
+  --hc-bg-card: var(--atelier-color-surface);
+  --hc-bg-sidebar: var(--atelier-color-surface);
+  --hc-bg-header: var(--atelier-color-surface);
+  --hc-bg-input: var(--atelier-color-surface-raised);
+  --hc-bg-input-hover: var(--atelier-color-surface-hover);
+  --hc-bg-hover: var(--atelier-color-surface-hover);
+  --hc-bg-selected: var(--atelier-color-accent-subtle);
+  --hc-text: var(--atelier-color-text);
+  --hc-text-subtle: var(--atelier-color-text-muted);
+  --hc-text-subtlest: var(--atelier-color-text-muted);
+  --hc-text-inverse: var(--atelier-color-on-accent);
+  --hc-text-link: var(--atelier-color-accent);
+  --hc-text-link-hover: var(--atelier-color-accent);
   --hc-bg: var(--hc-bg-page);
   --hc-bg-surface: var(--hc-bg-card);
   --hc-bg-secondary: var(--hc-bg-input);
@@ -129,166 +99,46 @@
   --hc-secondary-700: var(--hc-purple-700);
   --hc-secondary-subtle: var(--hc-purple-100);
   --hc-primary-100: var(--hc-primary-subtle);
-  --hc-green-600: var(--hc-green-700);
+  --hc-green-600: color-mix(in srgb, var(--atelier-color-success) 100%, var(--atelier-color-surface));
   --hc-match-100: var(--hc-success);
   --hc-match-101: var(--hc-text-link);
   --hc-match-102: var(--hc-secondary);
   --hc-match-mt: var(--hc-text-subtle);
-
-  /* Border colors */
-  --hc-border: var(--hc-n40);
-  --hc-border-bold: var(--hc-n100);
-  --hc-border-focused: var(--hc-blue-700);
-
-  /* Shadows */
-  --hc-shadow-sm: 0 1px 2px rgba(9, 30, 66, 0.08);
-  --hc-shadow-md: 0 4px 8px rgba(9, 30, 66, 0.08), 0 0 1px rgba(9, 30, 66, 0.12);
-  --hc-shadow-lg: 0 8px 16px rgba(9, 30, 66, 0.08), 0 0 1px rgba(9, 30, 66, 0.12);
-  --hc-shadow-xl: 0 12px 24px rgba(9, 30, 66, 0.12), 0 0 1px rgba(9, 30, 66, 0.12);
-
-  /* Spacing */
+  --hc-border: var(--atelier-color-border);
+  --hc-border-bold: var(--atelier-color-border-strong);
+  --hc-border-focused: var(--atelier-color-accent);
+  --hc-shadow-sm: 0 1px 2px var(--atelier-color-shadow);
+  --hc-shadow-md: 0 4px 8px var(--atelier-color-shadow);
+  --hc-shadow-lg: 0 8px 16px var(--atelier-color-shadow);
+  --hc-shadow-xl: 0 12px 24px var(--atelier-color-shadow);
   --hc-space-0: 0;
-  --hc-space-1: 4px;
-  --hc-space-2: 8px;
-  --hc-space-3: 12px;
-  --hc-space-4: 16px;
+  --hc-space-1: var(--atelier-space-1);
+  --hc-space-2: var(--atelier-space-2);
+  --hc-space-3: var(--atelier-space-3);
+  --hc-space-4: var(--atelier-space-4);
   --hc-space-5: 20px;
   --hc-space-6: 24px;
   --hc-space-8: 32px;
   --hc-space-10: 40px;
-
-  /* Border radius */
-  --hc-radius-sm: 3px;
-  --hc-radius-md: 4px;
-  --hc-radius-lg: 8px;
+  --hc-radius-sm: var(--atelier-radius);
+  --hc-radius-md: var(--atelier-radius);
+  --hc-radius-lg: var(--atelier-radius);
   --hc-radius-full: 9999px;
-
-  /* Typography */
-  --hc-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --hc-font-mono: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
-
+  --hc-font-sans: var(--atelier-font-sans);
+  --hc-font-mono: var(--atelier-font-mono);
   --hc-text-xs: 11px;
   --hc-text-sm: 12px;
   --hc-text-base: 14px;
   --hc-text-lg: 16px;
   --hc-text-xl: 20px;
   --hc-text-2xl: 24px;
-
-  /* Header height */
-  --hc-header-height: 56px;
+  --hc-header-height: var(--atelier-header-height);
   --hc-sidebar-width: 240px;
-
-  /* Additional colors for dark theme */
   --hc-amber-500: #F59E0B;
-  --hc-red-50: #FEF2F2;
-  --hc-red-200: #FECACA;
-  --hc-red-300: #FCA5A5;
-  --hc-red-600: #DC2626;
-}
-
-/* Dark theme overrides */
-[data-theme="dark"] {
-  /* Dark neutral backgrounds */
-  --hc-n900: #E5E7EB;
-  --hc-n800: #D1D5DB;
-  --hc-n700: #9CA3AF;
-  --hc-n600: #6B7280;
-  --hc-n500: #4B5563;
-  --hc-n400: #374151;
-  --hc-n300: #374151;
-  --hc-n200: #9CA3AF;
-  --hc-n100: #6B7280;
-  --hc-n90: #4B5563;
-  --hc-n80: #374151;
-  --hc-n70: #374151;
-  --hc-n60: #1F2937;
-  --hc-n50: #374151;
-  --hc-n40: #374151;
-  --hc-n30: #1F2937;
-  --hc-n20: #111827;
-  --hc-n10: #0D1117;
-  --hc-n0: #161B22;
-
-  /* Background colors - dark */
-  --hc-bg-page: #0D1117;
-  --hc-bg-card: #161B22;
-  --hc-bg-sidebar: #161B22;
-  --hc-bg-header: #161B22;
-  --hc-bg-input: #0D1117;
-  --hc-bg-input-hover: #1F2937;
-  --hc-bg-hover: rgba(255, 255, 255, 0.05);
-  --hc-bg-selected: rgba(56, 139, 253, 0.15);
-
-  /* Text colors - light on dark */
-  --hc-text: #E6EDF3;
-  --hc-text-subtle: #8B949E;
-  --hc-text-subtlest: #6E7681;
-  --hc-text-inverse: #0D1117;
-  --hc-text-link: #58A6FF;
-  --hc-text-link-hover: #79C0FF;
-
-  /* Border colors - subtle for dark */
-  --hc-border: #30363D;
-  --hc-border-bold: #6E7681;
-  --hc-border-focused: #58A6FF;
-
-  /* Primary - brighter blue for dark mode */
-  --hc-primary: #58A6FF;
-  --hc-primary-hover: #79C0FF;
-  --hc-primary-subtle: rgba(56, 139, 253, 0.15);
-
-  /* Success - brighter for dark */
-  --hc-success: #3FB950;
-  --hc-success-subtle: rgba(46, 160, 67, 0.15);
-
-  /* Warning */
-  --hc-warning: #D29922;
-  --hc-warning-subtle: rgba(187, 128, 9, 0.15);
-
-  /* Danger */
-  --hc-danger: #F85149;
-  --hc-danger-subtle: rgba(248, 81, 73, 0.15);
-
-  /* Shadows - darker for dark theme */
-  --hc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --hc-shadow-md: 0 4px 8px rgba(0, 0, 0, 0.3), 0 0 1px rgba(0, 0, 0, 0.4);
-  --hc-shadow-lg: 0 8px 16px rgba(0, 0, 0, 0.3), 0 0 1px rgba(0, 0, 0, 0.4);
-  --hc-shadow-xl: 0 12px 24px rgba(0, 0, 0, 0.4), 0 0 1px rgba(0, 0, 0, 0.4);
-
-  /* Dark theme specific colors */
-  --hc-red-50: rgba(248, 81, 73, 0.1);
-  --hc-red-200: rgba(248, 81, 73, 0.3);
-  --hc-red-300: #F85149;
-  --hc-red-600: #F85149;
-  --hc-red-700: #F85149;
-
-  --hc-green-100: rgba(46, 160, 67, 0.15);
-  --hc-green-700: #3FB950;
-
-  --hc-blue-100: rgba(56, 139, 253, 0.15);
-  --hc-blue-200: rgba(56, 139, 253, 0.3);
-  --hc-blue-900: #79C0FF;
-
-  --hc-yellow-100: rgba(187, 128, 9, 0.15);
-  --hc-yellow-700: #D29922;
-
-  --hc-purple-100: rgba(163, 113, 247, 0.15);
-  --hc-purple-700: #A371F7;
-}
-
-/* Scrollbar for dark theme */
-[data-theme="dark"] ::-webkit-scrollbar-thumb {
-  background: #30363D;
-}
-
-[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
-  background: #484F58;
-}
-
-/* Selection for dark theme */
-[data-theme="dark"] ::selection {
-  background-color: rgba(56, 139, 253, 0.4);
-  color: #E6EDF3;
+  --hc-red-50: color-mix(in srgb, var(--atelier-color-danger) 15%, var(--atelier-color-surface));
+  --hc-red-200: color-mix(in srgb, var(--atelier-color-danger) 30%, var(--atelier-color-surface));
+  --hc-red-300: color-mix(in srgb, var(--atelier-color-danger) 30%, var(--atelier-color-surface));
+  --hc-red-600: color-mix(in srgb, var(--atelier-color-danger) 100%, var(--atelier-color-surface));
 }
 
 /* Base reset and defaults */

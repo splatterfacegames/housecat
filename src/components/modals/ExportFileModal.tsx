@@ -8,12 +8,16 @@
 import { useState, useEffect } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { Modal } from '../ui/Modal';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
-import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
-import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import {
+  FileText as DescriptionOutlinedIcon,
+  Smartphone as PhoneAndroidOutlinedIcon,
+  Code as CodeOutlinedIcon,
+  Captions as SubtitlesOutlinedIcon,
+  Folder as FolderOutlinedIcon,
+  CircleCheck as CheckCircleIcon,
+  type LucideIcon,
+} from 'lucide-react';
+
 import { saveDialog } from '../../lib/tauri';
 import { fileApi } from '../../lib/api';
 
@@ -22,7 +26,7 @@ interface ExportFormat {
   name: string;
   description: string;
   extension: string;
-  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
+  Icon: LucideIcon;
   color: string;
 }
 
@@ -207,7 +211,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
               marginBottom: '24px',
             }}
           >
-            <DescriptionOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+            <DescriptionOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-text-subtle)' }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <p
                 style={{
@@ -283,7 +287,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                       backgroundColor: format.color,
                     }}
                   >
-                    <format.Icon sx={{ fontSize: 20 }} style={{ color: 'white' }} />
+                    <format.Icon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'white' }} />
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <p
@@ -307,9 +311,8 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                     </p>
                   </div>
                   {selectedFormat.id === format.id && (
-                    <CheckCircleIcon
-                      sx={{ fontSize: 20 }}
-                      style={{ color: 'var(--hc-primary)' }}
+                    <CheckCircleIcon aria-hidden="true"
+                      size={20} style={{ flexShrink: 0, color: 'var(--hc-primary)' }}
                     />
                   )}
                 </label>
@@ -355,7 +358,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <FolderOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+              <FolderOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-text-subtle)' }} />
               {outputPath ? (
                 <span
                   style={{

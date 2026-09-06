@@ -9,14 +9,16 @@ import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import type { SegmentStatus } from '../../types';
 
-// MUI Icons
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import CheckOutlinedIcon from '@mui/icons-material/CheckOutlined';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import HourglassEmptyOutlinedIcon from '@mui/icons-material/HourglassEmptyOutlined';
-import VerifiedOutlinedIcon from '@mui/icons-material/VerifiedOutlined';
-import BlockOutlinedIcon from '@mui/icons-material/BlockOutlined';
+// Icons
+import {
+  CircleCheck as CheckCircleIcon,
+  Lock as LockOutlinedIcon,
+  Check as CheckOutlinedIcon,
+  Pencil as EditOutlinedIcon,
+  Hourglass as HourglassEmptyOutlinedIcon,
+  BadgeCheck as VerifiedOutlinedIcon,
+  Ban as BlockOutlinedIcon,
+} from 'lucide-react';
 
 interface StatusIndicatorProps {
   status: SegmentStatus;
@@ -29,31 +31,31 @@ const STATUS_OPTIONS: { value: SegmentStatus; label: string; icon: React.ReactNo
   {
     value: 'draft',
     label: 'Draft',
-    icon: <EditOutlinedIcon sx={{ fontSize: 16 }} />,
+    icon: <EditOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
     color: '#d97706'
   },
   {
     value: 'translated',
     label: 'Translated',
-    icon: <HourglassEmptyOutlinedIcon sx={{ fontSize: 16 }} />,
+    icon: <HourglassEmptyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
     color: '#16a34a'
   },
   {
     value: 'reviewed',
     label: 'Reviewed',
-    icon: <CheckCircleIcon sx={{ fontSize: 16 }} />,
+    icon: <CheckCircleIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
     color: 'var(--hc-primary)'
   },
   {
     value: 'approved',
     label: 'Approved',
-    icon: <VerifiedOutlinedIcon sx={{ fontSize: 16 }} />,
+    icon: <VerifiedOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
     color: '#16a34a'
   },
   {
     value: 'rejected',
     label: 'Rejected',
-    icon: <BlockOutlinedIcon sx={{ fontSize: 16 }} />,
+    icon: <BlockOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
     color: '#dc2626'
   },
 ];
@@ -143,7 +145,7 @@ export function StatusIndicator({
             padding: '2px',
           }}
         >
-          <LockOutlinedIcon sx={{ fontSize: 10 }} style={{ color: '#d97706' }} />
+          <LockOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0, color: '#d97706' }} />
         </div>
       </div>
     );
@@ -264,9 +266,8 @@ function StatusOptionButton({
       <span style={{ color: option.color }}>{option.icon}</span>
       <span>{option.label}</span>
       {isSelected && (
-        <CheckOutlinedIcon
-          sx={{ fontSize: 14 }}
-          style={{ marginLeft: 'auto', color: 'var(--hc-primary)' }}
+        <CheckOutlinedIcon aria-hidden="true"
+          size={14} style={{ flexShrink: 0, marginLeft: 'auto', color: 'var(--hc-primary)' }}
         />
       )}
     </button>
@@ -276,9 +277,9 @@ function StatusOptionButton({
 function renderStatusIcon(status: SegmentStatus) {
   switch (status) {
     case 'approved':
-      return <CheckOutlinedIcon sx={{ fontSize: 20 }} style={{ color: '#16a34a' }} />;
+      return <CheckOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: '#16a34a' }} />;
     case 'reviewed':
-      return <CheckCircleIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />;
+      return <CheckCircleIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />;
     case 'translated':
       return (
         <div

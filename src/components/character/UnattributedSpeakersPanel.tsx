@@ -16,9 +16,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useVoiceStore } from '../../stores/voiceStore';
 import { toast } from '../ui/Toast';
 
-import PersonSearchOutlinedIcon from '@mui/icons-material/PersonSearchOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import CheckOutlinedIcon from '@mui/icons-material/CheckOutlined';
+import {
+  UserRoundSearch as PersonSearchOutlinedIcon,
+  RefreshCw as RefreshOutlinedIcon,
+  Check as CheckOutlinedIcon,
+} from 'lucide-react';
 
 export function UnattributedSpeakersPanel() {
   const unattributed = useVoiceStore((s) => s.unattributed);
@@ -84,7 +86,7 @@ export function UnattributedSpeakersPanel() {
           borderBottom: '1px solid var(--hc-border)',
         }}
       >
-        <PersonSearchOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+        <PersonSearchOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--hc-text)' }}>
             {queue.length} unattributed speaker tag{queue.length === 1 ? '' : 's'}
@@ -100,7 +102,7 @@ export function UnattributedSpeakersPanel() {
           disabled={isLoading}
           title="Re-read the work queue"
         >
-          <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+          <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
           Refresh
         </button>
       </div>
@@ -141,7 +143,7 @@ export function UnattributedSpeakersPanel() {
               textAlign: 'center',
             }}
           >
-            <CheckOutlinedIcon sx={{ fontSize: 40 }} style={{ opacity: 0.4, marginBottom: '12px' }} />
+            <CheckOutlinedIcon aria-hidden="true" size={40} style={{ flexShrink: 0, opacity: 0.4, marginBottom: '12px' }} />
             <p style={{ margin: 0, fontSize: '14px' }}>Every speaker tag resolves to a character.</p>
             <p style={{ margin: '6px 0 0', fontSize: '12px' }}>
               Files with no speaker convention produce no tags at all — an empty queue is

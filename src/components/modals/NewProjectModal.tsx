@@ -10,7 +10,9 @@ import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ALL_LANGUAGES } from '../../types/settings';
 import { Modal } from '../ui/Modal';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+import {
+  Folder as FolderOutlinedIcon,
+} from 'lucide-react';
 import { openDialog } from '../../lib/tauri';
 
 // Shared styles
@@ -227,7 +229,7 @@ export function NewProjectModal() {
                   padding: '8px 12px',
                 }}
               >
-                <FolderOutlinedIcon sx={{ fontSize: 20 }} />
+                <FolderOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
               </button>
             </div>
           </div>

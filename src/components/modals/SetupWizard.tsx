@@ -7,8 +7,10 @@
 import { useState } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ALL_LANGUAGES } from '../../types/settings';
-import CheckIcon from '@mui/icons-material/Check';
-import TranslateIcon from '@mui/icons-material/Translate';
+import {
+  Check as CheckIcon,
+  Languages as TranslateIcon,
+} from 'lucide-react';
 
 export function SetupWizard() {
   const { saveSettings } = useSettingsStore();
@@ -78,7 +80,7 @@ export function SetupWizard() {
               margin: '0 auto 16px',
             }}
           >
-            <TranslateIcon sx={{ fontSize: 32 }} style={{ color: 'white' }} />
+            <TranslateIcon aria-hidden="true" size={32} style={{ flexShrink: 0, color: 'white' }} />
           </div>
           <h1
             style={{
@@ -172,7 +174,7 @@ export function SetupWizard() {
                     }}
                   >
                     {isSelected && (
-                      <CheckIcon sx={{ fontSize: 14 }} style={{ color: 'white' }} />
+                      <CheckIcon aria-hidden="true" size={14} style={{ flexShrink: 0, color: 'white' }} />
                     )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>

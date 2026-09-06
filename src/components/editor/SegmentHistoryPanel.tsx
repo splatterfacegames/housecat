@@ -15,18 +15,20 @@ import { useHistoryStore } from '../../stores/historyStore';
 import { useEditorStore } from '../../stores/editorStore';
 import type { SegmentRevision, RevisionSourceType } from '../../types';
 
-// MUI Icons
-import CloseIcon from '@mui/icons-material/Close';
-import HistoryIcon from '@mui/icons-material/History';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
-import AutoFixHighOutlinedIcon from '@mui/icons-material/AutoFixHighOutlined';
-import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
-import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
-import RestoreIcon from '@mui/icons-material/Restore';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
+// Icons
+import {
+  X as CloseIcon,
+  History as HistoryIcon,
+  UserRound as PersonOutlineIcon,
+  Bot as SmartToyOutlinedIcon,
+  Database as StorageOutlinedIcon,
+  WandSparkles as AutoFixHighOutlinedIcon,
+  Network as AccountTreeOutlinedIcon,
+  ArrowLeftRight as CompareArrowsIcon,
+  History as RestoreIcon,
+  CircleCheck as CheckCircleOutlineIcon,
+  Circle as RadioButtonUncheckedIcon,
+} from 'lucide-react';
 
 /** Format a date string to relative time (e.g., "5 minutes ago") */
 function formatRelativeTime(dateString: string): string {
@@ -61,42 +63,42 @@ function getSourceTypeConfig(sourceType: RevisionSourceType): {
   switch (sourceType) {
     case 'human':
       return {
-        icon: <PersonOutlineIcon sx={{ fontSize: 12 }} />,
+        icon: <PersonOutlineIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: 'Human',
         bgColor: 'var(--hc-green-100)',
         textColor: 'var(--hc-green-700)',
       };
     case 'mt':
       return {
-        icon: <SmartToyOutlinedIcon sx={{ fontSize: 12 }} />,
+        icon: <SmartToyOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: 'MT',
         bgColor: 'var(--hc-purple-100)',
         textColor: 'var(--hc-purple-700)',
       };
     case 'tm':
       return {
-        icon: <StorageOutlinedIcon sx={{ fontSize: 12 }} />,
+        icon: <StorageOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: 'TM',
         bgColor: 'var(--hc-blue-100)',
         textColor: 'var(--hc-blue-900)',
       };
     case 'refinement':
       return {
-        icon: <AutoFixHighOutlinedIcon sx={{ fontSize: 12 }} />,
+        icon: <AutoFixHighOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: 'Refinement',
         bgColor: 'var(--hc-yellow-100)',
         textColor: 'var(--hc-yellow-700)',
       };
     case 'propagation':
       return {
-        icon: <AccountTreeOutlinedIcon sx={{ fontSize: 12 }} />,
+        icon: <AccountTreeOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: 'Propagation',
         bgColor: 'var(--hc-teal-100)',
         textColor: '#0e7490',
       };
     default:
       return {
-        icon: <HistoryIcon sx={{ fontSize: 12 }} />,
+        icon: <HistoryIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />,
         label: sourceType,
         bgColor: 'var(--hc-n40)',
         textColor: 'var(--hc-n500)',
@@ -309,9 +311,9 @@ const RevisionCard = memo(function RevisionCard({
             title="Select as comparison base"
           >
             {isSelectedA ? (
-              <CheckCircleOutlineIcon sx={{ fontSize: 12 }} />
+              <CheckCircleOutlineIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             ) : (
-              <RadioButtonUncheckedIcon sx={{ fontSize: 12 }} />
+              <RadioButtonUncheckedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             )}
             A
           </button>
@@ -336,9 +338,9 @@ const RevisionCard = memo(function RevisionCard({
             title="Select for comparison"
           >
             {isSelectedB ? (
-              <CheckCircleOutlineIcon sx={{ fontSize: 12 }} />
+              <CheckCircleOutlineIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             ) : (
-              <RadioButtonUncheckedIcon sx={{ fontSize: 12 }} />
+              <RadioButtonUncheckedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             )}
             B
           </button>
@@ -366,7 +368,7 @@ const RevisionCard = memo(function RevisionCard({
             }}
             title="Restore this version"
           >
-            <RestoreIcon sx={{ fontSize: 12 }} />
+            <RestoreIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
             Restore
           </button>
         </div>
@@ -389,7 +391,7 @@ const DiffView = memo(function DiffView() {
           fontSize: '13px',
         }}
       >
-        <CompareArrowsIcon sx={{ fontSize: 32, opacity: 0.5, marginBottom: '8px' }} />
+        <CompareArrowsIcon aria-hidden="true" size={32} style={{ flexShrink: 0, opacity: 0.5, marginBottom: '8px' }} />
         <div>Select two revisions to compare</div>
         <div style={{ fontSize: '11px', marginTop: '4px' }}>
           Click A and B buttons on revision cards
@@ -425,7 +427,7 @@ const DiffView = memo(function DiffView() {
         }}
       >
         <span style={{ fontWeight: 600 }}>v{selectedRevisionA.version}</span>
-        <CompareArrowsIcon sx={{ fontSize: 14 }} />
+        <CompareArrowsIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         <span style={{ fontWeight: 600 }}>v{selectedRevisionB.version}</span>
       </div>
 
@@ -553,7 +555,7 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <HistoryIcon sx={{ fontSize: 20, color: 'var(--hc-text-subtle)' }} />
+          <HistoryIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-text-subtle)' }} />
           <span
             style={{
               fontSize: '16px',
@@ -588,7 +590,7 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
           }}
           title="Close panel"
         >
-          <CloseIcon sx={{ fontSize: 20 }} />
+          <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
         </button>
       </div>
 
@@ -635,7 +637,7 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
               color: 'var(--hc-text-subtle)',
             }}
           >
-            <HistoryIcon sx={{ fontSize: 48, opacity: 0.3, marginBottom: '12px' }} />
+            <HistoryIcon aria-hidden="true" size={48} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '12px' }} />
             <div style={{ fontSize: '14px' }}>No revision history</div>
             <div style={{ fontSize: '12px', marginTop: '4px' }}>
               History will appear as you make changes

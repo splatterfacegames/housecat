@@ -9,12 +9,12 @@ import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { TranslationMemory } from '../../types';
 import {
-  PlusIcon,
-  TrashIcon,
-  ArrowDownTrayIcon,
-  ArrowUpTrayIcon,
-  MagnifyingGlassIcon,
-} from '@heroicons/react/24/outline';
+  Plus as PlusIcon,
+  Trash2 as TrashIcon,
+  Download as ArrowDownTrayIcon,
+  Upload as ArrowUpTrayIcon,
+  Search as MagnifyingGlassIcon,
+} from 'lucide-react';
 import { TMImportModal } from '../tm/TMImportModal';
 
 export function TMView() {
@@ -93,13 +93,13 @@ export function TMView() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <PlusIcon style={{ width: '20px', height: '20px' }} />
+              <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
             </button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative' }}>
-            <MagnifyingGlassIcon
+            <MagnifyingGlassIcon aria-hidden="true"
               style={{
                 position: 'absolute',
                 left: '12px',
@@ -314,7 +314,7 @@ export function TMView() {
                   onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
                   onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <ArrowDownTrayIcon style={{ width: '16px', height: '16px' }} />
+                  <ArrowDownTrayIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Import
                 </button>
                 <button
@@ -334,7 +334,7 @@ export function TMView() {
                   onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
                   onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <ArrowUpTrayIcon style={{ width: '16px', height: '16px' }} />
+                  <ArrowUpTrayIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Export
                 </button>
                 <button
@@ -354,7 +354,7 @@ export function TMView() {
                   onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-danger-subtle)'}
                   onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                 >
-                  <TrashIcon style={{ width: '16px', height: '16px' }} />
+                  <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   Delete
                 </button>
               </div>

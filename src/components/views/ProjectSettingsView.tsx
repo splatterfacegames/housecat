@@ -8,8 +8,10 @@ import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
+import {
+  Trash2 as DeleteOutlineIcon,
+  TriangleAlert as WarningAmberIcon,
+} from 'lucide-react';
 
 export function ProjectSettingsView() {
   const { currentProject, updateProject, deleteProject, closeProject } = useProjectStore();
@@ -407,7 +409,7 @@ export function ProjectSettingsView() {
               gap: '8px',
             }}
           >
-            <WarningAmberIcon sx={{ fontSize: 20 }} />
+            <WarningAmberIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             Danger Zone
           </h2>
           <p
@@ -446,7 +448,7 @@ export function ProjectSettingsView() {
                 e.currentTarget.style.borderColor = 'var(--hc-red-300)';
               }}
             >
-              <DeleteOutlineIcon sx={{ fontSize: 18 }} />
+              <DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               Delete Project
             </button>
           ) : (
@@ -536,7 +538,7 @@ export function ProjectSettingsView() {
                     opacity: isDeleting ? 0.7 : 1,
                   }}
                 >
-                  <DeleteOutlineIcon sx={{ fontSize: 18 }} />
+                  <DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   {isDeleting ? 'Deleting...' : 'Delete Project'}
                 </button>
               </div>

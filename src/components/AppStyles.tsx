@@ -1,14 +1,12 @@
-import { CacheProvider } from '@emotion/react';
-import createCache from '@emotion/cache';
-import { useState, type ReactNode } from 'react';
+import { ThemeProvider, ToastProvider } from '@jethac/tools-frontend-stack/ui';
+import type { ReactNode } from 'react';
+import { useAppTheme } from '../hooks/useAppTheme';
 
-/** Keep runtime MUI styles inside the desktop's generated CSP policy. */
+/** Authorize shared theme styles using the native asset-serving nonce. */
 export function AppStyles({ children }: { children: ReactNode }) {
-  const [cache] = useState(() => {
-    // Tauri supplies this nonce to the existing bootstrap style at asset serving.
-    // Read the DOM property: browsers may hide nonce values from getAttribute.
-    const nonce = document.getElementById('housecat-bootstrap-style')?.nonce;
-    return createCache({ key: 'housecat', ...(nonce ? { nonce } : {}) });
-  });
-  return <CacheProvider value={cache}>{children}</CacheProvider>;
+  const theme = useAppTheme();
+  const nonce = document.getElementById('housecat-bootstrap-style')?.nonce;
+  return <ThemeProvider theme={theme} {...(nonce ? { nonce } : {})}>
+    <ToastProvider>{children}</ToastProvider>
+  </ThemeProvider>;
 }

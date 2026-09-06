@@ -12,10 +12,12 @@ import { useUIStore } from '../../stores/uiStore';
 import { glossaryApi } from '../../lib/api';
 import type { GlossaryEntry } from '../../types';
 
-// MUI Icons
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
+// Icons
+import {
+  BookOpen as MenuBookOutlinedIcon,
+  Search as SearchOutlinedIcon,
+  Plus as AddOutlinedIcon,
+} from 'lucide-react';
 
 export function GlossaryPanel() {
   const { currentSegment } = useEditorStore();
@@ -122,22 +124,19 @@ export function GlossaryPanel() {
               }}
               title="Add new term (Ctrl+Shift+G)"
             >
-              <AddOutlinedIcon sx={{ fontSize: 18 }} />
+              <AddOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             </button>
           </div>
         </div>
 
         {/* Search */}
         <div style={{ position: 'relative' }}>
-          <SearchOutlinedIcon
-            sx={{ fontSize: 18 }}
-            style={{
-              position: 'absolute',
+          <SearchOutlinedIcon aria-hidden="true"
+            size={18} style={{ flexShrink: 0, position: 'absolute',
               left: '12px',
               top: '50%',
               transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)',
-            }}
+              color: 'var(--hc-text-subtle)', }}
           />
           <input
             type="text"
@@ -188,7 +187,7 @@ export function GlossaryPanel() {
             height: '192px',
             color: 'var(--hc-text-subtle)',
           }}>
-            <MenuBookOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+            <MenuBookOutlinedIcon aria-hidden="true" size={40} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '12px' }} />
             <span style={{ fontSize: '14px' }}>No terms found</span>
           </div>
         )}

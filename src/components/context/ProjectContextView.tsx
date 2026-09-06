@@ -13,10 +13,10 @@ import type { ProjectContext } from '../../types/projectContext';
 import { DEFAULT_PROJECT_CONTEXT, GENRE_SUGGESTIONS, AUDIENCE_SUGGESTIONS } from '../../types/projectContext';
 
 import {
-  DocumentTextIcon,
-  CheckIcon,
-  ExclamationTriangleIcon,
-} from '@heroicons/react/24/outline';
+  FileText as DocumentTextIcon,
+  Check as CheckIcon,
+  TriangleAlert as ExclamationTriangleIcon,
+} from 'lucide-react';
 
 // =============================================================================
 // Styles
@@ -240,7 +240,7 @@ export function ProjectContextView() {
       {/* Header */}
       <div style={headerStyle}>
         <div style={titleStyle}>
-          <DocumentTextIcon style={{ width: '20px', height: '20px' }} />
+          <DocumentTextIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
           Project Context
         </div>
 
@@ -248,13 +248,13 @@ export function ProjectContextView() {
           {/* Status indicator */}
           {saveStatus === 'saved' && (
             <div style={{ ...statusStyle, color: 'var(--hc-green-600)' }}>
-              <CheckIcon style={{ width: '16px', height: '16px' }} />
+              <CheckIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Saved
             </div>
           )}
           {saveStatus === 'error' && (
             <div style={{ ...statusStyle, color: 'var(--hc-danger)' }}>
-              <ExclamationTriangleIcon style={{ width: '16px', height: '16px' }} />
+              <ExclamationTriangleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Error saving
             </div>
           )}
@@ -294,7 +294,7 @@ export function ProjectContextView() {
               gap: '8px',
             }}
           >
-            <ExclamationTriangleIcon style={{ width: '16px', height: '16px' }} />
+            <ExclamationTriangleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             {error}
           </div>
         )}

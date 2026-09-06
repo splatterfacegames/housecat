@@ -1,150 +1,58 @@
 /**
  * Settings Modal
  *
- * Application-wide settings dialog with Atlassian styling.
+ * Application settings registered with the shared workbench settings screen.
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
-import { Modal } from '../ui/Modal';
-import CheckIcon from '@mui/icons-material/Check';
-import type { AppSettings, Theme } from '../../types';
+import { SettingsScreen } from '@jethac/tools-frontend-stack/ui';
+import { createHousecatSettingsRegistration, persistHousecatSettings } from '../../lib/settingsRegistration';
+import {
+  Check as CheckIcon,
+} from 'lucide-react';
+import type { AppSettings } from '../../types';
 import { ALL_LANGUAGES } from '../../types/settings';
+import { setThemePreview } from '../../hooks/useAppTheme';
+import { secretsApi } from '../../lib/api';
 
 export function SettingsModal() {
-  const { settings, saveSettings, isLoading } = useSettingsStore();
-  const { closeSettingsModal } = useUIStore();
+  const { settings, isLoading } = useSettingsStore();
+  const { closeSettingsModal, addNotification } = useUIStore();
+  const credentials = useCredentialDrafts(message => addNotification?.({ type: 'error', title: 'Credential save failed', message }));
+  useEffect(() => () => setThemePreview(null), []);
+  const close = () => { setThemePreview(null); closeSettingsModal(); };
+  const requestClose = () => {
+    if (!credentials.hasUnsaved()) { close(); return; }
+    void credentials.flushAll().then(saved => { if (saved) close(); });
+  };
+  const [registration] = useState(createHousecatSettingsRegistration);
+  const [initialValues] = useState(() => ({ theme: settings.theme }));
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
-  const [activeTab, setActiveTab] = useState<'general' | 'languages' | 'editor' | 'display' | 'mt'>('general');
-  const [originalTheme] = useState(settings.theme); // Store original theme for cancel
-
-  // Revert theme preview on cancel
-  const revertThemePreview = () => {
-    const root = document.documentElement;
-    const effectiveTheme = originalTheme === 'system'
-      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-      : originalTheme;
-    root.setAttribute('data-theme', effectiveTheme);
-    if (effectiveTheme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+  const [languageStatus, setLanguageStatus] = useState<{ message: string; error: boolean } | null>(null);
+  const updateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+    setLocalSettings(previous => ({ ...previous, [key]: value }));
+    setLanguageStatus(null);
+  };
+  const saveLanguages = async () => {
+    setLanguageStatus(null);
+    try {
+      await persistHousecatSettings({ preferred_languages: localSettings.preferred_languages });
+      setLanguageStatus({ message: 'Languages saved.', error: false });
+    } catch (cause) {
+      setLanguageStatus({ message: cause instanceof Error ? cause.message : 'Failed to save languages', error: true });
     }
   };
-
-  const handleSave = async () => {
-    await saveSettings(localSettings);
-    closeSettingsModal();
-  };
-
-  const handleCancel = () => {
-    revertThemePreview();
-    closeSettingsModal();
-  };
-
-  const updateSetting = <K extends keyof AppSettings>(
-    key: K,
-    value: AppSettings[K]
-  ) => {
-    setLocalSettings((prev) => ({ ...prev, [key]: value }));
-  };
-
-  const tabs = [
-    { id: 'general', label: 'General' },
-    { id: 'languages', label: 'Languages' },
-    { id: 'editor', label: 'Editor' },
-    { id: 'display', label: 'Display' },
-    { id: 'mt', label: 'Machine Translation' },
-  ] as const;
-
-  return (
-    <Modal isOpen title="Settings" size="2xl" onClose={handleCancel}
-      footer={
-        <>
-          <button
-            onClick={handleCancel}
-            className="btn btn-secondary"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={isLoading}
-            className="btn btn-primary"
-            style={{ opacity: isLoading ? 0.5 : 1 }}
-          >
-            {isLoading ? 'Saving...' : 'Save changes'}
-          </button>
-        </>
-      }
-    >
-        {/* Tabs */}
-        <div
-          style={{
-            display: 'flex',
-            borderBottom: '1px solid var(--hc-border)',
-            flexWrap: 'wrap',
-          }}
-        >
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              style={{
-                padding: '12px 16px',
-                fontSize: '14px',
-                fontWeight: 500,
-                color: activeTab === tab.id ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
-                backgroundColor: 'transparent',
-                border: 'none',
-                borderBottom: activeTab === tab.id ? '2px solid var(--hc-primary)' : '2px solid transparent',
-                marginBottom: '-1px',
-                cursor: 'pointer',
-                transition: 'color 0.15s',
-              }}
-              onMouseEnter={(e) => {
-                if (activeTab !== tab.id) {
-                  e.currentTarget.style.color = 'var(--hc-text)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (activeTab !== tab.id) {
-                  e.currentTarget.style.color = 'var(--hc-text-subtle)';
-                }
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Content */}
-        <div
-          style={{
-            padding: '16px 0',
-
-          }}
-        >
-          {activeTab === 'general' && (
-            <GeneralSettings settings={localSettings} updateSetting={updateSetting} />
-          )}
-          {activeTab === 'languages' && (
-            <LanguageSettings settings={localSettings} updateSetting={updateSetting} />
-          )}
-          {activeTab === 'editor' && (
-            <EditorSettings settings={localSettings} updateSetting={updateSetting} />
-          )}
-          {activeTab === 'display' && (
-            <DisplaySettings settings={localSettings} updateSetting={updateSetting} />
-          )}
-          {activeTab === 'mt' && (
-            <MTSettings />
-          )}
-        </div>
-
-    </Modal>
-  );
+  return <SettingsScreen registration={registration} initialValues={initialValues} open onOpenChange={open => { if (!open) requestClose(); }} extensionSections={[
+    { id: 'languages', label: 'Languages', description: 'Choose your preferred working languages. Save languages here before closing Settings.', content: <>
+      <LanguageSettings settings={localSettings} updateSetting={updateSetting} />
+      <button type="button" className="btn btn-primary" disabled={isLoading} onClick={() => void saveLanguages()}>Save languages</button>
+      {languageStatus && <p role={languageStatus.error ? 'alert' : 'status'}>{languageStatus.message}</p>}
+    </> },
+    { id: 'backup', label: 'Backups', description: 'Database backups and data recovery.', content: <BackupSettings /> },
+    { id: 'mt', label: 'Machine Translation', description: 'Providers, endpoints, models and credentials are saved as you edit them, independently of Save and Cancel.', content: <MTSettings credentials={credentials} /> },
+  ]} />;
 }
 
 interface SettingsTabProps {
@@ -167,35 +75,7 @@ const sectionStyle: React.CSSProperties = {
   marginBottom: '24px',
 };
 
-const checkboxLabelStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '10px',
-  fontSize: '14px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  padding: '4px 0',
-};
-
-const selectStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '8px 12px',
-  fontSize: '14px',
-  backgroundColor: 'var(--hc-n0)',
-  border: '1px solid var(--hc-n40)',
-  borderRadius: '3px',
-  color: 'var(--hc-text)',
-  cursor: 'pointer',
-  outline: 'none',
-};
-
-const rangeContainerStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '12px',
-};
-
-function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
+function BackupSettings() {
   const [backupState, setBackupState] = useState<{
     busy: boolean;
     message: string | null;
@@ -213,94 +93,8 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
     }
   };
 
-  // Apply theme immediately for preview
-  const applyThemePreview = (theme: Theme) => {
-    const root = document.documentElement;
-    const effectiveTheme = theme === 'system'
-      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-      : theme;
-    root.setAttribute('data-theme', effectiveTheme);
-    if (effectiveTheme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  };
-
-  const handleThemeChange = (theme: Theme) => {
-    updateSetting('theme', theme);
-    applyThemePreview(theme);
-  };
-
   return (
     <div>
-      {/* Theme */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Theme</label>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          {(['light', 'dark', 'system'] as Theme[]).map((theme) => (
-            <button
-              key={theme}
-              onClick={() => handleThemeChange(theme)}
-              style={{
-                padding: '8px 16px',
-                fontSize: '14px',
-                fontWeight: 500,
-                borderRadius: '3px',
-                border: settings.theme === theme
-                  ? '2px solid var(--hc-primary)'
-                  : '1px solid var(--hc-n40)',
-                backgroundColor: settings.theme === theme
-                  ? 'var(--hc-primary-subtle)'
-                  : 'var(--hc-n0)',
-                color: settings.theme === theme
-                  ? 'var(--hc-primary)'
-                  : 'var(--hc-text)',
-                cursor: 'pointer',
-                textTransform: 'capitalize',
-                transition: 'all 0.15s',
-              }}
-            >
-              {theme}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Auto-save */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Auto-save</label>
-        <label style={checkboxLabelStyle}>
-          <input
-            type="checkbox"
-            checked={settings.auto_save}
-            onChange={(e) => updateSetting('auto_save', e.target.checked)}
-            style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-          />
-          <span>Auto-save translations</span>
-        </label>
-        {settings.auto_save && (
-          <div style={{ marginTop: '12px', marginLeft: '26px' }}>
-            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px' }}>
-              Interval: {settings.auto_save_interval} seconds
-            </div>
-            <div style={rangeContainerStyle}>
-              <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>10s</span>
-              <input
-                type="range"
-                min="10"
-                max="300"
-                step="10"
-                value={settings.auto_save_interval}
-                onChange={(e) => updateSetting('auto_save_interval', Number(e.target.value))}
-                style={{ flex: 1, accentColor: 'var(--hc-primary)' }}
-              />
-              <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>5m</span>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Data / Backups */}
       <div style={sectionStyle}>
         <label style={labelStyle}>Data</label>
@@ -337,231 +131,6 @@ function GeneralSettings({ settings, updateSetting }: SettingsTabProps) {
               {backupState.message}
             </span>
           )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function EditorSettings({ settings, updateSetting }: SettingsTabProps) {
-  return (
-    <div>
-      {/* Font size */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Editor Font Size</label>
-        <div style={{ fontSize: '14px', color: 'var(--hc-text)', marginBottom: '8px' }}>
-          {settings.font_size}px
-        </div>
-        <div style={rangeContainerStyle}>
-          <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>10</span>
-          <input
-            type="range"
-            min="10"
-            max="24"
-            value={settings.font_size}
-            onChange={(e) => updateSetting('font_size', Number(e.target.value))}
-            style={{ flex: 1, accentColor: 'var(--hc-primary)' }}
-          />
-          <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>24</span>
-        </div>
-      </div>
-
-      {/* Font family */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Editor Font</label>
-        <select
-          value={settings.editor_font_family}
-          onChange={(e) => updateSetting('editor_font_family', e.target.value)}
-          style={selectStyle}
-        >
-          <option value="JetBrains Mono">JetBrains Mono</option>
-          <option value="Fira Code">Fira Code</option>
-          <option value="SF Mono">SF Mono</option>
-          <option value="Consolas">Consolas</option>
-          <option value="Monaco">Monaco</option>
-        </select>
-      </div>
-
-      {/* Preview toggles */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Preview Options</label>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_source_preview}
-              onChange={(e) => updateSetting('show_source_preview', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show source preview</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_target_preview}
-              onChange={(e) => updateSetting('show_target_preview', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show target preview</span>
-          </label>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function DisplaySettings({ settings, updateSetting }: SettingsTabProps) {
-  return (
-    <div>
-      {/* Whitespace visualization */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Whitespace Visualization</label>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_whitespace}
-              onChange={(e) => updateSetting('show_whitespace', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show whitespace characters (spaces, tabs)</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_non_breaking_spaces}
-              onChange={(e) => updateSetting('show_non_breaking_spaces', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show non-breaking spaces</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_paragraph_markers}
-              onChange={(e) => updateSetting('show_paragraph_markers', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show paragraph markers</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.show_bidi_chars}
-              onChange={(e) => updateSetting('show_bidi_chars', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Show bidirectional control characters</span>
-          </label>
-        </div>
-      </div>
-
-      {/* Font settings */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Font Settings</label>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-          {/* Source font size */}
-          <div>
-            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px' }}>
-              Source Font Size: {settings.source_font_size}px
-            </div>
-            <input
-              type="range"
-              min="10"
-              max="24"
-              value={settings.source_font_size}
-              onChange={(e) => updateSetting('source_font_size', Number(e.target.value))}
-              style={{ width: '100%', accentColor: 'var(--hc-primary)' }}
-            />
-          </div>
-          {/* Target font size */}
-          <div>
-            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px' }}>
-              Target Font Size: {settings.target_font_size}px
-            </div>
-            <input
-              type="range"
-              min="10"
-              max="24"
-              value={settings.target_font_size}
-              onChange={(e) => updateSetting('target_font_size', Number(e.target.value))}
-              style={{ width: '100%', accentColor: 'var(--hc-primary)' }}
-            />
-          </div>
-          {/* Source font family */}
-          <div>
-            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px' }}>
-              Source Font
-            </div>
-            <select
-              value={settings.source_font_family}
-              onChange={(e) => updateSetting('source_font_family', e.target.value)}
-              style={selectStyle}
-            >
-              <option value="system-ui">System UI</option>
-              <option value="'Noto Sans', sans-serif">Noto Sans</option>
-              <option value="'Noto Sans JP', sans-serif">Noto Sans JP (Japanese)</option>
-              <option value="'Noto Sans KR', sans-serif">Noto Sans KR (Korean)</option>
-              <option value="'Noto Sans SC', sans-serif">Noto Sans SC (Chinese Simplified)</option>
-              <option value="'Noto Sans TC', sans-serif">Noto Sans TC (Chinese Traditional)</option>
-              <option value="Arial, sans-serif">Arial</option>
-              <option value="'Times New Roman', serif">Times New Roman</option>
-            </select>
-          </div>
-          {/* Target font family */}
-          <div>
-            <div style={{ fontSize: '12px', color: 'var(--hc-text-subtle)', marginBottom: '4px' }}>
-              Target Font
-            </div>
-            <select
-              value={settings.target_font_family}
-              onChange={(e) => updateSetting('target_font_family', e.target.value)}
-              style={selectStyle}
-            >
-              <option value="system-ui">System UI</option>
-              <option value="'Noto Sans', sans-serif">Noto Sans</option>
-              <option value="'Noto Sans JP', sans-serif">Noto Sans JP (Japanese)</option>
-              <option value="'Noto Sans KR', sans-serif">Noto Sans KR (Korean)</option>
-              <option value="'Noto Sans SC', sans-serif">Noto Sans SC (Chinese Simplified)</option>
-              <option value="'Noto Sans TC', sans-serif">Noto Sans TC (Chinese Traditional)</option>
-              <option value="Arial, sans-serif">Arial</option>
-              <option value="'Times New Roman', serif">Times New Roman</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Editor behavior */}
-      <div style={sectionStyle}>
-        <label style={labelStyle}>Editor Behavior</label>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.go_to_next_untranslated_after_confirm}
-              onChange={(e) => updateSetting('go_to_next_untranslated_after_confirm', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Go to next untranslated segment after confirm</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.insert_source_on_empty}
-              onChange={(e) => updateSetting('insert_source_on_empty', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Insert source text when target is empty</span>
-          </label>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={settings.allow_translation_equal_source}
-              onChange={(e) => updateSetting('allow_translation_equal_source', e.target.checked)}
-              style={{ width: '16px', height: '16px', accentColor: 'var(--hc-primary)' }}
-            />
-            <span>Allow translation equal to source</span>
-          </label>
         </div>
       </div>
     </div>
@@ -614,6 +183,7 @@ function LanguageSettings({ settings, updateSetting }: SettingsTabProps) {
               return (
                 <button
                   key={lang.code}
+                  aria-pressed={isSelected}
                   onClick={() => toggleLanguage(lang.code)}
                   type="button"
                   style={{
@@ -657,7 +227,7 @@ function LanguageSettings({ settings, updateSetting }: SettingsTabProps) {
                     }}
                   >
                     {isSelected && (
-                      <CheckIcon sx={{ fontSize: 12 }} style={{ color: 'white' }} />
+                      <CheckIcon aria-hidden="true" size={12} style={{ flexShrink: 0, color: 'white' }} />
                     )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -707,7 +277,82 @@ function LanguageSettings({ settings, updateSetting }: SettingsTabProps) {
   );
 }
 
-function MTSettings() {
+type CredentialProvider = 'deepl' | 'openai' | 'openai_compatible';
+const credentialProviders: CredentialProvider[] = ['deepl', 'openai', 'openai_compatible'];
+const credentialLabels = { deepl: 'DeepL', openai: 'OpenAI', openai_compatible: 'OpenAI-compatible' };
+
+/** Drafts outlive extension navigation; each provider has its own serial save queue. */
+function useCredentialDrafts(onError: (message: string) => void) {
+  const values = useRef<Record<CredentialProvider, string>>({ deepl: '', openai: '', openai_compatible: '' });
+  const dirty = useRef(new Set<CredentialProvider>());
+  const timers = useRef<Partial<Record<CredentialProvider, ReturnType<typeof setTimeout>>>>({});
+  const flights = useRef<Partial<Record<CredentialProvider, Promise<boolean>>>>({});
+  const notify = useRef(onError);
+  notify.current = onError;
+  const [drafts, setDrafts] = useState(values.current);
+  const [loaded, setLoaded] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<CredentialProvider | 'load', string>>>({});
+  const flush = useCallback((provider: CredentialProvider): Promise<boolean> => {
+    clearTimeout(timers.current[provider]);
+    delete timers.current[provider];
+    if (flights.current[provider]) return flights.current[provider]!;
+    const save = async () => {
+      while (dirty.current.has(provider)) {
+        const value = values.current[provider];
+        try {
+          await secretsApi.set(`${provider}_api_key`, value);
+          if (values.current[provider] === value) dirty.current.delete(provider);
+          setErrors(previous => ({ ...previous, [provider]: undefined }));
+        } catch {
+          const message = `Could not save ${credentialLabels[provider]} API key. Your draft is retained; retry when the credential store is available.`;
+          setErrors(previous => ({ ...previous, [provider]: message }));
+          notify.current(message);
+          return false;
+        }
+      }
+      return true;
+    };
+    const flight = save().finally(() => { delete flights.current[provider]; });
+    flights.current[provider] = flight;
+    return flight;
+  }, []);
+  const flushAll = useCallback(async () => (await Promise.all(credentialProviders.map(flush))).every(Boolean), [flush]);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const keys = await Promise.all(credentialProviders.map(provider => secretsApi.get(`${provider}_api_key`)));
+        const legacy = localStorage.getItem('housecat_compat_api_key') || '';
+        if (!keys[2] && legacy) {
+          await secretsApi.set('openai_compatible_api_key', legacy);
+          keys[2] = legacy;
+        }
+        localStorage.removeItem('housecat_compat_api_key');
+        if (!live) return;
+        credentialProviders.forEach((provider, index) => { values.current[provider] = keys[index] || ''; });
+        setDrafts({ ...values.current });
+        setLoaded(true);
+      } catch {
+        if (live) setErrors({ load: 'Could not load API keys. Reopen Settings to try again.' });
+      }
+    })();
+    return () => { live = false; void flushAll(); };
+  }, [flushAll]);
+  const update = (provider: CredentialProvider, value: string) => {
+    values.current = { ...values.current, [provider]: value };
+    setDrafts(values.current);
+    dirty.current.add(provider);
+    setErrors(previous => ({ ...previous, [provider]: undefined }));
+    clearTimeout(timers.current[provider]);
+    timers.current[provider] = setTimeout(() => { void flush(provider); }, 600);
+  };
+  return { drafts, loaded, errors, update, flushAll, hasUnsaved: () => dirty.current.size > 0 };
+}
+
+function MTSettings({ credentials }: { credentials: ReturnType<typeof useCredentialDrafts> }) {
+  const { flushAll } = credentials;
+  useEffect(() => () => { void flushAll(); }, [flushAll]);
+
   const [ollamaStatus, setOllamaStatus] = useState<{
     checking: boolean;
     running: boolean;
@@ -741,54 +386,10 @@ function MTSettings() {
 
   const [customCompat, setCustomCompat] = useState({
     endpoint: localStorage.getItem('housecat_compat_endpoint') || '',
-    apiKey: '',
     model: localStorage.getItem('housecat_compat_model') || '',
     testing: false,
     testResult: null as boolean | null,
   });
-
-  // Cloud API keys live in the OS credential store
-  const [cloudKeys, setCloudKeys] = useState({ deepl: '', openai: '', loaded: false });
-  const keysSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const loadKeys = async () => {
-      try {
-        const { secretsApi } = await import('../../lib/api');
-        const legacyCompatibleKey = localStorage.getItem('housecat_compat_api_key') || '';
-        const [deepl, openai, openaiCompatible] = await Promise.all([
-          secretsApi.get('deepl_api_key'),
-          secretsApi.get('openai_api_key'),
-          secretsApi.get('openai_compatible_api_key'),
-        ]);
-        const compatibleKey = openaiCompatible || legacyCompatibleKey;
-        setCloudKeys({ deepl: deepl || '', openai: openai || '', loaded: true });
-        setCustomCompat(prev => ({ ...prev, apiKey: compatibleKey }));
-        if (!openaiCompatible && legacyCompatibleKey) {
-          await secretsApi.set('openai_compatible_api_key', legacyCompatibleKey);
-        }
-        // Remove values written by older builds now that keys use the OS store.
-        localStorage.removeItem('housecat_compat_api_key');
-      } catch {
-        setCloudKeys(prev => ({ ...prev, loaded: true }));
-      }
-    };
-    loadKeys();
-  }, []);
-
-  const saveCloudKey = (provider: 'deepl' | 'openai', value: string) => {
-    setCloudKeys(prev => ({ ...prev, [provider]: value }));
-    // Debounce keychain writes while typing
-    if (keysSaveTimer.current) clearTimeout(keysSaveTimer.current);
-    keysSaveTimer.current = setTimeout(async () => {
-      try {
-        const { secretsApi } = await import('../../lib/api');
-        await secretsApi.set(`${provider}_api_key`, value);
-      } catch (err) {
-        console.error('Failed to save API key:', err);
-      }
-    }, 600);
-  };
 
   const testCustomEndpoint = async () => {
     setCustomCompat(prev => ({ ...prev, testing: true, testResult: null }));
@@ -796,7 +397,7 @@ function MTSettings() {
       const { mtApi } = await import('../../lib/api');
       const ok = await mtApi.testOpenAICompatibleConnection(
         customCompat.endpoint,
-        customCompat.apiKey || undefined
+        credentials.drafts.openai_compatible || undefined
       );
       setCustomCompat(prev => ({ ...prev, testing: false, testResult: ok }));
     } catch {
@@ -903,6 +504,11 @@ function MTSettings() {
         Configure OpenAI-compatible endpoints (including LM Studio), cloud MT,
         or the optional Ollama native API for translation suggestions.
       </p>
+
+      {Object.values(credentials.errors).some(Boolean) && <div role="alert">
+        {Object.entries(credentials.errors).map(([provider, message]) => message && <p key={provider}>{message}</p>)}
+        {credentials.hasUnsaved() && <button type="button" onClick={() => void credentials.flushAll()}>Retry credential saves</button>}
+      </div>}
 
       {/* Ollama native API (optional) */}
       <div style={{
@@ -1144,15 +750,13 @@ function MTSettings() {
             <input
               type="password"
               placeholder="API key (optional for local servers)"
-              value={customCompat.apiKey}
+              aria-label="OpenAI-compatible API key"
+              disabled={!credentials.loaded}
+              value={credentials.drafts.openai_compatible}
               onChange={(e) => {
                 const v = e.target.value;
-                setCustomCompat(prev => ({ ...prev, apiKey: v, testResult: null }));
-              }}
-              onBlur={() => {
-                import('../../lib/api')
-                  .then(({ secretsApi }) => secretsApi.set('openai_compatible_api_key', customCompat.apiKey))
-                  .catch(err => console.error('Failed to save API key:', err));
+                credentials.update('openai_compatible', v);
+                setCustomCompat(prev => ({ ...prev, testResult: null }));
               }}
               style={inputStyle}
             />
@@ -1213,10 +817,11 @@ function MTSettings() {
         </h4>
         <input
           type="password"
-          placeholder={cloudKeys.loaded ? 'API Key' : 'Loading...'}
-          value={cloudKeys.deepl}
-          onChange={(e) => saveCloudKey('deepl', e.target.value)}
-          disabled={!cloudKeys.loaded}
+          placeholder={credentials.loaded ? 'API Key' : 'Loading...'}
+          aria-label="DeepL API key"
+          value={credentials.drafts.deepl}
+          onChange={(e) => credentials.update('deepl', e.target.value)}
+          disabled={!credentials.loaded}
           style={inputStyle}
         />
         <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>
@@ -1237,10 +842,11 @@ function MTSettings() {
         </h4>
         <input
           type="password"
-          placeholder={cloudKeys.loaded ? 'API Key' : 'Loading...'}
-          value={cloudKeys.openai}
-          onChange={(e) => saveCloudKey('openai', e.target.value)}
-          disabled={!cloudKeys.loaded}
+          placeholder={credentials.loaded ? 'API Key' : 'Loading...'}
+          aria-label="OpenAI API key"
+          value={credentials.drafts.openai}
+          onChange={(e) => credentials.update('openai', e.target.value)}
+          disabled={!credentials.loaded}
           style={inputStyle}
         />
         <p style={{ fontSize: '11px', color: 'var(--hc-text-subtle)', marginTop: '6px' }}>

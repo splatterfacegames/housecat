@@ -16,11 +16,13 @@ import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 
-// MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import NavigateNextOutlinedIcon from '@mui/icons-material/NavigateNextOutlined';
-import NavigateBeforeOutlinedIcon from '@mui/icons-material/NavigateBeforeOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
+// Icons
+import {
+  Search as SearchOutlinedIcon,
+  ChevronRight as NavigateNextOutlinedIcon,
+  ChevronLeft as NavigateBeforeOutlinedIcon,
+  X as CloseOutlinedIcon,
+} from 'lucide-react';
 
 interface SearchSegmentDialogProps {
   isOpen: boolean;
@@ -493,9 +495,9 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
       <div style={containerStyle}>
         {/* Search Input */}
         <div style={inputContainerStyle}>
-          <SearchOutlinedIcon
-            sx={{ fontSize: 20 }}
-            style={searchIconStyle}
+          <SearchOutlinedIcon aria-hidden="true"
+            size={20}
+            style={{ flexShrink: 0, ...searchIconStyle }}
           />
           <input
             ref={inputRef}
@@ -523,7 +525,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <NavigateBeforeOutlinedIcon sx={{ fontSize: 20 }} />
+              <NavigateBeforeOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             </button>
             <button
               type="button"
@@ -540,7 +542,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <NavigateNextOutlinedIcon sx={{ fontSize: 20 }} />
+              <NavigateNextOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             </button>
           </div>
         </div>
@@ -548,7 +550,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
         {/* Regex Error */}
         {regexError && (
           <p style={errorStyle}>
-            <CloseOutlinedIcon sx={{ fontSize: 16 }} />
+            <CloseOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
             Invalid regex: {regexError}
           </p>
         )}

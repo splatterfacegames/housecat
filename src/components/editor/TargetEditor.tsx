@@ -12,15 +12,15 @@ import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUt
 import { AutoComplete, useAutoComplete } from './AutoComplete';
 import type { Segment } from '../../types';
 import {
-  CheckIcon,
-  DocumentDuplicateIcon,
-  ArrowDownIcon,
-  ArrowUpIcon,
-  LockClosedIcon,
-  LockOpenIcon,
-} from '@heroicons/react/24/outline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
+  Check as CheckIcon,
+  Copy as DocumentDuplicateIcon,
+  ArrowDown as ArrowDownIcon,
+  ArrowUp as ArrowUpIcon,
+  Lock as LockClosedIcon,
+  LockOpen as LockOpenIcon,
+  TriangleAlert as WarningAmberOutlinedIcon,
+  Tag as LocalOfferOutlinedIcon,
+} from 'lucide-react';
 
 interface TargetEditorProps {
   segment: Segment;
@@ -371,11 +371,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           >
             {segment.locked ? (
               <>
-                <LockClosedIcon style={{ width: '14px', height: '14px' }} />
+                <LockClosedIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
                 <span>Locked</span>
               </>
             ) : (
-              <LockOpenIcon style={{ width: '14px', height: '14px' }} />
+              <LockOpenIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
             )}
           </button>
         </div>
@@ -393,12 +393,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             >
               {tagStats.missingCount > 0 ? (
                 <>
-                  <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />
+                  <WarningAmberOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   <span>{tagStats.missingCount} missing</span>
                 </>
               ) : (
                 <>
-                  <LocalOfferOutlinedIcon sx={{ fontSize: 14 }} />
+                  <LocalOfferOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   <span>{tagStats.targetCount}/{tagStats.sourceCount} tags</span>
                 </>
               )}
@@ -515,7 +515,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             }}
             title="Copy source (Ctrl+Shift+C)"
           >
-            <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+            <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Copy source
           </button>
 
@@ -539,7 +539,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               }}
               title="Insert best match (Ctrl+1)"
             >
-              <ArrowDownIcon style={{ width: '16px', height: '16px' }} />
+              <ArrowDownIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Insert match ({currentMatches[0]!.match_percentage}%)
             </button>
           )}
@@ -564,7 +564,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               }}
               title="Insert next missing tag (F8)"
             >
-              <LocalOfferOutlinedIcon sx={{ fontSize: 16 }} />
+              <LocalOfferOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               Insert tag ({missingTags.length})
             </button>
           )}
@@ -584,7 +584,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             }}
             title="Previous segment (Ctrl+Up)"
           >
-            <ArrowUpIcon style={{ width: '16px', height: '16px' }} />
+            <ArrowUpIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
           </button>
           <button
             onClick={nextSegment}
@@ -598,7 +598,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             }}
             title="Next segment (Ctrl+Down)"
           >
-            <ArrowDownIcon style={{ width: '16px', height: '16px' }} />
+            <ArrowDownIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
           </button>
 
           {/* Confirm */}
@@ -620,7 +620,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             }}
             title="Confirm and next (Ctrl+Enter)"
           >
-            <CheckIcon style={{ width: '16px', height: '16px' }} />
+            <CheckIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Confirm
           </button>
         </div>

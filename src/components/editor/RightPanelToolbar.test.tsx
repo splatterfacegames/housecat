@@ -45,11 +45,9 @@ it('does not reopen a drawer when crossing responsive widths', () => {
 it('uses right placement without changing default dialog placement', () => {
   const view = render(<Modal isOpen title="Tools" placement="right" onClose={() => {}}>Tools</Modal>);
   const drawer = screen.getByRole('dialog');
-  expect(drawer.parentElement!.style.justifyContent).toBe('flex-end');
-  expect(drawer.style.height).toBe('calc(100dvh - 32px)');
+  expect(drawer.parentElement!.getAttribute('data-placement')).toBe('right');
   view.rerender(<Modal isOpen title="Tools" onClose={() => {}}>Tools</Modal>);
-  expect(screen.getByRole('dialog').parentElement!.style.justifyContent).toBe('center');
-  expect(screen.getByRole('dialog').style.height).toBe('');
+  expect(screen.getByRole('dialog').parentElement!.getAttribute('data-placement')).toBe('center');
 });
 
 it('closes a tool-owned modal before its enclosing drawer', () => {

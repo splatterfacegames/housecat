@@ -16,11 +16,13 @@ import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
 import type { GlossaryEntry } from '../../types';
 
-// MUI Icons
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import KeyboardReturnOutlinedIcon from '@mui/icons-material/KeyboardReturnOutlined';
+// Icons
+import {
+  BookOpen as MenuBookOutlinedIcon,
+  History as HistoryOutlinedIcon,
+  Languages as TranslateOutlinedIcon,
+  CornerDownLeft as KeyboardReturnOutlinedIcon,
+} from 'lucide-react';
 
 interface AutoCompleteProps {
   /** Whether the autocomplete popup is visible */
@@ -332,7 +334,7 @@ export const AutoComplete = memo(function AutoComplete({
       <div style={headerStyle}>
         <span>Auto-complete suggestions</span>
         <span style={headerHintStyle}>
-          <KeyboardReturnOutlinedIcon sx={{ fontSize: 12 }} />
+          <KeyboardReturnOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
           to select
         </span>
       </div>
@@ -349,9 +351,9 @@ export const AutoComplete = memo(function AutoComplete({
           >
             {/* Icon */}
             <span style={{ marginTop: '2px', color: getIconColor(suggestion.type) }}>
-              {suggestion.type === 'glossary' && <MenuBookOutlinedIcon sx={{ fontSize: 16 }} />}
-              {suggestion.type === 'tm' && <TranslateOutlinedIcon sx={{ fontSize: 16 }} />}
-              {suggestion.type === 'history' && <HistoryOutlinedIcon sx={{ fontSize: 16 }} />}
+              {suggestion.type === 'glossary' && <MenuBookOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />}
+              {suggestion.type === 'tm' && <TranslateOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />}
+              {suggestion.type === 'history' && <HistoryOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />}
             </span>
 
             {/* Content */}

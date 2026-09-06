@@ -10,8 +10,10 @@ import type { Segment } from '../../types';
 import { TagRenderer } from './TagRenderer';
 import { useEditorStore } from '../../stores/editorStore';
 
-// MUI Icons
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
+// Icons
+import {
+  Copy as ContentCopyOutlinedIcon,
+} from 'lucide-react';
 
 interface SourcePanelProps {
   segment: Segment;
@@ -134,7 +136,7 @@ export function SourcePanel({ segment }: SourcePanelProps) {
             }}
             title="Copy source to target (Ctrl+Shift+C)"
           >
-            <ContentCopyOutlinedIcon sx={{ fontSize: 16 }} />
+            <ContentCopyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
           </button>
           <span
             style={{

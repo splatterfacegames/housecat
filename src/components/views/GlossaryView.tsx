@@ -9,11 +9,11 @@ import { useEffect, useState, useCallback } from 'react';
 import { glossaryApi } from '../../lib/api';
 import type { Glossary, GlossaryEntry } from '../../types';
 import {
-  PlusIcon,
-  TrashIcon,
-  MagnifyingGlassIcon,
-  BookOpenIcon,
-} from '@heroicons/react/24/outline';
+  Plus as PlusIcon,
+  Trash2 as TrashIcon,
+  Search as MagnifyingGlassIcon,
+  BookOpen as BookOpenIcon,
+} from 'lucide-react';
 
 const inputStyle: React.CSSProperties = {
   width: '100%',
@@ -204,13 +204,13 @@ export function GlossaryView() {
               onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
               onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
-              <PlusIcon style={{ width: '20px', height: '20px' }} />
+              <PlusIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
             </button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative' }}>
-            <MagnifyingGlassIcon
+            <MagnifyingGlassIcon aria-hidden="true"
               style={{
                 position: 'absolute',
                 left: '12px',
@@ -319,7 +319,7 @@ export function GlossaryView() {
                   onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--hc-red-600, #dc2626)')}
                   onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--hc-text-subtle)')}
                 >
-                  <TrashIcon style={{ width: '16px', height: '16px' }} />
+                  <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 </button>
               </div>
             ))
@@ -352,7 +352,7 @@ export function GlossaryView() {
               </div>
             </div>
             <div style={{ position: 'relative', width: '240px', flexShrink: 0 }}>
-              <MagnifyingGlassIcon
+              <MagnifyingGlassIcon aria-hidden="true"
                 style={{
                   position: 'absolute',
                   left: '12px',
@@ -516,7 +516,7 @@ export function GlossaryView() {
                             (e.currentTarget.style.color = 'var(--hc-text-subtle)')
                           }
                         >
-                          <TrashIcon style={{ width: '16px', height: '16px' }} />
+                          <TrashIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                         </button>
                       </td>
                     </tr>
@@ -539,7 +539,7 @@ export function GlossaryView() {
             gap: '12px',
           }}
         >
-          <BookOpenIcon style={{ width: '48px', height: '48px', opacity: 0.3 }} />
+          <BookOpenIcon aria-hidden="true" style={{ width: '48px', height: '48px', opacity: 0.3 }} />
           Select a glossary to view and edit entries
         </div>
       )}

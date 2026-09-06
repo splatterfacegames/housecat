@@ -24,11 +24,13 @@ import { useState, type CSSProperties } from 'react';
 import type { BoundaryStatus, CharacterPhase } from '../../types/voice';
 import { boundaryLabel } from '../../types/voice';
 
-import ArrowRightIcon from '@mui/icons-material/ArrowRight';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import ErrorOutlineOutlinedIcon from '@mui/icons-material/ErrorOutlineOutlined';
+import {
+  ChevronRight as ArrowRightIcon,
+  Bot as SmartToyOutlinedIcon,
+  CircleCheck as CheckCircleOutlineIcon,
+  Trash2 as DeleteOutlineIcon,
+  CircleAlert as ErrorOutlineOutlinedIcon,
+} from 'lucide-react';
 
 type Tone = 'human' | 'agent' | 'broken';
 
@@ -152,20 +154,20 @@ export function PhaseBoundaryRow({
         color: 'var(--hc-text)',
       }}
     >
-      <ArrowRightIcon sx={{ fontSize: 18 }} style={{ color: accent, flexShrink: 0 }} />
+      <ArrowRightIcon aria-hidden="true" size={18} style={{ color: accent, flexShrink: 0 }} />
 
       <span style={{ fontWeight: 600, color: 'var(--hc-text)' }}>{label}</span>
 
       {isAgent && (
         <span style={{ ...pillStyle, border: `1px solid ${accent}` }}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 11 }} style={{ color: accent }} />
+          <SmartToyOutlinedIcon aria-hidden="true" size={11} style={{ flexShrink: 0, color: accent }} />
           Agent-marked
         </span>
       )}
 
       {needsReanchor && (
         <span style={{ ...pillStyle, border: `1px solid ${accent}` }}>
-          <ErrorOutlineOutlinedIcon sx={{ fontSize: 11 }} style={{ color: accent }} />
+          <ErrorOutlineOutlinedIcon aria-hidden="true" size={11} style={{ flexShrink: 0, color: accent }} />
           Not in force — needs re-anchoring
         </span>
       )}
@@ -215,7 +217,7 @@ export function PhaseBoundaryRow({
           }}
           title="Adopt this agent-proposed boundary as your own decision"
         >
-          <CheckCircleOutlineIcon sx={{ fontSize: 13 }} />
+          <CheckCircleOutlineIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
           Confirm
         </button>
       )}
@@ -235,7 +237,7 @@ export function PhaseBoundaryRow({
         }}
         title="Remove this phase boundary and re-materialize the file"
       >
-        <DeleteOutlineIcon sx={{ fontSize: 13 }} />
+        <DeleteOutlineIcon aria-hidden="true" size={13} style={{ flexShrink: 0 }} />
         Remove
       </button>
     </div>

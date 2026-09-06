@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useAppTheme } from './hooks/useAppTheme';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
@@ -7,8 +8,7 @@ import { useKeyboardShortcuts } from './hooks';
 
 // Layout components
 import { Sidebar } from './components/layout/Sidebar';
-import { Header } from './components/layout/Header';
-import { StatusBar } from './components/layout/StatusBar';
+import { HousecatWorkspace } from './components/workspace/HousecatWorkspace';
 
 // Main content views
 import { WelcomeView } from './components/views/WelcomeView';
@@ -53,8 +53,7 @@ function App() {
   } = useUIStore();
   const { settings, loadSettings, isLoading: settingsLoading } = useSettingsStore();
 
-  // Use theme from persisted settings
-  const theme = settings.theme;
+  const effectiveTheme = useAppTheme();
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 
@@ -77,39 +76,9 @@ function App() {
   // Apply theme
   useEffect(() => {
     const root = document.documentElement;
-    
-    // Handle system theme preference
-    const getEffectiveTheme = (): 'dark' | 'light' => {
-      if (theme === 'system') {
-        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      }
-      return theme;
-    };
-    
-    const applyTheme = () => {
-      const effectiveTheme = getEffectiveTheme();
-      
-      // Set data-theme attribute for CSS variables
-      root.setAttribute('data-theme', effectiveTheme);
-      
-      // Toggle Tailwind dark class
-      if (effectiveTheme === 'dark') {
-        root.classList.add('dark');
-      } else {
-        root.classList.remove('dark');
-      }
-    };
-    
-    applyTheme();
-    
-    // Listen for system theme changes when using 'system' preference
-    if (theme === 'system') {
-      const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-      const handleChange = () => applyTheme();
-      mediaQuery.addEventListener('change', handleChange);
-      return () => mediaQuery.removeEventListener('change', handleChange);
-    }
-  }, [theme]);
+    root.setAttribute('data-theme', effectiveTheme);
+    root.classList.toggle('dark', effectiveTheme === 'dark');
+  }, [effectiveTheme]);
 
   // Render the appropriate view based on current state
   const renderMainContent = () => {
@@ -175,22 +144,9 @@ function App() {
 
   return (
     <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
-      {/* Header */}
-      <Header />
-
-      {/* Main content area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Sidebar - only show when project is open */}
-        {currentProject && <Sidebar />}
-
-        {/* Main content */}
-        <main className="flex-1 overflow-hidden flex flex-col">
-          {renderMainContent()}
-        </main>
-      </div>
-
-      {/* Status bar */}
-      <StatusBar />
+      <HousecatWorkspace theme={effectiveTheme} navigation={currentProject ? <Sidebar /> : <p className="p-4">Open or create a project to begin.</p>}>
+        {renderMainContent()}
+      </HousecatWorkspace>
       
       {/* Modals */}
       <KeyboardShortcutsDialog isOpen={keyboardShortcutsModalOpen} onClose={closeKeyboardShortcutsModal} />

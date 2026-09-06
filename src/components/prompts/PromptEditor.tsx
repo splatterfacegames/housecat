@@ -18,9 +18,11 @@ import type { TranslationPrompt, ModelTarget } from '../../types/prompt';
 import { TEMPLATE_PLACEHOLDERS, MODEL_TARGET_LABELS } from '../../types/prompt';
 import { characterCardApi } from '../../lib/characterCardApi';
 import type { CharacterCard } from '../../types/characterCard';
-import CloseIcon from '@mui/icons-material/Close';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import HistoryIcon from '@mui/icons-material/History';
+import {
+  X as CloseIcon,
+  Info as InfoOutlinedIcon,
+  History as HistoryIcon,
+} from 'lucide-react';
 
 interface PromptEditorProps {
   prompt: TranslationPrompt | null;
@@ -224,7 +226,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                   cursor: 'pointer',
                 }}
               >
-                <HistoryIcon sx={{ fontSize: 16 }} />
+                <HistoryIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 History
               </button>
             )}
@@ -233,7 +235,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
               className="icon-btn"
               style={{ width: '32px', height: '32px' }}
             >
-              <CloseIcon sx={{ fontSize: 20 }} />
+              <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             </button>
           </div>
         </div>
@@ -351,7 +353,7 @@ export function PromptEditor({ prompt, onClose, onSave }: PromptEditorProps) {
                           gap: '4px',
                         }}
                       >
-                        <InfoOutlinedIcon sx={{ fontSize: 14 }} />
+                        <InfoOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                         {showPlaceholders ? 'Hide' : 'Show'} Placeholders
                       </button>
                     </div>

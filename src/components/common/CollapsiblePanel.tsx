@@ -6,8 +6,10 @@
 
 import { ReactNode, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
+import {
+  ChevronDown as KeyboardArrowDownIcon,
+  ChevronUp as KeyboardArrowUpIcon,
+} from 'lucide-react';
 
 type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
 
@@ -88,9 +90,9 @@ export function CollapsiblePanel({
             title={isCollapsed ? 'Expand panel' : 'Collapse panel'}
           >
             {isCollapsed ? (
-              <KeyboardArrowDownIcon sx={{ fontSize: 18 }} />
+              <KeyboardArrowDownIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             ) : (
-              <KeyboardArrowUpIcon sx={{ fontSize: 18 }} />
+              <KeyboardArrowUpIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             )}
           </button>
         </div>

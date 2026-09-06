@@ -11,20 +11,22 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { ChatMessage } from './ChatMessage';
 
-// MUI Icons
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
-import AddOutlinedIcon from '@mui/icons-material/AddOutlined';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import AnalyticsOutlinedIcon from '@mui/icons-material/AnalyticsOutlined';
-import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
-import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
-import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
-import ExpandMoreOutlinedIcon from '@mui/icons-material/ExpandMoreOutlined';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
-import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
+// Icons
+import {
+  Bot as SmartToyOutlinedIcon,
+  Send as SendOutlinedIcon,
+  Plus as AddOutlinedIcon,
+  Trash2 as DeleteOutlineOutlinedIcon,
+  ChartNoAxesCombined as AnalyticsOutlinedIcon,
+  Lightbulb as LightbulbOutlinedIcon,
+  CircleHelp as HelpOutlineOutlinedIcon,
+  Speech as RecordVoiceOverOutlinedIcon,
+  ChevronDown as ExpandMoreOutlinedIcon,
+  Settings as SettingsOutlinedIcon,
+  RefreshCw as RefreshOutlinedIcon,
+  X as CloseOutlinedIcon,
+  FileText as ArticleOutlinedIcon,
+} from 'lucide-react';
 
 interface QuickAction {
   id: string;
@@ -152,25 +154,25 @@ export function LLMChatPanel() {
     {
       id: 'analyze',
       label: 'Analyze segment',
-      icon: <AnalyticsOutlinedIcon sx={{ fontSize: 16 }} />,
+      icon: <AnalyticsOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
       prompt: 'Analyze this translation segment:\n\nSource ({source_lang}): {source}\nTarget ({target_lang}): {target}\n\nPlease evaluate the translation quality and suggest improvements.',
     },
     {
       id: 'prompt',
       label: 'Craft prompt',
-      icon: <LightbulbOutlinedIcon sx={{ fontSize: 16 }} />,
+      icon: <LightbulbOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
       prompt: 'Help me create a translation prompt for this segment:\n\nSource ({source_lang}): {source}\n\nI want to translate this to {target_lang}. What prompt should I use?',
     },
     {
       id: 'explain',
       label: 'Explain choice',
-      icon: <HelpOutlineOutlinedIcon sx={{ fontSize: 16 }} />,
+      icon: <HelpOutlineOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
       prompt: 'Explain this translation choice:\n\nSource ({source_lang}): {source}\nTarget ({target_lang}): {target}\n\nWhy is this a good/bad translation? What are the alternatives?',
     },
     {
       id: 'character',
       label: 'Character voice',
-      icon: <RecordVoiceOverOutlinedIcon sx={{ fontSize: 16 }} />,
+      icon: <RecordVoiceOverOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />,
       prompt: 'Analyze the character voice in this text:\n\nSource: {source}\n\nWhat characteristics define this speaker? How should I maintain their voice in {target_lang}?',
     },
   ];
@@ -197,7 +199,7 @@ export function LLMChatPanel() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+          <SmartToyOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
           <span
             style={{
               fontSize: '12px',
@@ -240,9 +242,9 @@ export function LLMChatPanel() {
                 cursor: 'pointer',
               }}
             >
-              <ArticleOutlinedIcon sx={{ fontSize: 14 }} />
+              <ArticleOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
               {session?.name || 'No session'}
-              <ExpandMoreOutlinedIcon sx={{ fontSize: 14 }} />
+              <ExpandMoreOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
             </button>
 
             {showSessionList && (
@@ -322,7 +324,7 @@ export function LLMChatPanel() {
                         textAlign: 'left',
                       }}
                     >
-                      <AddOutlinedIcon sx={{ fontSize: 16 }} />
+                      <AddOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                       New chat
                     </button>
                   </div>
@@ -344,7 +346,7 @@ export function LLMChatPanel() {
             }}
             title="Clear chat"
           >
-            <DeleteOutlineOutlinedIcon sx={{ fontSize: 18 }} />
+            <DeleteOutlineOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
           </button>
 
           {/* Settings */}
@@ -360,7 +362,7 @@ export function LLMChatPanel() {
             }}
             title="Chat settings"
           >
-            <SettingsOutlinedIcon sx={{ fontSize: 18 }} />
+            <SettingsOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
           </button>
         </div>
       </div>
@@ -458,7 +460,7 @@ export function LLMChatPanel() {
                   }}
                   title="Test connection"
                 >
-                  <RefreshOutlinedIcon sx={{ fontSize: 18 }} />
+                  <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 </button>
               </div>
             </div>
@@ -537,7 +539,7 @@ export function LLMChatPanel() {
                   }}
                 >
                   <span>{model}</span>
-                  <ExpandMoreOutlinedIcon sx={{ fontSize: 18 }} />
+                  <ExpandMoreOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 </button>
 
                 {showModelDropdown && (
@@ -631,7 +633,7 @@ export function LLMChatPanel() {
               cursor: 'pointer',
             }}
           >
-            <CloseOutlinedIcon sx={{ fontSize: 14 }} />
+            <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           </button>
         </div>
       )}
@@ -698,7 +700,7 @@ export function LLMChatPanel() {
               cursor: 'pointer',
             }}
           >
-            <CloseOutlinedIcon sx={{ fontSize: 14 }} />
+            <CloseOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           </button>
         </div>
       )}
@@ -735,7 +737,7 @@ export function LLMChatPanel() {
               padding: '24px',
             }}
           >
-            <SmartToyOutlinedIcon sx={{ fontSize: 48, opacity: 0.3, marginBottom: '16px' }} />
+            <SmartToyOutlinedIcon aria-hidden="true" size={48} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '16px' }} />
             <p style={{ fontSize: '14px', marginBottom: '8px' }}>
               Start a conversation with the LLM
             </p>
@@ -811,12 +813,11 @@ export function LLMChatPanel() {
             title="Send message (Enter)"
           >
             {isLoading || isStreaming ? (
-              <RefreshOutlinedIcon
-                sx={{ fontSize: 20 }}
-                style={{ animation: 'spin 1s linear infinite' }}
+              <RefreshOutlinedIcon aria-hidden="true"
+                size={20} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }}
               />
             ) : (
-              <SendOutlinedIcon sx={{ fontSize: 20 }} />
+              <SendOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             )}
           </button>
         </div>

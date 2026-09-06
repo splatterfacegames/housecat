@@ -9,9 +9,11 @@ import { useState, useEffect } from 'react';
 import { useCharacterCardStore } from '../../stores/characterCardStore';
 import type { CharacterCard, CharacterCardGroup, VoiceProfile } from '../../types/characterCard';
 
-// MUI Icons
-import CloseIcon from '@mui/icons-material/Close';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
+// Icons
+import {
+  X as CloseIcon,
+  UserRound as PersonOutlineIcon,
+} from 'lucide-react';
 
 interface CharacterCardEditorProps {
   card: CharacterCard | null;
@@ -187,7 +189,7 @@ export function CharacterCardEditor({
                   {name.charAt(0).toUpperCase()}
                 </span>
               ) : (
-                <PersonOutlineIcon sx={{ fontSize: 24 }} />
+                <PersonOutlineIcon aria-hidden="true" size={24} style={{ flexShrink: 0 }} />
               )}
             </div>
             <div>
@@ -213,7 +215,7 @@ export function CharacterCardEditor({
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
           </button>
         </div>
 

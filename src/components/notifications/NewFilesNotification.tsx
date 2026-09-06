@@ -12,10 +12,10 @@ import type { UntrackedFile } from '../../types/git';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi } from '../../lib/api';
 import {
-  CheckCircleIcon,
-  XCircleIcon,
-  ArchiveBoxIcon,
-} from '@heroicons/react/24/outline';
+  CircleCheck as CheckCircleIcon,
+  CircleX as XCircleIcon,
+  Archive as ArchiveBoxIcon,
+} from 'lucide-react';
 
 // Poll interval in milliseconds
 const POLL_INTERVAL = 5000; // 5 seconds
@@ -207,15 +207,15 @@ export function NewFilesNotification() {
           }}
         >
           {toast.isCommit ? (
-            <ArchiveBoxIcon
+            <ArchiveBoxIcon aria-hidden="true"
               style={{ width: '20px', height: '20px', color: 'var(--hc-primary, #1a73e8)', flexShrink: 0 }}
             />
           ) : toast.success ? (
-            <CheckCircleIcon
+            <CheckCircleIcon aria-hidden="true"
               style={{ width: '20px', height: '20px', color: 'var(--hc-success, #22c55e)', flexShrink: 0 }}
             />
           ) : (
-            <XCircleIcon
+            <XCircleIcon aria-hidden="true"
               style={{ width: '20px', height: '20px', color: 'var(--hc-error, #ef4444)', flexShrink: 0 }}
             />
           )}

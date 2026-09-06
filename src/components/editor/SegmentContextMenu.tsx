@@ -8,14 +8,16 @@ import { useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 // Icons
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
-import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import AltRouteOutlinedIcon from '@mui/icons-material/AltRouteOutlined';
+import {
+  Copy as ContentCopyOutlinedIcon,
+  GitFork as CallSplitOutlinedIcon,
+  Lock as LockOutlinedIcon,
+  LockOpen as LockOpenOutlinedIcon,
+  CircleCheck as CheckCircleOutlineIcon,
+  Trash2 as DeleteOutlineIcon,
+  Languages as TranslateOutlinedIcon,
+  Route as AltRouteOutlinedIcon,
+} from 'lucide-react';
 
 export interface ContextMenuPosition {
   x: number;
@@ -217,14 +219,14 @@ export function SegmentContextMenu({
       }}
     >
       <MenuItem
-        icon={<ContentCopyOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<ContentCopyOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label="Copy source to target"
         onClick={() => { onCopySource(); onClose(); }}
         shortcut="Ctrl+Shift+C"
       />
 
       <MenuItem
-        icon={<CallSplitOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<CallSplitOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label={`Propagate to ${identicalCount} identical`}
         onClick={() => { onPropagate(); onClose(); }}
         disabled={!hasTranslation || identicalCount === 0}
@@ -232,7 +234,7 @@ export function SegmentContextMenu({
       />
 
       <MenuItem
-        icon={<TranslateOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<TranslateOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label="Batch Translate (MT)"
         onClick={() => { onBatchTranslate(); onClose(); }}
       />
@@ -242,7 +244,7 @@ export function SegmentContextMenu({
       {/* Marks a narrative phase transition from this segment onward. Opens a
           dialog because it restamps a range and must never be a stray click. */}
       <MenuItem
-        icon={<AltRouteOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<AltRouteOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label="Mark phase boundary here…"
         onClick={() => { onMarkPhaseBoundary(); onClose(); }}
       />
@@ -250,7 +252,7 @@ export function SegmentContextMenu({
       <MenuDivider />
 
       <MenuItem
-        icon={<CheckCircleOutlineIcon sx={{ fontSize: 18 }} />}
+        icon={<CheckCircleOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label="Confirm segment"
         onClick={() => { onConfirm(); onClose(); }}
         disabled={!hasTranslation}
@@ -258,7 +260,7 @@ export function SegmentContextMenu({
       />
 
       <MenuItem
-        icon={isLocked ? <LockOpenOutlinedIcon sx={{ fontSize: 18 }} /> : <LockOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={isLocked ? <LockOpenOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} /> : <LockOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label={isLocked ? "Unlock segment" : "Lock segment"}
         onClick={() => { onToggleLock(); onClose(); }}
       />
@@ -266,7 +268,7 @@ export function SegmentContextMenu({
       <MenuDivider />
 
       <MenuItem
-        icon={<DeleteOutlineIcon sx={{ fontSize: 18 }} />}
+        icon={<DeleteOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />}
         label="Clear target"
         onClick={() => { onClearTarget(); onClose(); }}
         disabled={!hasTranslation}

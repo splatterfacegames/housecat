@@ -22,8 +22,10 @@ import type { CSSProperties } from 'react';
 import type { Segment } from '../../types/segment';
 import { useVoiceStore } from '../../stores/voiceStore';
 
-import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
-import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
+import {
+  Speech as RecordVoiceOverOutlinedIcon,
+  CircleHelp as HelpOutlineOutlinedIcon,
+} from 'lucide-react';
 
 const baseChipStyle: CSSProperties = {
   display: 'inline-flex',
@@ -88,7 +90,7 @@ export function SpeakerChip({ segment }: SpeakerChipProps) {
         style={rawChipStyle}
         title={`Unmapped speaker tag "${raw}" — map it to a character in the Voice view to enable voice-scoped matching`}
       >
-        <HelpOutlineOutlinedIcon sx={{ fontSize: 11 }} />
+        <HelpOutlineOutlinedIcon aria-hidden="true" size={11} style={{ flexShrink: 0 }} />
         {raw}
       </span>
     );
@@ -107,7 +109,7 @@ export function SpeakerChip({ segment }: SpeakerChipProps) {
 
   return (
     <span style={resolvedChipStyle} title={titleParts.join(' · ')}>
-      <RecordVoiceOverOutlinedIcon sx={{ fontSize: 11 }} />
+      <RecordVoiceOverOutlinedIcon aria-hidden="true" size={11} style={{ flexShrink: 0 }} />
       {character.name}
       {phase && <span style={phasePartStyle}>· {phase.name}</span>}
     </span>

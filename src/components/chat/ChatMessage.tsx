@@ -8,12 +8,14 @@
 import { useState, useCallback } from 'react';
 import type { ChatMessage as ChatMessageType } from '../../types/chat';
 
-// MUI Icons
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
-import CheckOutlinedIcon from '@mui/icons-material/CheckOutlined';
-import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+// Icons
+import {
+  UserRound as PersonOutlineIcon,
+  Bot as SmartToyOutlinedIcon,
+  Copy as ContentCopyOutlinedIcon,
+  Check as CheckOutlinedIcon,
+  Lightbulb as LightbulbOutlinedIcon,
+} from 'lucide-react';
 
 interface ChatMessageProps {
   message: ChatMessageType;
@@ -199,9 +201,9 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
         }}
       >
         {isUser ? (
-          <PersonOutlineIcon sx={{ fontSize: 18 }} />
+          <PersonOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
         ) : (
-          <SmartToyOutlinedIcon sx={{ fontSize: 18 }} />
+          <SmartToyOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
         )}
       </div>
 
@@ -271,12 +273,12 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
             >
               {copied ? (
                 <>
-                  <CheckOutlinedIcon sx={{ fontSize: 14 }} />
+                  <CheckOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   Copied
                 </>
               ) : (
                 <>
-                  <ContentCopyOutlinedIcon sx={{ fontSize: 14 }} />
+                  <ContentCopyOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                   Copy
                 </>
               )}
@@ -300,7 +302,7 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
                 }}
                 title="Use this as a prompt template"
               >
-                <LightbulbOutlinedIcon sx={{ fontSize: 14 }} />
+                <LightbulbOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                 Use as prompt
               </button>
             )}

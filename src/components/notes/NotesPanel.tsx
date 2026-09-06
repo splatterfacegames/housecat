@@ -12,13 +12,15 @@ import { segmentApi } from '../../lib/api';
 import { toast } from '../ui/Toast';
 import type { SegmentNote, NoteType } from '../../types';
 
-// MUI Icons
-import NoteAddOutlinedIcon from '@mui/icons-material/NoteAddOutlined';
-import CommentOutlinedIcon from '@mui/icons-material/CommentOutlined';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
-import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
+// Icons
+import {
+  FilePlus as NoteAddOutlinedIcon,
+  MessageSquare as CommentOutlinedIcon,
+  Info as InfoOutlinedIcon,
+  TriangleAlert as WarningAmberOutlinedIcon,
+  GraduationCap as SchoolOutlinedIcon,
+  Send as SendOutlinedIcon,
+} from 'lucide-react';
 
 const NOTE_TYPE_CONFIG: Record<NoteType, { label: string; icon: typeof CommentOutlinedIcon; color: string; bgColor: string }> = {
   comment: {
@@ -106,7 +108,7 @@ export function NotesPanel() {
         fontSize: '14px',
         backgroundColor: 'var(--hc-bg-card)',
       }}>
-        <NoteAddOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+        <NoteAddOutlinedIcon aria-hidden="true" size={32} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '12px' }} />
         <p>Select a segment to view notes</p>
       </div>
     );
@@ -130,7 +132,7 @@ export function NotesPanel() {
         borderBottom: '1px solid var(--hc-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <NoteAddOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-primary)' }} />
+          <NoteAddOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
           <span style={{
             fontSize: '12px',
             fontWeight: 600,
@@ -165,7 +167,7 @@ export function NotesPanel() {
             color: 'var(--hc-text-subtle)',
             fontSize: '12px',
           }}>
-            <CommentOutlinedIcon sx={{ fontSize: 24, opacity: 0.3 }} style={{ marginBottom: '8px' }} />
+            <CommentOutlinedIcon aria-hidden="true" size={24} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '8px' }} />
             <p>No notes for this segment</p>
           </div>
         ) : (
@@ -208,7 +210,7 @@ export function NotesPanel() {
                 }}
                 title={config.label}
               >
-                <Icon sx={{ fontSize: 14 }} />
+                <Icon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                 <span>{config.label}</span>
               </button>
             );
@@ -254,7 +256,7 @@ export function NotesPanel() {
             }}
             title="Add note (Ctrl+Enter)"
           >
-            <SendOutlinedIcon sx={{ fontSize: 18 }} />
+            <SendOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
           </button>
         </div>
       </div>
@@ -300,7 +302,7 @@ function NoteCard({ note }: NoteCardProps) {
         backgroundColor: 'rgba(255,255,255,0.5)',
         borderBottom: '1px solid var(--hc-border)',
       }}>
-        <Icon sx={{ fontSize: 14 }} style={{ color: config.color }} />
+        <Icon aria-hidden="true" size={14} style={{ flexShrink: 0, color: config.color }} />
         <span style={{ fontSize: '12px', fontWeight: 500, color: config.color }}>{config.label}</span>
         {note.author && (
           <span style={{ fontSize: '12px', color: 'var(--hc-text-subtle)' }}>by {note.author}</span>

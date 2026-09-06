@@ -11,17 +11,17 @@ import { gitApi } from '../../lib/api';
 import { notifyGitChanged } from '../../lib/gitEvents';
 import type { CommitGraph, CommitInfo, GraphNode, ExtensionAnalysis } from '../../types';
 import {
-  ArrowPathIcon,
-  ArrowsRightLeftIcon,
-  ArrowUturnLeftIcon,
-  DocumentDuplicateIcon,
-  DocumentTextIcon,
-  ExclamationTriangleIcon,
-  CheckIcon,
-  XMarkIcon,
-  ClockIcon,
-  PencilSquareIcon,
-} from '@heroicons/react/24/outline';
+  RefreshCw as ArrowPathIcon,
+  ArrowLeftRight as ArrowsRightLeftIcon,
+  Undo2 as ArrowUturnLeftIcon,
+  Copy as DocumentDuplicateIcon,
+  FileText as DocumentTextIcon,
+  TriangleAlert as ExclamationTriangleIcon,
+  Check as CheckIcon,
+  X as XMarkIcon,
+  Clock as ClockIcon,
+  SquarePen as PencilSquareIcon,
+} from 'lucide-react';
 import { ChangesPanel } from '../git/ChangesPanel';
 import { RestoreTranslationsDialog } from '../git/RestoreTranslationsDialog';
 
@@ -362,7 +362,7 @@ export function GitView() {
         >
           {isInitializing ? (
             <>
-              <ArrowPathIcon style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }} />
+              <ArrowPathIcon aria-hidden="true" style={{ width: '16px', height: '16px', animation: 'spin 1s linear infinite' }} />
               Initializing...
             </>
           ) : (
@@ -399,7 +399,7 @@ export function GitView() {
             marginBottom: '-1px',
           }}
         >
-          <PencilSquareIcon style={{ width: '18px', height: '18px' }} />
+          <PencilSquareIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />
           Changes
         </button>
         <button
@@ -419,7 +419,7 @@ export function GitView() {
             marginBottom: '-1px',
           }}
         >
-          <ClockIcon style={{ width: '18px', height: '18px' }} />
+          <ClockIcon aria-hidden="true" style={{ width: '18px', height: '18px' }} />
           History
         </button>
       </div>
@@ -475,7 +475,7 @@ export function GitView() {
                 }}
                 onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
               >
-                <ArrowPathIcon
+                <ArrowPathIcon aria-hidden="true"
                   style={{
                     width: '20px',
                     height: '20px',
@@ -546,7 +546,7 @@ export function GitView() {
                 gap: '12px',
               }}
             >
-              <ExclamationTriangleIcon
+              <ExclamationTriangleIcon aria-hidden="true"
                 style={{
                   width: '20px',
                   height: '20px',
@@ -646,7 +646,7 @@ export function GitView() {
                           }}
                           title="Track as text file"
                         >
-                          <CheckIcon style={{ width: '14px', height: '14px' }} />
+                          <CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
                           Text
                         </button>
                         {lfsAvailable && (
@@ -669,7 +669,7 @@ export function GitView() {
                             }}
                             title="Track with Git LFS (for large/binary files)"
                           >
-                            <CheckIcon style={{ width: '14px', height: '14px' }} />
+                            <CheckIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
                             LFS
                           </button>
                         )}
@@ -687,7 +687,7 @@ export function GitView() {
                           }}
                           title="Dismiss"
                         >
-                          <XMarkIcon style={{ width: '14px', height: '14px' }} />
+                          <XMarkIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
                         </button>
                       </div>
                     </div>
@@ -845,7 +845,7 @@ export function GitView() {
                             color: 'var(--hc-text-subtle)',
                           }}
                         >
-                          <ArrowsRightLeftIcon style={{ width: '14px', height: '14px' }} />
+                          <ArrowsRightLeftIcon aria-hidden="true" style={{ width: '14px', height: '14px' }} />
                           merge
                         </span>
                       )}
@@ -979,7 +979,7 @@ export function GitView() {
                     }}
                     title="Copy SHA"
                   >
-                    <DocumentDuplicateIcon style={{ width: '16px', height: '16px' }} />
+                    <DocumentDuplicateIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                   </button>
                 </div>
               </div>
@@ -1134,7 +1134,7 @@ export function GitView() {
                 cursor: 'pointer',
               }}
             >
-              <DocumentTextIcon style={{ width: '16px', height: '16px' }} />
+              <DocumentTextIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               Restore Translations
             </button>
             <button
@@ -1157,7 +1157,7 @@ export function GitView() {
                 opacity: isRollingBack ? 0.7 : 1,
               }}
             >
-              <ArrowUturnLeftIcon style={{ width: '16px', height: '16px' }} />
+              <ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
               {isRollingBack ? 'Rolling back...' : 'Rollback to this commit'}
             </button>
           </div>

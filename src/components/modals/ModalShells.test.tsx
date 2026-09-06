@@ -38,13 +38,15 @@ describe('Actual application modal shells', () => {
     it(`${name} is a named dialog with keyboard containment and Escape dismissal`, () => {
       render(<Component />);
       const dialog = screen.getByRole('dialog', { name });
-      const close = screen.getByRole('button', { name: 'Close modal' });
+      const firstControl = name === 'Settings'
+        ? screen.getByRole('searchbox', { name: 'Search settings' })
+        : screen.getByRole('button', { name: 'Close modal' });
       const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).filter(button => !button.disabled);
       const last = buttons.at(-1)!;
       last.focus();
       fireEvent.keyDown(last, { key: 'Tab' });
-      expect(document.activeElement).toBe(close);
-      fireEvent.keyDown(close, { key: 'Escape' });
+      expect(document.activeElement).toBe(firstControl);
+      fireEvent.keyDown(firstControl, { key: 'Escape' });
       expect(mocks.close).toHaveBeenCalledOnce();
     });
   }
@@ -61,7 +63,7 @@ describe('Actual application modal shells', () => {
 
   it('cancels an actual Settings theme preview through Escape', () => {
     render(<SettingsModal />);
-    fireEvent.click(screen.getByRole('button', { name: 'dark' }));
+    fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'dark' } });
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');

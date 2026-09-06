@@ -25,16 +25,18 @@ import { useVoiceStore } from '../../stores/voiceStore';
 import { toast } from '../ui/Toast';
 import type { BoundaryStatus } from '../../types/voice';
 
-// MUI Icons
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
-import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import BookmarkIcon from '@mui/icons-material/Bookmark';
-import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
-import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import VoiceOverOffOutlinedIcon from '@mui/icons-material/VoiceOverOffOutlined';
+// Icons
+import {
+  Lock as LockOutlinedIcon,
+  LockOpen as LockOpenOutlinedIcon,
+  TriangleAlert as ReportProblemOutlinedIcon,
+  Bot as SmartToyOutlinedIcon,
+  Bookmark as BookmarkIcon,
+  Bookmark as BookmarkBorderIcon,
+  StickyNote as StickyNote2OutlinedIcon,
+  History as HistoryOutlinedIcon,
+  MicOff as VoiceOverOffOutlinedIcon,
+} from 'lucide-react';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -286,9 +288,9 @@ export const SegmentRow = memo(function SegmentRow({
           title={segmentIsBookmarked ? 'Remove bookmark (Ctrl+B)' : 'Add bookmark (Ctrl+B)'}
         >
           {segmentIsBookmarked ? (
-            <BookmarkIcon sx={{ fontSize: 14 }} />
+            <BookmarkIcon fill="currentColor" aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           ) : (
-            <BookmarkBorderIcon sx={{ fontSize: 14 }} />
+            <BookmarkBorderIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           )}
         </button>
         {/* Lock button - visible on hover or when locked */}
@@ -314,9 +316,9 @@ export const SegmentRow = memo(function SegmentRow({
           title={segment.locked ? 'Unlock segment (Ctrl+L)' : 'Lock segment (Ctrl+L)'}
         >
           {segment.locked ? (
-            <LockOutlinedIcon sx={{ fontSize: 14 }} />
+            <LockOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           ) : (
-            <LockOpenOutlinedIcon sx={{ fontSize: 14 }} />
+            <LockOpenOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
           )}
         </button>
       </div>
@@ -349,7 +351,7 @@ export const SegmentRow = memo(function SegmentRow({
             }}
             title="This segment has QA issues"
           >
-            <ReportProblemOutlinedIcon sx={{ fontSize: 12 }} />
+            <ReportProblemOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
           </div>
         )}
         {/* Notes indicator */}
@@ -363,7 +365,7 @@ export const SegmentRow = memo(function SegmentRow({
             }}
             title="This segment has notes"
           >
-            <StickyNote2OutlinedIcon sx={{ fontSize: 12 }} />
+            <StickyNote2OutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
           </div>
         )}
       </div>
@@ -480,7 +482,7 @@ export const SegmentRow = memo(function SegmentRow({
           }}
           title="View revision history"
         >
-          <HistoryOutlinedIcon sx={{ fontSize: 16 }} />
+          <HistoryOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
         </button>
       </div>
     </div>
@@ -545,7 +547,7 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
         }}
         title="100% text match, wrong phase — this match is out of voice and will never auto-apply"
       >
-        <VoiceOverOffOutlinedIcon sx={{ fontSize: 12 }} />
+        <VoiceOverOffOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
         {percentage}%
       </span>
     );
@@ -566,7 +568,7 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
           ...getColorStyle(),
         }}
       >
-        <SmartToyOutlinedIcon sx={{ fontSize: 12 }} />
+        <SmartToyOutlinedIcon aria-hidden="true" size={12} style={{ flexShrink: 0 }} />
         MT
       </span>
     );

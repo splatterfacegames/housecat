@@ -18,11 +18,13 @@ import { UnattributedSpeakersPanel } from './UnattributedSpeakersPanel';
 import { toast } from '../ui/Toast';
 import { sortPhases } from '../../types/voice';
 
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import AddIcon from '@mui/icons-material/Add';
-import AltRouteOutlinedIcon from '@mui/icons-material/AltRouteOutlined';
-import PersonSearchOutlinedIcon from '@mui/icons-material/PersonSearchOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
+import {
+  UserRound as PersonOutlineIcon,
+  Plus as AddIcon,
+  Route as AltRouteOutlinedIcon,
+  UserRoundSearch as PersonSearchOutlinedIcon,
+  RefreshCw as RefreshOutlinedIcon,
+} from 'lucide-react';
 
 type Tab = 'phases' | 'speakers';
 
@@ -141,7 +143,7 @@ export function VoiceView() {
               disabled={isLoading}
               title="Reload characters, phases and boundaries"
             >
-              <RefreshOutlinedIcon sx={{ fontSize: 18 }} />
+              <RefreshOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             </button>
             <button
               type="button"
@@ -150,7 +152,7 @@ export function VoiceView() {
               title="Create a character"
               style={{ color: 'var(--hc-primary)' }}
             >
-              <AddIcon sx={{ fontSize: 20 }} />
+              <AddIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             </button>
           </div>
         </div>
@@ -158,7 +160,7 @@ export function VoiceView() {
         <div style={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
           {characters.length === 0 ? (
             <div style={{ padding: '24px', textAlign: 'center', color: 'var(--hc-text-subtle)' }}>
-              <PersonOutlineIcon sx={{ fontSize: 32 }} style={{ opacity: 0.5, marginBottom: '8px' }} />
+              <PersonOutlineIcon aria-hidden="true" size={32} style={{ flexShrink: 0, opacity: 0.5, marginBottom: '8px' }} />
               <p style={{ margin: 0, fontSize: '14px' }}>No characters yet</p>
               <p style={{ margin: '8px 0 0', fontSize: '12px', lineHeight: 1.5 }}>
                 Characters are library-global, so a voice you define here stays reusable in
@@ -198,7 +200,7 @@ export function VoiceView() {
                     if (!isSelected) e.currentTarget.style.backgroundColor = 'transparent';
                   }}
                 >
-                  <PersonOutlineIcon sx={{ fontSize: 18 }} />
+                  <PersonOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span
                     style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                   >
@@ -238,13 +240,13 @@ export function VoiceView() {
           <TabButton
             active={tab === 'phases'}
             onClick={() => setTab('phases')}
-            icon={<AltRouteOutlinedIcon sx={{ fontSize: 16 }} />}
+            icon={<AltRouteOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />}
             label="Phases & boundaries"
           />
           <TabButton
             active={tab === 'speakers'}
             onClick={() => setTab('speakers')}
-            icon={<PersonSearchOutlinedIcon sx={{ fontSize: 16 }} />}
+            icon={<PersonSearchOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />}
             label={
               unattributed.length > 0
                 ? `Unattributed speakers (${unattributed.length})`
@@ -259,7 +261,7 @@ export function VoiceView() {
               onClick={() => void handleNewPhase()}
               style={{ margin: '8px 0' }}
             >
-              <AddIcon sx={{ fontSize: 16 }} />
+              <AddIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               New phase
             </button>
           )}

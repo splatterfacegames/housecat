@@ -23,7 +23,9 @@ import type { Segment } from '../../types/segment';
 import type { BoundaryResult } from '../../types/voice';
 import { sortPhases } from '../../types/voice';
 
-import ArrowRightIcon from '@mui/icons-material/ArrowRight';
+import {
+  ChevronRight as ArrowRightIcon,
+} from 'lucide-react';
 
 interface MarkPhaseBoundaryDialogProps {
   isOpen: boolean;
@@ -353,7 +355,7 @@ function ResultSummary({
           fontSize: '14px',
         }}
       >
-        <ArrowRightIcon sx={{ fontSize: 20 }} />
+        <ArrowRightIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
         {characterName ?? 'Character'} → {phaseName ?? 'phase'} from segment #
         {result.from_idx + 1}
       </div>

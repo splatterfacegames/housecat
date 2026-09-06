@@ -7,16 +7,19 @@
 import { useState, type CSSProperties } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import AddIcon from '@mui/icons-material/Add';
-import StarOutlineIcon from '@mui/icons-material/StarOutline';
-import StarIcon from '@mui/icons-material/Star';
-import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
-import SecurityOutlinedIcon from '@mui/icons-material/SecurityOutlined';
-import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
+import {
+  FolderOpen as FolderOpenOutlinedIcon,
+  FileText as DescriptionOutlinedIcon,
+  Plus as AddIcon,
+  Star as StarOutlineIcon,
+  Star as StarIcon,
+  Ellipsis as MoreHorizIcon,
+  Shield as SecurityOutlinedIcon,
+  Cpu as MemoryOutlinedIcon,
+  History as HistoryOutlinedIcon,
+  Upload as FileUploadOutlinedIcon,
+  type LucideIcon,
+} from 'lucide-react';
 
 // Styles
 const containerStyle: CSSProperties = {
@@ -261,7 +264,7 @@ function OnboardingCard({
   description,
   action,
 }: {
-  Icon: React.ComponentType<{ sx?: object }>;
+  Icon: LucideIcon;
   title: string;
   description: string;
   action?: React.ReactNode;
@@ -271,7 +274,7 @@ function OnboardingCard({
       padding: '16px', border: '1px solid var(--hc-border)', borderRadius: '6px',
       backgroundColor: 'var(--hc-bg-secondary)', minHeight: '128px',
     }}>
-      <Icon sx={{ fontSize: 22 }} />
+      <Icon aria-hidden="true" size={22} style={{ flexShrink: 0 }} />
       <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--hc-text)', marginTop: '8px' }}>{title}</div>
       <div style={{ fontSize: '12px', lineHeight: 1.45, color: 'var(--hc-text-subtle)', marginTop: '4px' }}>{description}</div>
       {action}
@@ -318,7 +321,7 @@ export function WelcomeView() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
             >
-              <FolderOpenOutlinedIcon sx={{ fontSize: 18 }} />
+              <FolderOpenOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               <span>Import a file</span>
             </button>
             <button
@@ -327,7 +330,7 @@ export function WelcomeView() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
             >
-              <AddIcon sx={{ fontSize: 18 }} />
+              <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
               <span>Create project</span>
             </button>
           </div>
@@ -338,9 +341,9 @@ export function WelcomeView() {
           {recentProjects.length === 0 ? (
             /* Empty State */
             <div style={emptyStateStyle}>
-              <DescriptionOutlinedIcon
-                sx={{ fontSize: 64 }}
-                style={emptyIconStyle}
+              <DescriptionOutlinedIcon aria-hidden="true"
+                size={64}
+                style={{ flexShrink: 0, ...emptyIconStyle }}
               />
               <h3 style={emptyTitleStyle}>No projects yet</h3>
               <p style={emptyDescStyle}>
@@ -354,7 +357,7 @@ export function WelcomeView() {
                   onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary-hover)'}
                   onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-primary)'}
                 >
-                  <AddIcon sx={{ fontSize: 18 }} />
+                  <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span>Create project</span>
                 </button>
                 <button
@@ -363,7 +366,7 @@ export function WelcomeView() {
                   onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
                   onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)'}
                 >
-                  <FileUploadOutlinedIcon sx={{ fontSize: 18 }} />
+                  <FileUploadOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   <span>Import a file</span>
                 </button>
               </div>
@@ -431,9 +434,9 @@ export function WelcomeView() {
                         onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                       >
                         {isStarred ? (
-                          <StarIcon sx={{ fontSize: 18 }} />
+                          <StarIcon fill="currentColor" aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                         ) : (
-                          <StarOutlineIcon sx={{ fontSize: 18 }} />
+                          <StarOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                         )}
                       </button>
 
@@ -496,7 +499,7 @@ export function WelcomeView() {
                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
                         onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                       >
-                        <MoreHorizIcon sx={{ fontSize: 18 }} />
+                        <MoreHorizIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                       </button>
                     </div>
                   );

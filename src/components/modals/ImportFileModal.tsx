@@ -9,12 +9,16 @@ import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { Modal } from '../ui/Modal';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
-import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
-import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import {
+  FolderOpen as FolderOpenOutlinedIcon,
+  FileText as DescriptionOutlinedIcon,
+  Smartphone as PhoneAndroidOutlinedIcon,
+  Code as CodeOutlinedIcon,
+  Captions as SubtitlesOutlinedIcon,
+  CircleCheck as CheckCircleOutlineIcon,
+  type LucideIcon,
+} from 'lucide-react';
+
 import { openDialog } from '../../lib/tauri';
 
 interface FileFormat {
@@ -22,7 +26,7 @@ interface FileFormat {
   name: string;
   description: string;
   extensions: string[];
-  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
+  Icon: LucideIcon;
   color: string;
 }
 
@@ -261,9 +265,9 @@ export function ImportFileModal() {
                   }}
                 >
                   {detectedFormat?.Icon ? (
-                    <detectedFormat.Icon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
+                    <detectedFormat.Icon aria-hidden="true" size={24} style={{ flexShrink: 0, color: 'white' }} />
                   ) : (
-                    <DescriptionOutlinedIcon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
+                    <DescriptionOutlinedIcon aria-hidden="true" size={24} style={{ flexShrink: 0, color: 'white' }} />
                   )}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -290,16 +294,14 @@ export function ImportFileModal() {
                     {detectedFormat?.name || 'Unknown format'} - Click to change
                   </p>
                 </div>
-                <CheckCircleOutlineIcon
-                  sx={{ fontSize: 24 }}
-                  style={{ color: 'var(--hc-success)', flexShrink: 0 }}
+                <CheckCircleOutlineIcon aria-hidden="true"
+                  size={24} style={{ color: 'var(--hc-success)', flexShrink: 0 }}
                 />
               </div>
             ) : (
               <div style={{ textAlign: 'center' }}>
-                <FolderOpenOutlinedIcon
-                  sx={{ fontSize: 48 }}
-                  style={{ color: 'var(--hc-n200)', marginBottom: '12px' }}
+                <FolderOpenOutlinedIcon aria-hidden="true"
+                  size={48} style={{ flexShrink: 0, color: 'var(--hc-n200)', marginBottom: '12px' }}
                 />
                 <p
                   style={{
@@ -369,7 +371,7 @@ export function ImportFileModal() {
                       backgroundColor: format.color,
                     }}
                   >
-                    <format.Icon sx={{ fontSize: 16 }} style={{ color: 'white' }} />
+                    <format.Icon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'white' }} />
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <p

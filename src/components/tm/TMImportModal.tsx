@@ -11,10 +11,12 @@ import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import { tmApi } from '../../lib/api';
 
-// MUI Icons
-import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+// Icons
+import {
+  FileUp as UploadFileOutlinedIcon,
+  File as InsertDriveFileOutlinedIcon,
+  CircleCheck as CheckCircleOutlineIcon,
+} from 'lucide-react';
 
 interface TmImportModalProps {
   isOpen: boolean;
@@ -385,7 +387,7 @@ export function TMImportModal({
           >
             {filePath ? (
               <div style={dropzoneContentStyle}>
-                <InsertDriveFileOutlinedIcon sx={{ fontSize: 48 }} style={iconSelectedStyle} />
+                <InsertDriveFileOutlinedIcon aria-hidden="true" size={48} style={{ flexShrink: 0, ...iconSelectedStyle }} />
                 <div>
                   <p style={fileNameStyle}>{filename}</p>
                   <p style={helpTextStyle}>
@@ -395,7 +397,7 @@ export function TMImportModal({
               </div>
             ) : (
               <div style={dropzoneContentStyle}>
-                <UploadFileOutlinedIcon sx={{ fontSize: 48 }} style={iconStyle} />
+                <UploadFileOutlinedIcon aria-hidden="true" size={48} style={{ flexShrink: 0, ...iconStyle }} />
                 <div>
                   <p style={fileNameStyle}>Select TMX File</p>
                   <p style={helpTextStyle}>
@@ -430,7 +432,7 @@ export function TMImportModal({
         {/* Complete State */}
         {state === 'complete' && progress && (
           <div style={completeContainerStyle}>
-            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={completeIconStyle} />
+            <CheckCircleOutlineIcon aria-hidden="true" size={64} style={{ flexShrink: 0, ...completeIconStyle }} />
             <p style={completeTitleStyle}>
               Import Complete!
             </p>

@@ -12,19 +12,19 @@ import type { GitFileChange, TranslationFileDiff, SegmentDiff } from '../../type
 import { listen } from '@tauri-apps/api/event';
 import { onGitChanged, notifyGitChanged } from '../../lib/gitEvents';
 import {
-  ArrowPathIcon,
-  CheckCircleIcon,
-  MinusCircleIcon,
-  PlusCircleIcon,
-  DocumentTextIcon,
-  SparklesIcon,
-  DocumentPlusIcon,
-  DocumentMinusIcon,
-  PencilIcon,
-  XMarkIcon,
-  ArrowUturnLeftIcon,
-} from '@heroicons/react/24/outline';
-import { CheckIcon } from '@heroicons/react/24/solid';
+  RefreshCw as ArrowPathIcon,
+  CircleCheck as CheckCircleIcon,
+  CircleMinus as MinusCircleIcon,
+  CirclePlus as PlusCircleIcon,
+  FileText as DocumentTextIcon,
+  Sparkles as SparklesIcon,
+  FilePlus as DocumentPlusIcon,
+  FileMinus as DocumentMinusIcon,
+  Pencil as PencilIcon,
+  X as XMarkIcon,
+  Undo2 as ArrowUturnLeftIcon,
+  Check as CheckIcon,
+} from 'lucide-react';
 
 interface ChangesPanelProps {
   onCommitComplete?: () => void;
@@ -400,7 +400,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           }}
           title="Refresh"
         >
-          <ArrowPathIcon style={{
+          <ArrowPathIcon aria-hidden="true" style={{
             width: '20px',
             height: '20px',
             animation: isLoading ? 'spin 1s linear infinite' : 'none',
@@ -436,12 +436,12 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
           >
             {selectedPaths.size === changes.length ? (
               <>
-                <MinusCircleIcon style={{ width: '16px', height: '16px' }} />
+                <MinusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Deselect All
               </>
             ) : (
               <>
-                <CheckCircleIcon style={{ width: '16px', height: '16px' }} />
+                <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
                 Select All
               </>
             )}
@@ -470,7 +470,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               cursor: selectedPaths.size > 0 ? 'pointer' : 'not-allowed',
             }}
           >
-            <CheckCircleIcon style={{ width: '16px', height: '16px' }} />
+            <CheckCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Commit Selected
           </button>
 
@@ -491,7 +491,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               cursor: changes.length > 0 ? 'pointer' : 'not-allowed',
             }}
           >
-            <PlusCircleIcon style={{ width: '16px', height: '16px' }} />
+            <PlusCircleIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             Commit All
           </button>
         </div>
@@ -551,7 +551,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               height: '200px',
               color: 'var(--hc-text-subtle)',
             }}>
-              <CheckCircleIcon style={{ width: '48px', height: '48px', opacity: 0.5 }} />
+              <CheckCircleIcon aria-hidden="true" style={{ width: '48px', height: '48px', opacity: 0.5 }} />
               <p style={{ marginTop: '16px' }}>No uncommitted changes</p>
               <p style={{ fontSize: '12px', marginTop: '8px' }}>
                 All files are committed. Press Ctrl+S to save changes to disk.
@@ -616,7 +616,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   borderRadius: '4px',
                 }}
               >
-                <XMarkIcon style={{ width: '20px', height: '20px' }} />
+                <XMarkIcon aria-hidden="true" style={{ width: '20px', height: '20px' }} />
               </button>
             </div>
 
@@ -653,7 +653,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   height: '100px',
                   color: 'var(--hc-text-subtle)',
                 }}>
-                  <CheckCircleIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
+                  <CheckCircleIcon aria-hidden="true" style={{ width: '32px', height: '32px', opacity: 0.5 }} />
                   <p style={{ marginTop: '8px', fontSize: '13px' }}>No changes detected</p>
                 </div>
               ) : (
@@ -665,7 +665,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                   height: '100px',
                   color: 'var(--hc-text-subtle)',
                 }}>
-                  <DocumentTextIcon style={{ width: '32px', height: '32px', opacity: 0.5 }} />
+                  <DocumentTextIcon aria-hidden="true" style={{ width: '32px', height: '32px', opacity: 0.5 }} />
                   <p style={{ marginTop: '8px', fontSize: '13px' }}>
                     Click a file to view changes
                   </p>
@@ -719,7 +719,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
               e.currentTarget.style.backgroundColor = 'transparent';
             }}
           >
-            <ArrowUturnLeftIcon style={{ width: '16px', height: '16px' }} />
+            <ArrowUturnLeftIcon aria-hidden="true" style={{ width: '16px', height: '16px' }} />
             {isReverting ? 'Reverting...' : 'Revert Translation'}
           </button>
         </div>
@@ -837,7 +837,7 @@ export function ChangesPanel({ onCommitComplete }: ChangesPanelProps) {
                       cursor: isGeneratingMessage || changes.length === 0 ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    <SparklesIcon style={{
+                    <SparklesIcon aria-hidden="true" style={{
                       width: '14px',
                       height: '14px',
                       animation: isGeneratingMessage ? 'pulse 1s ease-in-out infinite' : 'none',
@@ -934,13 +934,13 @@ function FileChangeRow({ change, isSelected, isExpanded, onToggle, onClick }: Fi
     switch (change.status) {
       case 'added':
       case 'untracked':
-        return <DocumentPlusIcon style={{ width: '18px', height: '18px', color: '#10B981' }} />;
+        return <DocumentPlusIcon aria-hidden="true" style={{ width: '18px', height: '18px', color: '#10B981' }} />;
       case 'deleted':
-        return <DocumentMinusIcon style={{ width: '18px', height: '18px', color: '#EF4444' }} />;
+        return <DocumentMinusIcon aria-hidden="true" style={{ width: '18px', height: '18px', color: '#EF4444' }} />;
       case 'modified':
-        return <PencilIcon style={{ width: '18px', height: '18px', color: '#F59E0B' }} />;
+        return <PencilIcon aria-hidden="true" style={{ width: '18px', height: '18px', color: '#F59E0B' }} />;
       default:
-        return <DocumentTextIcon style={{ width: '18px', height: '18px', color: 'var(--hc-text-subtle)' }} />;
+        return <DocumentTextIcon aria-hidden="true" style={{ width: '18px', height: '18px', color: 'var(--hc-text-subtle)' }} />;
     }
   };
 
@@ -993,7 +993,7 @@ function FileChangeRow({ change, isSelected, isExpanded, onToggle, onClick }: Fi
         }}
       >
         {isSelected && (
-          <CheckIcon style={{ width: '12px', height: '12px', color: 'white' }} />
+          <CheckIcon aria-hidden="true" style={{ width: '12px', height: '12px', color: 'white' }} />
         )}
       </div>
 

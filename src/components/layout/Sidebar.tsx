@@ -10,26 +10,29 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { fileApi } from '../../lib/api';
 import { buildFileTree, isFileInTreeFolder, type TreeNode } from '../../lib/fileTree';
+import { createHousecatActions } from '../workspace/actions';
 import type { ProjectFile } from '../../types';
 
-// MUI Icons
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import ChatOutlinedIcon from '@mui/icons-material/ChatOutlined';
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import AddIcon from '@mui/icons-material/Add';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+// Icons
+import {
+  FileText as DescriptionOutlinedIcon,
+  Languages as TranslateOutlinedIcon,
+  BookOpen as MenuBookOutlinedIcon,
+  History as HistoryOutlinedIcon,
+  Settings as SettingsOutlinedIcon,
+  MessagesSquare as ChatOutlinedIcon,
+  UserRound as PersonOutlineIcon,
+  Speech as RecordVoiceOverOutlinedIcon,
+  Info as InfoOutlinedIcon,
+  Plus as AddIcon,
+  File as InsertDriveFileOutlinedIcon,
+  Download as FileDownloadOutlinedIcon,
+  ChevronDown as KeyboardArrowDownIcon,
+  ChevronRight as KeyboardArrowRightIcon,
+  RefreshCw as RefreshOutlinedIcon,
+  Folder as FolderOutlinedIcon,
+  FolderOpen as FolderOpenOutlinedIcon,
+} from 'lucide-react';
 
 interface FileContextMenuPosition {
   x: number;
@@ -101,14 +104,14 @@ function FileTreeItem({
             }}
           >
             {isExpanded ? (
-              <KeyboardArrowDownIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-text-subtle)' }} />
+              <KeyboardArrowDownIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-text-subtle)' }} />
             ) : (
-              <KeyboardArrowRightIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-text-subtle)' }} />
+              <KeyboardArrowRightIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-text-subtle)' }} />
             )}
             {isExpanded ? (
-              <FolderOpenOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-amber-500)' }} />
+              <FolderOpenOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-amber-500)' }} />
             ) : (
-              <FolderOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-amber-500)' }} />
+              <FolderOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-amber-500)' }} />
             )}
             <span
               style={{
@@ -187,9 +190,8 @@ function FileTreeItem({
               }}
             />
           )}
-          <InsertDriveFileOutlinedIcon
-            sx={{ fontSize: 16 }}
-            style={{ color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text-subtle)' }}
+          <InsertDriveFileOutlinedIcon aria-hidden="true"
+            size={16} style={{ flexShrink: 0, color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text-subtle)' }}
           />
           <span
             style={{
@@ -210,7 +212,7 @@ function FileTreeItem({
           style={{ width: '24px', height: '24px', marginRight: '4px' }}
           title="Export file"
         >
-          <FileDownloadOutlinedIcon sx={{ fontSize: 14 }} />
+          <FileDownloadOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </button>
       </div>
     </li>
@@ -224,7 +226,6 @@ export function Sidebar() {
     currentView,
     setCurrentView,
     leftPanelOpen,
-    leftPanelWidth,
     openImportFileModal,
     openExportFileModal,
   } = useUIStore();
@@ -393,7 +394,8 @@ export function Sidebar() {
   return (
     <aside
       style={{
-        width: leftPanelWidth,
+        width: '100%',
+        minWidth: 0,
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
@@ -460,7 +462,7 @@ export function Sidebar() {
           return (
             <button
               key={item.id}
-              onClick={() => setCurrentView(item.id)}
+              onClick={() => { void createHousecatActions().find(action => action.id === item.id)?.onInvoke(); }}
               style={{
                 width: '100%',
                 display: 'flex',
@@ -498,7 +500,7 @@ export function Sidebar() {
                   }}
                 />
               )}
-              <item.Icon sx={{ fontSize: 20 }} />
+              <item.Icon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
               <span>{item.label}</span>
             </button>
           );
@@ -548,7 +550,7 @@ export function Sidebar() {
               cursor: 'pointer',
             }}
           >
-            <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />
+            <KeyboardArrowDownIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
             <span>Files</span>
           </button>
           <button
@@ -557,7 +559,7 @@ export function Sidebar() {
             style={{ width: '24px', height: '24px' }}
             title="Import file"
           >
-            <AddIcon sx={{ fontSize: 16 }} />
+            <AddIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
           </button>
         </div>
 
@@ -571,9 +573,8 @@ export function Sidebar() {
         >
           {files.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '32px 0' }}>
-              <InsertDriveFileOutlinedIcon
-                sx={{ fontSize: 40 }}
-                style={{ color: 'var(--hc-n50)', marginBottom: '8px' }}
+              <InsertDriveFileOutlinedIcon aria-hidden="true"
+                size={40} style={{ flexShrink: 0, color: 'var(--hc-n50)', marginBottom: '8px' }}
               />
               <p
                 style={{
@@ -724,7 +725,7 @@ export function Sidebar() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+              <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               {isReimporting ? 'Reimporting...' : 'Reimport'}
             </button>
             <button
@@ -748,7 +749,7 @@ export function Sidebar() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
+              <FileDownloadOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               Export
             </button>
           </div>
@@ -803,7 +804,7 @@ export function Sidebar() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+              <RefreshOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
               {isBatchReimporting
                 ? 'Reimporting...'
                 : `Reimport All (${folderContextMenu.files.length})`}

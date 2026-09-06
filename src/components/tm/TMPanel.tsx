@@ -14,18 +14,20 @@ import { useUIStore } from '../../stores/uiStore';
 import { generateFuzzyDiff } from '../../lib/diff';
 import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
 
-// MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined';
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
-import DiamondOutlinedIcon from '@mui/icons-material/DiamondOutlined';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
-import VoiceOverOffOutlinedIcon from '@mui/icons-material/VoiceOverOffOutlined';
-import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
+// Icons
+import {
+  Search as SearchOutlinedIcon,
+  ClipboardPaste as ContentPasteOutlinedIcon,
+  Sparkles as AutoAwesomeOutlinedIcon,
+  Diamond as DiamondOutlinedIcon,
+  Folder as FolderOutlinedIcon,
+  Bot as SmartToyOutlinedIcon,
+  UserRound as PersonOutlinedIcon,
+  BookOpen as MenuBookOutlinedIcon,
+  Link as LinkOutlinedIcon,
+  MicOff as VoiceOverOffOutlinedIcon,
+  Speech as RecordVoiceOverOutlinedIcon,
+} from 'lucide-react';
 
 export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
@@ -172,7 +174,7 @@ function MatchList({ matches, onInsert }: MatchListProps) {
         color: 'var(--hc-text-subtle)',
         fontSize: '14px',
       }}>
-        <AutoAwesomeOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+        <AutoAwesomeOutlinedIcon aria-hidden="true" size={32} style={{ flexShrink: 0, opacity: 0.3, marginBottom: '12px' }} />
         <p>No TM matches found</p>
       </div>
     );
@@ -283,7 +285,7 @@ function MatchCard({ match, index, onInsert }: MatchCardProps) {
             onInsert(match.tu.target);
           }}
         >
-          <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+          <ContentPasteOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
         </button>
       </div>
 
@@ -375,8 +377,8 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
       }}
       title={tooltip}
     >
-      {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
-      {isOutOfVoice && <VoiceOverOffOutlinedIcon sx={{ fontSize: 10 }} />}
+      {isContextMatch && <LinkOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0 }} />}
+      {isOutOfVoice && <VoiceOverOffOutlinedIcon aria-hidden="true" size={10} style={{ flexShrink: 0 }} />}
       {getLabel()}
       {!isOutOfVoice && hasPenalty && (
         <span style={{ opacity: 0.7, fontSize: '8px' }}>(-{penalty})</span>
@@ -413,7 +415,7 @@ function VoiceScopeTag({ tu }: { tu: TranslationUnit }) {
       }}
       title={`Recorded in voice: ${label}`}
     >
-      <RecordVoiceOverOutlinedIcon sx={{ fontSize: 11 }} />
+      <RecordVoiceOverOutlinedIcon aria-hidden="true" size={11} style={{ flexShrink: 0 }} />
       {label}
     </span>
   );
@@ -432,28 +434,28 @@ function TmSourceIcon({ tmSource, fromProjectTm, matchType }: {
     case 'mt':
       return (
         <span title="Machine Translation" style={{ color: 'var(--hc-match-mt)' }}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
+          <SmartToyOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </span>
       );
 
     case 'client':
       return (
         <span title="Client TM (quarantined)" style={{ color: 'var(--hc-warning)' }}>
-          <PersonOutlinedIcon sx={{ fontSize: 14 }} />
+          <PersonOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </span>
       );
 
     case 'project':
       return (
         <span title="Project TM" style={{ color: 'var(--hc-secondary)' }}>
-          <FolderOutlinedIcon sx={{ fontSize: 14 }} />
+          <FolderOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </span>
       );
 
     case 'reference':
       return (
         <span title="Reference TM (read-only)" style={{ color: 'var(--hc-text-subtle)' }}>
-          <MenuBookOutlinedIcon sx={{ fontSize: 14 }} />
+          <MenuBookOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </span>
       );
 
@@ -461,7 +463,7 @@ function TmSourceIcon({ tmSource, fromProjectTm, matchType }: {
     default:
       return (
         <span title="Master TM (your career corpus)" style={{ color: 'var(--hc-success)' }}>
-          <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
+          <DiamondOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
         </span>
       );
   }
@@ -531,15 +533,12 @@ function ConcordancePanel({
         backgroundColor: 'var(--hc-bg-subtle)',
       }}>
         <div style={{ position: 'relative' }}>
-          <SearchOutlinedIcon
-            sx={{ fontSize: 18 }}
-            style={{
-              position: 'absolute',
+          <SearchOutlinedIcon aria-hidden="true"
+            size={18} style={{ flexShrink: 0, position: 'absolute',
               left: '12px',
               top: '50%',
               transform: 'translateY(-50%)',
-              color: 'var(--hc-text-subtle)',
-            }}
+              color: 'var(--hc-text-subtle)', }}
           />
           <input
             ref={inputRef}

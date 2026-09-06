@@ -12,15 +12,17 @@ import { useProjectStore } from '../../stores/projectStore';
 import type { CharacterCard, CharacterCardGroup } from '../../types/characterCard';
 import { CharacterCardEditor } from './CharacterCardEditor';
 
-// MUI Icons
-import PersonOutlineIcon from '@mui/icons-material/PersonOutline';
-import AddIcon from '@mui/icons-material/Add';
-import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
-import SearchIcon from '@mui/icons-material/Search';
+// Icons
+import {
+  UserRound as PersonOutlineIcon,
+  Plus as AddIcon,
+  Pencil as EditOutlinedIcon,
+  Trash2 as DeleteOutlineIcon,
+  Folder as FolderOutlinedIcon,
+  ChevronDown as KeyboardArrowDownIcon,
+  ChevronRight as KeyboardArrowRightIcon,
+  Search as SearchIcon,
+} from 'lucide-react';
 
 export function CharacterCardsView() {
   const { currentProject } = useProjectStore();
@@ -92,7 +94,6 @@ export function CharacterCardsView() {
     const matchesGroup = !selectedGroupId || card.groupId === selectedGroupId;
     return matchesSearch && matchesGroup;
   });
-
 
   const getFormalityBadge = (formality: string) => {
     const styles: Record<string, { bg: string; color: string; label: string }> = {
@@ -172,21 +173,18 @@ export function CharacterCardsView() {
               onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)')}
               onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
-              <AddIcon sx={{ fontSize: 20 }} />
+              <AddIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
             </button>
           </div>
 
           {/* Search */}
           <div style={{ position: 'relative' }}>
-            <SearchIcon
-              sx={{ fontSize: 16 }}
-              style={{
-                position: 'absolute',
+            <SearchIcon aria-hidden="true"
+              size={16} style={{ flexShrink: 0, position: 'absolute',
                 left: '10px',
                 top: '50%',
                 transform: 'translateY(-50%)',
-                color: 'var(--hc-text-subtle)',
-              }}
+                color: 'var(--hc-text-subtle)', }}
             />
             <input
               type="text"
@@ -248,7 +246,7 @@ export function CharacterCardsView() {
               }
             }}
           >
-            <PersonOutlineIcon sx={{ fontSize: 18 }} />
+            <PersonOutlineIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             <span>All Characters</span>
             <span
               style={{
@@ -280,7 +278,7 @@ export function CharacterCardsView() {
                 color: 'var(--hc-text-subtle)',
               }}
             >
-              <FolderOutlinedIcon sx={{ fontSize: 32 }} style={{ marginBottom: '8px', opacity: 0.5 }} />
+              <FolderOutlinedIcon aria-hidden="true" size={32} style={{ flexShrink: 0, marginBottom: '8px', opacity: 0.5 }} />
               <p style={{ margin: 0, fontSize: '14px' }}>No groups yet</p>
               <button
                 onClick={() => setShowNewGroupModal(true)}
@@ -335,9 +333,9 @@ export function CharacterCardsView() {
                       }}
                     >
                       {isCollapsed ? (
-                        <KeyboardArrowRightIcon sx={{ fontSize: 18 }} />
+                        <KeyboardArrowRightIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                       ) : (
-                        <KeyboardArrowDownIcon sx={{ fontSize: 18 }} />
+                        <KeyboardArrowDownIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                       )}
                     </button>
                     <button
@@ -357,7 +355,7 @@ export function CharacterCardsView() {
                         fontWeight: 500,
                       }}
                     >
-                      <FolderOutlinedIcon sx={{ fontSize: 16 }} />
+                      <FolderOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                       <span
                         style={{
                           overflow: 'hidden',
@@ -400,7 +398,7 @@ export function CharacterCardsView() {
                       }}
                       title="Delete group"
                     >
-                      <DeleteOutlineIcon sx={{ fontSize: 16 }} />
+                      <DeleteOutlineIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                     </button>
                   </div>
 
@@ -430,7 +428,7 @@ export function CharacterCardsView() {
                             e.currentTarget.style.color = 'var(--hc-text-subtle)';
                           }}
                         >
-                          <PersonOutlineIcon sx={{ fontSize: 14 }} />
+                          <PersonOutlineIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                           {card.name}
                         </div>
                       ))}
@@ -481,7 +479,7 @@ export function CharacterCardsView() {
             className="btn btn-primary"
             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
           >
-            <AddIcon sx={{ fontSize: 18 }} />
+            <AddIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             New Character
           </button>
         </div>
@@ -505,7 +503,7 @@ export function CharacterCardsView() {
                 color: 'var(--hc-text-subtle)',
               }}
             >
-              <PersonOutlineIcon sx={{ fontSize: 48 }} style={{ marginBottom: '16px', opacity: 0.5 }} />
+              <PersonOutlineIcon aria-hidden="true" size={48} style={{ flexShrink: 0, marginBottom: '16px', opacity: 0.5 }} />
               <p style={{ fontSize: '16px', margin: 0 }}>No character cards yet</p>
               <p style={{ fontSize: '14px', margin: '8px 0 16px' }}>
                 Create character cards to maintain consistent voices in your translations.
@@ -607,7 +605,7 @@ export function CharacterCardsView() {
                         }}
                         title="Edit"
                       >
-                        <EditOutlinedIcon sx={{ fontSize: 16 }} />
+                        <EditOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                       </button>
                       <button
                         onClick={(e) => {
@@ -632,7 +630,7 @@ export function CharacterCardsView() {
                         }}
                         title="Delete"
                       >
-                        <DeleteOutlineIcon sx={{ fontSize: 16 }} />
+                        <DeleteOutlineIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                       </button>
                     </div>
                   </div>
@@ -686,7 +684,7 @@ export function CharacterCardsView() {
                         gap: '4px',
                       }}
                     >
-                      <FolderOutlinedIcon sx={{ fontSize: 14 }} />
+                      <FolderOutlinedIcon aria-hidden="true" size={14} style={{ flexShrink: 0 }} />
                       {groups.find((g) => g.id === card.groupId)?.name || 'Unknown Group'}
                     </div>
                   )}

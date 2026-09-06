@@ -28,19 +28,21 @@ import {
 import type { Segment, SegmentStatus } from '../../types';
 import { mtApi, secretsApi } from '../../lib/api';
 
-// MUI Icons
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import PlayArrowOutlinedIcon from '@mui/icons-material/PlayArrowOutlined';
-import StopOutlinedIcon from '@mui/icons-material/StopOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
-import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CircleIcon from '@mui/icons-material/Circle';
+// Icons
+import {
+  Languages as TranslateOutlinedIcon,
+  Bot as SmartToyOutlinedIcon,
+  TriangleAlert as WarningAmberOutlinedIcon,
+  Play as PlayArrowOutlinedIcon,
+  Square as StopOutlinedIcon,
+  X as CloseOutlinedIcon,
+  FileText as DescriptionOutlinedIcon,
+  UserRound as PersonOutlinedIcon,
+  SlidersHorizontal as TuneOutlinedIcon,
+  RefreshCw as RefreshOutlinedIcon,
+  CircleCheck as CheckCircleIcon,
+  Circle as CircleIcon,
+} from 'lucide-react';
 
 interface BatchTranslationDialogProps {
   isOpen: boolean;
@@ -701,14 +703,14 @@ export function BatchTranslationDialog({
       <div style={containerStyle}>
         {/* Header */}
         <div style={headerStyle}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} />
+          <SmartToyOutlinedIcon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
           <span>Translate multiple segments using machine translation</span>
         </div>
 
         {/* Error */}
         {error && (
           <div style={errorContainerStyle}>
-            <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} />
+            <WarningAmberOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             {error}
           </div>
         )}
@@ -719,7 +721,7 @@ export function BatchTranslationDialog({
             {/* Scope Section */}
             <div style={sectionStyle}>
               <div style={sectionTitleStyle}>
-                <DescriptionOutlinedIcon sx={{ fontSize: 16 }} />
+                <DescriptionOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Scope
               </div>
 
@@ -770,7 +772,7 @@ export function BatchTranslationDialog({
             {/* Model Section */}
             <div style={sectionStyle}>
               <div style={sectionTitleStyle}>
-                <SmartToyOutlinedIcon sx={{ fontSize: 16 }} />
+                <SmartToyOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Model
                 <button
                   onClick={() => refreshModels()}
@@ -788,11 +790,8 @@ export function BatchTranslationDialog({
                     gap: '4px',
                   }}
                 >
-                  <RefreshOutlinedIcon
-                    sx={{ fontSize: 14 }}
-                    style={{
-                      animation: loadingModels ? 'spin 1s linear infinite' : 'none',
-                    }}
+                  <RefreshOutlinedIcon aria-hidden="true"
+                    size={14} style={{ flexShrink: 0, animation: loadingModels ? 'spin 1s linear infinite' : 'none', }}
                   />
                   Refresh
                 </button>
@@ -817,7 +816,7 @@ export function BatchTranslationDialog({
                     color: endpointStatus?.running ? '#16a34a' : 'var(--hc-danger)',
                   }}
                 >
-                  <CircleIcon sx={{ fontSize: 8 }} />
+                  <CircleIcon fill="currentColor" aria-hidden="true" size={8} style={{ flexShrink: 0 }} />
                   {endpointStatus?.running ? 'Endpoint connected' : 'Endpoint offline'}
                 </span>
                 {endpointStatus?.version && backend === 'ollama' && (
@@ -885,7 +884,7 @@ export function BatchTranslationDialog({
             {/* Prompt Section */}
             <div style={sectionStyle}>
               <div style={sectionTitleStyle}>
-                <DescriptionOutlinedIcon sx={{ fontSize: 16 }} />
+                <DescriptionOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Prompt
               </div>
 
@@ -915,7 +914,7 @@ export function BatchTranslationDialog({
             {/* Character Card Section */}
             <div style={sectionStyle}>
               <div style={sectionTitleStyle}>
-                <PersonOutlinedIcon sx={{ fontSize: 16 }} />
+                <PersonOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Character Card (Optional)
               </div>
 
@@ -939,7 +938,7 @@ export function BatchTranslationDialog({
             {/* Options Section */}
             <div style={sectionStyle}>
               <div style={sectionTitleStyle}>
-                <TuneOutlinedIcon sx={{ fontSize: 16 }} />
+                <TuneOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
                 Options
               </div>
 
@@ -1059,7 +1058,7 @@ export function BatchTranslationDialog({
                       segmentCount === 0 || !selectedModel || !endpointStatus?.running ? '0.5' : '1';
                   }}
                 >
-                  <PlayArrowOutlinedIcon sx={{ fontSize: 18 }} />
+                  <PlayArrowOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                   Start Translation
                 </button>
               </div>
@@ -1071,9 +1070,8 @@ export function BatchTranslationDialog({
         {state === 'running' && progress && (
           <div style={progressContainerStyle}>
             <div style={progressHeaderStyle}>
-              <TranslateOutlinedIcon
-                sx={{ fontSize: 40 }}
-                style={{ color: 'var(--hc-primary)', marginBottom: '12px' }}
+              <TranslateOutlinedIcon aria-hidden="true"
+                size={40} style={{ flexShrink: 0, color: 'var(--hc-primary)', marginBottom: '12px' }}
               />
               <div style={progressTitleStyle}>Translating...</div>
               <div style={progressSubtitleStyle}>
@@ -1150,7 +1148,7 @@ export function BatchTranslationDialog({
                   e.currentTarget.style.opacity = '1';
                 }}
               >
-                <StopOutlinedIcon sx={{ fontSize: 18 }} />
+                <StopOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Cancel Translation
               </button>
             </div>
@@ -1162,7 +1160,7 @@ export function BatchTranslationDialog({
           <>
             {/* Success Header */}
             <div style={resultSuccessStyle}>
-              <CheckCircleIcon sx={{ fontSize: 32 }} style={resultIconStyle} />
+              <CheckCircleIcon aria-hidden="true" size={32} style={{ flexShrink: 0, ...resultIconStyle }} />
               <div>
                 <div style={resultTextStyle}>Batch Translation Complete</div>
                 <div style={resultSubtextStyle}>
@@ -1230,7 +1228,7 @@ export function BatchTranslationDialog({
                   e.currentTarget.style.opacity = '1';
                 }}
               >
-                <CloseOutlinedIcon sx={{ fontSize: 18 }} />
+                <CloseOutlinedIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
                 Close
               </button>
             </div>

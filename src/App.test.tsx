@@ -33,6 +33,7 @@ const initialSettings: AppSettings = {
 
 describe('first-run setup', () => {
   beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     useAuthStore.setState({ isAuthenticated: true, isLoading: false, error: null });
     useProjectStore.setState({ projects: [], currentProject: null, currentFile: null, files: [], isLoading: false, error: null });
     useSettingsStore.setState({ settings: initialSettings, isLoading: false, error: null });
@@ -44,6 +45,7 @@ describe('first-run setup', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('renders the project welcome screen after setup completes', async () => {
