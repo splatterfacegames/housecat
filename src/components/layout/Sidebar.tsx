@@ -4,7 +4,7 @@
  * Clean Atlassian-style left navigation panel with VS Code-style file tree.
  */
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -220,6 +220,7 @@ function FileTreeItem({
 }
 
 export function Sidebar() {
+  const selectionRequest = useRef(0);
   const { currentProject, files, currentFile, selectFile, reimportFile, refreshFiles } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const {
@@ -295,6 +296,9 @@ export function Sidebar() {
 
   // Handle file selection - acts as a narrowing filter for the editor
   const handleFileSelect = useCallback(async (file: ProjectFile) => {
+    const request = ++selectionRequest.current;
+    const origin = useProjectStore.getState();
+    if (origin.isTransitioning || origin.currentProject?.id !== file.project_id) return;
     // No-op if already viewing this file
     if (currentFile?.id === file.id) {
       // Just ensure we're in editor view
@@ -304,6 +308,11 @@ export function Sidebar() {
       return;
     }
 
+    if (!await useEditorStore.getState().saveSegment() || useEditorStore.getState().isDirty) return;
+    const latest = useProjectStore.getState();
+    if (request !== selectionRequest.current || latest.isTransitioning ||
+        latest.currentProject?.id !== origin.currentProject?.id ||
+        latest.currentFile?.id !== origin.currentFile?.id) return;
     // Select the file, switch to editor, and load its segments
     selectFile(file);
     setCurrentView('editor');
@@ -313,6 +322,10 @@ export function Sidebar() {
   const handleReimport = useCallback(async () => {
     if (!contextMenu) return;
 
+    const projectId = currentProject?.id;
+    const isCurrentProject = () => useProjectStore.getState().currentProject?.id === projectId &&
+      !useProjectStore.getState().isTransitioning;
+    if (!isCurrentProject()) return;
     const fileId = contextMenu.file.id;
     const wasCurrentFile = currentFile?.id === fileId;
 
@@ -324,20 +337,25 @@ export function Sidebar() {
       console.log(`Reimported ${result.filename}: ${result.segment_count} segments`);
 
       // Reload segments if this was the current file
-      if (wasCurrentFile) {
+      if (isCurrentProject() && wasCurrentFile && useProjectStore.getState().currentFile?.id === fileId) {
         await loadSegments(fileId);
       }
     } catch (error) {
+      if (!isCurrentProject()) return;
       console.error('Failed to reimport file:', error);
       alert(`Failed to reimport: ${error}`);
     } finally {
       setIsReimporting(false);
     }
-  }, [contextMenu, currentFile, reimportFile, loadSegments, closeContextMenu]);
+  }, [contextMenu, currentProject?.id, currentFile, reimportFile, loadSegments, closeContextMenu]);
 
   const handleBatchReimport = useCallback(async () => {
     if (!folderContextMenu || folderContextMenu.files.length === 0) return;
 
+    const projectId = currentProject?.id;
+    const isCurrentProject = () => useProjectStore.getState().currentProject?.id === projectId &&
+      !useProjectStore.getState().isTransitioning;
+    if (!isCurrentProject()) return;
     const fileIds = folderContextMenu.files.map(f => f.id);
     const wasCurrentFileInFolder = currentFile && fileIds.includes(currentFile.id);
 
@@ -346,6 +364,7 @@ export function Sidebar() {
 
     try {
       const result = await fileApi.batchReimport(fileIds);
+      if (!isCurrentProject()) return;
 
       // Show result summary
       const successCount = result.successful.length;
@@ -362,16 +381,18 @@ export function Sidebar() {
       await refreshFiles();
 
       // Reload segments if current file was affected
-      if (wasCurrentFileInFolder && currentFile) {
+      if (isCurrentProject() && wasCurrentFileInFolder && currentFile &&
+          useProjectStore.getState().currentFile?.id === currentFile.id) {
         await loadSegments(currentFile.id);
       }
     } catch (error) {
+      if (!isCurrentProject()) return;
       console.error('Failed to batch reimport files:', error);
       alert(`Failed to batch reimport: ${error}`);
     } finally {
       setIsBatchReimporting(false);
     }
-  }, [folderContextMenu, currentFile, refreshFiles, loadSegments, closeFolderContextMenu]);
+  }, [folderContextMenu, currentProject?.id, currentFile, refreshFiles, loadSegments, closeFolderContextMenu]);
 
   if (!currentProject || !leftPanelOpen) return null;
 

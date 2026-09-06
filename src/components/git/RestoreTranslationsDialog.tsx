@@ -42,7 +42,7 @@ export function RestoreTranslationsDialog({
   onClose,
   onComplete,
 }: RestoreTranslationsDialogProps) {
-  const { currentProject, currentFile, files } = useProjectStore();
+  const { currentProject, files } = useProjectStore();
   const { loadSegments } = useEditorStore();
   const [changedFiles, setChangedFiles] = useState<FileWithTranslations[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(true);
@@ -130,6 +130,11 @@ export function RestoreTranslationsDialog({
     const sourceFile = changedFiles.find((f) => f.path === selectedSourceFile);
     if (!sourceFile?.extracted || !selectedTargetFile) return;
 
+    const projectId = currentProject?.id;
+    const isCurrentProject = () => useProjectStore.getState().currentProject?.id === projectId &&
+      !useProjectStore.getState().isTransitioning;
+    if (!projectId || selectedTargetFile.project_id !== projectId || !isCurrentProject()) return;
+
     setIsApplying(true);
     setError(null);
 
@@ -140,15 +145,16 @@ export function RestoreTranslationsDialog({
         overwriteExisting
       );
 
+      if (!isCurrentProject()) return;
       setResult(applyResult);
 
       // Reload segments only if we updated the file open in the editor —
       // loadSegments swaps the editor contents without changing currentFile
-      if (applyResult.updated_count > 0 && currentFile?.id === selectedTargetFile.id) {
+      if (applyResult.updated_count > 0 && useProjectStore.getState().currentFile?.id === selectedTargetFile.id) {
         await loadSegments(selectedTargetFile.id);
       }
     } catch (err) {
-      setError(`Failed to apply translations: ${err}`);
+      if (isCurrentProject()) setError(`Failed to apply translations: ${err}`);
     } finally {
       setIsApplying(false);
     }

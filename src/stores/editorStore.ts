@@ -18,6 +18,7 @@ import { useSettingsStore } from './settingsStore';
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSave: Promise<boolean> | null = null;
 let completedSaveGeneration = 0;
+let segmentsRequest = 0;
 const scheduleStatsRefresh = (): void => {
   if (statsRefreshTimer) clearTimeout(statsRefreshTimer);
   statsRefreshTimer = setTimeout(() => {
@@ -153,6 +154,55 @@ interface EditorState {
   clearError: () => void;
 }
 
+/** A response may only replace the editor that requested it. */
+async function loadEditorSegments(
+  list: () => Promise<Segment[]>,
+  withContext: boolean,
+  set: (state: Partial<EditorState>) => void,
+  get: () => EditorState,
+): Promise<void> {
+  const request = ++segmentsRequest;
+  const initial = get();
+  if (initial.isDirty || pendingSave) {
+    set({ isLoading: false });
+    return;
+  }
+  const project = useProjectStore.getState();
+  let contextChanged = false;
+  const unsubscribe = useProjectStore.subscribe(state => {
+    if (state.currentProject?.id !== project.currentProject?.id ||
+        state.currentFile?.id !== project.currentFile?.id ||
+        (!project.isTransitioning && state.isTransitioning)) contextChanged = true;
+  });
+  const isCurrent = () => request === segmentsRequest && !contextChanged;
+  const draftUnchanged = () => !get().isDirty && !pendingSave &&
+    get().currentSegment === initial.currentSegment && get().editingTarget === initial.editingTarget;
+  set({ isLoading: true, error: null });
+  try {
+    const segments = await list();
+    if (!isCurrent() || !draftUnchanged()) return;
+    const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
+    const first = filtered[0] || null;
+    set({ segments, filteredSegments: filtered, currentSegmentIndex: 0,
+      currentSegment: first, editingTarget: first?.target || '', isDirty: false,
+      isLoading: false, segmentContext: null });
+    if (withContext && first) {
+      // Context is supplementary: its failure must not replace a newer error.
+      try {
+        const context = await segmentApi.getWithContext(first.id);
+        if (isCurrent() && get().currentSegment === first) set({ segmentContext: context });
+      } catch { /* Keep the successfully loaded segments. */ }
+    }
+  } catch (error) {
+    if (isCurrent() && draftUnchanged()) {
+      set({ error: error instanceof Error ? error.message : 'Failed to load segments' });
+    }
+  } finally {
+    unsubscribe();
+    if (request === segmentsRequest) set({ isLoading: false });
+  }
+}
+
 export const useEditorStore = create<EditorState>()(
   devtools(
     (set, get) => ({
@@ -181,54 +231,17 @@ export const useEditorStore = create<EditorState>()(
 
       // Load segments by file
       loadSegments: async (fileId) => {
-        set({ isLoading: true, error: null });
-        try {
-          const segments = await segmentApi.listByFile(fileId);
-          const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
-          set({
-            segments,
-            filteredSegments: filtered,
-            currentSegmentIndex: 0,
-            currentSegment: filtered[0] || null,
-            editingTarget: filtered[0]?.target || '',
-            isDirty: false,
-            isLoading: false,
-          });
-          
-          // Load context for first segment
-          if (filtered[0]) {
-            const context = await segmentApi.getWithContext(filtered[0].id);
-            set({ segmentContext: context });
-          }
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to load segments',
-            isLoading: false,
-          });
-        }
+        const project = useProjectStore.getState();
+        if (!project.currentProject || project.currentFile?.id !== fileId ||
+            project.currentFile.project_id !== project.currentProject.id) return;
+        await loadEditorSegments(() => segmentApi.listByFile(fileId), true, set, get);
       },
 
       // Load segments by project
       loadProjectSegments: async (projectId) => {
-        set({ isLoading: true, error: null });
-        try {
-          const segments = await segmentApi.listByProject(projectId);
-          const filtered = applyFilters(segments, 'all', 'all', false, new Set(), '');
-          set({
-            segments,
-            filteredSegments: filtered,
-            currentSegmentIndex: 0,
-            currentSegment: filtered[0] || null,
-            editingTarget: filtered[0]?.target || '',
-            isDirty: false,
-            isLoading: false,
-          });
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to load segments',
-            isLoading: false,
-          });
-        }
+        const project = useProjectStore.getState();
+        if (project.currentProject?.id !== projectId || project.currentFile) return;
+        await loadEditorSegments(() => segmentApi.listByProject(projectId), false, set, get);
       },
 
       // Select segment by index
@@ -275,7 +288,7 @@ export const useEditorStore = create<EditorState>()(
         // Load context
         try {
           const context = await segmentApi.getWithContext(segment.id);
-          set({ segmentContext: context });
+          if (get().currentSegment === segment) set({ segmentContext: context });
         } catch {
           // Ignore context errors
         }
