@@ -1,0 +1,8 @@
+# Keep newly hashed benchmark inputs reproducible on Windows and Unix checkouts.
+MATCH_PLAN.md text eol=lf
+docs/competitive/*.md text eol=lf
+scripts/*.py text eol=lf
+tests/benchmarks/*.py text eol=lf
+benchmarks/*.json text eol=lf
+benchmarks/*.md text eol=lf
+benchmarks/*.txt text eol=lf

@@ -1,0 +1,4 @@
+# Results may contain fixture data and machine-specific details. Commit only
+# explicitly reviewed/redacted evidence; registry and receipts live above.
+*
+!.gitignore

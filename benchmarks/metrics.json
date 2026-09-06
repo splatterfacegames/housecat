@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "status": "targets-not-measurements",
+  "metrics": [
+    {
+      "metric_id": "M01",
+      "title": "Data integrity, updates and recovery",
+      "match_floor": "Zero lost acknowledged edits, silent overwrites or corrupt deliveries in all fault fixtures; every injected write boundary tested",
+      "exceed_target": "Preserve perfect integrity; recovery task p95 at least 25% faster than best comparable rival. 1,000 forced-interruption cycles and restore evidence."
+    },
+    {
+      "metric_id": "M02",
+      "title": "Format and package fidelity",
+      "match_floor": "100% structural/semantic invariants for every required format and package fixture; successful origin-tool reopen/native target generation",
+      "exceed_target": "Maintain perfect invariants; handoff completion median at least 20% faster, no proprietary rescue step on supported workflows."
+    },
+    {
+      "metric_id": "M03",
+      "title": "TM quality and completeness",
+      "match_floor": "Exact/context recall 100% on oracle corpus; no export/search truncation; calibrated fuzzy and fragment recall/precision at least best rival",
+      "exceed_target": "At least 20% fewer incorrect top-1 suggestions on challenge set without reduced recall; no out-of-voice automatic reuse on protected cases."
+    },
+    {
+      "metric_id": "M04",
+      "title": "Terminology and QA quality",
+      "match_floor": "Detect 100% seeded critical structural faults; terminology F1 at least best rival; no panic; deterministic non-LLM checks",
+      "exceed_target": "At least 25% fewer false positives at matched critical-error recall; median correction time at least 20% lower."
+    },
+    {
+      "metric_id": "M05",
+      "title": "Translator productivity",
+      "match_floor": "No slower median/p95 time or more corrective actions than best rival per relevant task family",
+      "exceed_target": "Median active task time at least 20% lower and unnecessary navigation/keystrokes at least 20% lower, with non-inferior output quality."
+    },
+    {
+      "metric_id": "M06",
+      "title": "Responsiveness and lookup",
+      "match_floor": "p95 keystroke-to-paint ≤50 ms; p95 exact/context lookup ≤100 ms at 1m TUs; fuzzy ≤100 ms at 100k and ≤250 ms at 1m; no UI blocking during jobs",
+      "exceed_target": "p95 at least 20% lower than best comparable rival where measurable; no p99 regression. At 10m, fuzzy ≤1 s while retaining recall."
+    },
+    {
+      "metric_id": "M07",
+      "title": "Startup, import and resource use",
+      "match_floor": "Cold ready-to-edit ≤3 s on a 10k project; 10 MB structured-text import ≤5 s; CAT process-tree memory ≤1 GB on 100k segments/1m TUs excluding optional model",
+      "exceed_target": "At least 20% lower startup/import latency and peak CAT memory than best comparable rival, preserving equivalent visible functionality."
+    },
+    {
+      "metric_id": "M08",
+      "title": "Review and quality accountability",
+      "match_floor": "Complete attributed review/return/conflict resolution; permission and configured QA gates cannot be bypassed",
+      "exceed_target": "Review task median at least 20% faster; zero unexplained approval changes; trace any accepted change to actor and source operation."
+    },
+    {
+      "metric_id": "M09",
+      "title": "Narrative translation quality",
+      "match_floor": "Blind adequacy/fluency non-inferior to best comparator; exact speaker/phase policy held across all write paths",
+      "exceed_target": "At least 30% fewer adjudicated voice-consistency errors, with adequacy non-inferiority margin ≤0.1 on a 5-point anchored scale."
+    },
+    {
+      "metric_id": "M10",
+      "title": "Software localization correctness",
+      "match_floor": "All plural forms, nested ICU/select branches, keys/types/context preserved; idempotent update/export",
+      "exceed_target": "At least 25% lower source-update-to-reviewed-delivery time with no additional schema/placeholder defects."
+    },
+    {
+      "metric_id": "M11",
+      "title": "Accessibility and multilingual input",
+      "match_floor": "Applicable WCAG 2.2 AA criteria for web UI, plus keyboard, screen-reader and native IME/RTL task acceptance; 200% zoom and high contrast usable",
+      "exceed_target": "No inaccessible core task; assistive/input-method task median at least 20% faster than strongest comparable accessible rival workflow."
+    },
+    {
+      "metric_id": "M12",
+      "title": "Local independence and privacy",
+      "match_floor": "Installed solo workflow runs with outbound network blocked; no unexpected egress; selected MT destinations explicit; no document/secret logging",
+      "exceed_target": "Maintain zero unintended egress; offline setup/migration steps and time at least 20% lower than best comparable local workflow."
+    },
+    {
+      "metric_id": "M13",
+      "title": "Small-team correctness and operations",
+      "match_floor": "2–5 users and 25-user stress case; no lost updates; scoped permissions; LAN change visibility p95 ≤500 ms; on-prem restore verified",
+      "exceed_target": "Admin/review coordination task time at least 20% lower; conflict recovery at least 25% faster than best comparable on-prem rival."
+    },
+    {
+      "metric_id": "M14",
+      "title": "Automation and reproducibility",
+      "match_floor": "Desktop/CLI/MCP/optional server semantic equivalence, resumable jobs, stable machine-readable errors and idempotent retries",
+      "exceed_target": "At least 25% lower operator effort for recurring jobs; zero duplicate effects after interrupted/resumed runs."
+    },
+    {
+      "metric_id": "M15",
+      "title": "Portability and ownership",
+      "match_floor": "Complete owner backup/restore, project/package exchange and multilingual resources; no data hostage to paid subscription or cloud account",
+      "exceed_target": "Migration out/in effort at least 25% lower than best comparable rival; prove counts, metadata and reusable-match fidelity."
+    },
+    {
+      "metric_id": "M16",
+      "title": "Release and operational polish",
+      "match_floor": "Native install/upgrade/uninstall/rollback on supported matrix; no critical/high unresolved defects; 100-hour soak per platform without crash",
+      "exceed_target": "Zero crashes in certification soak; operational task time at least 20% lower than best comparator. Longitudinal crash-rate claims require opt-in local evidence, never mandatory telemetry."
+    },
+    {
+      "metric_id": "M17",
+      "title": "AI/MT usefulness, cost and control",
+      "match_floor": "Same inputs, provider/model, glossary/context and budget for fair comparisons; cancellation, timeout, provenance and usage shown",
+      "exceed_target": "At least 20% lower post-edit time at matched quality/cost, or 20% lower inference cost at matched quality/time; disclose which claim passed. Both dimensions remain non-inferior."
+    },
+    {
+      "metric_id": "M18",
+      "title": "Adoption, documentation and total cost",
+      "match_floor": "New user completes setup, import, translation, review, export and restore unaided; all errors actionable",
+      "exceed_target": "At least 25% lower onboarding time and measured three-year total workflow cost than best comparable complete deployment. Include hardware, model/API use and administration, not license price alone."
+    }
+  ]
+}

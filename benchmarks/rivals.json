@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "rivals": [
+    {
+      "id": "memoq",
+      "report": "docs/competitive/memoq.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "trados",
+      "report": "docs/competitive/trados.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "cafetran",
+      "report": "docs/competitive/cafetran.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "omegat",
+      "report": "docs/competitive/omegat.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "wordfast",
+      "report": "docs/competitive/wordfast.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "transit",
+      "report": "docs/competitive/transit.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "swordfish",
+      "report": "docs/competitive/swordfish.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "weblate",
+      "report": "docs/competitive/weblate.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "phrase",
+      "report": "docs/competitive/phrase.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "smartcat",
+      "report": "docs/competitive/smartcat.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    },
+    {
+      "id": "crowdin",
+      "report": "docs/competitive/crowdin.md",
+      "tested_version_edition": null,
+      "installation_access": "unverified",
+      "baseline_artifacts": []
+    }
+  ]
+}

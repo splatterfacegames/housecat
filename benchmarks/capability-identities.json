@@ -1,0 +1,620 @@
+{
+  "schema_version": 1,
+  "identities": [
+    {
+      "requirement_id": "memoq.capability.1",
+      "rival": "memoq",
+      "title": "Professional editing"
+    },
+    {
+      "requirement_id": "memoq.capability.2",
+      "rival": "memoq",
+      "title": "TM lookup and context"
+    },
+    {
+      "requirement_id": "memoq.capability.3",
+      "rival": "memoq",
+      "title": "TM portability and custody"
+    },
+    {
+      "requirement_id": "memoq.capability.4",
+      "rival": "memoq",
+      "title": "Terminology matching"
+    },
+    {
+      "requirement_id": "memoq.capability.5",
+      "rival": "memoq",
+      "title": "Automated QA and delivery control"
+    },
+    {
+      "requirement_id": "memoq.capability.6",
+      "rival": "memoq",
+      "title": "Reviewer revisions and LQA"
+    },
+    {
+      "requirement_id": "memoq.capability.7",
+      "rival": "memoq",
+      "title": "Office and game spreadsheets"
+    },
+    {
+      "requirement_id": "memoq.capability.8",
+      "rival": "memoq",
+      "title": "Bilingual and package handoff"
+    },
+    {
+      "requirement_id": "memoq.capability.9",
+      "rival": "memoq",
+      "title": "Narrative/game context"
+    },
+    {
+      "requirement_id": "memoq.capability.10",
+      "rival": "memoq",
+      "title": "Continuous updates and teams"
+    },
+    {
+      "requirement_id": "trados.capability.1",
+      "rival": "trados",
+      "title": "Original-format deliverables"
+    },
+    {
+      "requirement_id": "trados.capability.2",
+      "rival": "trados",
+      "title": "SDLXLIFF integrity"
+    },
+    {
+      "requirement_id": "trados.capability.3",
+      "rival": "trados",
+      "title": "SDLPPX/SDLRPX packages"
+    },
+    {
+      "requirement_id": "trados.capability.4",
+      "rival": "trados",
+      "title": "Confirmation, locks, comments and language metadata"
+    },
+    {
+      "requirement_id": "trados.capability.5",
+      "rival": "trados",
+      "title": "TM/context reuse"
+    },
+    {
+      "requirement_id": "trados.capability.6",
+      "rival": "trados",
+      "title": "Portable TM delivery"
+    },
+    {
+      "requirement_id": "trados.capability.7",
+      "rival": "trados",
+      "title": "Terminology management"
+    },
+    {
+      "requirement_id": "trados.capability.8",
+      "rival": "trados",
+      "title": "QA and terminology verification"
+    },
+    {
+      "requirement_id": "trados.capability.9",
+      "rival": "trados",
+      "title": "Editor ergonomics and preview"
+    },
+    {
+      "requirement_id": "trados.capability.10",
+      "rival": "trados",
+      "title": "Professional review delivery"
+    },
+    {
+      "requirement_id": "trados.capability.11",
+      "rival": "trados",
+      "title": "On-premises collaboration"
+    },
+    {
+      "requirement_id": "cafetran.capability.1",
+      "rival": "cafetran",
+      "title": "Keyboard translation loop"
+    },
+    {
+      "requirement_id": "cafetran.capability.2",
+      "rival": "cafetran",
+      "title": "Autocomplete"
+    },
+    {
+      "requirement_id": "cafetran.capability.3",
+      "rival": "cafetran",
+      "title": "Fuzzy and subsegment reuse"
+    },
+    {
+      "requirement_id": "cafetran.capability.4",
+      "rival": "cafetran",
+      "title": "Concordance and large career memories"
+    },
+    {
+      "requirement_id": "cafetran.capability.5",
+      "rival": "cafetran",
+      "title": "Terminology richness"
+    },
+    {
+      "requirement_id": "cafetran.capability.6",
+      "rival": "cafetran",
+      "title": "Client bilingual files and packages"
+    },
+    {
+      "requirement_id": "cafetran.capability.7",
+      "rival": "cafetran",
+      "title": "Native documents and external editing"
+    },
+    {
+      "requirement_id": "cafetran.capability.8",
+      "rival": "cafetran",
+      "title": "Workspace customization"
+    },
+    {
+      "requirement_id": "cafetran.capability.9",
+      "rival": "cafetran",
+      "title": "Research and clipboard workflow"
+    },
+    {
+      "requirement_id": "cafetran.capability.10",
+      "rival": "cafetran",
+      "title": "MT and AI assistance"
+    },
+    {
+      "requirement_id": "cafetran.capability.11",
+      "rival": "cafetran",
+      "title": "QA and correction"
+    },
+    {
+      "requirement_id": "omegat.capability.1",
+      "rival": "omegat",
+      "title": "Local independence and source availability"
+    },
+    {
+      "requirement_id": "omegat.capability.2",
+      "rival": "omegat",
+      "title": "TM reuse and concordance"
+    },
+    {
+      "requirement_id": "omegat.capability.3",
+      "rival": "omegat",
+      "title": "Fuzzy matches and context"
+    },
+    {
+      "requirement_id": "omegat.capability.4",
+      "rival": "omegat",
+      "title": "Terminology reuse and linguistic matching"
+    },
+    {
+      "requirement_id": "omegat.capability.5",
+      "rival": "omegat",
+      "title": "Configurable sentence segmentation"
+    },
+    {
+      "requirement_id": "omegat.capability.6",
+      "rival": "omegat",
+      "title": "Offline spelling"
+    },
+    {
+      "requirement_id": "omegat.capability.7",
+      "rival": "omegat",
+      "title": "RTL and mixed-direction editing"
+    },
+    {
+      "requirement_id": "omegat.capability.8",
+      "rival": "omegat",
+      "title": "Deliverable formats"
+    },
+    {
+      "requirement_id": "omegat.capability.9",
+      "rival": "omegat",
+      "title": "Team work and local history"
+    },
+    {
+      "requirement_id": "omegat.capability.10",
+      "rival": "omegat",
+      "title": "Desktop portability"
+    },
+    {
+      "requirement_id": "wordfast.capability.1",
+      "rival": "wordfast",
+      "title": "Local/on-prem operation"
+    },
+    {
+      "requirement_id": "wordfast.capability.2",
+      "rival": "wordfast",
+      "title": "Transcheck structural QA"
+    },
+    {
+      "requirement_id": "wordfast.capability.3",
+      "rival": "wordfast",
+      "title": "Terminology QA and prohibited terms"
+    },
+    {
+      "requirement_id": "wordfast.capability.4",
+      "rival": "wordfast",
+      "title": "Spelling, live QA and reports"
+    },
+    {
+      "requirement_id": "wordfast.capability.5",
+      "rival": "wordfast",
+      "title": "Editing and segment operations"
+    },
+    {
+      "requirement_id": "wordfast.capability.6",
+      "rival": "wordfast",
+      "title": "Terminology authoring and recognition"
+    },
+    {
+      "requirement_id": "wordfast.capability.7",
+      "rival": "wordfast",
+      "title": "TM leverage and concordance"
+    },
+    {
+      "requirement_id": "wordfast.capability.8",
+      "rival": "wordfast",
+      "title": "TM portability and ownership"
+    },
+    {
+      "requirement_id": "wordfast.capability.9",
+      "rival": "wordfast",
+      "title": "Native file filters and delivery"
+    },
+    {
+      "requirement_id": "wordfast.capability.10",
+      "rival": "wordfast",
+      "title": "Package exchange"
+    },
+    {
+      "requirement_id": "wordfast.capability.11",
+      "rival": "wordfast",
+      "title": "Review, preview and handoff"
+    },
+    {
+      "requirement_id": "wordfast.capability.12",
+      "rival": "wordfast",
+      "title": "Optional MT"
+    },
+    {
+      "requirement_id": "transit.capability.1",
+      "rival": "transit",
+      "title": "Local deployment"
+    },
+    {
+      "requirement_id": "transit.capability.2",
+      "rival": "transit",
+      "title": "Reference corpus and context"
+    },
+    {
+      "requirement_id": "transit.capability.3",
+      "rival": "transit",
+      "title": "Concordance and reuse"
+    },
+    {
+      "requirement_id": "transit.capability.4",
+      "rival": "transit",
+      "title": "Reference preparation and selective distribution"
+    },
+    {
+      "requirement_id": "transit.capability.5",
+      "rival": "transit",
+      "title": "Document filters and delivery"
+    },
+    {
+      "requirement_id": "transit.capability.6",
+      "rival": "transit",
+      "title": "Layout context and preview"
+    },
+    {
+      "requirement_id": "transit.capability.7",
+      "rival": "transit",
+      "title": "Terminology"
+    },
+    {
+      "requirement_id": "transit.capability.8",
+      "rival": "transit",
+      "title": "Review and QA"
+    },
+    {
+      "requirement_id": "transit.capability.9",
+      "rival": "transit",
+      "title": "Project packages"
+    },
+    {
+      "requirement_id": "transit.capability.10",
+      "rival": "transit",
+      "title": "Multilingual and large projects"
+    },
+    {
+      "requirement_id": "transit.capability.11",
+      "rival": "transit",
+      "title": "Optional MT"
+    },
+    {
+      "requirement_id": "swordfish.capability.1",
+      "rival": "swordfish",
+      "title": "XLIFF version interchange"
+    },
+    {
+      "requirement_id": "swordfish.capability.2",
+      "rival": "swordfish",
+      "title": "XML inline tags and QA"
+    },
+    {
+      "requirement_id": "swordfish.capability.3",
+      "rival": "swordfish",
+      "title": "TMX interchange"
+    },
+    {
+      "requirement_id": "swordfish.capability.4",
+      "rival": "swordfish",
+      "title": "TBX terminology"
+    },
+    {
+      "requirement_id": "swordfish.capability.5",
+      "rival": "swordfish",
+      "title": "SRX segmentation"
+    },
+    {
+      "requirement_id": "swordfish.capability.6",
+      "rival": "swordfish",
+      "title": "Generic XML, DITA and catalogs"
+    },
+    {
+      "requirement_id": "swordfish.capability.7",
+      "rival": "swordfish",
+      "title": "Document-filter delivery breadth"
+    },
+    {
+      "requirement_id": "swordfish.capability.8",
+      "rival": "swordfish",
+      "title": "TM reuse, pretranslation, concordance"
+    },
+    {
+      "requirement_id": "swordfish.capability.9",
+      "rival": "swordfish",
+      "title": "On-premises shared memory"
+    },
+    {
+      "requirement_id": "swordfish.capability.10",
+      "rival": "swordfish",
+      "title": "Cross-platform autonomy"
+    },
+    {
+      "requirement_id": "swordfish.capability.11",
+      "rival": "swordfish",
+      "title": "Local AI and automation"
+    },
+    {
+      "requirement_id": "weblate.capability.1",
+      "rival": "weblate",
+      "title": "Local version history and branching"
+    },
+    {
+      "requirement_id": "weblate.capability.2",
+      "rival": "weblate",
+      "title": "Upstream synchronization and PR/MR delivery"
+    },
+    {
+      "requirement_id": "weblate.capability.3",
+      "rival": "weblate",
+      "title": "Merge conflict handling"
+    },
+    {
+      "requirement_id": "weblate.capability.4",
+      "rival": "weblate",
+      "title": "GNU gettext plural editing"
+    },
+    {
+      "requirement_id": "weblate.capability.5",
+      "rival": "weblate",
+      "title": "Format breadth and developer schemas"
+    },
+    {
+      "requirement_id": "weblate.capability.6",
+      "rival": "weblate",
+      "title": "Source-language baseline and key lifecycle"
+    },
+    {
+      "requirement_id": "weblate.capability.7",
+      "rival": "weblate",
+      "title": "Software-specific QA"
+    },
+    {
+      "requirement_id": "weblate.capability.8",
+      "rival": "weblate",
+      "title": "Review states and reviewer authority"
+    },
+    {
+      "requirement_id": "weblate.capability.9",
+      "rival": "weblate",
+      "title": "On-premise team access and concurrent editing"
+    },
+    {
+      "requirement_id": "weblate.capability.10",
+      "rival": "weblate",
+      "title": "Translation history and discussion"
+    },
+    {
+      "requirement_id": "weblate.capability.11",
+      "rival": "weblate",
+      "title": "Developer automation"
+    },
+    {
+      "requirement_id": "weblate.capability.12",
+      "rival": "weblate",
+      "title": "Deployment independence"
+    },
+    {
+      "requirement_id": "phrase.capability.1",
+      "rival": "phrase",
+      "title": "Desktop and disconnected operation"
+    },
+    {
+      "requirement_id": "phrase.capability.2",
+      "rival": "phrase",
+      "title": "Editor productivity"
+    },
+    {
+      "requirement_id": "phrase.capability.3",
+      "rival": "phrase",
+      "title": "TM and contextual matching"
+    },
+    {
+      "requirement_id": "phrase.capability.4",
+      "rival": "phrase",
+      "title": "Batch reuse / pretranslation"
+    },
+    {
+      "requirement_id": "phrase.capability.5",
+      "rival": "phrase",
+      "title": "Repetition handling"
+    },
+    {
+      "requirement_id": "phrase.capability.6",
+      "rival": "phrase",
+      "title": "Mechanical QA and delivery gates"
+    },
+    {
+      "requirement_id": "phrase.capability.7",
+      "rival": "phrase",
+      "title": "Terminology assistance"
+    },
+    {
+      "requirement_id": "phrase.capability.8",
+      "rival": "phrase",
+      "title": "In-context document preview"
+    },
+    {
+      "requirement_id": "phrase.capability.9",
+      "rival": "phrase",
+      "title": "Review stages and change comparison"
+    },
+    {
+      "requirement_id": "phrase.capability.10",
+      "rival": "phrase",
+      "title": "Linguistic quality assessment"
+    },
+    {
+      "requirement_id": "phrase.capability.11",
+      "rival": "phrase",
+      "title": "Automation and continuous content"
+    },
+    {
+      "requirement_id": "phrase.capability.12",
+      "rival": "phrase",
+      "title": "Narrative context"
+    },
+    {
+      "requirement_id": "smartcat.capability.1",
+      "rival": "smartcat",
+      "title": "Bilingual CAT editing"
+    },
+    {
+      "requirement_id": "smartcat.capability.2",
+      "rival": "smartcat",
+      "title": "TM lookup and concordance"
+    },
+    {
+      "requirement_id": "smartcat.capability.3",
+      "rival": "smartcat",
+      "title": "Learning from confirmed work"
+    },
+    {
+      "requirement_id": "smartcat.capability.4",
+      "rival": "smartcat",
+      "title": "Terminology and mechanical QA"
+    },
+    {
+      "requirement_id": "smartcat.capability.5",
+      "rival": "smartcat",
+      "title": "Blocking review on QA"
+    },
+    {
+      "requirement_id": "smartcat.capability.6",
+      "rival": "smartcat",
+      "title": "MT/AI configuration"
+    },
+    {
+      "requirement_id": "smartcat.capability.7",
+      "rival": "smartcat",
+      "title": "AI-assisted review"
+    },
+    {
+      "requirement_id": "smartcat.capability.8",
+      "rival": "smartcat",
+      "title": "Human handoff and permissions"
+    },
+    {
+      "requirement_id": "smartcat.capability.9",
+      "rival": "smartcat",
+      "title": "Comments and revision evidence"
+    },
+    {
+      "requirement_id": "smartcat.capability.10",
+      "rival": "smartcat",
+      "title": "Working across documents"
+    },
+    {
+      "requirement_id": "smartcat.capability.11",
+      "rival": "smartcat",
+      "title": "Import, translation and deliverable"
+    },
+    {
+      "requirement_id": "smartcat.capability.12",
+      "rival": "smartcat",
+      "title": "Local operation and control of assets"
+    },
+    {
+      "requirement_id": "crowdin.capability.1",
+      "rival": "crowdin",
+      "title": "Software/game file exchange"
+    },
+    {
+      "requirement_id": "crowdin.capability.2",
+      "rival": "crowdin",
+      "title": "Plural editing and ICU"
+    },
+    {
+      "requirement_id": "crowdin.capability.3",
+      "rival": "crowdin",
+      "title": "Screenshots and visual context"
+    },
+    {
+      "requirement_id": "crowdin.capability.4",
+      "rival": "crowdin",
+      "title": "Source update preservation"
+    },
+    {
+      "requirement_id": "crowdin.capability.5",
+      "rival": "crowdin",
+      "title": "Repository automation and branches"
+    },
+    {
+      "requirement_id": "crowdin.capability.6",
+      "rival": "crowdin",
+      "title": "TM reuse and textual context"
+    },
+    {
+      "requirement_id": "crowdin.capability.7",
+      "rival": "crowdin",
+      "title": "Game narrative and speaker context"
+    },
+    {
+      "requirement_id": "crowdin.capability.8",
+      "rival": "crowdin",
+      "title": "Review, assignments and approval authority"
+    },
+    {
+      "requirement_id": "crowdin.capability.9",
+      "rival": "crowdin",
+      "title": "QA checks and blocking policy"
+    },
+    {
+      "requirement_id": "crowdin.capability.10",
+      "rival": "crowdin",
+      "title": "Per-string UI length constraints"
+    },
+    {
+      "requirement_id": "crowdin.capability.11",
+      "rival": "crowdin",
+      "title": "Local operation and optional MT"
+    }
+  ]
+}

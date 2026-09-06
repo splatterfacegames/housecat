@@ -38,6 +38,9 @@ pnpm-debug.log*
 # Testing
 coverage/
 .nyc_output/
+__pycache__/
+.pytest_cache/
+artifacts/
 
 # Environment
 .env
