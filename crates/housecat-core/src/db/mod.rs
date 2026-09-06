@@ -15,6 +15,7 @@ pub mod character_repo;
 pub mod voice_repo;
 pub mod revision_repo;
 pub mod prompt_repo;
+pub(crate) mod operation_repo;
 
 pub use connection::*;
 pub use schema::*;
@@ -27,6 +28,10 @@ pub use character_repo::CharacterRepository;
 pub use voice_repo::VoiceRepository;
 pub use revision_repo::{RevisionRepository, SegmentRevision, RevisionSourceType};
 pub use prompt_repo::PromptRepository;
+pub use operation_repo::OperationRepoError;
+pub(crate) use operation_repo::{
+    NewOperation, NewOperationChange, OperationRepository, StoredOperation,
+};
 
 /// Parse a timestamp written either by Rust (`to_rfc3339()`) or by SQLite
 /// (`datetime('now')` produces "YYYY-MM-DD HH:MM:SS" in UTC, no offset).

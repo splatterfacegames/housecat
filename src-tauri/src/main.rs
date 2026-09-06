@@ -67,6 +67,7 @@ fn main() {
             housecat_lib::commands::list_segments_by_file,
             housecat_lib::commands::list_segments_by_project,
             housecat_lib::commands::update_segment_target,
+            housecat_lib::commands::apply_segment_edit,
             housecat_lib::commands::confirm_segment,
             housecat_lib::commands::lock_segment,
             housecat_lib::commands::get_segment_with_context,

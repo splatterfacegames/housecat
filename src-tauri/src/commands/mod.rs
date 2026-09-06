@@ -4,6 +4,7 @@
 
 pub mod project;
 pub mod segment;
+pub mod edit;
 pub mod tm;
 pub mod glossary;
 pub mod git;
@@ -23,6 +24,7 @@ pub mod secrets;
 
 pub use project::*;
 pub use segment::*;
+pub use edit::*;
 pub use tm::*;
 pub use glossary::*;
 pub use git::*;

@@ -1,14 +1,50 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectApi } from './api';
+import { projectApi, segmentApi } from './api';
+import type { EditRequest, OperationMatchInfo, OperationNoteType } from '../types/operation';
+import editWire from '../../tests/fixtures/edit-wire.json';
 
 const tauriInvoke = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: tauriInvoke }));
 
-describe('projectApi.getStats', () => {
+describe('IPC bindings', () => {
+  it('uses the shared Rust wire fixture for match and note operations', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    // JSON imports widen strings; constrain the enum values explicitly while
+    // checking every other fixture field against the actual request type.
+    const request: EditRequest = { ...editWire, patch: {
+      match_info: { set: { ...editWire.patch.match_info.set, match_type: 'contextsingle' } },
+      append_note: { ...editWire.patch.append_note, note_type: 'context' },
+    } };
+    expect(request).toEqual(editWire);
+    await segmentApi.applyEdit(request);
+    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit', { request: editWire });
+    // Legacy display aliases must never be accepted as operation wire values.
+    // @ts-expect-error Rust serializes this match type as contextsingle.
+    const legacyMatch: OperationMatchInfo['match_type'] = 'context_101';
+    // @ts-expect-error Rust note types include context, not qa.
+    const legacyNote: OperationNoteType = 'qa';
+    expect(legacyMatch).toBe('context_101');
+    expect(legacyNote).toBe('qa');
+  });
   afterEach(() => {
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     tauriInvoke.mockReset();
+  });
+
+  it('passes the caller edit identity and revision to IPC without hiding conflicts', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const request = { operation_id: 'f396fb66-54cf-4b75-9cbf-cdcda5147f49', segment_id: '79f11e6f-b4ee-4487-96b0-bbf11c30fbea', expected_revision: 7, patch: { target: { set: 'Translation' } } };
+    const response = { operation_id: request.operation_id, outcome: { conflict: { entity_ids: [request.segment_id] } } };
+    tauriInvoke.mockResolvedValue(response);
+    await expect(segmentApi.applyEdit(request)).resolves.toEqual(response);
+    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit', { request });
+  });
+
+  it('refuses a revision that JavaScript cannot represent exactly', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    await expect(segmentApi.applyEdit({ operation_id: 'operation', segment_id: 'segment', expected_revision: Number.MAX_SAFE_INTEGER + 1, patch: { target: { set: 'Text' } } })).rejects.toThrow('safe integer');
+    expect(tauriInvoke).not.toHaveBeenCalled();
   });
 
   it('calculates current segment stats instead of reading the persisted project snapshot', async () => {

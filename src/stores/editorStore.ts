@@ -9,7 +9,8 @@ import { create } from 'zustand';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
-import { segmentApi, qaApi } from '../lib/api';
+import { segmentApi, qaApi, isBrowserMode } from '../lib/api';
+import type { SegmentPatch } from '../types/operation';
 import { EMPTY_TARGET_STATUS, isUntranslated } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
@@ -36,6 +37,7 @@ function captureMutationScope(): () => boolean {
 /** Coalesce project counter refreshes caused by rapid segment edits. */
 let statsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSave: Promise<boolean> | null = null;
+let pendingConfirmation: Promise<boolean> | null = null;
 let completedSaveGeneration = 0;
 let segmentsRequest = 0;
 let committedRefreshRequest = 0;
@@ -46,6 +48,25 @@ const scheduleStatsRefresh = (): void => {
     void useProjectStore.getState().refreshStats();
   }, 400);
 };
+
+class EditorRevisionConflict extends Error {
+  constructor() {
+    super('Translation conflict: the committed segment changed. Your draft is preserved; copy it before discarding and reloading.');
+  }
+}
+
+/** Target/status edits keep other fields, and use the acknowledged revision as the next base. */
+async function applyCheckedEditorEdit(segment: Segment, patch: SegmentPatch): Promise<Segment> {
+  const response = await segmentApi.applyEdit({
+    operation_id: crypto.randomUUID(), segment_id: segment.id,
+    expected_revision: segment.revision, patch,
+  });
+  if ('conflict' in response.outcome) throw new EditorRevisionConflict();
+  if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+  const snapshot = response.outcome.applied.value.segment;
+  return { ...segment, revision: snapshot.revision, target: snapshot.target, status: snapshot.status,
+    locked: snapshot.locked, staged: snapshot.staged, ...snapshot.voice };
+}
 
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
@@ -188,7 +209,7 @@ async function loadEditorSegments(
 ): Promise<void> {
   const request = ++segmentsRequest;
   const initial = get();
-  if (initial.isDirty || pendingSave) {
+  if (initial.isDirty || pendingSave || pendingConfirmation) {
     set({ isLoading: false });
     return;
   }
@@ -200,7 +221,7 @@ async function loadEditorSegments(
         (!project.isTransitioning && state.isTransitioning)) contextChanged = true;
   });
   const isCurrent = () => request === segmentsRequest && !contextChanged;
-  const draftUnchanged = () => !get().isDirty && !pendingSave &&
+  const draftUnchanged = () => !get().isDirty && !pendingSave && !pendingConfirmation &&
     get().currentSegment === initial.currentSegment && get().editingTarget === initial.editingTarget;
   set({ isLoading: true, error: null });
   try {
@@ -254,7 +275,7 @@ async function reconcileCommittedSegments(
 ): Promise<boolean> {
   const request = ++committedRefreshRequest;
   const project = useProjectStore.getState();
-  if (!project.currentProject || project.isTransitioning || get().isLoading || pendingSave ||
+  if (!project.currentProject || project.isTransitioning || get().isLoading || pendingSave || pendingConfirmation ||
       (discard && !get().committedConflict)) return false;
   const initial = get();
   let draftChanged = false;
@@ -269,7 +290,7 @@ async function reconcileCommittedSegments(
         state.currentFile?.id !== project.currentFile?.id || state.isTransitioning) contextChanged = true;
   });
   const isCurrent = () => request === committedRefreshRequest && !contextChanged &&
-    loadGeneration === segmentsRequest && saveGeneration === completedSaveGeneration && !pendingSave && !draftChanged && (!discard || canEditEditor());
+    loadGeneration === segmentsRequest && saveGeneration === completedSaveGeneration && !pendingSave && !pendingConfirmation && !draftChanged && (!discard || canEditEditor());
   try {
     const segments = project.currentFile
       ? await segmentApi.listByFile(project.currentFile.id)
@@ -309,6 +330,71 @@ async function reconcileCommittedSegments(
   }
 }
 
+
+/** Flush the draft without waiting on a confirmation that owns this prerequisite. */
+async function saveEditorDraft(
+  set: (state: Partial<EditorState> | ((state: EditorState) => Partial<EditorState>)) => void,
+  get: () => EditorState,
+): Promise<boolean> {
+  if (!get().currentSegment || (!get().isDirty && !pendingSave)) return true;
+  if (!canSaveEditor()) {
+    set({ error: 'Cannot save: this window does not have editor ownership.' });
+    return false;
+  }
+  if (get().committedConflict) {
+    set({ error: get().committedConflict });
+    return false;
+  }
+  if (pendingSave) return pendingSave;
+  const { currentSegment, editingTarget, isDirty } = get();
+  if (!currentSegment || !isDirty) return true;
+
+  pendingSave = (async () => {
+    try {
+      const newStatus: SegmentStatus = 'draft';
+
+      const saved = isBrowserMode()
+        ? (await segmentApi.updateTarget(currentSegment.id, editingTarget, newStatus),
+          { ...currentSegment, target: editingTarget, status: newStatus })
+        : await applyCheckedEditorEdit(currentSegment, {
+          target: { set: editingTarget }, status: { set: newStatus },
+        });
+
+      completedSaveGeneration += 1;
+      // Update local state
+      set((state) => ({
+        isDirty: state.currentSegment?.id === currentSegment.id
+          ? state.editingTarget !== saved.target : state.isDirty,
+        error: null,
+        segments: state.segments.map((s) =>
+          s.id === currentSegment.id
+            ? { ...s, ...saved }
+            : s
+        ),
+        filteredSegments: state.filteredSegments.map((s) =>
+          s.id === currentSegment.id
+            ? { ...s, ...saved }
+            : s
+        ),
+        currentSegment: state.currentSegment?.id === currentSegment.id ? saved : state.currentSegment,
+      }));
+
+      scheduleStatsRefresh();
+      return true;
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : 'Failed to save segment',
+        ...(error instanceof EditorRevisionConflict ? { committedConflict: error.message } : {}),
+      });
+      return false;
+    }
+  })();
+  try {
+    return await pendingSave;
+  } finally {
+    pendingSave = null;
+  }
+}
 
 export const useEditorStore = create<EditorState>()(
   devtools(
@@ -366,7 +452,7 @@ export const useEditorStore = create<EditorState>()(
         if (index < 0 || index >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty || pendingSave) {
+        if (isDirty || pendingSave || pendingConfirmation) {
           if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
@@ -541,122 +627,63 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: async () => {
-        if (!get().currentSegment || (!get().isDirty && !pendingSave)) return true;
-        if (!canSaveEditor()) {
-          set({ error: 'Cannot save: this window does not have editor ownership.' });
-          return false;
-        }
-        if (get().committedConflict) {
-          set({ error: get().committedConflict });
-          return false;
-        }
-        if (pendingSave) return pendingSave;
-        const { currentSegment, editingTarget, isDirty } = get();
-        if (!currentSegment || !isDirty) return true;
-
-        pendingSave = (async () => {
-          try {
-            const newStatus: SegmentStatus = 'draft';
-          
-            await segmentApi.updateTarget(
-              currentSegment.id,
-              editingTarget,
-              newStatus
-            );
-          
-            completedSaveGeneration += 1;
-            // Update local state
-            set((state) => ({
-              isDirty: state.currentSegment?.id === currentSegment.id
-                ? state.editingTarget !== editingTarget : state.isDirty,
-              error: null,
-              segments: state.segments.map((s) =>
-                s.id === currentSegment.id
-                  ? { ...s, target: editingTarget, status: newStatus }
-                  : s
-              ),
-              filteredSegments: state.filteredSegments.map((s) =>
-                s.id === currentSegment.id
-                  ? { ...s, target: editingTarget, status: newStatus }
-                  : s
-              ),
-              currentSegment: state.currentSegment?.id === currentSegment.id ? {
-                ...state.currentSegment,
-                target: editingTarget,
-                status: newStatus,
-              } : state.currentSegment,
-            }));
-
-            scheduleStatsRefresh();
-            return true;
-          } catch (error) {
-            set({
-              error: error instanceof Error ? error.message : 'Failed to save segment',
-            });
+        // A confirmation is a write too: its receipt supplies the base for newer typing.
+        if (pendingConfirmation) {
+          if (!canSaveEditor()) {
+            set({ error: 'Cannot save: this window does not have editor ownership.' });
             return false;
           }
-        })();
-        try {
-          return await pendingSave;
-        } finally {
-          pendingSave = null;
+          if (!await pendingConfirmation) return false;
         }
+        return saveEditorDraft(set, get);
       },
 
       // Confirm segment (mark as reviewed)
       confirmSegment: async () => {
         if (!canEditEditor()) return;
+        if (pendingConfirmation) {
+          await pendingConfirmation;
+          return;
+        }
         const { currentSegment } = get();
         if (!currentSegment) return;
 
-        try {
-          // First save if dirty
-          if (get().isDirty || pendingSave) {
-            if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
+        // Register the entire save/confirm sequence before yielding to another flush.
+        pendingConfirmation = (async () => {
+          try {
+            if (get().isDirty || pendingSave) {
+              if (!await saveEditorDraft(set, get) || get().isDirty || !canEditEditor()) return false;
+            }
+            if (get().currentSegment?.id !== currentSegment.id) return false;
+            const base = get().currentSegment!;
+            const confirmed = isBrowserMode()
+              ? (await segmentApi.confirm(base.id), { ...base, status: 'reviewed' as SegmentStatus })
+              : await applyCheckedEditorEdit(base, { status: { set: 'reviewed' } });
+            completedSaveGeneration += 1;
+            set((state) => ({
+              segments: state.segments.map(s => s.id === base.id ? { ...s, ...confirmed } : s),
+              filteredSegments: state.filteredSegments.map(s => s.id === base.id ? { ...s, ...confirmed } : s),
+              currentSegment: state.currentSegment?.id === base.id ? confirmed : state.currentSegment,
+            }));
+            scheduleStatsRefresh();
+            return true;
+          } catch (error) {
+            set({
+              error: error instanceof Error ? error.message : 'Failed to confirm segment',
+              ...(error instanceof EditorRevisionConflict ? { committedConflict: error.message } : {}),
+            });
+            return false;
           }
-          if (get().currentSegment?.id !== currentSegment.id) return;
-          
-          const confirmationGeneration = completedSaveGeneration;
-          // Then confirm
-          await segmentApi.confirm(currentSegment.id);
-          
-          if (completedSaveGeneration !== confirmationGeneration) return;
-          // Update local state
-          set((state) => ({
-            segments: state.segments.map((s) =>
-              s.id === currentSegment.id
-                ? { ...s, status: 'reviewed' as SegmentStatus }
-                : s
-            ),
-            filteredSegments: state.filteredSegments.map((s) =>
-              s.id === currentSegment.id
-                ? { ...s, status: 'reviewed' as SegmentStatus }
-                : s
-            ),
-            currentSegment: state.currentSegment?.id === currentSegment.id ? {
-              ...state.currentSegment,
-              status: 'reviewed' as SegmentStatus,
-            } : state.currentSegment,
-          }));
+        })().finally(() => { pendingConfirmation = null; });
+        if (!await pendingConfirmation) return;
 
-          scheduleStatsRefresh();
-
-          if (get().isDirty || get().currentSegment?.id !== currentSegment.id) return;
-
-          const goToUntranslated =
-            useSettingsStore.getState().settings.go_to_next_untranslated_after_confirm;
-          const indexBefore = get().currentSegmentIndex;
-          if (goToUntranslated) {
-            await get().nextUntranslated();
-          }
-          if (get().currentSegmentIndex === indexBefore) {
-            await get().nextSegment();
-          }
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Failed to confirm segment',
-          });
-        }
+        // Release the write barrier before navigation can request its own flush.
+        if (get().isDirty || get().currentSegment?.id !== currentSegment.id || !canEditEditor()) return;
+        const goToUntranslated =
+          useSettingsStore.getState().settings.go_to_next_untranslated_after_confirm;
+        const indexBefore = get().currentSegmentIndex;
+        if (goToUntranslated) await get().nextUntranslated();
+        if (get().currentSegmentIndex === indexBefore) await get().nextSegment();
       },
 
       // Copy source to target
@@ -1308,7 +1335,7 @@ export const useEditorStore = create<EditorState>()(
         if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty || pendingSave) {
+        if (isDirty || pendingSave || pendingConfirmation) {
           if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
@@ -1340,7 +1367,7 @@ export const useEditorStore = create<EditorState>()(
         if (targetSegmentIndex === undefined || targetSegmentIndex >= filteredSegments.length) return;
         
         // Auto-save if dirty
-        if (isDirty || pendingSave) {
+        if (isDirty || pendingSave || pendingConfirmation) {
           if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
         }
         
@@ -1409,7 +1436,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = currentSegmentIndex + 1; i < filteredSegments.length; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty || pendingSave) {
+            if (isDirty || pendingSave || pendingConfirmation) {
               if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
@@ -1421,7 +1448,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = 0; i < currentSegmentIndex; i++) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty || pendingSave) {
+            if (isDirty || pendingSave || pendingConfirmation) {
               if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
@@ -1441,7 +1468,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = currentSegmentIndex - 1; i >= 0; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty || pendingSave) {
+            if (isDirty || pendingSave || pendingConfirmation) {
               if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);
@@ -1453,7 +1480,7 @@ export const useEditorStore = create<EditorState>()(
         for (let i = filteredSegments.length - 1; i > currentSegmentIndex; i--) {
           const segment = filteredSegments[i];
           if (segment && bookmarkedSegments.has(segment.id)) {
-            if (isDirty || pendingSave) {
+            if (isDirty || pendingSave || pendingConfirmation) {
               if (!await get().saveSegment() || get().isDirty || !canEditEditor()) return;
             }
             await get().selectSegmentById(segment.id);

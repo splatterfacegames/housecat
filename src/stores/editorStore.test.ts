@@ -122,8 +122,8 @@ describe('editor store', () => {
     vi.spyOn(segmentApi, 'getWithContext').mockResolvedValue({ current: second });
     const confirmation = useEditorStore.getState().confirmSegment();
     useEditorStore.getState().setEditingTarget('New saved text');
-    await useEditorStore.getState().saveSegment();
-    complete(); await confirmation;
+    const save = useEditorStore.getState().saveSegment();
+    complete(); await Promise.all([confirmation, save]);
     expect(useEditorStore.getState().currentSegment?.id).toBe('s1');
     expect(useEditorStore.getState().currentSegment?.target).toBe('New saved text');
     expect(useEditorStore.getState().editingTarget).toBe('New saved text');

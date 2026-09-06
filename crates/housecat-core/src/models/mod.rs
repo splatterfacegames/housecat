@@ -13,6 +13,7 @@ pub mod mt;
 pub mod prompt;
 pub mod character;
 pub mod sillytavern;
+pub mod operation;
 
 // Re-export project types (excluding MtProviderConfig which is in mt module)
 pub use project::{
@@ -26,6 +27,7 @@ pub use character::{
     VoiceScope, VoiceSettings, normalize_alias,
 };
 pub use sillytavern::{distill, CardData, CharacterCardV2, ExampleLine, VoiceSpec};
+pub use operation::*;
 // Use MtProviderConfig from mt module (it has more fields like priority, rate_limit)
 pub use mt::MtProviderConfig;
 

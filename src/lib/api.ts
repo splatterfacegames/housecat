@@ -50,6 +50,7 @@ import type {
   OpenAICompatModel,
   OpenAICompatDetectionResult,
 } from '../types';
+import type { EditRequest, EditResponse } from '../types/operation';
 
 import {
   mockState,
@@ -212,6 +213,16 @@ export const projectApi = {
 // =============================================================================
 
 export const segmentApi = {
+  applyEdit: async (request: EditRequest): Promise<EditResponse> => {
+    if (!Number.isSafeInteger(request.expected_revision)) {
+      throw new Error('Edit revision must be a safe integer');
+    }
+    if (!isTauri()) {
+      throw new Error('Revision-checked edits require the desktop application');
+    }
+    return invoke('apply_segment_edit', { request });
+  },
+
   get: async (id: string): Promise<Segment | null> => {
     if (isTauri()) {
       return invoke('get_segment', { id });
