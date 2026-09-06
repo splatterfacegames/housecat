@@ -13,10 +13,20 @@ function runtime() {
   const listeners = new Set<() => void>();
   return { start: vi.fn(async () => {}), retry: vi.fn(async () => {}), dispose: vi.fn(), acknowledgeReady: vi.fn(async () => {}), returnToMain: vi.fn(async () => {}), requestClose: vi.fn(async () => {}), dispatchIntent: vi.fn(async () => {}),
     getState: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    clearError: vi.fn(() => { state = { ...state, error: null }; for (const listener of listeners) listener(); }),
     publish(error: string) { state = { ...state, error }; for (const listener of listeners) listener(); } };
 }
 beforeEach(() => { vi.clearAllMocks(); mocks.native = true; mocks.create.mockImplementation(runtime); mocks.close.mockResolvedValue(vi.fn()); mocks.register.mockReturnValue(vi.fn()); });
 afterEach(cleanup);
+it('dismisses an error without recreating the runtime or retrying hydration', async () => {
+  const active = runtime(); mocks.create.mockReturnValue(active);
+  const hook = renderHook(() => useNativeWorkspace(true)); await act(async () => {});
+  act(() => active.publish('Request failed')); expect(hook.result.current.state.error).toBe('Request failed');
+  act(() => hook.result.current.clearError()); expect(hook.result.current.state.error).toBeNull();
+  expect(active.clearError).toHaveBeenCalledOnce(); expect(active.retry).not.toHaveBeenCalled();
+  expect(hook.result.current.runtime).toBe(active); expect(mocks.create).toHaveBeenCalledOnce();
+  const dismiss = hook.result.current.clearError; hook.unmount(); dismiss(); expect(active.clearError).toHaveBeenCalledOnce();
+});
 it('retries hydration and signals a new render before readiness acknowledgement', async () => {
   const active = runtime(); mocks.create.mockReturnValue(active);
   const hook = renderHook(() => useNativeWorkspace(true)); await act(async () => {});

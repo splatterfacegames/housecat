@@ -213,3 +213,15 @@ it('preserves owner announcement sequence when retrying its committed hydration'
   expect(announcements().at(-1)!.selection.sequence).toBeGreaterThanOrEqual(previous);
   f.runtime.dispose();
 });
+
+it('dismisses a refused-close error without retrying hydration or releasing the live session', async () => {
+  const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+  vi.mocked(f.host.endSession).mockRejectedValue(new Error('children remain'));
+  await expect(f.runtime.requestClose()).rejects.toThrow('children remain');
+  const host = f.runtime.getState().host;
+  f.runtime.clearError();
+  expect(f.runtime.getState()).toMatchObject({ host, ready: true, error: null });
+  expect(f.domain.hydrateSelection).toHaveBeenCalledOnce();
+  f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+  expect(f.runtime.getState().error).toBeNull(); f.runtime.dispose();
+});

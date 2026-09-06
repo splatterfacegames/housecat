@@ -283,7 +283,8 @@ export function SegmentGrid() {
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'var(--hc-bg)',
-        padding: '12px',
+        padding: '8px',
+        boxSizing: 'border-box',
       }}
     >
       {/* Toolbar / Filter Bar */}
@@ -293,22 +294,22 @@ export function SegmentGrid() {
           alignItems: 'stretch',
           flexDirection: 'column',
           flexShrink: 0,
-          padding: '8px 10px',
+          padding: '6px',
           backgroundColor: 'var(--hc-bg-surface)',
           borderRadius: '6px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           marginBottom: '8px',
           flexWrap: 'wrap',
-          gap: '8px',
+          gap: '4px',
           minWidth: 0,
         }}
       >
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0, flex: '0 1 auto' }}>
-          <FilterListOutlinedIcon aria-hidden="true" size={22} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', minWidth: 0, flex: '0 1 auto' }}>
+          <FilterListOutlinedIcon aria-hidden="true" size={16} style={{ flexShrink: 0, color: 'var(--hc-primary)' }} />
           <select
             aria-label="Segment status filter"
             value={filterStatus}
@@ -317,9 +318,9 @@ export function SegmentGrid() {
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
-              fontSize: '14px',
+              fontSize: '12px',
               borderRadius: '4px',
-              padding: '5px 8px',
+              padding: '4px 6px',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -338,9 +339,9 @@ export function SegmentGrid() {
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
-              fontSize: '14px',
+              fontSize: '12px',
               borderRadius: '4px',
-              padding: '5px 8px',
+              padding: '4px 6px',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -365,9 +366,9 @@ export function SegmentGrid() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '5px 8px',
-              fontSize: '14px',
+              gap: '4px',
+              padding: '4px 6px',
+              fontSize: '12px',
               borderRadius: '4px',
               border: filterQaIssues ? '1px solid #f59e0b' : '1px solid var(--hc-border)',
               transition: 'all 0.15s',
@@ -385,7 +386,7 @@ export function SegmentGrid() {
 
         </div>
         {/* Right: Search */}
-        <div style={{ position: 'relative', flex: '1 1 180px', minWidth: '160px' }}>
+        <div style={{ position: 'relative', flex: '1 1 120px', minWidth: '120px' }}>
           <SearchOutlinedIcon aria-hidden="true"
             size={20} style={{ flexShrink: 0, position: 'absolute',
               left: '10px',
@@ -403,9 +404,9 @@ export function SegmentGrid() {
               width: '100%',
               paddingLeft: '34px',
               paddingRight: '8px',
-              paddingTop: '5px',
-              paddingBottom: '5px',
-              fontSize: '14px',
+              paddingTop: '4px',
+              paddingBottom: '4px',
+              fontSize: '12px',
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
               borderRadius: '4px',
@@ -415,13 +416,14 @@ export function SegmentGrid() {
           />
         </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap' }}>
           {/* Batch Actions */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '4px',
+              flexWrap: 'wrap',
               marginLeft: 0,
               borderLeft: 'none',
               paddingLeft: 0,
@@ -433,7 +435,7 @@ export function SegmentGrid() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '4px',
-                padding: '5px 8px',
+                padding: '4px 6px',
                 fontSize: '12px',
                 fontWeight: 500,
                 color: '#8b5cf6',
@@ -456,7 +458,7 @@ export function SegmentGrid() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '4px',
-                padding: '5px 8px',
+                padding: '4px 6px',
                 fontSize: '12px',
                 fontWeight: 500,
                 color: 'var(--hc-primary)',
@@ -480,7 +482,7 @@ export function SegmentGrid() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '4px',
-                padding: '5px 8px',
+                padding: '4px 6px',
                 fontSize: '12px',
                 fontWeight: 500,
                 color: '#16a34a',
@@ -504,7 +506,7 @@ export function SegmentGrid() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '4px',
-                padding: '5px 8px',
+                padding: '4px 6px',
                 fontSize: '12px',
                 fontWeight: 500,
                 color: '#dc2626',
@@ -526,7 +528,7 @@ export function SegmentGrid() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '4px',
               marginLeft: 0,
               borderLeft: 'none',
               paddingLeft: 0,
@@ -534,17 +536,17 @@ export function SegmentGrid() {
           >
             <span
               style={{
-                fontSize: '14px',
+                fontSize: '12px',
                 color: 'var(--hc-text-subtle)',
               }}
             >
               {filteredSegments.length} segments
             </span>
             {stats.total > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <div
                   style={{
-                    width: '80px',
+                    width: '40px',
                     height: '6px',
                     backgroundColor: 'var(--hc-bg-subtle)',
                     borderRadius: '4px',

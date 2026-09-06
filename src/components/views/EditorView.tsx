@@ -143,18 +143,18 @@ export function EditorView() {
               zIndex: 10,
               display: 'flex',
               flexDirection: horizontalWorkbench ? 'row' : 'column',
-              margin: '0 12px 12px',
-              borderRadius: '12px',
+              margin: '0 8px 8px',
+              borderRadius: '8px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              height: 'clamp(280px, 40%, 380px)',
-              minHeight: '280px',
+              height: horizontalWorkbench ? 'clamp(180px, 36%, 340px)' : 'clamp(240px, 38%, 340px)',
+              minHeight: horizontalWorkbench ? '180px' : '240px',
               flexShrink: 0,
             }}
           >
             <div
               style={{
-                flex: horizontalWorkbench ? '0 0 40%' : '0 0 104px',
+                flex: horizontalWorkbench ? '0 0 40%' : '0 0 88px',
                 overflow: 'hidden',
                 minHeight: 0,
                 width: horizontalWorkbench ? '40%' : undefined,

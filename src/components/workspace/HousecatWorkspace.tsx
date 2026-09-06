@@ -1,5 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
-import { WorkspaceShell, createBrowserPreferenceAdapter, type DockWindowHost, type DockLayout, type DockPanel, type ThemeName } from '@jethac/tools-frontend-stack/ui';
+import { Button, WorkspaceShell, createBrowserPreferenceAdapter, type DockWindowHost, type DockLayout, type DockPanel, type ThemeName } from '@jethac/tools-frontend-stack/ui';
 import '@jethac/tools-frontend-stack/ui/styles.css';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
@@ -62,7 +62,7 @@ export function HousecatWorkspace({ navigation, children, theme, windowHost, onD
   const nonce = document.getElementById('housecat-bootstrap-style')?.nonce;
   return <div className="relative h-full min-h-0 flex-1"><div className="h-full" inert={isTransitioning || frozen} aria-busy={isTransitioning || frozen}><WorkspaceShell title={currentProject ? `HouseCat · ${currentProject.name}` : 'HouseCat'} {...(nonce ? { nonce } : {})}
     theme={theme} {...(onDockLayoutChange ? { onDockLayoutChange } : {})} panels={panels} docking={docking} actions={actions} menus={housecatMenus}
-    headerTools={<>{headerTools}<button type="button" className="atelier-button" onClick={useUIStore.getState().openSettingsModal} title={user?.email ?? 'Account settings'}>Settings</button></>}
+    headerTools={<>{headerTools}<Button type="button" variant="ghost" size="sm" onClick={useUIStore.getState().openSettingsModal} title={user?.email ?? 'Account settings'}>Settings</Button></>}
     status={<>
       <span>{currentProject ? 'Ready' : 'No project open'}</span>
       {currentProject && currentSegment && <span>Segment {currentSegment.segment_number + 1} of {filteredSegments.length} · {currentSegment.status}</span>}

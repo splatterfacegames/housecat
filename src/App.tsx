@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { Button } from './components/ui/Button';
 import { useAppTheme } from './hooks/useAppTheme';
 import { useNativeWorkspace } from './hooks/useNativeWorkspace';
 import { isSecondaryHostRoute } from './lib/windowHost';
@@ -60,7 +61,7 @@ function App() {
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 
-  const nativeWorkspace = useNativeWorkspace(isAuthenticated && settings.setup_completed && !settingsLoading);
+  const nativeWorkspace = useNativeWorkspace(isAuthenticated && settings.setup_completed);
   const { runtime, state: nativeState, acknowledgeReady } = nativeWorkspace;
   const nativeNeedsHost = nativeWorkspace.native && (!!currentProject || isSecondaryHostRoute());
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -171,12 +172,12 @@ function App() {
 
   return (
     <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
-      {nativeState.error && <div role="alert" className="p-3" style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>{nativeState.error}{!nativeState.ready && <button type="button" ref={retryButton} data-native-recovery className="atelier-button ml-3" onClick={() => void nativeWorkspace.retry()}>Retry connection</button>}</div>}
+      {nativeState.error && <div role="alert" className="p-3" style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>{nativeState.error}{!nativeState.ready && <button type="button" ref={retryButton} data-native-recovery className="atelier-button ml-3" onClick={() => void nativeWorkspace.retry()}>Retry connection</button>}{nativeState.ready && <button type="button" className="ml-3 text-sm underline" onClick={() => void nativeWorkspace.clearError()}>Dismiss</button>}</div>}
       {nativeFrozen && nativeState.host && <div role="status" className="px-3 py-1">Synchronizing workspace…</div>}
       {nativeNeedsHost && !nativeState.host ? <div role="status" className="p-4">Connecting workspace…</div> : <HousecatWorkspace
         {...(nativeState.host ? { windowHost: nativeState.host } : {})}
         onDockLayoutChange={nativeWorkspace.onLayoutChange} frozen={nativeFrozen}
-        headerTools={nativeState.host?.identity.secondary ? <button type="button" className="atelier-button" onClick={() => void nativeWorkspace.returnToMain()}>Return to main window</button> : undefined}
+        headerTools={nativeState.host?.identity.secondary ? <Button type="button" variant="secondary" size="sm" className="whitespace-nowrap" onClick={() => void nativeWorkspace.returnToMain()}>Return to main</Button> : undefined}
         theme={effectiveTheme} navigation={currentProject ? <Sidebar /> : <p className="p-4">Open or create a project to begin.</p>}>
         {renderMainContent()}
       </HousecatWorkspace>}

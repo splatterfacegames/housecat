@@ -33,7 +33,7 @@ benchmark-tooling:
 
 frontend:
   stage: test
-  image: node:22
+  image: node:24.15.0
   tags:
     - unity-docker
   cache:

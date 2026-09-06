@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createStoreNativeWorkspaceDomain } from './nativeWorkspace';
-import { segmentApi } from './api';
+import { fileApi, segmentApi } from './api';
 import { mockProjects } from './mockData';
 import { useEditorStore } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -11,6 +11,7 @@ beforeEach(() => {
   useEditorStore.setState(useEditorStore.getInitialState(), true);
   const file = { id: 'f', project_id: 'p' } as ProjectFile;
   useProjectStore.setState({ currentProject: { ...mockProjects[0]!, id: 'p' }, currentFile: file, files: [file], isTransitioning: false });
+  vi.spyOn(fileApi, 'list').mockResolvedValue([file]);
   vi.spyOn(segmentApi, 'getWithContext').mockImplementation(async id => ({ current: row(id) }));
 });
 afterEach(() => vi.restoreAllMocks());
@@ -45,4 +46,48 @@ it('never clears a draft created while a committed hydration is pending', async 
 it('does not reuse selection IDs from the previous project during main bootstrap', () => {
   useEditorStore.setState({ currentSegment: { ...row('old'), project_id: 'previous' } });
   expect(createStoreNativeWorkspaceDomain().snapshot().selection.segmentId).toBeNull();
+});
+
+it('hydrates an observer selection for a file imported in the other window despite its stale local file list', async () => {
+  const imported = { id: 'remote-file', project_id: 'p' } as ProjectFile;
+  vi.mocked(fileApi.list).mockResolvedValue([imported]);
+  const committed = { ...row('remote-segment'), file_id: imported.id };
+  vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([committed]);
+  vi.mocked(segmentApi.getWithContext).mockResolvedValue({ current: committed });
+  await createStoreNativeWorkspaceDomain().hydrateSelection('p', { fileId: imported.id, segmentId: committed.id }, () => true);
+  expect(useProjectStore.getState().files).toEqual([imported]);
+  expect(useProjectStore.getState().currentFile?.id).toBe(imported.id);
+  expect(useEditorStore.getState()).toMatchObject({ currentSegment: { id: committed.id }, editingTarget: 'Committed', isDirty: false });
+});
+
+it('refreshes imported project files during committed polling while preserving the current file and dirty draft', async () => {
+  const selectedFile = useProjectStore.getState().currentFile;
+  const imported = { id: 'imported', project_id: 'p' } as ProjectFile;
+  vi.mocked(fileApi.list).mockResolvedValue([selectedFile!, imported]);
+  useEditorStore.setState({ currentSegment: row('a'), isDirty: true, editingTarget: 'Local draft' });
+  vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([row('a')]);
+  await createStoreNativeWorkspaceDomain().refreshCommitted();
+  expect(useProjectStore.getState().files).toEqual([selectedFile, imported]);
+  expect(useProjectStore.getState().currentFile).toBe(selectedFile);
+  expect(useEditorStore.getState()).toMatchObject({ isDirty: true, editingTarget: 'Local draft' });
+});
+
+it('does not apply a file list or refresh rows after the active project changes', async () => {
+  const response = deferred<ProjectFile[]>(); vi.mocked(fileApi.list).mockReturnValue(response.promise);
+  const rows = vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([]);
+  const pending = createStoreNativeWorkspaceDomain().refreshCommitted();
+  const replacement = { id: 'replacement', project_id: 'other' } as ProjectFile;
+  useProjectStore.setState({ currentProject: { ...mockProjects[0]!, id: 'other' }, currentFile: replacement, files: [replacement] });
+  response.resolve([{ id: 'stale', project_id: 'p' } as ProjectFile]); await pending;
+  expect(useProjectStore.getState().files).toEqual([replacement]); expect(rows).not.toHaveBeenCalled();
+});
+
+it('keeps the latest file-list response when committed refreshes overlap', async () => {
+  const older = deferred<ProjectFile[]>(); const newer = deferred<ProjectFile[]>();
+  vi.mocked(fileApi.list).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([]);
+  const domain = createStoreNativeWorkspaceDomain(); const first = domain.refreshCommitted(); const second = domain.refreshCommitted();
+  const latest = [{ id: 'newest', project_id: 'p' } as ProjectFile];
+  newer.resolve(latest); await second; older.resolve([]); await first;
+  expect(useProjectStore.getState().files).toEqual(latest);
 });

@@ -410,7 +410,7 @@ export function Sidebar() {
       {/* Project Header */}
       <div
         style={{
-          padding: '12px 16px',
+          padding: '10px',
           borderBottom: '1px solid var(--hc-border)',
         }}
       >
@@ -458,20 +458,20 @@ export function Sidebar() {
       </div>
 
       {/* Main Navigation */}
-      <nav style={{ padding: '8px 0' }}>
+      <nav aria-label="Project views" style={{ padding: '4px 0', flexShrink: 0 }}>
         {navItems.map((item) => {
           const isActive = currentView === item.id;
           return (
             <button
-              key={item.id}
+              key={item.id} title={item.label} aria-current={isActive ? 'page' : undefined}
               onClick={() => { void createHousecatActions().find(action => action.id === item.id)?.onInvoke(); }}
               style={{
                 width: '100%',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '12px',
-                padding: '8px 16px',
-                fontSize: '14px',
+                gap: '8px',
+                padding: '6px 10px',
+                fontSize: '13px',
                 fontWeight: 500,
                 backgroundColor: isActive ? 'var(--hc-bg-selected)' : 'transparent',
                 color: isActive ? 'var(--hc-primary)' : 'var(--hc-text)',
@@ -502,8 +502,8 @@ export function Sidebar() {
                   }}
                 />
               )}
-              <item.Icon aria-hidden="true" size={20} style={{ flexShrink: 0 }} />
-              <span>{item.label}</span>
+              <item.Icon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
             </button>
           );
         })}
@@ -537,7 +537,7 @@ export function Sidebar() {
             padding: '8px 16px',
           }}
         >
-          <button
+          <h2
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -549,12 +549,12 @@ export function Sidebar() {
               letterSpacing: '0.04em',
               backgroundColor: 'transparent',
               border: 'none',
-              cursor: 'pointer',
+              margin: 0,
             }}
           >
             <KeyboardArrowDownIcon aria-hidden="true" size={16} style={{ flexShrink: 0 }} />
             <span>Files</span>
-          </button>
+          </h2>
           <button
             onClick={openImportFileModal}
             className="icon-btn"
@@ -627,7 +627,7 @@ export function Sidebar() {
       {/* Progress Footer */}
       <div
         style={{
-          padding: '16px',
+          padding: '10px',
           borderTop: '1px solid var(--hc-border)',
           backgroundColor: 'var(--hc-n10)',
         }}

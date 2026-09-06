@@ -171,3 +171,11 @@ it('releases a main session before readiness when startup failed, still flushing
   expect(dependencies.flushDraft).toHaveBeenCalledOnce(); expect(host.endSession).toHaveBeenCalledOnce();
   expect(host.acceptPanels).not.toHaveBeenCalled(); expect(coordinator.getState().host).toBeNull();
 });
+
+it('clears a dismissed host error without changing the live session or readiness', async () => {
+  const { coordinator, host } = setup(); await coordinator.connect('project-1'); await coordinator.acknowledgeReady();
+  vi.mocked(host.endSession).mockRejectedValue(new Error('children remain'));
+  await expect(coordinator.endSessionForClose()).rejects.toThrow('children remain');
+  const current = coordinator.getState().host; coordinator.clearError();
+  expect(coordinator.getState()).toMatchObject({ host: current, ready: true, error: null });
+});

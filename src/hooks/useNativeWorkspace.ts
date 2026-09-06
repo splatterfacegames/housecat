@@ -28,6 +28,11 @@ export function useNativeWorkspace(enabled: boolean) {
   }, [runtime]);
   const acknowledgeReady = useCallback(() => run('acknowledgeReady'), [run]);
   const returnToMain = useCallback(() => run('returnToMain'), [run]);
+  const clearError = useCallback(() => {
+    if (!runtime || activeRuntime.current !== runtime) return;
+    runtime.clearError();
+    setState(runtime.getState());
+  }, [runtime]);
   const retry = useCallback(async () => {
     if (!runtime || activeRuntime.current !== runtime) return;
     try {
@@ -81,5 +86,5 @@ export function useNativeWorkspace(enabled: boolean) {
   }, [native, enabled, captureLayout]);
 
   return { native, runtime: native && enabled ? runtime : null, state: native && enabled ? state : emptyState,
-    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, retry, readinessRevision };
+    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, clearError, retry, readinessRevision };
 }

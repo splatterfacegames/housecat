@@ -1,14 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Project } from './types';
 import { useProjectStore } from './stores/projectStore';
 import { useAuthStore } from './stores/authStore';
 import { useSettingsStore } from './stores/settingsStore';
 const bridge = vi.hoisted(() => ({
-  acknowledgeReady: vi.fn().mockResolvedValue(undefined), returnToMain: vi.fn(), onLayoutChange: vi.fn(), retry: vi.fn().mockResolvedValue(undefined), readinessRevision: 0,
+  enabled: vi.fn(), acknowledgeReady: vi.fn().mockResolvedValue(undefined), returnToMain: vi.fn(), onLayoutChange: vi.fn(), retry: vi.fn().mockResolvedValue(undefined), readinessRevision: 0, clearError: vi.fn().mockResolvedValue(undefined),
   native: true, runtime: {}, state: { host: null as unknown, ready: false, busy: false, error: null as string | null, ownsWorkspace: false },
 }));
-vi.mock('./hooks/useNativeWorkspace', () => ({ useNativeWorkspace: () => bridge }));
+vi.mock('./hooks/useNativeWorkspace', () => ({ useNativeWorkspace: (enabled: boolean) => { bridge.enabled(enabled); return bridge; } }));
 import App from './App';
 
 beforeEach(() => {
@@ -49,4 +49,19 @@ it('keeps recovery usable while a failed native startup freezes other input', ()
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: 'Retry connection' }));
   expect(bridge.retry).toHaveBeenCalledOnce();
+});
+
+it('offers dismissal for a ready session error without reconnecting', () => {
+  bridge.state.ready = true;
+  bridge.state.error = 'Secondary windows or pending transfers remain';
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(bridge.clearError).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button', { name: 'Retry connection' })).toBeNull();
+});
+
+it('keeps native ownership alive while application settings are being saved', () => {
+  render(<App />);
+  act(() => useSettingsStore.setState({ isLoading: true }));
+  expect(bridge.enabled).toHaveBeenLastCalledWith(true);
 });

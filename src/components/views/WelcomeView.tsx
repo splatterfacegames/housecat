@@ -13,7 +13,6 @@ import {
   Plus as AddIcon,
   Star as StarOutlineIcon,
   Star as StarIcon,
-  Ellipsis as MoreHorizIcon,
   Shield as SecurityOutlinedIcon,
   Cpu as MemoryOutlinedIcon,
   History as HistoryOutlinedIcon,
@@ -119,7 +118,7 @@ const emptyDescStyle: CSSProperties = {
 
 const tableHeaderStyle: CSSProperties = {
   display: 'grid',
-  gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
+  gridTemplateColumns: '32px 1fr 140px 100px 100px',
   gap: '16px',
   padding: '12px 16px',
   borderBottom: '1px solid var(--hc-border)',
@@ -136,7 +135,7 @@ const tableHeaderCellStyle: CSSProperties = {
 
 const tableRowStyle: CSSProperties = {
   display: 'grid',
-  gridTemplateColumns: '32px 1fr 140px 100px 100px 32px',
+  gridTemplateColumns: '32px 1fr 140px 100px 100px',
   gap: '16px',
   padding: '12px 16px',
   alignItems: 'center',
@@ -251,11 +250,6 @@ const progressTextStyle: CSSProperties = {
 const modifiedCellStyle: CSSProperties = {
   fontSize: '14px',
   color: 'var(--hc-text-subtle)',
-};
-
-const actionsCellStyle: CSSProperties = {
-  opacity: 0,
-  transition: 'opacity 0.1s',
 };
 
 function OnboardingCard({
@@ -401,7 +395,6 @@ export function WelcomeView() {
                 <div style={tableHeaderCellStyle}>Languages</div>
                 <div style={tableHeaderCellStyle}>Progress</div>
                 <div style={tableHeaderCellStyle}>Modified</div>
-                <div></div>
               </div>
 
               {/* Table Body */}
@@ -425,6 +418,10 @@ export function WelcomeView() {
                     >
                       {/* Star */}
                       <button
+                        type="button"
+                        aria-label={`Star ${project.name}`}
+                        aria-pressed={isStarred}
+                        title={isStarred ? `Unstar ${project.name}` : `Star ${project.name}`}
                         onClick={(e) => toggleStar(project.id, e)}
                         style={{
                           ...iconButtonStyle,
@@ -442,6 +439,8 @@ export function WelcomeView() {
 
                       {/* Name */}
                       <button
+                        type="button"
+                        aria-label={`Open project ${project.name}`}
                         onClick={() => openProject(project.id)}
                         style={nameCellStyle}
                       >
@@ -489,18 +488,7 @@ export function WelcomeView() {
                         {formatDate(project.modified_at)}
                       </div>
 
-                      {/* Actions */}
-                      <button
-                        style={{
-                          ...iconButtonStyle,
-                          ...actionsCellStyle,
-                          opacity: isHovered ? 1 : 0,
-                        }}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                      >
-                        <MoreHorizIcon aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
-                      </button>
+
                     </div>
                   );
                 })}

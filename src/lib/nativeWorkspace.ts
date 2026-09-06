@@ -51,6 +51,9 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
       return true;
     };
     if (!valid()) return;
+    // Another native window may have imported this file since our last poll.
+    await useProjectStore.getState().refreshFiles();
+    if (!valid()) return;
     const fileId = selection ? selection.fileId : initial.selection.fileId;
     const file = fileId ? useProjectStore.getState().files.find(row => row.id === fileId && row.project_id === projectId) : null;
     if (fileId && !file) throw new Error('Selected file is no longer available in this project');
@@ -76,7 +79,14 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
       await useProjectStore.getState().openProject(projectId);
       if (useProjectStore.getState().currentProject?.id !== projectId) throw new Error(useProjectStore.getState().error ?? 'Could not connect the authoritative project');
     },
-    refreshCommitted: () => useEditorStore.getState().refreshCommittedSegments(),
+    async refreshCommitted() {
+      const before = snapshot();
+      if (!before.projectId || before.transitioning) return;
+      await useProjectStore.getState().refreshFiles();
+      const after = snapshot();
+      if (after.projectId !== before.projectId || after.transitioning || after.selection.fileId !== before.selection.fileId) return;
+      await useEditorStore.getState().refreshCommittedSegments();
+    },
     flushDraft: () => useEditorStore.getState().saveSegment(), isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
     async executeIntent(intent, expected, current) {
@@ -92,6 +102,8 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
         case 'navigate': await (intent.direction === 'next' ? editor.nextSegment() : editor.previousSegment()); break;
         case 'select-file': {
           if (!await editor.saveSegment() || useEditorStore.getState().isDirty) throw new Error('Save the current draft before changing files');
+          assertExpected();
+          await useProjectStore.getState().refreshFiles();
           assertExpected();
           const projectId = snapshot().projectId;
           const file = useProjectStore.getState().files.find(row => row.id === intent.fileId && row.project_id === projectId);
@@ -327,6 +339,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     state = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
   }
   return { start, dispose, retry, acknowledgeReady, dispatchIntent, requestClose, refreshCommitted,
+    clearError() { localError = null; coordinator.clearError(); publish(); },
     returnToMain: () => coordinator.returnToMain(), getState: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; } };
 }

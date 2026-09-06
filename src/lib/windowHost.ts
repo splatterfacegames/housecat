@@ -149,7 +149,7 @@ export function createHousecatWindowHost(options: HousecatWindowHostOptions) {
     listeners.clear();
   }
   return { getState: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    connect, acknowledgeReady, beforeProjectTransition,
+    connect, acknowledgeReady, beforeProjectTransition, clearError: () => publish({ error: null }),
     // Failed domain bootstrap must not trap a clean main window; native release still refuses children.
     endSessionForClose: () => guarded(release, true),
     detachPanel: (panelId: string) => guarded((host) => host.detachPanel(panelId)),
