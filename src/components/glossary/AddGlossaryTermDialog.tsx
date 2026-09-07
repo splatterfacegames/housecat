@@ -11,6 +11,7 @@ import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
+import { isComposing } from '../../lib/composition';
 import type { Glossary } from '../../types';
 
 interface AddGlossaryTermDialogProps {
@@ -155,6 +156,7 @@ export function AddGlossaryTermDialog({ isOpen, onClose }: AddGlossaryTermDialog
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       handleSubmit();

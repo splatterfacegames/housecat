@@ -13,6 +13,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { generateFuzzyDiff } from '../../lib/diff';
+import { isComposing } from '../../lib/composition';
 import { runEditorIntent } from '../../lib/editorCommands';
 import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
 
@@ -522,6 +523,7 @@ function ConcordancePanel({
   inputRef,
 }: ConcordancePanelProps) {
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter') {
       onSearch();
     }

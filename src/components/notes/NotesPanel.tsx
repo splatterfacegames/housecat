@@ -10,6 +10,7 @@ import { useState, useEffect } from 'react';
 import { Button, Textarea } from '../ui';
 import { useEditorStore } from '../../stores/editorStore';
 import { segmentApi } from '../../lib/api';
+import { isComposing } from '../../lib/composition';
 import { toast } from '../ui/Toast';
 import type { SegmentNote, NoteType } from '../../types';
 
@@ -91,6 +92,7 @@ export function NotesPanel() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       handleAddNote();

@@ -10,6 +10,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { useEditorStore } from '../../stores/editorStore';
+import { isComposing } from '../../lib/composition';
 
 interface JumpToSegmentDialogProps {
   isOpen: boolean;
@@ -82,6 +83,7 @@ export function JumpToSegmentDialog({ isOpen, onClose }: JumpToSegmentDialogProp
 
   // Handle key press
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       handleJump();

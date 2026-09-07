@@ -9,6 +9,7 @@ import { Button, Input } from '../ui';
 
 import { useEffect, useState, useCallback } from 'react';
 import { glossaryApi } from '../../lib/api';
+import { isComposing } from '../../lib/composition';
 import type { Glossary, GlossaryEntry } from '../../types';
 import {
   Plus as PlusIcon,
@@ -330,14 +331,14 @@ export function GlossaryView() {
               value={newSourceTerm}
               onChange={(e) => setNewSourceTerm(e.target.value)}
               placeholder={`Source term (${selected.source_lang})`}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddEntry()}
+              onKeyDown={(e) => !isComposing(e) && e.key === 'Enter' && handleAddEntry()}
             />
             <Input containerClassName="flex-1 min-w-0"
               type="text"
               value={newTargetTerm}
               onChange={(e) => setNewTargetTerm(e.target.value)}
               placeholder={`Target term (${selected.target_lang})`}
-              onKeyDown={(e) => e.key === 'Enter' && handleAddEntry()}
+              onKeyDown={(e) => !isComposing(e) && e.key === 'Enter' && handleAddEntry()}
             />
             <Button variant="primary" type="button"
               onClick={handleAddEntry}
@@ -510,7 +511,7 @@ export function GlossaryView() {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Glossary name"
                 autoFocus
-                onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+                onKeyDown={(e) => !isComposing(e) && e.key === 'Enter' && handleCreate()}
               />
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <Input containerClassName="flex-1 min-w-0"
@@ -525,7 +526,7 @@ export function GlossaryView() {
                   value={newTargetLang}
                   onChange={(e) => setNewTargetLang(e.target.value)}
                   placeholder="Target (ja)"
-                  onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+                  onKeyDown={(e) => !isComposing(e) && e.key === 'Enter' && handleCreate()}
                 />
               </div>
             </div>

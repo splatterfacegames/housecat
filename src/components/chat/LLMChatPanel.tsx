@@ -14,6 +14,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { ChatMessage } from './ChatMessage';
+import { isComposing } from '../../lib/composition';
 
 // Icons
 import {
@@ -122,6 +123,7 @@ export function LLMChatPanel() {
   }, [inputValue, isLoading, isStreaming, sendMessageStreaming]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();

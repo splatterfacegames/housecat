@@ -53,6 +53,21 @@ for (const changed of ['project', 'file', 'segment']) {
   });
 }
 
+it('does not run a concordance search on the Enter that commits an IME candidate', async () => {
+  const search = vi.spyOn(tmApi, 'concordanceSearch').mockResolvedValue([]);
+  useProjectStore.setState({ currentProject: { id: 'p', source_lang: 'ja', target_lang: 'en', settings: { tm_ids: [] } } as unknown as Project });
+  useUIStore.setState({ tmPanelTab: 'concordance' });
+  render(<TMPanel />);
+  const input = screen.getByPlaceholderText('Search TM...');
+  fireEvent.change(input, { target: { value: '日本' } });
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(search).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: '日本語' } });
+  await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+  expect(search).toHaveBeenCalledOnce();
+  expect(search.mock.calls[0]![0]).toBe('日本語');
+});
+
 it('shows an owner rejection in the tool panel', async () => {
   await lookup();
   const unregister = registerEditorIntentDispatcher(async () => { throw new Error('Owner disconnected'); });

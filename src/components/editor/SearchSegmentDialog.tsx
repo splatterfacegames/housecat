@@ -16,6 +16,7 @@ import { useState, useEffect, useRef, useCallback, type CSSProperties } from 're
 import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
+import { isComposing } from '../../lib/composition';
 
 // Icons
 import {
@@ -364,6 +365,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
 
   // Handle key press
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (e.shiftKey) {
