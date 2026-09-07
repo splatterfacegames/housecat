@@ -64,7 +64,7 @@ to `d4262e42eb4f54998a9f7d7b3294f09fa23640e8` initially.
 - [x] Create app-specific host adapter: connect to bootstrap project, register
   all panels, acknowledge only after ready, synchronize committed domain state,
   dispose polling on teardown, and report transfer/project-switch failures.
-- [ ] Exercise native secondary creation, same-project edit visibility, source
+- [x] Exercise native secondary creation, same-project edit visibility, source
   reload, ownership isolation, and OS close/return without losing drafts.
 
 ## 5. Final audit
@@ -98,5 +98,7 @@ Box 3.3: Space text entry is verified natively and IME guards are unit-tested,
 but real IME composition and native 200% zoom are not automatable with the
 available tooling. Window resizing exposed a shared-library dock sizing defect,
 reported as tools-frontend-stack #25 rather than patched here.
-Boxes 4.3, 5.3: detach/return, guarded logout, Light theme and the compact/wide
-passes were evidenced at `251c1d3` and have not been repeated at the new pin.
+Box 4.3 is now closed at the new pin: detach to a native window, hydration of
+committed rows, single editor authority, refused logout with a live child,
+return, and logout after return were all re-run against bdade495. Light theme
+and the compact/wide passes are still only evidenced at `251c1d3`.

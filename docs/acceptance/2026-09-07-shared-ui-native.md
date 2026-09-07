@@ -140,3 +140,31 @@ were not observed.
 The shared theme/token injection path needs no change: `AppStyles` and
 `HousecatWorkspace` already read the bootstrap style nonce, and the shared
 package injects no `<style>` elements of its own.
+
+### Native ownership re-verified at bdade495
+
+The shared host and session code changed in this pin range — `packages/host`
+`session.ts` and `browser.ts`, and `tools-frontend-host-tauri`'s `registry.rs`
+by over a hundred lines — so the detach/return and logout results from
+`251c1d3` could not be assumed to carry over. The whole sequence was re-run
+against the rebuilt binary, driving the panel's own move control rather than
+the old hard-coded coordinates, with input posted only to the fixture
+renderers:
+
+- Opening the Workspace panel's move dialog offered Dock left/right/top/bottom,
+  Add as tab, Swap panels, Float in workspace and Move to new window.
+- Move to new window created the `Project workbench` child, which hydrated the
+  committed rows — both segments, the saved target including the text typed
+  earlier, reviewed status, `Segment 1 of 2 · reviewed`, `EN → FR · 2/2`.
+- The main window unmounted its editor and kept navigation and the six tool
+  tabs, so single editor authority held (`detach-main.png`, `detach-child.png`).
+- Log out with the child alive was refused with `Secondary windows or pending
+  transfers remain`, and both windows stayed open (`logout-refused-newpin.png`).
+- Return to main closed the child and the main editor reacquired the selection
+  with both translations intact (`return-main-newpin.png`).
+- The refusal banner persists until dismissed, as before. After dismissing it,
+  log out succeeded and showed the login screen (`logout-success-newpin.png`).
+
+`verify_roundtrip.py` still passes afterwards and the edited fixture segment is
+unchanged at `edit_revision` 4, so the sequence neither lost nor double-applied
+a write.
