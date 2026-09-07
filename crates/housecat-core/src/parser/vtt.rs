@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
+use once_cell::sync::Lazy;
 use regex::Regex;
 
 use super::{
@@ -15,10 +16,70 @@ use super::{
 };
 use crate::models::FileFormat;
 
+/// A WebVTT voice span start tag: `<v Annotation>`, optionally carrying
+/// classes (`<v.narrator.loud Annotation>`).
+///
+/// Deliberately strict, because a parser must never guess:
+/// - the tag name is lowercase `v` only (WebVTT tag names are case-sensitive);
+/// - at least one whitespace character must separate the tag name (and its
+///   classes) from the annotation, so `<vMiyako>` is not a voice span;
+/// - the annotation is mandatory and may not contain `<` or `>`, so `<v>`,
+///   `<v.loud>` and an unterminated `<v Miyako` do not match at all.
+static VOICE_SPAN_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"<v(?:\.[^\s.<>]+)*[ \t\r\n\x0c]+([^<>]+)>").unwrap());
+
 /// WebVTT parser
 pub struct VttParser;
 
 impl VttParser {
+    /// Extract the speaker from a cue's WebVTT voice span, if the cue carries
+    /// one unambiguously.
+    ///
+    /// The annotation of a `<v ...>` span is the speaker name, and it is
+    /// returned **raw**: original script, original casing, whitespace-trimmed
+    /// only. No normalization, no romanization, no alias resolution — those
+    /// happen at import, and doing them here would destroy the evidence.
+    ///
+    /// Returns `None` — never a guess — when:
+    /// - the cue carries no voice span;
+    /// - the tag is malformed: `<v>`, `<v >`, `<v.loud>`, `<vMiyako>`, an
+    ///   unterminated `<v Miyako`, or `<V Miyako>` (tag names are
+    ///   case-sensitive in WebVTT). A malformed tag yields `None` rather than
+    ///   a partial string;
+    /// - a voice span exists but does not open the cue, leaving the leading
+    ///   text unattributed;
+    /// - the cue's voice spans name more than one speaker.
+    ///
+    /// This inspects the cue text only; it never modifies it.
+    fn extract_speaker(text: &str) -> Option<String> {
+        let mut speaker: Option<String> = None;
+
+        for (nth, caps) in VOICE_SPAN_RE.captures_iter(text).enumerate() {
+            let whole = caps.get(0).expect("group 0 always present");
+            let name = caps.get(1).expect("group 1 is mandatory").as_str().trim();
+
+            // The first span must open the cue; anything before it would be
+            // text belonging to nobody in particular.
+            if nth == 0 && !text[..whole.start()].trim().is_empty() {
+                return None;
+            }
+
+            // `<v >`: a tag that is present but names nobody.
+            if name.is_empty() {
+                return None;
+            }
+
+            match speaker {
+                None => speaker = Some(name.to_string()),
+                Some(ref previous) if previous == name => {}
+                // Two different speakers in one cue: ambiguous, so absent.
+                Some(_) => return None,
+            }
+        }
+
+        speaker
+    }
+
     pub fn new() -> Self {
         Self
     }
@@ -217,6 +278,11 @@ impl BilingualParser for VttParser {
                         properties.insert("cue_settings".to_string(), s);
                     }
 
+                    // Read the voice span before the text is moved into the
+                    // segment. Observational only: cue text is stored verbatim,
+                    // tags included, so write-back stays byte-identical.
+                    let speaker = Self::extract_speaker(&text);
+
                     segments.push(ParsedSegment {
                         id: cue_id.or(Some(cue_index.to_string())),
                         source: text,
@@ -225,7 +291,7 @@ impl BilingualParser for VttParser {
                         notes: Vec::new(),
                         context: None,
                         max_length: None,
-                        speaker: None,
+                        speaker,
                         properties,
                     });
                 }

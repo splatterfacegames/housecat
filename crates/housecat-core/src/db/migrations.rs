@@ -138,9 +138,9 @@ pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<boo
 fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     let current = get_version(conn)?;
 
-    println!(
-        "Database schema version: current={current}, target={SCHEMA_VERSION}"
-    );
+    // Diagnostics go to stderr, never stdout: the headless binary prints JSON
+    // on stdout and speaks JSON-RPC there, so a stray line is a protocol error.
+    eprintln!("Database schema version: current={current}, target={SCHEMA_VERSION}");
 
     if current > SCHEMA_VERSION {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
@@ -152,10 +152,10 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     ensure_restore_publish_columns(&tx)?;
     if current == SCHEMA_VERSION {
         tx.commit()?;
-        println!("Database is up to date, no migrations needed");
+        eprintln!("Database is up to date, no migrations needed");
         return Ok(());
     }
-    println!(
+    eprintln!(
         "Running migrations from {} to {}",
         current + 1,
         SCHEMA_VERSION

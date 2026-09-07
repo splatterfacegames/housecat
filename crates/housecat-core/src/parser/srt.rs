@@ -20,6 +20,17 @@ impl SrtParser {
         Self
     }
 
+    /// Parse a timecode carried in a segment's properties, accepting either
+    /// subtitle convention for the millisecond separator.
+    ///
+    /// [`Self::parse_timecode`] stays strict, because an SRT *file* must use a
+    /// comma. But a segment being written as SRT may have been imported from
+    /// WebVTT, whose timecodes use a period, and refusing that would fail a
+    /// cross-format export on a value this codebase itself stored.
+    fn parse_stored_timecode(s: &str) -> Option<u64> {
+        Self::parse_timecode(&s.replace('.', ","))
+    }
+
     fn parse_timecode(s: &str) -> Option<u64> {
         // Format: HH:MM:SS,mmm
         let re = Regex::new(r"^(\d{2}):(\d{2}):(\d{2}),(\d{3})$").ok()?;
@@ -234,9 +245,9 @@ impl BilingualParser for SrtParser {
                 .cloned()
                 .unwrap_or_else(|| Self::format_timecode((i as u64) * 5000 + 4000));
 
-            let start_ms = Self::parse_timecode(&start)
+            let start_ms = Self::parse_stored_timecode(&start)
                 .ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
-            let end_ms = Self::parse_timecode(&end)
+            let end_ms = Self::parse_stored_timecode(&end)
                 .ok_or_else(|| ParserError::InvalidFormat("Invalid SRT timecode".to_string()))?;
             if start_ms >= end_ms {
                 return Err(ParserError::InvalidFormat(
@@ -260,13 +271,17 @@ impl BilingualParser for SrtParser {
             } else {
                 "\n"
             };
+            // Written from the parsed value, not the stored string: the
+            // timecode may have been imported from WebVTT, and an SRT file
+            // must use a comma. For a segment that came from SRT this
+            // reproduces exactly what was read.
             write!(
                 output,
                 "{}{}{} --> {}{}{}{}{}",
                 index,
                 newline,
-                start,
-                end,
+                Self::format_timecode(start_ms),
+                Self::format_timecode(end_ms),
                 newline,
                 text.replace('\n', newline),
                 newline,

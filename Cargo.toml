@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/housecat-core"]
+members = ["src-tauri", "crates/housecat-core", "crates/housecat-headless"]
 resolver = "2"
 
 # Release profile lives at the workspace root: cargo ignores `[profile.*]`
