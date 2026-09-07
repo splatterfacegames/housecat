@@ -20,10 +20,37 @@ file selection filters editor to show only that file's TUs").
 foundation — they share a 2026-09-01 merge base and sit 6 and 1 commits from
 it.
 
-`origin/master` and `gitlab/master` are not related by fast-forward in either
-direction: 259 versus 26 commits from the same April base, with entirely
-different content (GitHub carries the Devin/Luna issue integrations; GitLab
-carries a release runbook, parser round-trip tests and file logging).
+### Correction: gitlab/master is not a peer master
+
+A first reading of the counts suggested two rival masters. It is not that.
+`gitlab/master` is a strict **ancestor** of `shared-ui-foundation`, and so of
+`match-plan`. The migration lineage already contains all 26 of its commits:
+
+```
+21c014f (2026-04-16)
+├── gitlab/master a482dd4  (26)  product features
+│   └── shared-ui-foundation 9b47da4  (+25)  crates/ restructure, headless
+│       └── match-plan 656cb4d  (+77)  shared-UI migration
+└── origin/master 495bbfa  (259)  a separate line
+```
+
+`origin/master` does **not** contain `gitlab/master`, and it never received
+that line's features: searching its `src-tauri/src` finds zero hits for the LM
+Studio / OpenAI-compatible MT provider and zero for the OS credential store,
+and it has no `db/backup.rs`, `commands/secrets.rs`, `CHANGELOG.md` or
+`RELEASING.md`. Its 259 commits are agent-driven hardening of the April code:
+parser round-trip fixes, restore recovery, character rework, ownership
+hardening, Rust 1.88 clippy.
+
+So both sides hold real work, but they are not symmetric. The product — the
+features, the crate restructure and the UI migration — lives on the gitlab →
+foundation → match-plan line. What `origin/master` uniquely holds is 259
+commits of hardening against a layout that line has since restructured.
+
+The integration direction follows from that: bring `origin/master`'s hardening
+**into** the foundation line, not the reverse. Conflict counts are symmetric,
+but the direction decides what the resulting tree is, and the desired tree has
+crates/, the features, the UI migration and the hardening fixes.
 
 ## The migration is not the main obstacle
 
@@ -75,10 +102,9 @@ the foundation, which is what makes it reviewable; pointing it at master would
 mix 259 commits of unrelated history and the entire restructure into one
 diff.
 
-**Stage 0 — decide the canonical master.** Blocking. `origin/master` and
-`gitlab/master` have to be reconciled, or one declared authoritative, before
-any integration branch is worth building. Integrating against the wrong one
-wastes the whole effort.
+**Stage 0 — resolved.** There is no canonical-master question to settle:
+`gitlab/master` is already inside the foundation line. The only outside line is
+`origin/master`, and its work is wanted, so it merges inward.
 
 **Stage 1 — land the workspace restructure.** Integrate `shared-ui-foundation`
 into the canonical master on its own branch and PR. This is the 87-conflict
