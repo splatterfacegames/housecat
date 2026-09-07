@@ -329,6 +329,27 @@ impl TmMatchType {
         }
     }
 
+    /// Whether this type means the source text matched exactly.
+    ///
+    /// Callers deciding whether a match may be auto-applied or auto-locked must
+    /// key on the match *type*, never on `score >= 100`: an out-of-voice exact
+    /// scores below 100 and must not be treated as exact.
+    pub fn is_exact_text(&self) -> bool {
+        matches!(
+            self,
+            Self::ContextDouble | Self::ContextSingle | Self::Exact | Self::ExactOutOfVoice
+        )
+    }
+
+    /// Whether a match of this type may be applied without review.
+    ///
+    /// An out-of-voice exact is deliberately excluded: the words match, the
+    /// voice does not, and applying it unreviewed is the failure the voice
+    /// model exists to prevent.
+    pub fn is_auto_appliable(&self) -> bool {
+        matches!(self, Self::ContextDouble | Self::ContextSingle | Self::Exact)
+    }
+
     /// Rank for match-list ordering: context matches, then exact, then an
     /// out-of-voice exact (which still surfaces near the top, where it will be
     /// noticed), then fuzzy.

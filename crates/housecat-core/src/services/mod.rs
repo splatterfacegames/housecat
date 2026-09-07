@@ -5,5 +5,8 @@
 //! MCP tools are all thin callers of the same code and cannot drift apart.
 
 pub mod git_diff;
+pub mod pretranslate;
+pub mod tm_match;
+pub mod tm_write;
 pub mod tmx_io;
 pub mod voice;

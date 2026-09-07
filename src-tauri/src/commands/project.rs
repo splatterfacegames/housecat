@@ -256,7 +256,12 @@ pub async fn calculate_project_stats(
                 | crate::models::MatchType::ContextDouble => {
                     stats.exact_match_words += source_words;
                 }
-                crate::models::MatchType::Fuzzy => {
+                // Counted as fuzzy leverage, not exact. The words matched, but
+                // the voice did not, so the segment needed review and probably
+                // rewriting. Counting it as exact would overstate leverage,
+                // which is a number translators bill against.
+                crate::models::MatchType::ExactOutOfVoice
+                | crate::models::MatchType::Fuzzy => {
                     stats.fuzzy_match_words += source_words;
                 }
                 crate::models::MatchType::MachineTranslation => {
@@ -432,9 +437,10 @@ pub async fn pretranslate_project(
                     TmMatchType::Exact => MatchType::Exact,
                     // Demoted below 100 by the out-of-scope penalty, so
                     // `is_exact` above is already false and this can never be
-                    // auto-applied as an exact match. It is recorded as fuzzy
-                    // because that is what it now is for this segment's voice.
-                    TmMatchType::ExactOutOfVoice => MatchType::Fuzzy,
+                    // auto-applied as an exact match. Recorded as itself rather
+                    // than flattened to fuzzy: the segment should say why its
+                    // score is what it is.
+                    TmMatchType::ExactOutOfVoice => MatchType::ExactOutOfVoice,
                     TmMatchType::Fuzzy => MatchType::Fuzzy,
                 };
 

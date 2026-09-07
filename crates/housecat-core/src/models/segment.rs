@@ -239,6 +239,10 @@ pub enum MatchType {
     ContextSingle,
     /// 100% - exact text match
     Exact,
+    /// 100% on the words, but recorded against a conflicting speaker or
+    /// narrative phase, so it carries the out-of-scope penalty.
+    #[serde(rename = "exact_out_of_voice")]
+    ExactOutOfVoice,
     /// 75-99% - fuzzy match
     Fuzzy,
     /// Machine translation
@@ -256,6 +260,9 @@ impl MatchType {
             Self::ContextDouble => 102,
             Self::ContextSingle => 101,
             Self::Exact => 100,
+            // Variable: the words scored 100 and the out-of-scope penalty was
+            // then subtracted, so the stored score is the authority.
+            Self::ExactOutOfVoice => 0,
             Self::Fuzzy => 0, // Variable
             Self::MachineTranslation => 0,
             Self::NoMatch => 0,
