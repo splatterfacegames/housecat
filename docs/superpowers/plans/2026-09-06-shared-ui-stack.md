@@ -98,7 +98,10 @@ Box 3.3: Space text entry, compact and wide layouts, modal focus and settings
 persistence are verified natively. 200% zoom is now verifiable at all — the app
 had no zoom, so zoomHotkeysEnabled was turned on — and at that scale the shared
 shell hides the menu bar with no replacement, leaving the palette as the only
-route. Real IME composition remains unautomatable; the guards are unit-tested.
+route. Real IME composition is unverified for a measured reason - the fixture's UI-thread
+input language cannot be switched from outside, so no composition starts; the
+guards are unit-tested instead. Floating panels, keyboard panel movement and
+failed-save navigation were not exercised natively and rely on test coverage.
 Window resizing exposed a shared-library dock sizing defect, reported as
 tools-frontend-stack #25 rather than patched here.
 Box 4.3 is now closed at the new pin: detach to a native window, hydration of
