@@ -64,3 +64,39 @@ The clean consumer frontend and locked native build passed. The dependency pins 
 Review is published as draft Housecat PR19 against the actual foundation branch `shared-ui-foundation` (`9b47da4`). Remote master diverges from that foundation; this PR does not claim integration with master. Shared library PRs 6–8 remain open. Native 200% zoom and IME composition remain unverified; targeted zoom input did not alter visible WebView scale.
 
 Final spacing follow-up `251c1d3`: clean production and locked native builds passed. The rebuilt compact native editor shows the bookmark, segment ID and lock without overlap (`native-final-row-spacing.png`). Exact fixture database/export assertions still pass. The fixture application was closed after verification. Remaining acceptance gaps above are unchanged.
+
+## Shared-stack bump to bdade495 and IME guards
+
+The consumer now pins shared JavaScript and Rust to `bdade495f02b27203bf3b9b80396a93f10e63c14`, the tip of tools-frontend-stack main, moved from `03e94742` at the user's instruction to take the latest. The old pin is a strict ancestor (main 48 ahead, 0 behind), so nothing the migration relied on was dropped. Shared PRs 7 and 8 were closed rather than merged, so their context-menu and button-icon work was never in the old pin either.
+
+Before the bump, ten Enter handlers in the domain panels were found to lack the composition guard the editor, autocomplete and global shortcut paths already applied. Composing a Japanese term and pressing Enter to commit the candidate ran the handler against half-composed text: concordance searched the kana prefix, LLM chat sent the partial message, segment search jumped, and the glossary saved a fragment as a term. `lib/composition.ts` now carries the shared `isComposing` predicate and all ten sites use it. This is app-owned domain code, not shared infrastructure.
+
+Validated on the installed consumer at the new pin: typecheck, lint, 364 frontend tests in 59 files with two workers, production bundle, `cargo check --locked` and the locked custom-protocol native build. npm audited 488 packages with zero findings. No generated Tauri schema changes resulted.
+
+Native verification of the rebuilt binary, isolated fixture database and WebView directory throughout:
+
+- The application launches clean; native stderr shows fixture database initialization only. Dark theme persisted from the earlier run.
+- The full editor renders on the new stack: project navigation, segment grid, source/target panes, and the TM/QA/Terminology tool tabs. The native QA issue displays as a normalized warning without crashing, so the API-boundary normalization still holds against the new shared controls.
+- Space text entry is intact. Typing into the target textarea preserved every space, updated the word count and set the unsaved marker, and did not maximize a panel. Two independent mechanisms protect this: Housecat registers no `viewport: true` panel, so the shared Space hotbox never arms, and the hotbox additionally bails on a focused textarea and on `isComposing`.
+- The revision-checked save path works end to end. Confirm persisted `Welcome home. Native save checked. Space OK here.` as reviewed with `edit_revision` 4 in `Native UI acceptance`.
+- `verify_roundtrip.py` still passes against `Native final roundtrip`, so the accepted fixture assertions are undisturbed.
+
+Screenshots: `edit-step1-opened.png`, `edit-step2-typed.png`, `edit-step2-target-crop.png`, `edit-step3-confirmed.png`.
+
+### Dock sizing defect found, reported upstream
+
+The dock workspace never lays out larger than the viewport present at application start. From a fresh launch at the configured 1400x900 logical window, shrinking to 1400x1000 physical re-flows correctly (panel box x 15..1386, bottom y 953), but growing to 2600x1600 physical leaves the panel frozen at x 15..2107, bottom y 1358 — roughly 490px of dead space to the right and 240px below. The frozen size matches 1400x900 logical at this machine's 150% scaling. The state persists indefinitely; it is not a paint or capture artifact, and window resizing used `SetWindowPos` rather than synthetic input.
+
+This is pre-existing rather than a consequence of the bump: `DockWorkspace.tsx`'s bounds/ResizeObserver block, `docking/model.ts`, `docking/docking.css` and `WorkspaceShell.tsx` are byte-identical between `03e94742` and `bdade495`. Earlier native runs used only fixed 1024x768 and 1400x900 logical windows and never grew one, which is why it was not caught before.
+
+Reported upstream rather than patched locally, since the dock surface is shared infrastructure:
+
+- jethac/tools-frontend-stack#25 — dock workspace never grows beyond the launch viewport.
+- jethac/tools-frontend-stack#26 — dock panel border sits flush against the window frame; a 2-3px inset is wanted.
+- jethac/tools-frontend-stack#27 — the dock hint advertises Space shortcuts even when the consumer registers no viewport panel, as Housecat does not.
+
+Evidence: `dock-cap-1400x1000-fits.png`, `dock-cap-2600x1600-stuck.png`.
+
+### Still unverified at this pin
+
+Native 200% zoom and real IME composition remain unverified; the available automation cannot drive WebView2 zoom or cross-process IMM composition, and the Housecat-side IME fix is covered by unit tests rather than a native composition run. Comprehensive WebView console and CSP diagnostics are still outstanding — native stderr is not the WebView console. Detach/return, guarded logout, Light theme and the compact/wide layout passes were verified at `251c1d3` and have not been repeated against `bdade495`; the shared docking and controls changed in that range, so those earlier results do not automatically carry over.
