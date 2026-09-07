@@ -73,6 +73,16 @@ Before the bump, ten Enter handlers in the domain panels were found to lack the 
 
 Validated on the installed consumer at the new pin: typecheck, lint, 364 frontend tests in 59 files with two workers, production bundle, `cargo check --locked` and the locked custom-protocol native build. npm audited 488 packages with zero findings. No generated Tauri schema changes resulted.
 
+Two consumer-contract details of the package were checked rather than assumed,
+after another consumer of the same library raised them. The package declares
+exactly one public CSS entry, `./ui/styles.css`; the per-area stylesheets are
+internal and unexported, so importing one would fail a strict consumer.
+Housecat imports only `@jethac/tools-frontend-stack/ui` and that single public
+stylesheet, whose export carries `dist/ui/styles.d.ts`. The package is also
+ESM-only — every JS entry declares an `import` condition and no `require` — and
+Housecat is `"type": "module"` with no `require()` of it anywhere, so that
+constraint is satisfied too.
+
 Native verification of the rebuilt binary, isolated fixture database and WebView directory throughout:
 
 - The application launches clean; native stderr shows fixture database initialization only. Dark theme persisted from the earlier run.
