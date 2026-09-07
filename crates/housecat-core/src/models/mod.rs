@@ -8,6 +8,8 @@ pub mod translation_unit;
 pub mod glossary;
 pub mod voice_profile;
 pub mod character_card;
+pub mod character;
+pub mod sillytavern;
 pub mod language;
 pub mod qa;
 pub mod mt;
@@ -17,6 +19,15 @@ pub use project::{
     Project, ProjectSettings, MtProviderType, CustomField, CustomFieldType,
     ProjectStats, ProjectFile, FileFormat, FileStats, Client,
 };
+// Character / voice model. Distinct from character_card above: a card is an
+// imported payload, a character is an identity with ordered narrative phases.
+pub use character::{
+    AttributionSource, CardFormat, Character, CharacterAlias, CharacterPhase, DecidedBy,
+    PhaseBoundary, PhaseSource, ProjectCharacter, UnattributedSpeaker, VoiceCompat, VoiceContext,
+    VoiceScope, VoiceSettings, normalize_alias,
+};
+pub use sillytavern::{distill, CardData, CharacterCardV2, ExampleLine, VoiceSpec};
+
 // Use MtProviderConfig from mt module (it has more fields like priority, rate_limit)
 pub use mt::MtProviderConfig;
 
