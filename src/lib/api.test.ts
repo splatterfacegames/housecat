@@ -1,0 +1,48 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { segmentApi } from './api';
+import type { EditRequest } from '../types/operation';
+import editWire from '../../tests/fixtures/edit-wire.json';
+
+const tauriInvoke = vi.hoisted(() => vi.fn());
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: tauriInvoke }));
+
+describe('IPC bindings', () => {
+  afterEach(() => {
+    tauriInvoke.mockReset();
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  it('sends the shared Rust wire fixture unchanged', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    tauriInvoke.mockResolvedValue({ operation_id: editWire.operation_id, outcome: { applied: null } });
+    // A JSON import widens its string literals, so the enum values are
+    // restated; every other field is checked against the real request type,
+    // and the equality below then proves the restatement changed nothing.
+    const request: EditRequest = {
+      ...editWire,
+      patch: {
+        match_info: { set: { ...editWire.patch.match_info.set, match_type: 'context_101' } },
+        append_note: { ...editWire.patch.append_note, note_type: 'context' },
+      },
+    };
+    expect(request).toEqual(editWire);
+    await segmentApi.applyEdit(request);
+    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit', { request: editWire });
+  });
+
+  it('refuses a revision it cannot compare exactly', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    await expect(
+      segmentApi.applyEdit({ ...(editWire as unknown as EditRequest), expected_revision: 2 ** 53 })
+    ).rejects.toThrow('safe integer');
+    expect(tauriInvoke).not.toHaveBeenCalled();
+  });
+
+  it('refuses a revision-checked edit outside the desktop application', async () => {
+    await expect(segmentApi.applyEdit(editWire as unknown as EditRequest)).rejects.toThrow(
+      'desktop application'
+    );
+    expect(tauriInvoke).not.toHaveBeenCalled();
+  });
+});

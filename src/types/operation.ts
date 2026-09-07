@@ -1,18 +1,15 @@
-import type { AttributionSource, PhaseSource, SegmentStatus } from './segment';
+import type { AttributionSource, MatchInfo, PhaseSource, SegmentStatus } from './segment';
 
-// Operation payloads mirror Rust's serialized models, independently of legacy
-// display types used elsewhere in the UI.
+// Operation payloads mirror Rust's serialized models.
 export type OperationNoteType = 'comment' | 'instruction' | 'warning' | 'context';
 
-export interface OperationMatchInfo {
-  match_type: 'contextdouble' | 'contextsingle' | 'exact' | 'exact_out_of_voice'
-    | 'fuzzy' | 'machinetranslation' | 'nomatch';
-  score: number;
-  tm_id: string;
-  tu_id: string;
-  from_client_tm: boolean;
-  original_source: string | null;
-}
+/**
+ * The wire shape of a match, which is the one the rest of the UI already
+ * speaks: Rust's MatchType renames its variants to `context_101` and friends,
+ * so an operation payload and a displayed segment carry identical JSON. The
+ * alias remains because operation code reads better naming what it is.
+ */
+export type OperationMatchInfo = MatchInfo;
 
 export type FieldChange<T> = 'keep' | { set: T };
 

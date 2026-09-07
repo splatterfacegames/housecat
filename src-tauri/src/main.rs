@@ -99,6 +99,8 @@ fn main() {
             housecat_lib::commands::request_character_rework,
             housecat_lib::commands::list_rework_requests,
             housecat_lib::commands::update_rework_request,
+            // Revision-checked edits
+            housecat_lib::commands::apply_segment_edit,
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,

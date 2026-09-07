@@ -14,6 +14,7 @@ pub mod qa;
 pub mod settings;
 pub mod watcher;
 pub mod character;
+pub mod edit;
 
 pub use secrets::*;
 pub use project::*;
@@ -27,3 +28,4 @@ pub use qa::*;
 pub use settings::*;
 pub use watcher::*;
 pub use character::*;
+pub use edit::*;

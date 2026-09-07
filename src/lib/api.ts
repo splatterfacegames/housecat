@@ -54,6 +54,7 @@ import type {
   VoiceContext,
   VoiceConsistencyResult,
 } from '../types';
+import type { EditRequest, EditResponse } from '../types/operation';
 import { emptyCardData } from '../types';
 
 import {
@@ -144,6 +145,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'backup_project', 'restore_project', 'restore_project_portable', 'list_project_files',
   'get_project_stats', 'calculate_project_stats', 'pretranslate_project', 'get_segment',
   'list_segments_by_file', 'list_segments_by_project', 'update_segment_target',
+  'apply_segment_edit',
   'confirm_segment', 'lock_segment', 'get_segment_with_context', 'add_segment_note',
   'get_segment_notes', 'find_in_project', 'replace_in_project', 'create_tm', 'get_tm',
   'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
@@ -436,6 +438,28 @@ export const projectApi = {
 // =============================================================================
 
 export const segmentApi = {
+  /**
+   * A revision-checked edit: the caller presents the revision it read, and the
+   * backend refuses the write if the segment has moved on. The outcome says
+   * which happened rather than throwing, so a conflict is a value the editor
+   * can hold a draft against.
+   *
+   * Browser mode has no operation log to check against, so it has no honest
+   * answer here and says so instead of pretending the edit landed.
+   */
+  applyEdit: async (
+    request: EditRequest,
+    options: ApiInvokeOptions = { notification: 'interactive' }
+  ): Promise<EditResponse> => {
+    if (!Number.isSafeInteger(request.expected_revision)) {
+      throw new Error('Edit revision must be a safe integer');
+    }
+    if (!isTauri()) {
+      throw new Error('Revision-checked edits require the desktop application');
+    }
+    return invoke('apply_segment_edit', { request }, options);
+  },
+
   get: async (id: string): Promise<Segment | null> => {
     if (isTauri()) {
       return invoke('get_segment', { id }, { notification: 'interactive' });
