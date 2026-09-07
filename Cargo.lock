@@ -3229,7 +3229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -5527,7 +5527,7 @@ checksum = "ab16f14aed21ee8bfd8ec22513f7287cd4a91aa92e44edfe2c17ddd004e92607"
 [[package]]
 name = "tools-frontend-contracts"
 version = "0.1.0"
-source = "git+https://github.com/jethac/tools-frontend-stack?rev=03e947421f5f863dca22aec7ee77b8f0e296d1a8#03e947421f5f863dca22aec7ee77b8f0e296d1a8"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
 dependencies = [
  "flatbuffers",
  "serde",
@@ -5537,7 +5537,7 @@ dependencies = [
 [[package]]
 name = "tools-frontend-host-tauri"
 version = "0.1.0"
-source = "git+https://github.com/jethac/tools-frontend-stack?rev=03e947421f5f863dca22aec7ee77b8f0e296d1a8#03e947421f5f863dca22aec7ee77b8f0e296d1a8"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
 dependencies = [
  "flatbuffers",
  "serde",
@@ -6167,7 +6167,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

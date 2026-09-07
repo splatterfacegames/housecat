@@ -22,7 +22,7 @@ tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
-tools-frontend-host-tauri = { git = "https://github.com/jethac/tools-frontend-stack", rev = "03e947421f5f863dca22aec7ee77b8f0e296d1a8" }
+tools-frontend-host-tauri = { git = "https://github.com/jethac/tools-frontend-stack", rev = "bdade495f02b27203bf3b9b80396a93f10e63c14" }
 tauri-plugin-log = "2.0.0-rc.2"
 
 # Serialization (command shims)
