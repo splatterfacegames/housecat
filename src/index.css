@@ -291,6 +291,21 @@ a:hover {
   }
 }
 
+/* `blink` and `slideInRight` used to be injected as <style> elements at
+   runtime. Tauri adds a nonce to the desktop style-src, which disables the
+   policy's 'unsafe-inline', so those elements were silently blocked and the
+   animations never ran in the native app. Keyframes belong in the bundled
+   stylesheet, which is 'self'. */
+@keyframes blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+
+@keyframes slideInRight {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
 .animate-fade-in {
   animation: fadeIn 0.15s ease-out;
 }

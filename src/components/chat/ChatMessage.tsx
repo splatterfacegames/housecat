@@ -294,17 +294,7 @@ export function ChatMessage({ message, onUseAsPrompt }: ChatMessageProps) {
   );
 }
 
-// Add CSS animation for streaming cursor
-const style = document.createElement('style');
-style.textContent = `
-  @keyframes blink {
-    0%, 50% { opacity: 1; }
-    51%, 100% { opacity: 0; }
-  }
-`;
-if (!document.head.querySelector('style[data-chat-message]')) {
-  style.setAttribute('data-chat-message', 'true');
-  document.head.appendChild(style);
-}
+// The streaming cursor's `blink` keyframes live in index.css: a <style>
+// element injected here was blocked by the desktop CSP nonce policy.
 
 export default ChatMessage;

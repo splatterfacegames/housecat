@@ -647,17 +647,8 @@ export const SegmentHistoryPanel = memo(function SegmentHistoryPanel() {
         </div>
       )}
 
-      {/* Animation keyframes */}
-      <style>{`
-        @keyframes slideInRight {
-          from {
-            transform: translateX(100%);
-          }
-          to {
-            transform: translateX(0);
-          }
-        }
-      `}</style>
+      {/* `slideInRight` keyframes live in index.css: a <style> element here was
+          blocked by the desktop CSP nonce policy. */}
     </div>
   );
 });
