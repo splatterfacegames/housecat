@@ -525,6 +525,11 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
             )?;
         }
 
+        // Version 7: versioned translation prompts.
+        7 => {
+            conn.execute_batch(TRANSLATION_PROMPT_TABLES)?;
+        }
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -1912,6 +1917,34 @@ CREATE TABLE IF NOT EXISTS character_phase_boundaries (
 
 CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
 CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
+"#;
+
+/// Schema v7: versioned translation prompts.
+///
+/// Self-contained, so unlike the voice model it needs no ALTERs and no
+/// second-pass indexes. Defined here and in SCHEMA_SQL, per this module's
+/// existing idiom.
+const TRANSLATION_PROMPT_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS translation_prompts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    model_target TEXT, -- optional: target model/provider (e.g., "gpt-4", "ollama:llama3")
+    system_prompt TEXT NOT NULL,
+    user_template TEXT NOT NULL, -- placeholders: {source}, {target}, {character}, {context_before}, {context_after}
+    character_card_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of character card UUIDs
+    parent_id TEXT, -- links to previous version
+    is_deleted INTEGER NOT NULL DEFAULT 0, -- soft delete flag
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (parent_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tp_name ON translation_prompts(name);
+CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_target);
+CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
+CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
+CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
 "#;
 
 const CHARACTER_CARD_TABLES: &str = r#"

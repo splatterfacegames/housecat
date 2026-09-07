@@ -4,6 +4,7 @@
 //! user-level operation lives here, so the Tauri commands, the CLI, and the
 //! MCP tools are all thin callers of the same code and cannot drift apart.
 
+pub mod character;
 pub mod git_diff;
 pub mod pretranslate;
 pub mod tm_match;

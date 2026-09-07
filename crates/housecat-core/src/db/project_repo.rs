@@ -70,6 +70,19 @@ impl<'a> ProjectRepository<'a> {
         }
     }
 
+    /// Get a project with its counters recalculated from current segments.
+    ///
+    /// `get_project` returns the stats column as stored, which is a snapshot
+    /// taken at import time and stale the moment a segment is translated.
+    pub fn get_project_with_live_stats(&self, id: &Uuid) -> DbResult<Option<Project>> {
+        let mut result = self.get_project(id)?;
+        if let Some(project) = result.as_mut() {
+            let conn = self.db.get()?;
+            project.stats = Self::compute_stats(&conn, id)?;
+        }
+        Ok(result)
+    }
+
     /// List all projects
     pub fn list_projects(&self) -> DbResult<Vec<Project>> {
         let conn = self.db.get()?;

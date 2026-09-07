@@ -27,6 +27,11 @@ pub mod mt;
 // Retry and failure-handling helpers
 pub mod resilience;
 
+// File-based character cards, and the one-shot ingest that moves them into
+// the database. Referenced by services::character, which is otherwise the
+// voice character CRUD both front ends use.
+pub mod character;
+
 // Project context (metadata, guidelines)
 pub mod project_context;
 

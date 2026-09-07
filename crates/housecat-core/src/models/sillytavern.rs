@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::character::CharacterVoiceProfile;
 
 // ============================================================
 // Card
@@ -143,7 +144,7 @@ pub struct ExampleLine {
 
 /// The distilled description of a character phase's voice.
 ///
-/// The first five fields are the legacy file-card voice profile's; the
+/// This is a **strict superset** of [`CharacterVoiceProfile`]: the first five
 /// fields are exactly that type's fields, so a legacy `.housecat/characters`
 /// file card converts in both directions without loss. Everything below them is
 /// new.
@@ -192,9 +193,42 @@ pub struct VoiceSpec {
 }
 
 impl VoiceSpec {
+    /// Project this spec back down to the legacy file-card voice profile.
+    ///
+    /// Only the five legacy fields survive, by construction — this is the lossy
+    /// direction, and it is lossless for a spec that came from a legacy card.
+    pub fn to_voice_profile(&self) -> CharacterVoiceProfile {
+        CharacterVoiceProfile {
+            formality: self.formality.clone(),
+            speech_patterns: self.speech_patterns.clone(),
+            pronouns: self.pronouns.clone(),
+            sentence_endings: self.sentence_endings.clone(),
+            notes: self.notes.clone(),
+        }
+    }
+
     /// True when the spec carries nothing at all.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+impl From<&CharacterVoiceProfile> for VoiceSpec {
+    fn from(profile: &CharacterVoiceProfile) -> Self {
+        Self {
+            formality: profile.formality.clone(),
+            speech_patterns: profile.speech_patterns.clone(),
+            pronouns: profile.pronouns.clone(),
+            sentence_endings: profile.sentence_endings.clone(),
+            notes: profile.notes.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<CharacterVoiceProfile> for VoiceSpec {
+    fn from(profile: CharacterVoiceProfile) -> Self {
+        Self::from(&profile)
     }
 }
 
@@ -460,6 +494,37 @@ mod tests {
         card.data.name = "Miyako".to_string();
         card.data.mes_example = "She said something. Then she left.".to_string();
         assert!(distill(&card).example_lines.is_empty());
+    }
+
+    /// The legacy file card must survive a trip through `VoiceSpec` unchanged,
+    /// which is what makes the file-based cards ingestible without data loss.
+    #[test]
+    fn legacy_voice_profile_round_trips_through_voice_spec_losslessly() {
+        let profile = CharacterVoiceProfile {
+            formality: "formal".to_string(),
+            speech_patterns: "Uses archaic language".to_string(),
+            pronouns: "she/her".to_string(),
+            sentence_endings: "Often ends with ...".to_string(),
+            notes: "A noble character".to_string(),
+        };
+        let spec = VoiceSpec::from(&profile);
+        let back = spec.to_voice_profile();
+
+        assert_eq!(back.formality, profile.formality);
+        assert_eq!(back.speech_patterns, profile.speech_patterns);
+        assert_eq!(back.pronouns, profile.pronouns);
+        assert_eq!(back.sentence_endings, profile.sentence_endings);
+        assert_eq!(back.notes, profile.notes);
+    }
+
+    /// The default legacy profile also round-trips, including its "neutral"
+    /// formality default.
+    #[test]
+    fn default_legacy_voice_profile_round_trips() {
+        let profile = CharacterVoiceProfile::default();
+        let back = VoiceSpec::from(&profile).to_voice_profile();
+        assert_eq!(back.formality, "neutral");
+        assert_eq!(back.notes, "");
     }
 
     /// A spec persisted before extra fields existed must still load.

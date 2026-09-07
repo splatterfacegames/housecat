@@ -494,7 +494,33 @@ CREATE TABLE IF NOT EXISTS character_phase_boundaries (
 
 CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
 CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
+
+-- ============================================================
+-- Versioned translation prompts (v7). Also created by migration 7
+-- for existing databases.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS translation_prompts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    model_target TEXT, -- optional: target model/provider (e.g., "gpt-4", "ollama:llama3")
+    system_prompt TEXT NOT NULL,
+    user_template TEXT NOT NULL, -- placeholders: {source}, {target}, {character}, {context_before}, {context_after}
+    character_card_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of character card UUIDs
+    parent_id TEXT, -- links to previous version
+    is_deleted INTEGER NOT NULL DEFAULT 0, -- soft delete flag
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (parent_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tp_name ON translation_prompts(name);
+CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_target);
+CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
+CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
+CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;

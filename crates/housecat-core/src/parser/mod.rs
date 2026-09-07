@@ -115,3 +115,58 @@ pub fn write_file_by_format(path: &Path, file: &ParsedFile) -> ParserResult<()> 
         ))),
     }
 }
+
+/// Build a `ParsedFile` from database segments for whole-file export.
+///
+/// The inverse of the projection import performs, and the export half of the
+/// round trip the speaker-attribution contract requires: extraction is
+/// non-destructive, so **write-back must be faithful**.
+///
+/// Two fields exist for that and are easy to drop by accident:
+///
+/// - `properties` is every format's write-back context — VTT timecodes and cue
+///   settings, CSV verbatim fields and quoting, PO references and flags,
+///   Android quantities, Markdown block types. Dropping it does not fail
+///   loudly; it silently replaces real values with whatever each writer
+///   synthesizes when the key is missing, which for a subtitle means invented
+///   timings.
+/// - `speaker` is the raw tag the parser observed, carried back out exactly as
+///   it came in. The *resolved* character (`Segment::speaker_id`) is
+///   deliberately not consulted: alias resolution is HouseCat's interpretation
+///   of the file, not something to write into the client's deliverable.
+///
+/// A segment with no properties and no speaker tag — every segment in every
+/// format without a speaker convention — projects exactly as it did before.
+pub fn segments_to_parsed_file(
+    segments: &[crate::models::Segment],
+    format: FileFormat,
+    filename: &str,
+    file_properties: &std::collections::HashMap<String, String>,
+) -> ParsedFile {
+    ParsedFile {
+        segments: segments
+            .iter()
+            .map(|s| ParsedSegment {
+                speaker: s.speaker_raw.clone(),
+                id: s.metadata.original_id.clone(),
+                source: s.source.clone(),
+                target: s.target.clone(),
+                state: None,
+                notes: Vec::new(),
+                context: s.metadata.resname.clone(),
+                max_length: s.metadata.max_length,
+                properties: s.metadata.properties.clone(),
+            })
+            .collect(),
+        source_lang: None,
+        target_lang: None,
+        format,
+        metadata: FileMetadata {
+            original_file: Some(filename.to_string()),
+            // The parser's own file-level context, without which a format that
+            // rebuilds from a template — VTT refuses outright — cannot export.
+            properties: file_properties.clone(),
+            ..Default::default()
+        },
+    }
+}

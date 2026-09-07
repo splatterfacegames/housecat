@@ -11,6 +11,7 @@ pub mod glossary_repo;
 pub mod migrations;
 pub mod project_backup;
 pub mod project_repo;
+pub mod prompt_repo;
 pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
@@ -19,6 +20,7 @@ pub mod voice_repo;
 pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
 pub use voice_repo::VoiceRepository;
+pub use prompt_repo::PromptRepository;
 pub use connection::*;
 pub use datetime::{parse_datetime, parse_datetime_opt};
 
