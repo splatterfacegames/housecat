@@ -437,6 +437,24 @@ export const projectApi = {
 // Segment Commands
 // =============================================================================
 
+/**
+ * A revision-checked write lost: the committed segment moved on from the
+ * revision the caller presented.
+ *
+ * A distinct type rather than a message because the caller has to treat it
+ * differently from a transport failure — the draft is still wanted, and
+ * retrying would overwrite whatever landed instead.
+ */
+export class SegmentRevisionConflict extends Error {
+  constructor() {
+    super(
+      'Translation conflict: the committed segment changed. Your draft is preserved; ' +
+      'copy it before discarding and reloading.'
+    );
+    this.name = 'SegmentRevisionConflict';
+  }
+}
+
 export const segmentApi = {
   /**
    * A revision-checked edit: the caller presents the revision it read, and the
@@ -486,17 +504,48 @@ export const segmentApi = {
       : mockSegments;
   },
 
+  /**
+   * Write a segment's target.
+   *
+   * With `expectedRevision` this goes through the revision-checked path and
+   * throws SegmentRevisionConflict if the segment moved — what the editor
+   * wants for the draft a translator is holding. Without one it is the plain
+   * write, which is what a bulk operation over rows nobody is editing wants:
+   * there is no draft to protect and no revision the caller has read.
+   *
+   * Returns the acknowledged segment for a checked write, so the caller can
+   * carry the new revision forward; null when there was nothing to check
+   * against.
+   */
   updateTarget: async (
     id: string,
     target: string,
     status: SegmentStatus,
-    options: ApiInvokeOptions = { notification: 'interactive' }
-  ): Promise<void> => {
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision?: number
+  ): Promise<Segment | null> => {
+    if (isTauri() && expectedRevision !== undefined) {
+      if (!Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const response = await invoke<EditResponse>('apply_segment_edit', {
+        request: {
+          operation_id: crypto.randomUUID(),
+          segment_id: id,
+          expected_revision: expectedRevision,
+          patch: { target: { set: target }, status: { set: status } },
+        },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return response.outcome.applied.value.segment as unknown as Segment;
+    }
     if (isTauri()) {
       return invoke('update_segment_target', { id, target, status }, options);
     }
     await delay(50);
     mockState.updateSegment(id, target, status);
+    return null;
   },
 
   confirm: async (
