@@ -1,6 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { Button, WorkspaceShell, createBrowserPreferenceAdapter, type DockWindowHost, type DockLayout, type DockPanel, type ThemeName } from '@jethac/tools-frontend-stack/ui';
-import '@jethac/tools-frontend-stack/ui/styles.css';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -63,9 +62,16 @@ export function HousecatWorkspace({ navigation, children, theme, windowHost, onD
   return <div className="relative h-full min-h-0 flex-1"><div className="h-full" inert={isTransitioning || frozen} aria-busy={isTransitioning || frozen}><WorkspaceShell title={currentProject ? `HouseCat · ${currentProject.name}` : 'HouseCat'} {...(nonce ? { nonce } : {})}
     theme={theme} {...(onDockLayoutChange ? { onDockLayoutChange } : {})} panels={panels} docking={docking} actions={actions} menus={housecatMenus}
     headerTools={<>{headerTools}<Button type="button" variant="ghost" size="sm" onClick={useUIStore.getState().openSettingsModal} title={user?.email ?? 'Account settings'}>Settings</Button></>}
-    status={<>
-      <span>{currentProject ? 'Ready' : 'No project open'}</span>
-      {currentProject && currentSegment && <span>Segment {currentSegment.segment_number + 1} of {filteredSegments.length} · {currentSegment.status}</span>}
-      {currentProject && <span>{currentProject.source_lang.toUpperCase()} → {currentProject.target_lang.toUpperCase()} · {currentProject.stats.translated_segments}/{currentProject.stats.total_segments}</span>}
-    </>} /></div>{isTransitioning && <div role="status" className="absolute inset-0 flex items-center justify-center" style={{ background: 'var(--hc-bg-page)', opacity: 0.9 }}>Changing project…</div>}</div>;
+    // One string rather than adjacent spans: the shell lays the status content
+    // out itself and neither its own spacing nor ours reached between them, so
+    // the parts ran together as "ReadySegment 1 of 3 · draftJA → EN".
+    status={[
+      currentProject ? 'Ready' : 'No project open',
+      currentProject && currentSegment
+        ? `Segment ${currentSegment.segment_number + 1} of ${filteredSegments.length} · ${currentSegment.status}`
+        : null,
+      currentProject
+        ? `${currentProject.source_lang.toUpperCase()} → ${currentProject.target_lang.toUpperCase()} · ${currentProject.stats.translated_segments}/${currentProject.stats.total_segments}`
+        : null,
+    ].filter(Boolean).join(' · ')} /></div>{isTransitioning && <div role="status" className="absolute inset-0 flex items-center justify-center" style={{ background: 'var(--hc-bg-page)', opacity: 0.9 }}>Changing project…</div>}</div>;
 }

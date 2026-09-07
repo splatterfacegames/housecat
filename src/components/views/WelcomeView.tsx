@@ -38,12 +38,6 @@ const titleStyle: CSSProperties = {
   margin: 0,
 };
 
-const subtitleStyle: CSSProperties = {
-  fontSize: '14px',
-  color: 'var(--hc-text-subtle)',
-  marginTop: '2px',
-};
-
 const buttonGroupStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -310,7 +304,6 @@ export function WelcomeView() {
         <div style={headerStyle}>
           <div>
             <h1 style={titleStyle}>Projects</h1>
-            <p style={subtitleStyle}>Manage your translation projects</p>
           </div>
           <div style={buttonGroupStyle}>
             <button

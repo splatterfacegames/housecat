@@ -402,9 +402,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       <div
         style={{
           flex: 1,
-          minHeight: 0,
+          // Target carries a header and an action row that Source does not, so
+          // an equal flex share left its text band about 40px tall and clipped
+          // the translation mid-glyph. Two lines is the floor.
+          minHeight: '76px',
           overflow: 'hidden',
-          padding: '16px',
+          padding: 'var(--hc-space-3)',
           backgroundColor: isOverLimit ? 'rgba(254, 202, 202, 0.2)' : undefined,
         }}
       >
