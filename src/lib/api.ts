@@ -1977,3 +1977,33 @@ export const api = {
 };
 
 export default api;
+
+export const secretsApi = {
+  set: async (key: string, value: string): Promise<void> => {
+    if (isTauri()) {
+      // `key` names the credential ("deepl_api_key"); the value never reaches
+      // diagnostics, which is the whole point of storing it out of band.
+      return invoke('set_secret', { key, value }, {
+        notification: 'interactive',
+        operation: 'secrets.set',
+        context: { key },
+      });
+    }
+    if (value) {
+      localStorage.setItem(`housecat_secret_${key}`, value);
+    } else {
+      localStorage.removeItem(`housecat_secret_${key}`);
+    }
+  },
+
+  get: async (key: string): Promise<string | null> => {
+    if (isTauri()) {
+      return invoke('get_secret', { key }, {
+        notification: 'interactive',
+        operation: 'secrets.get',
+        context: { key },
+      });
+    }
+    return localStorage.getItem(`housecat_secret_${key}`);
+  },
+};

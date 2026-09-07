@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useAppTheme } from './hooks/useAppTheme';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
@@ -7,8 +8,7 @@ import { useKeyboardShortcuts } from './hooks';
 
 // Layout components
 import { Sidebar } from './components/layout/Sidebar';
-import { Header } from './components/layout/Header';
-import { StatusBar } from './components/layout/StatusBar';
+import { HousecatWorkspace } from './components/workspace/HousecatWorkspace';
 
 // Main content views
 import { WelcomeView } from './components/views/WelcomeView';
@@ -34,10 +34,10 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
 import { StoreNotifications } from './components/notifications/StoreNotifications';
 
-import { CommandPalette } from './components/command/CommandPalette';
 import { GlobalDialogs } from './components/layout/GlobalDialogs';
 
 function App() {
+  const effectiveTheme = useAppTheme();
   const {
     currentView,
     settingsModalOpen,
@@ -162,21 +162,16 @@ function App() {
   return (
     <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
       {/* Header */}
-      <Header />
-
-      {/* Main content area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Sidebar - only show when project is open */}
-        {currentProject && <Sidebar />}
-
-        {/* Main content */}
-        <main className="flex-1 overflow-hidden flex flex-col">
-          {renderMainContent()}
-        </main>
-      </div>
-
-      {/* Status bar */}
-      <StatusBar />
+      {/* The shared workbench: header, menus, status line, docking and the
+          Cmd/Ctrl+K palette. Navigation and the active view stay ours. */}
+      <HousecatWorkspace
+        theme={effectiveTheme}
+        navigation={
+          currentProject ? <Sidebar /> : <p className="p-4">Open or create a project to begin.</p>
+        }
+      >
+        {renderMainContent()}
+      </HousecatWorkspace>
       
       {/* Modals */}
       {settingsModalOpen && <SettingsModal />}
@@ -194,7 +189,6 @@ function App() {
 
       {/* Dialogs reachable from any view */}
       <GlobalDialogs />
-      <CommandPalette />
 
       {/* File watcher notifications */}
       {currentProject && <NewFilesNotification />}

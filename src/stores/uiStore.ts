@@ -10,15 +10,18 @@ import { devtools, persist } from 'zustand/middleware';
 import type { Theme } from '../types';
 
 type ViewType = 
+  | 'context'
   | 'editor'
   | 'project-settings'
   | 'tm'
   | 'glossary'
   | 'characters'
+  | 'voice'
+  | 'prompts'
   | 'git'
   | 'qa';
 
-type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes';
+type PanelType = 'tm' | 'glossary' | 'qa' | 'mt' | 'notes' | 'chat';
 type TmPanelTab = 'matches' | 'concordance';
 
 /** Track which panels have their content collapsed (header only) */
@@ -105,6 +108,14 @@ interface UIState {
   setRightPanelWidth: (width: number) => void;
   setActiveRightPanel: (panel: PanelType) => void;
   setTmPanelTab: (tab: TmPanelTab) => void;
+  /**
+   * Raised every time a panel is explicitly asked for.
+   *
+   * Selecting the panel that is already active changes no other state, so a
+   * dock watching `activeRightPanel` alone cannot tell "reveal this" from a
+   * re-render. The counter gives it an edge to act on.
+   */
+  rightPanelRequestId: number;
   openConcordanceSearch: () => void;
   togglePanelCollapsed: (panel: PanelType) => void;
   isPanelCollapsed: (panel: PanelType) => boolean;
@@ -188,6 +199,7 @@ export const useUIStore = create<UIState>()(
         rightPanelOpen: true,
         rightPanelWidth: 320,
         activeRightPanel: 'tm',
+        rightPanelRequestId: 0,
         tmPanelTab: 'matches' as TmPanelTab,
         collapsedPanels: {
           tm: false,
@@ -195,6 +207,7 @@ export const useUIStore = create<UIState>()(
           qa: false,
           mt: false,
           notes: false,
+          chat: false,
         } as CollapsedPanels,
         
         lastSearch: null,
@@ -238,7 +251,11 @@ export const useUIStore = create<UIState>()(
         setLeftPanelWidth: (width) => set({ leftPanelWidth: width }),
         toggleRightPanel: () => set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
         setRightPanelWidth: (width) => set({ rightPanelWidth: width }),
-        setActiveRightPanel: (panel) => set({ activeRightPanel: panel, rightPanelOpen: true }),
+        setActiveRightPanel: (panel) => set(state => ({
+          activeRightPanel: panel,
+          rightPanelOpen: true,
+          rightPanelRequestId: state.rightPanelRequestId + 1,
+        })),
         setTmPanelTab: (tab) => set({ tmPanelTab: tab }),
         openConcordanceSearch: () => set({ 
           activeRightPanel: 'tm', 
