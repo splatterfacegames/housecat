@@ -122,14 +122,20 @@ and the review is about presentation versus logic rather than directory moves.
 acceptance items the acceptance record lists as outstanding, against the
 integrated tree rather than against `match-plan`.
 
-## Stage 1 was attempted and is blocked on a data-model decision
+## Corrected conclusion: replay onto master, do not merge into the foundation
 
-The merge was started on a branch off `shared-ui-foundation` and produced the
-expected 87 conflicts: 62 both-modified, 10 both-added, 6 added-by-master,
-5 deleted-by-us, 4 deleted-by-master. Git's rename detection matched most of
-the restructure's moves. Five files it could not match were merged by hand with
-`git merge-file`, and every one of them came back as a single whole-file
-conflict, because both lines rewrote them independently:
+An earlier revision of this document concluded that Stage 1 was blocked on
+choosing between the two lines' character models and renumbering schema
+versions. That conclusion came from merging in the wrong direction, and it is
+withdrawn. The measurements that produced it still stand; the interpretation
+does not.
+
+### What the merge attempt actually showed
+
+Merging `origin/master` into the foundation produced the expected 87 conflicts.
+Git's rename detection matched most of the restructure's moves; the five it
+could not were merged by hand with `git merge-file`, and every one came back as
+a single whole-file conflict, because both lines had rewritten them:
 
 | File | base | origin/master | foundation |
 | --- | --- | --- | --- |
@@ -139,47 +145,92 @@ conflict, because both lines rewrote them independently:
 | `parser/mod.rs` | 33 | 42 | 158 |
 | `db/mod.rs` | 24 | 32 | 106 |
 
-That prompted a check of the database schema, which is where the merge stops
-being mechanical.
+That is the real objection to merging, and it is not about effort. When a whole
+file conflicts, resolving it means picking a side, so git reports the tree as
+merged while every fix living in the discarded side is silently gone. The merge
+gives its strongest false confidence exactly where the risk is highest.
 
-### The two lines are not database-compatible
+### Why porting master's fixes into the foundation is also wrong
 
-`SCHEMA_VERSION` is **6** on the foundation line and **3** on `origin/master`.
-Both lines advanced the same integer through different DDL, so the version
-number does not identify a shape. Neither table set is a subset of the other:
+The obvious alternative — keep the foundation as trunk and port master's fixes
+across — was tested with a first-pass classifier over all 227 non-merge commits,
+checking whether each commit's added lines appear anywhere in `match-plan`. It
+reported 202 absent, which looks like a catastrophic gap.
 
-- Foundation only: `characters`, `character_phases`, `character_aliases`,
-  `character_phase_boundaries`, `project_characters`, `character_card_groups`,
-  `segment_revisions`, `translation_prompts`.
-- `origin/master` only: `speaker_card_links`, `character_card_revisions`,
-  `rework_requests`, `restore_journal`.
+It is not. Spot-checking dissolved it. `aa391b81`, "Stop stats refresh from
+resetting the editor selection", changes two `useEffect` dependency arrays from
+whole objects to ids so a stats refresh cannot reload segments mid-edit. The
+migration line already depends on `[currentFileId, currentProjectId,
+hasSegments]` — it never had that bug, having solved the same class of problem
+independently. The classifier flagged it absent because the text differs, not
+because the fix is missing.
 
-These are competing designs for the same domain. The foundation carries the
-Voice model that `CLAUDE.md` documents as authoritative — ordered phases,
-`VoiceScope::compare` as the single in-voice decision, boundaries never
-inferred — plus `segment_revisions`, which backs the revision-checked editing
-this migration hardened. `origin/master` carries a different speaker/character
-card design plus its restore-journal and rework-request hardening.
+So the two lines are not a trunk and a stale branch. They are siblings that
+independently fixed overlapping problems, and in places the migration line's
+answer is the better one: its editor ownership handles multi-window native
+transfer, which master's single-window ownership never had to. Any port-based
+plan needs a semantic judgement per commit, across 147 candidates, with silent
+loss as the failure mode. That is the merge's failure, paid for more slowly.
 
-The breakage is concrete, not theoretical. Foundation migration arm 4 runs
-`ALTER TABLE translation_prompts ADD COLUMN is_deleted`, and
-`translation_prompts` is a table `origin/master` never creates. A database
-written by the master line reports version 3, so merged code targeting 6 would
-skip arm 3 — which is what creates those tables — and then run arm 4 against
-tables that do not exist. Master-line databases cannot be opened by the
-foundation line, and the reverse fails for the same reason in mirror image.
+### The replay direction removes the failure mode
 
-### What has to be decided before Stage 1 can finish
+Branch from `origin/master` and replay the migration line onto it instead.
+Master's 259 commits are then the base rather than an input, so no fix of theirs
+can be dropped by construction, and no per-commit triage is needed at all.
 
-1. **Which character/speaker model survives**, or how the two are unified. This
-   is a product decision with data consequences, not a conflict resolution.
-2. **How schema versions are renumbered** so that an existing database from
-   either line is recognised and migrated into the unified shape, rather than
-   being fed migrations written for a different lineage.
-3. Only then the code merge, validated against the union of both test suites.
+This is tractable because the restructure is mechanical. Rename detection
+between the base and the foundation finds 50 moved files, 16 of them byte
+identical and most at 90% similarity or better, so applying the crate split to
+master's tree moves *master's* versions of those files and carries all 259
+commits' content with them.
 
-Resolving the 87 conflicts before those answers exist would produce a tree that
-compiles and whose tests may well pass, while silently failing to open real
-users' databases. The merge was therefore aborted and the branch deleted; no
-half-resolved state was left behind. Everything above is reproducible from the
-two refs.
+It also dissolves the schema problem rather than deciding it. Comparing the two
+schemas table by table, 17 tables are shared and only four differ:
+
+| Table | Difference | Under replay |
+| --- | --- | --- |
+| `segments` | foundation adds `speaker_id`, `phase_id`, `speaker_raw`, `speaker_source`, `phase_source` | additive, becomes a new arm above master's v3 |
+| `translation_units` | foundation adds `voice_character_key`, `voice_phase_key` | additive, same |
+| `project_files` | master adds `metadata` | already in the base, kept for free |
+| `character_cards` | genuinely different | the one decision, below |
+
+Every foundation-only table — `characters`, `character_phases`,
+`character_aliases`, `character_phase_boundaries`, `project_characters`,
+`character_card_groups`, `segment_revisions`, `translation_prompts` — is by
+definition new to master and collides with nothing. Master keeps versions 1-3
+and the Voice model arrives as arms 4 and up, so a master database migrates
+forward through them normally. There is no renumbering and no lineage to detect.
+
+`character_cards` is the single genuine collision, and it is a name clash
+between two unrelated features rather than two designs for one:
+
+- master: `project_id`, `data` (a SillyTavern card payload), `avatar_path`,
+  `revision` — importing and storing character cards.
+- foundation: `group_id`, `voice_profile`, `vocabulary_notes`,
+  `example_segment_ids` — voice profiles feeding the match hierarchy.
+
+Both can exist. One of them needs a different name, and the foundation's is the
+better candidate to rename, since it belongs with `characters` and
+`character_phases`. That is a rename plus its call sites, not an architectural
+choice about which character model survives.
+
+## Sequence
+
+1. Branch from `origin/master`. Apply the crate split to its tree, moving
+   master's files into `crates/housecat-core` and wiring the modules. Mechanical,
+   and it preserves all 259 commits by moving their content.
+2. Replay the foundation's additive work: the headless CLI and MCP server, the
+   Voice model, LM Studio and OpenAI-compatible MT, the credential store,
+   backups, `translation_prompts`, `segment_revisions` — with their schema
+   changes as arms above master's v3, and the `character_cards` rename resolved.
+3. Replay the shared UI migration, this handoff's 77 commits. This is the real
+   conflict surface, roughly the 37 `src/components`, 10 `src/stores` and 8
+   `src/lib`/`hooks`/`types` files, and it is the part this handoff understands
+   best.
+4. Validate against the union of both test suites — master brings
+   `editorStore.test.ts` +1535, `MTPanel.test.tsx` +982, `projectStore.test.ts`
+   +530 and `tmStore.test.ts` +425, which the migration line has never run — then
+   repeat the native acceptance items against the integrated tree.
+
+Each step is independently verifiable, and none of them can silently discard a
+fix from either side.
