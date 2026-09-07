@@ -109,6 +109,26 @@ impl GitRepo {
         })
     }
 
+    /// Get file content as of HEAD, or `None` when HEAD has no such blob.
+    ///
+    /// A repository with no commits yet also yields `None`: nothing is tracked,
+    /// so every file reads as new rather than as an error.
+    pub fn get_file_at_head(&self, file_path: &str) -> GitResult<Option<String>> {
+        let Ok(head) = self.repo.head() else {
+            return Ok(None);
+        };
+        let commit = head.peel_to_commit()?;
+        let tree = commit.tree()?;
+
+        let entry = match tree.get_path(std::path::Path::new(file_path)) {
+            Ok(e) => e,
+            Err(_) => return Ok(None),
+        };
+
+        let blob = self.repo.find_blob(entry.id())?;
+        Ok(Some(String::from_utf8_lossy(blob.content()).to_string()))
+    }
+
     /// Get file content at a specific commit
     pub fn get_file_at_commit(&self, commit_id: &str, file_path: &str) -> GitResult<Option<String>> {
         let oid = Oid::from_str(commit_id)?;
