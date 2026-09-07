@@ -2,6 +2,7 @@
 //!
 //! Uses SQLite with rusqlite for local-first data storage.
 
+pub mod character_card_repo;
 pub mod character_repo;
 pub mod connection;
 pub mod datetime;
@@ -12,10 +13,20 @@ pub mod project_repo;
 pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
+pub mod voice_repo;
 
+pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
 pub use connection::*;
 pub use datetime::{parse_datetime, parse_datetime_opt};
+
+/// Read a UUID stored as text, reporting a column conversion failure rather
+/// than panicking on a malformed row.
+pub(crate) fn parse_db_uuid(s: &str) -> rusqlite::Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
 pub use glossary_repo::GlossaryRepository;
 pub use project_backup::{backup_project, restore_project, ProjectBackupError};
 pub use project_repo::ProjectRepository;
@@ -29,4 +40,49 @@ pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {
         migrations::MigrationError::Sqlite(rusqlite::Error::InvalidParameterName(e.to_string()))
     })?;
     migrations::migrate_with_backup(&mut conn, db.path())
+}
+
+/// Fixtures shared by repository tests.
+///
+/// `PRAGMA foreign_keys = ON`, so anything that writes a segment needs a real
+/// project and a real file to hang it off.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Database;
+    use uuid::Uuid;
+
+    /// Insert a minimal project row and return its id.
+    pub(crate) fn insert_test_project(db: &Database) -> Uuid {
+        let id = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO projects (id, name, source_lang, target_lang, path, settings)
+            VALUES (?, ?, 'ja-JP', 'en-US', '.', '{}')
+            "#,
+            rusqlite::params![id.to_string(), format!("test-project-{}", id)],
+        )
+        .unwrap();
+        id
+    }
+
+    /// Insert a minimal file row in a project and return its id.
+    pub(crate) fn insert_test_file(db: &Database, project_id: &Uuid) -> Uuid {
+        let id = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO project_files (id, project_id, filename, format, relative_path)
+            VALUES (?, ?, ?, 'txt', ?)
+            "#,
+            rusqlite::params![
+                id.to_string(),
+                project_id.to_string(),
+                format!("{}.txt", id),
+                format!("{}.txt", id),
+            ],
+        )
+        .unwrap();
+        id
+    }
 }

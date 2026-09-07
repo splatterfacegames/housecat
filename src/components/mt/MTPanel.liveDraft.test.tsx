@@ -58,7 +58,7 @@ const segment: Segment = {
   notes: [],
   created_at: '2026-09-01T00:00:00Z',
   modified_at: '2026-09-01T00:00:00Z',
-  modified_by: null,
+  modified_by: null, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null,
 };
 
 const project: Project = {

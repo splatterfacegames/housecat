@@ -17,7 +17,26 @@ export interface Segment {
   modified_at: string;
   /** Rust model always emits this nullable actor field. */
   modified_by: string | null;
+  /**
+   * Speaker tag exactly as the source file carried it. Never normalized and
+   * never alias-resolved; null means the file had no unambiguous marker.
+   */
+  speaker_raw: string | null;
+  /** Character this segment resolved to, once an alias matched. */
+  speaker_id: string | null;
+  /** How `speaker_id` was arrived at. */
+  speaker_source: AttributionSource | null;
+  /** Narrative phase in force for this segment's speaker. */
+  phase_id: string | null;
+  /** How `phase_id` was arrived at. */
+  phase_source: PhaseSource | null;
 }
+
+/** Mirrors the backend `AttributionSource` enum. */
+export type AttributionSource = 'parser' | 'alias' | 'manual';
+
+/** Mirrors the backend `PhaseSource` enum. */
+export type PhaseSource = 'boundary' | 'default' | 'manual';
 
 /** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
 export type SegmentStatus =

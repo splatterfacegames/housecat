@@ -3,7 +3,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
-use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus};
+use crate::models::{MatchInfo, Segment, SegmentMetadata, SegmentNote, SegmentStatus, AttributionSource, PhaseSource};
 
 use super::{Database, DbResult};
 
@@ -29,8 +29,8 @@ impl<'a> SegmentRepository<'a> {
         conn.execute(
             r#"
             INSERT INTO segments 
-            (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, file_id, project_id, idx, source, target, status, locked, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 segment.id.to_string(),
@@ -47,6 +47,11 @@ impl<'a> SegmentRepository<'a> {
                 segment.created_at.to_rfc3339(),
                 segment.modified_at.to_rfc3339(),
                 segment.modified_by,
+                segment.speaker_raw,
+                segment.speaker_id.map(|v| v.to_string()),
+                segment.speaker_source.map(|v| v.as_str()),
+                segment.phase_id.map(|v| v.to_string()),
+                segment.phase_source.map(|v| v.as_str()),
             ],
         )?;
         Ok(())
@@ -266,8 +271,8 @@ impl<'a> SegmentRepository<'a> {
             let mut stmt = tx.prepare(
                 r#"
                 INSERT INTO segments
-                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, file_id, project_id, idx, source, target, status, locked, staged, match_info, notes, metadata, created_at, modified_at, modified_by, speaker_raw, speaker_id, speaker_source, phase_id, phase_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
@@ -292,6 +297,11 @@ impl<'a> SegmentRepository<'a> {
                     segment.created_at.to_rfc3339(),
                     segment.modified_at.to_rfc3339(),
                     segment.modified_by,
+                    segment.speaker_raw,
+                    segment.speaker_id.map(|v| v.to_string()),
+                    segment.speaker_source.map(|v| v.as_str()),
+                    segment.phase_id.map(|v| v.to_string()),
+                    segment.phase_source.map(|v| v.as_str()),
                 ])?;
             }
         }
@@ -464,6 +474,23 @@ impl<'a> SegmentRepository<'a> {
             created_at,
             modified_at,
             modified_by: row.get("modified_by")?,
+            speaker_raw: row.get("speaker_raw")?,
+            speaker_id: row
+                .get::<_, Option<String>>("speaker_id")?
+                .map(|s| crate::db::parse_db_uuid(&s))
+                .transpose()?,
+            speaker_source: row
+                .get::<_, Option<String>>("speaker_source")?
+                .as_deref()
+                .and_then(AttributionSource::from_db_str),
+            phase_id: row
+                .get::<_, Option<String>>("phase_id")?
+                .map(|s| crate::db::parse_db_uuid(&s))
+                .transpose()?,
+            phase_source: row
+                .get::<_, Option<String>>("phase_source")?
+                .as_deref()
+                .and_then(PhaseSource::from_db_str),
         })
     }
 }

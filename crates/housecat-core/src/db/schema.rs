@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS translation_units (
     origin TEXT,
     quality INTEGER CHECK (quality IS NULL OR (quality >= 1 AND quality <= 5)),
     metadata TEXT, -- JSON
+    -- Voice model (v6): the portable keys a match is scoped against.
+    voice_character_key TEXT,
+    voice_phase_key TEXT,
     FOREIGN KEY (tm_id) REFERENCES translation_memories(id) ON DELETE CASCADE
 );
 
@@ -188,6 +191,13 @@ CREATE TABLE IF NOT EXISTS segments (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     modified_by TEXT,
+    -- Voice model (v6). speaker_raw is the tag as the file carried it; the
+    -- resolved character and phase, and how each was arrived at, sit beside it.
+    speaker_raw TEXT,
+    speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL,
+    speaker_source TEXT,
+    phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL,
+    phase_source TEXT,
     FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -390,6 +400,100 @@ CREATE TABLE IF NOT EXISTS restore_journal (
     publish_path TEXT,
     publish_state TEXT NOT NULL DEFAULT 'not_started'
 );
+
+-- ============================================================
+-- Voice model (v6). Also created by migration 6 for existing
+-- databases; indexes over the columns added to segments and
+-- translation_units live only there.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS characters (
+    id TEXT PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,          -- portable slug, e.g. "tokimeki-4/miyako"
+    name TEXT NOT NULL,
+    series TEXT,
+    description TEXT,
+    is_placeholder INTEGER NOT NULL DEFAULT 0,   -- "???", "Voice", "Crowd"
+    default_phase_id TEXT,             -- no FK: avoids a circular FK with character_phases
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_char_name ON characters(name);
+CREATE INDEX IF NOT EXISTS idx_char_series ON characters(series);
+
+CREATE TABLE IF NOT EXISTS character_phases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    key TEXT NOT NULL,                 -- unique per character, e.g. "p3-yandere"
+    phase_index INTEGER NOT NULL,      -- narrative order, 0-based
+    name TEXT NOT NULL,
+    description TEXT,
+    card_format TEXT,                  -- 'sillytavern_v2' | 'sillytavern_v3' | 'housecat'
+    card_json TEXT,                    -- raw imported card, verbatim, never rewritten
+    voice_spec TEXT,                   -- JSON distilled spec used for prompting
+    example_segment_ids TEXT NOT NULL DEFAULT '[]',
+    legacy_file_id TEXT,               -- short id from .housecat/characters, for remapping
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (character_id, key),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cp_character ON character_phases(character_id, phase_index);
+CREATE INDEX IF NOT EXISTS idx_cp_legacy ON character_phases(legacy_file_id);
+
+CREATE TABLE IF NOT EXISTS character_aliases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    project_id TEXT,                   -- NULL = applies in every project
+    alias TEXT NOT NULL,               -- raw as authored
+    alias_normalized TEXT NOT NULL,    -- NFC + lowercase + whitespace-collapsed
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+-- One tag resolves to at most one character. Structural, not checked in code.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ca_unique
+    ON character_aliases(IFNULL(project_id, ''), alias_normalized);
+CREATE INDEX IF NOT EXISTS idx_ca_character ON character_aliases(character_id);
+
+CREATE TABLE IF NOT EXISTS project_characters (
+    project_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    default_phase_id TEXT,
+    PRIMARY KEY (project_id, character_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (default_phase_id) REFERENCES character_phases(id) ON DELETE SET NULL
+);
+
+-- The ONLY authoritative record of where a narrative phase begins. Written
+-- exclusively by services::voice::mark_phase_boundary; never inferred, never
+-- derived from segment text. A boundary applies from from_idx onward until the
+-- next boundary for the same character in the same file.
+CREATE TABLE IF NOT EXISTS character_phase_boundaries (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    phase_id TEXT NOT NULL,
+    from_idx INTEGER NOT NULL,         -- segment ordinal within file
+    from_segment_id TEXT,              -- anchor at authoring time; may dangle after reimport
+    note TEXT,                         -- why; the audit trail
+    decided_by TEXT NOT NULL DEFAULT 'human' CHECK (decided_by IN ('human','agent')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (file_id, character_id, from_idx),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (phase_id) REFERENCES character_phases(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
+CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
 "#;
 
 /// Current schema version

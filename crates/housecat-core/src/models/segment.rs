@@ -1,6 +1,7 @@
 //! Segment model - the core working unit in translation
 
 use chrono::{DateTime, Utc};
+use super::character::{AttributionSource, PhaseSource};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -39,6 +40,24 @@ pub struct Segment {
     pub modified_at: DateTime<Utc>,
     /// Who last modified (for future collaboration)
     pub modified_by: Option<String>,
+    /// Speaker tag exactly as it appeared in the source file — the evidence.
+    ///
+    /// Never normalized, never alias-resolved. `None` means the file carried no
+    /// unambiguous speaker marker; a parser never guesses.
+    #[serde(default)]
+    pub speaker_raw: Option<String>,
+    /// Character this segment is attributed to, once an alias resolved it.
+    #[serde(default)]
+    pub speaker_id: Option<Uuid>,
+    /// How [`Segment::speaker_id`] was arrived at.
+    #[serde(default)]
+    pub speaker_source: Option<AttributionSource>,
+    /// Narrative phase in force for this segment's speaker.
+    #[serde(default)]
+    pub phase_id: Option<Uuid>,
+    /// How [`Segment::phase_id`] was arrived at.
+    #[serde(default)]
+    pub phase_source: Option<PhaseSource>,
 }
 
 impl Segment {
@@ -61,6 +80,11 @@ impl Segment {
             created_at: now,
             modified_at: now,
             modified_by: None,
+            speaker_raw: None,
+            speaker_id: None,
+            speaker_source: None,
+            phase_id: None,
+            phase_source: None,
         }
     }
 

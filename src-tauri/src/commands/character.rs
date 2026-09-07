@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::CharacterRepository;
+use crate::db::CharacterCardRepository;
 use crate::models::{
     CharacterCard, CharacterCardData, CharacterCardRevision, ReworkAssignee, ReworkRequest,
     ReworkStatus, SpeakerMapping, StaleSegment, VoiceConsistencyResult, VoiceVerdict,
@@ -60,7 +60,7 @@ fn save_result_with_stale_count<E>(
 /// diagnostic.  The durable save error remains fatal; a derived read failure
 /// is represented by `stale_segment_count: None` in the committed response.
 fn save_character_card_inner(
-    repo: &CharacterRepository<'_>,
+    repo: &CharacterCardRepository<'_>,
     project_id: &Uuid,
     card_id: &Uuid,
     data: &CharacterCardData,
@@ -79,7 +79,7 @@ pub async fn list_character_cards(
     project_id: String,
 ) -> Result<Vec<CharacterCard>, String> {
     let project_id = parse_id(&project_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .list_cards(&project_id)
         .map_err(|e| e.to_string())
 }
@@ -90,7 +90,7 @@ pub async fn get_character_card(
     card_id: String,
 ) -> Result<Option<CharacterCard>, String> {
     let card_id = parse_id(&card_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .get_card(&card_id)
         .map_err(|e| e.to_string())
 }
@@ -108,7 +108,7 @@ pub async fn create_character_card(
     }
 
     let card = CharacterCard::new(project_id, name);
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .create_card(&card)
         .map_err(|e| e.to_string())?;
     Ok(card)
@@ -129,7 +129,7 @@ pub async fn save_character_card(
         return Err("A character card needs a name".to_string());
     }
 
-    let repo = CharacterRepository::new(&state.db);
+    let repo = CharacterCardRepository::new(&state.db);
     save_character_card_inner(
         &repo,
         &project_id,
@@ -149,7 +149,7 @@ pub async fn unlink_character_card(
 ) -> Result<(), String> {
     let project_id = parse_id(&project_id)?;
     let card_id = parse_id(&card_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .unlink_card_from_project(&project_id, &card_id)
         .map_err(|e| e.to_string())
 }
@@ -162,7 +162,7 @@ pub async fn delete_character_card_globally(
 ) -> Result<(), String> {
     let owner_project_id = parse_id(&owner_project_id)?;
     let card_id = parse_id(&card_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .delete_card_globally(&owner_project_id, &card_id)
         .map_err(|e| e.to_string())
 }
@@ -173,7 +173,7 @@ pub async fn list_character_card_revisions(
     card_id: String,
 ) -> Result<Vec<CharacterCardRevision>, String> {
     let card_id = parse_id(&card_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .list_revisions(&card_id)
         .map_err(|e| e.to_string())
 }
@@ -204,7 +204,7 @@ pub async fn import_character_card(
         card.avatar_path = Some(path.to_string_lossy().to_string());
     }
 
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .create_card(&card)
         .map_err(|e| e.to_string())?;
     Ok(card)
@@ -220,7 +220,7 @@ pub async fn export_character_card(
     spec: Option<String>,
 ) -> Result<String, String> {
     let card_id = parse_id(&card_id)?;
-    let card = CharacterRepository::new(&state.db)
+    let card = CharacterCardRepository::new(&state.db)
         .get_card(&card_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "That character card no longer exists".to_string())?;
@@ -261,7 +261,7 @@ pub async fn read_character_avatar(
     card_id: String,
 ) -> Result<Option<String>, String> {
     let card_id = parse_id(&card_id)?;
-    let card = CharacterRepository::new(&state.db)
+    let card = CharacterCardRepository::new(&state.db)
         .get_card(&card_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "That character card no longer exists".to_string())?;
@@ -287,7 +287,7 @@ pub async fn list_project_speakers(
     project_id: String,
 ) -> Result<Vec<SpeakerMapping>, String> {
     let project_id = parse_id(&project_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .list_speakers(&project_id)
         .map_err(|e| e.to_string())
 }
@@ -301,7 +301,7 @@ pub async fn set_speaker_card(
 ) -> Result<(), String> {
     let project_id = parse_id(&project_id)?;
     let card_id = card_id.as_deref().map(parse_id).transpose()?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .set_speaker_link(&project_id, &speaker, card_id.as_ref())
         .map_err(|e| e.to_string())
 }
@@ -313,7 +313,7 @@ pub async fn get_segment_character_card(
     segment_id: String,
 ) -> Result<Option<CharacterCard>, String> {
     let segment_id = parse_id(&segment_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .card_for_segment(&segment_id)
         .map_err(|e| e.to_string())
 }
@@ -337,7 +337,7 @@ pub async fn get_segment_voice_context(
     segment_id: String,
 ) -> Result<Option<VoiceContext>, String> {
     let segment_id = parse_id(&segment_id)?;
-    let card = CharacterRepository::new(&state.db)
+    let card = CharacterCardRepository::new(&state.db)
         .card_for_segment(&segment_id)
         .map_err(|e| e.to_string())?;
 
@@ -368,7 +368,7 @@ pub async fn check_voice_consistency(
     model: Option<String>,
 ) -> Result<VoiceConsistencyResult, String> {
     let segment_id = parse_id(&segment_id)?;
-    let card = CharacterRepository::new(&state.db)
+    let card = CharacterCardRepository::new(&state.db)
         .card_for_segment(&segment_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "This line's speaker is not linked to a character card".to_string())?;
@@ -429,7 +429,7 @@ pub async fn list_stale_character_segments(
 ) -> Result<Vec<StaleSegment>, String> {
     let project_id = parse_id(&project_id)?;
     let card_id = parse_id(&card_id)?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .list_stale_segments_for_project(&project_id, &card_id)
         .map_err(|e| e.to_string())
 }
@@ -450,7 +450,7 @@ pub async fn request_character_rework(
         .iter()
         .map(|id| parse_id(id))
         .collect::<Result<Vec<_>, _>>()?;
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .create_rework_requests_for_project(
             &project_id,
             &card_id,
@@ -474,7 +474,7 @@ pub async fn list_rework_requests(
                 .ok_or_else(|| format!("Unknown rework status '{status}'"))?,
         ),
     };
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .list_rework_requests(&project_id, status)
         .map_err(|e| e.to_string())
 }
@@ -501,7 +501,7 @@ pub async fn update_rework_request(
                 .ok_or_else(|| format!("Unknown rework assignee '{assignee}'"))?,
         ),
     };
-    CharacterRepository::new(&state.db)
+    CharacterCardRepository::new(&state.db)
         .update_rework_request_patch(&request_id, status, assignee)
         .map_err(|e| e.to_string())
 }
@@ -532,7 +532,7 @@ fn is_png_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{CharacterRepository, Database};
+    use crate::db::{CharacterCardRepository, Database};
 
     fn command_save_fixture() -> (Database, Uuid, CharacterCard) {
         let db = Database::in_memory().unwrap();
@@ -546,7 +546,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let repo = CharacterRepository::new(&db);
+        let repo = CharacterCardRepository::new(&db);
         let card = CharacterCard::new(project_id, "Saved card".to_string());
         repo.create_card(&card).unwrap();
         repo.set_speaker_link(&project_id, "INES", Some(&card.id))
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn stale_read_failure_does_not_discard_a_saved_card() {
         let (db, project_id, card) = command_save_fixture();
-        let repo = CharacterRepository::new(&db);
+        let repo = CharacterCardRepository::new(&db);
         db.get()
             .unwrap()
             .execute_batch("DROP TABLE segments")
@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn command_save_reports_an_available_empty_stale_result() {
         let (db, project_id, card) = command_save_fixture();
-        let repo = CharacterRepository::new(&db);
+        let repo = CharacterCardRepository::new(&db);
         let edited = CharacterCardData {
             name: "Saved card".to_string(),
             ..Default::default()
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn command_save_preserves_real_transaction_errors() {
         let (db, project_id, card) = command_save_fixture();
-        let repo = CharacterRepository::new(&db);
+        let repo = CharacterCardRepository::new(&db);
         let edited = CharacterCardData {
             name: "Failed save".to_string(),
             ..Default::default()

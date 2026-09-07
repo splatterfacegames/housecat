@@ -132,7 +132,10 @@ export const mockProjects: Project[] = [
 // Mock Segments
 // =============================================================================
 
-type SegmentSeed = Omit<Segment, 'match_info' | 'modified_by' | 'metadata'> & { metadata: Partial<SegmentMetadata> };
+type SegmentSeed = Omit<
+  Segment,
+  'match_info' | 'modified_by' | 'metadata' | 'speaker_raw' | 'speaker_id' | 'speaker_source' | 'phase_id' | 'phase_source'
+> & { metadata: Partial<SegmentMetadata> };
 
 const rawMockSegments: SegmentSeed[] = [
   {
@@ -262,6 +265,12 @@ export const mockSegments: Segment[] = rawMockSegments.map(segment => ({
   match_info: null,
   metadata: { ...defaultMetadata, ...segment.metadata },
   modified_by: null,
+  // Unattributed, as every segment is until a speaker resolves.
+  speaker_raw: null,
+  speaker_id: null,
+  speaker_source: null,
+  phase_id: null,
+  phase_source: null,
 }));
 
 // =============================================================================
