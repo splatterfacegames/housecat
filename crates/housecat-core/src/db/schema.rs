@@ -393,4 +393,4 @@ CREATE TABLE IF NOT EXISTS restore_journal (
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 6;

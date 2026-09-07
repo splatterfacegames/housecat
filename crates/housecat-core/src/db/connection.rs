@@ -54,9 +54,13 @@ impl Database {
                 Ok(conn) => {
                     let version = super::migrations::get_version(&conn)
                         .map_err(|e| DbError::Migration(e.to_string()))?;
-                    if version > 5 {
+                    if version > super::schema::SCHEMA_VERSION {
                         // Never let SCHEMA_SQL run against a database newer than
                         // this build; it may destroy data needed by that schema.
+                        // Bounded by SCHEMA_VERSION rather than a literal: the
+                        // message always said "newer than supported version",
+                        // and a hardcoded ceiling silently rejects legitimate
+                        // databases the moment the ladder grows past it.
                         return Err(DbError::Migration(format!(
                             "database schema version {} is newer than supported version {}",
                             version,

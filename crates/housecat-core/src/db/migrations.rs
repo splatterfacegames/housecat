@@ -351,17 +351,26 @@ impl CharacterCardRepairPlan {
             None => false,
             Some(CharacterCardLayout::Legacy) => true,
             Some(CharacterCardLayout::Current) => {
-                (self.has_legacy_relation && !self.has_current_relation) || self.version >= 4
+                (self.has_legacy_relation && !self.has_current_relation)
+                    || LEGACY_CARD_LINEAGE_VERSIONS.contains(&self.version)
             }
         }
     }
 }
 
+/// Schema versions recorded by abandoned character-card development lineages.
+///
+/// A database claiming one of these cannot be trusted to have the shape its
+/// version implies, so its character-card layout is verified against known
+/// lineages before any repair runs. Versions outside this range are ordinary
+/// rungs of the ladder and get no such treatment.
+const LEGACY_CARD_LINEAGE_VERSIONS: std::ops::RangeInclusive<i32> = 4..=5;
+
 fn classify_legacy_character_card_repair(
     conn: &Connection,
 ) -> MigrationResult<CharacterCardRepairPlan> {
     let version = get_version(conn)?;
-    if version > 5 {
+    if version > SCHEMA_VERSION {
         return Err(MigrationError::CannotDowngrade(version, SCHEMA_VERSION));
     }
 
@@ -370,7 +379,7 @@ fn classify_legacy_character_card_repair(
     // must not allow SCHEMA_SQL or a version rewrite to destroy data. The
     // classifier is read-only and checks the complete table_xinfo/FK shape
     // before any repair transaction starts.
-    let admitted_layout = if version >= 4 {
+    let admitted_layout = if LEGACY_CARD_LINEAGE_VERSIONS.contains(&version) {
         Some(known_legacy_character_schema(conn)?.ok_or_else(|| {
             MigrationError::MigrationFailed(
                 version,
@@ -461,6 +470,59 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
                 )?;
             }
             conn.execute_batch(CHARACTER_CARD_TABLES)?;
+        }
+
+        // Versions 4 and 5 are burned. Databases in the wild recorded them
+        // from abandoned character-card development lineages, and
+        // `classify_legacy_character_card_repair` still has to treat a
+        // database claiming either as suspect. Reusing them for new work would
+        // make a legitimate database indistinguishable from a stray one, so
+        // the ladder resumes at 6. These arms exist because the migration loop
+        // walks every version in order.
+        4 | 5 => {}
+
+        // Version 6: the voice model - characters, ordered narrative phases,
+        // speaker aliases, per-project links and phase boundaries, plus the
+        // speaker/phase columns on segments and the voice keys on translation
+        // units that let TM matching scope by voice.
+        6 => {
+            conn.execute_batch(VOICE_MODEL_TABLES)?;
+
+            // Columns on pre-existing tables, each guarded so the migration is
+            // idempotent and safe to re-run.
+            for (table, column, ddl) in [
+                ("segments", "speaker_raw",
+                 "ALTER TABLE segments ADD COLUMN speaker_raw TEXT"),
+                ("segments", "speaker_id",
+                 "ALTER TABLE segments ADD COLUMN speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL"),
+                ("segments", "speaker_source",
+                 "ALTER TABLE segments ADD COLUMN speaker_source TEXT"),
+                ("segments", "phase_id",
+                 "ALTER TABLE segments ADD COLUMN phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL"),
+                ("segments", "phase_source",
+                 "ALTER TABLE segments ADD COLUMN phase_source TEXT"),
+                ("translation_units", "voice_character_key",
+                 "ALTER TABLE translation_units ADD COLUMN voice_character_key TEXT"),
+                ("translation_units", "voice_phase_key",
+                 "ALTER TABLE translation_units ADD COLUMN voice_phase_key TEXT"),
+            ] {
+                if !column_exists(conn, table, column)? {
+                    conn.execute_batch(ddl)?;
+                }
+            }
+
+            // Indexes over those columns, necessarily after the ALTERs and
+            // deliberately not alongside the table DDL above.
+            conn.execute_batch(
+                r#"
+                CREATE INDEX IF NOT EXISTS idx_seg_speaker ON segments(speaker_id);
+                CREATE INDEX IF NOT EXISTS idx_seg_phase ON segments(phase_id);
+                CREATE INDEX IF NOT EXISTS idx_seg_unattributed ON segments(project_id, speaker_raw);
+                CREATE INDEX IF NOT EXISTS idx_tu_voice ON translation_units(voice_character_key, voice_phase_key);
+                CREATE INDEX IF NOT EXISTS idx_tu_hash_voice
+                    ON translation_units(source_hash, voice_character_key, voice_phase_key);
+            "#,
+            )?;
         }
 
         _ => {
@@ -1752,6 +1814,106 @@ fn table_exists(conn: &Connection, table: &str) -> MigrationResult<bool> {
 
 /// Tables introduced in version 3. Written with IF NOT EXISTS so a database
 /// created from the current schema and one created before it converge.
+/// Schema v4: the voice model.
+///
+/// Deliberately separate from `character_cards` above, which stays exactly as
+/// it is. A card is an imported payload; a character here is an identity with
+/// ordered narrative phases that TM matching scopes against.
+///
+/// Like `CHARACTER_CARD_TABLES`, this lives here rather than in `SCHEMA_SQL`:
+/// startup replays `SCHEMA_SQL` against existing databases before migrations
+/// run, so anything referencing a column a migration has yet to add would fail
+/// outright there.
+const VOICE_MODEL_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS characters (
+    id TEXT PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,          -- portable slug, e.g. "tokimeki-4/miyako"
+    name TEXT NOT NULL,
+    series TEXT,
+    description TEXT,
+    is_placeholder INTEGER NOT NULL DEFAULT 0,   -- "???", "Voice", "Crowd"
+    default_phase_id TEXT,             -- no FK: avoids a circular FK with character_phases
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_char_name ON characters(name);
+CREATE INDEX IF NOT EXISTS idx_char_series ON characters(series);
+
+CREATE TABLE IF NOT EXISTS character_phases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    key TEXT NOT NULL,                 -- unique per character, e.g. "p3-yandere"
+    phase_index INTEGER NOT NULL,      -- narrative order, 0-based
+    name TEXT NOT NULL,
+    description TEXT,
+    card_format TEXT,                  -- 'sillytavern_v2' | 'sillytavern_v3' | 'housecat'
+    card_json TEXT,                    -- raw imported card, verbatim, never rewritten
+    voice_spec TEXT,                   -- JSON distilled spec used for prompting
+    example_segment_ids TEXT NOT NULL DEFAULT '[]',
+    legacy_file_id TEXT,               -- short id from .housecat/characters, for remapping
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (character_id, key),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cp_character ON character_phases(character_id, phase_index);
+CREATE INDEX IF NOT EXISTS idx_cp_legacy ON character_phases(legacy_file_id);
+
+CREATE TABLE IF NOT EXISTS character_aliases (
+    id TEXT PRIMARY KEY,
+    character_id TEXT NOT NULL,
+    project_id TEXT,                   -- NULL = applies in every project
+    alias TEXT NOT NULL,               -- raw as authored
+    alias_normalized TEXT NOT NULL,    -- NFC + lowercase + whitespace-collapsed
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+-- One tag resolves to at most one character. Structural, not checked in code.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ca_unique
+    ON character_aliases(IFNULL(project_id, ''), alias_normalized);
+CREATE INDEX IF NOT EXISTS idx_ca_character ON character_aliases(character_id);
+
+CREATE TABLE IF NOT EXISTS project_characters (
+    project_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    default_phase_id TEXT,
+    PRIMARY KEY (project_id, character_id),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (default_phase_id) REFERENCES character_phases(id) ON DELETE SET NULL
+);
+
+-- The ONLY authoritative record of where a narrative phase begins. Written
+-- exclusively by services::voice::mark_phase_boundary; never inferred, never
+-- derived from segment text. A boundary applies from from_idx onward until the
+-- next boundary for the same character in the same file.
+CREATE TABLE IF NOT EXISTS character_phase_boundaries (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    phase_id TEXT NOT NULL,
+    from_idx INTEGER NOT NULL,         -- segment ordinal within file
+    from_segment_id TEXT,              -- anchor at authoring time; may dangle after reimport
+    note TEXT,                         -- why; the audit trail
+    decided_by TEXT NOT NULL DEFAULT 'human' CHECK (decided_by IN ('human','agent')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (file_id, character_id, from_idx),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+    FOREIGN KEY (phase_id) REFERENCES character_phases(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_cpb_file ON character_phase_boundaries(file_id, character_id, from_idx);
+CREATE INDEX IF NOT EXISTS idx_cpb_project ON character_phase_boundaries(project_id);
+"#;
+
 const CHARACTER_CARD_TABLES: &str = r#"
 CREATE TABLE IF NOT EXISTS character_cards (
     id TEXT PRIMARY KEY,
@@ -2112,7 +2274,8 @@ mod tests {
             "../../tests/fixtures/historical_v3_legacy_cards.sql"
         ))
         .unwrap();
-        assert_eq!(get_version(&raw).unwrap(), SCHEMA_VERSION);
+        // An authentic v3 database, not whatever is current today.
+        assert_eq!(get_version(&raw).unwrap(), 3);
         assert!(requires_legacy_character_card_repair(&raw).unwrap());
         drop(raw);
 
@@ -2155,7 +2318,9 @@ mod tests {
         );
 
         let original = Connection::open(&snapshots[0]).unwrap();
-        assert_eq!(get_version(&original).unwrap(), SCHEMA_VERSION);
+        // The snapshot preserves the database as it was before repair: v3, and
+        // still carrying the pre-repair card shape asserted just below.
+        assert_eq!(get_version(&original).unwrap(), 3);
         assert!(!column_exists(&original, "character_cards", "project_id").unwrap());
         assert!(column_exists(&original, "character_cards", "voice_profile").unwrap());
         assert!(!column_exists(&original, "character_cards", "data").unwrap());
@@ -2198,7 +2363,8 @@ mod tests {
         let raw = Connection::open(&path).unwrap();
         raw.execute_batch(include_str!("../../tests/fixtures/canonical_v3_cards.sql"))
             .unwrap();
-        assert_eq!(get_version(&raw).unwrap(), SCHEMA_VERSION);
+        // An authentic v3 database, not whatever is current today.
+        assert_eq!(get_version(&raw).unwrap(), 3);
         assert!(!requires_legacy_character_card_repair(&raw).unwrap());
         drop(raw);
 
@@ -2217,6 +2383,63 @@ mod tests {
                     .to_string_lossy()
                     .starts_with("canonical-v3.db.bak-v3-")
             }));
+    }
+
+    #[test]
+    fn migration_6_brings_a_v3_database_to_the_voice_model() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("voice-upgrade.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(include_str!("../../tests/fixtures/canonical_v3_cards.sql"))
+            .unwrap();
+        assert_eq!(get_version(&raw).unwrap(), 3);
+        drop(raw);
+
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        for table in [
+            "characters",
+            "character_phases",
+            "character_aliases",
+            "project_characters",
+            "character_phase_boundaries",
+        ] {
+            assert!(table_exists(&conn, table).unwrap(), "missing table {table}");
+        }
+        for (table, column) in [
+            ("segments", "speaker_raw"),
+            ("segments", "speaker_id"),
+            ("segments", "speaker_source"),
+            ("segments", "phase_id"),
+            ("segments", "phase_source"),
+            ("translation_units", "voice_character_key"),
+            ("translation_units", "voice_phase_key"),
+        ] {
+            assert!(
+                column_exists(&conn, table, column).unwrap(),
+                "missing {table}.{column}"
+            );
+        }
+
+        // The card tables master already had are untouched by the voice model.
+        assert!(table_exists(&conn, "character_cards").unwrap());
+        assert!(column_exists(&conn, "character_cards", "project_id").unwrap());
+    }
+
+    #[test]
+    fn migration_6_is_idempotent_over_a_database_already_at_the_voice_model() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("voice-idempotent.db");
+        let db = Database::new(path.clone()).unwrap();
+        drop(db);
+
+        // Re-opening runs the ladder again; the guarded ALTERs must not fail.
+        let db = Database::new(path).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert!(column_exists(&conn, "segments", "speaker_id").unwrap());
     }
 
     #[test]
@@ -3274,12 +3497,17 @@ mod tests {
                  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
                  FOREIGN KEY(character_card_id) REFERENCES character_cards(id) ON DELETE CASCADE
              );
-             INSERT INTO project_character_cards_legacy VALUES ('p','c');
-             CREATE TRIGGER fail_normalization BEFORE INSERT ON schema_version
-               WHEN NEW.version = 3
-               BEGIN SELECT RAISE(ABORT, 'forced normalization failure'); END;
-             PRAGMA wal_checkpoint(TRUNCATE);",
+             INSERT INTO project_character_cards_legacy VALUES ('p','c');",
         )
+        .unwrap();
+        // Fires on whatever version normalization writes, so this keeps
+        // testing the rollback rather than silently passing after a bump.
+        raw.execute_batch(&format!(
+            "CREATE TRIGGER fail_normalization BEFORE INSERT ON schema_version
+               WHEN NEW.version = {SCHEMA_VERSION}
+               BEGIN SELECT RAISE(ABORT, 'forced normalization failure'); END;
+             PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
         .unwrap();
         drop(raw);
         let before_bytes = fs::read(&path).unwrap();
