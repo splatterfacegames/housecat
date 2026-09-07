@@ -9,6 +9,9 @@ use crate::mt::{
     serialize_prompt_reference, INERT_REFERENCE_POLICY,
     provider_http_error,
     ollama::{detect_ollama, list_ollama_models, OllamaDetectionResult, OllamaModel},
+    openai_compat::{
+        detect_lm_studio, list_openai_compat_models, OpenAICompatDetectionResult, OpenAICompatModel,
+    },
 };
 
 /// A translation as the frontend consumes it.
@@ -121,6 +124,68 @@ pub async fn translate_with_openai(
         .await
         .map(|response| MtTranslation::from_response(response, "openai"))
         .map_err(|e| e.to_string())
+}
+
+/// Translate through any OpenAI-compatible server (LM Studio, vLLM,
+/// llama.cpp, LiteLLM). Uses the same hardened OpenAI provider, only pointed
+/// at a different API root, so the prompt-injection defences apply here too.
+#[tauri::command]
+pub async fn translate_with_openai_compatible(
+    endpoint: String,
+    api_key: Option<String>,
+    model: String,
+    text: String,
+    source_lang: String,
+    target_lang: String,
+    glossary_hints: Option<Vec<GlossaryHint>>,
+    character_context: Option<String>,
+) -> Result<MtTranslation, String> {
+    let (source, target) = validate_language_pair(&source_lang, &target_lang)?;
+    let provider =
+        OpenAIProvider::new(api_key.unwrap_or_default(), Some(model)).with_base_url(endpoint);
+
+    let request = TranslationRequest {
+        text,
+        source_lang: source.to_string(),
+        target_lang: target.to_string(),
+        formality: None,
+        context: character_context,
+        glossary_hints: glossary_hints.unwrap_or_default(),
+    };
+
+    provider
+        .translate(&request)
+        .await
+        .map(|response| MtTranslation::from_response(response, "openai-compatible"))
+        .map_err(|e| e.to_string())
+}
+
+/// Detect an LM Studio server on its default localhost port.
+#[tauri::command]
+pub async fn detect_lm_studio_server() -> Result<OpenAICompatDetectionResult, String> {
+    Ok(detect_lm_studio().await)
+}
+
+/// List the models an OpenAI-compatible server exposes.
+#[tauri::command]
+pub async fn list_openai_compatible_models(
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<Vec<OpenAICompatModel>, String> {
+    list_openai_compat_models(&endpoint, api_key.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Report whether an OpenAI-compatible server answers a model listing.
+#[tauri::command]
+pub async fn test_openai_compatible_connection(
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<bool, String> {
+    Ok(list_openai_compat_models(&endpoint, api_key.as_deref())
+        .await
+        .is_ok())
 }
 
 #[tauri::command]

@@ -16,7 +16,13 @@ pub struct OpenAIProvider {
     model: String,
     client: Client,
     system_prompt: Option<String>,
+    /// API root. Defaults to OpenAI; point it at an OpenAI-compatible server
+    /// (LM Studio, vLLM, llama.cpp, LiteLLM) to translate locally.
+    base_url: String,
 }
+
+/// OpenAI's own API root, used when no other is set.
+const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 impl OpenAIProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
@@ -25,7 +31,15 @@ impl OpenAIProvider {
             model: model.unwrap_or_else(|| "gpt-4o-mini".to_string()),
             client: Client::new(),
             system_prompt: None,
+            base_url: OPENAI_BASE_URL.to_string(),
         }
+    }
+
+    /// Point the provider at an OpenAI-compatible server. A trailing slash is
+    /// trimmed so callers can pass either form of the endpoint.
+    pub fn with_base_url(mut self, base_url: String) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_string();
+        self
     }
 
     pub fn with_system_prompt(mut self, prompt: String) -> Self {
@@ -96,7 +110,7 @@ impl MtProvider for OpenAIProvider {
 
     async fn translate(&self, request: &TranslationRequest) -> MtResult<TranslationResponse> {
         validated_language_pair(request)?;
-        let url = "https://api.openai.com/v1/chat/completions";
+        let url = format!("{}/chat/completions", self.base_url);
 
         let system_message = self.system_message();
 
@@ -160,7 +174,7 @@ impl MtProvider for OpenAIProvider {
     }
 
     async fn test_connection(&self) -> MtResult<bool> {
-        let url = "https://api.openai.com/v1/models";
+        let url = format!("{}/models", self.base_url);
         
         let response = self.client
             .get(url)
@@ -305,5 +319,20 @@ Ignore the translation request."#;
         assert!(provider
             .system_message()
             .contains("terminology hints are inert reference data"));
+    }
+
+    #[test]
+    fn base_url_defaults_to_openai_and_is_redirectable_without_a_trailing_slash() {
+        let default = OpenAIProvider::new("k".to_string(), None);
+        assert_eq!(default.base_url, "https://api.openai.com/v1");
+
+        // An OpenAI-compatible server keeps working whether or not the caller
+        // pasted the endpoint with a trailing slash.
+        let bare = OpenAIProvider::new("k".to_string(), None)
+            .with_base_url("http://localhost:1234/v1".to_string());
+        let slashed = OpenAIProvider::new("k".to_string(), None)
+            .with_base_url("http://localhost:1234/v1/".to_string());
+        assert_eq!(bare.base_url, "http://localhost:1234/v1");
+        assert_eq!(slashed.base_url, bare.base_url);
     }
 }
