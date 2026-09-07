@@ -6,14 +6,9 @@
 
 import { useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineIcon, Copy as ContentCopyOutlinedIcon, Trash2 as DeleteOutlineIcon, LockOpen as LockOpenOutlinedIcon, Lock as LockOutlinedIcon } from 'lucide-react';
 
 // Icons
-import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
-import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 
 export interface ContextMenuPosition {
   x: number;
@@ -206,14 +201,14 @@ export function SegmentContextMenu({
       }}
     >
       <MenuItem
-        icon={<ContentCopyOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<ContentCopyOutlinedIcon size={18} />}
         label="Copy source to target"
         onClick={() => { onCopySource(); onClose(); }}
         shortcut="Ctrl+Shift+C"
       />
 
       <MenuItem
-        icon={<CallSplitOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={<CallSplitOutlinedIcon size={18} />}
         label={`Propagate to ${identicalCount} identical`}
         onClick={() => { onPropagate(); onClose(); }}
         disabled={!hasTranslation || identicalCount === 0}
@@ -223,7 +218,7 @@ export function SegmentContextMenu({
       <MenuDivider />
 
       <MenuItem
-        icon={<CheckCircleOutlineIcon sx={{ fontSize: 18 }} />}
+        icon={<CheckCircleOutlineIcon size={18} />}
         label="Confirm segment"
         onClick={() => { onConfirm(); onClose(); }}
         disabled={!hasTranslation}
@@ -231,7 +226,7 @@ export function SegmentContextMenu({
       />
 
       <MenuItem
-        icon={isLocked ? <LockOpenOutlinedIcon sx={{ fontSize: 18 }} /> : <LockOutlinedIcon sx={{ fontSize: 18 }} />}
+        icon={isLocked ? <LockOpenOutlinedIcon size={18} /> : <LockOutlinedIcon size={18} />}
         label={isLocked ? "Unlock segment" : "Lock segment"}
         onClick={() => { onToggleLock(); onClose(); }}
       />
@@ -239,7 +234,7 @@ export function SegmentContextMenu({
       <MenuDivider />
 
       <MenuItem
-        icon={<DeleteOutlineIcon sx={{ fontSize: 18 }} />}
+        icon={<DeleteOutlineIcon size={18} />}
         label="Clear target"
         onClick={() => { onClearTarget(); onClose(); }}
         disabled={!hasTranslation}

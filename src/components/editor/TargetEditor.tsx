@@ -12,17 +12,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
 import { AutoComplete, useAutoComplete, type SuggestionOwnership } from './AutoComplete';
 import type { Segment } from '../../types';
-import {
-  CheckIcon,
-  DocumentDuplicateIcon,
-  ArrowDownIcon,
-  ArrowUpIcon,
-  LockClosedIcon,
-  LockOpenIcon,
-} from '@heroicons/react/24/outline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import LocalOfferOutlinedIcon from '@mui/icons-material/LocalOfferOutlined';
-
+import { ArrowDown as ArrowDownIcon, ArrowUp as ArrowUpIcon, Check as CheckIcon, Copy as DocumentDuplicateIcon, Tag as LocalOfferOutlinedIcon, Lock as LockClosedIcon, LockOpen as LockOpenIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
 interface TargetEditorProps {
   segment: Segment;
 }
@@ -381,12 +371,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             >
               {tagStats.missingCount > 0 ? (
                 <>
-                  <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />
+                  <WarningAmberOutlinedIcon size={14} />
                   <span>{tagStats.missingCount} missing</span>
                 </>
               ) : (
                 <>
-                  <LocalOfferOutlinedIcon sx={{ fontSize: 14 }} />
+                  <LocalOfferOutlinedIcon size={14} />
                   <span>{tagStats.targetCount}/{tagStats.sourceCount} tags</span>
                 </>
               )}
@@ -578,7 +568,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
               }}
               title="Insert next missing tag (F8)"
             >
-              <LocalOfferOutlinedIcon sx={{ fontSize: 16 }} />
+              <LocalOfferOutlinedIcon size={16} />
               Insert tag ({missingTags.length})
             </button>
           )}

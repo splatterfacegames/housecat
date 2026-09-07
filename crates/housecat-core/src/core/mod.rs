@@ -1,5 +1,6 @@
 //! Core business logic for HouseCat
 
+pub mod text_analysis;
 pub mod tm_engine;
 pub mod fuzzy;
 pub mod context;

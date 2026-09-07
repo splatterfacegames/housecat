@@ -6,9 +6,9 @@
 
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
+import { CircleCheck as CheckCircleOutlineIcon } from 'lucide-react';
 
 // MUI Icons
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 
 export function StatusBar() {
   const { currentProject } = useProjectStore();
@@ -56,7 +56,7 @@ export function StatusBar() {
         {currentProject ? (
           <>
             <CheckCircleOutlineIcon
-              sx={{ fontSize: 14 }}
+              size={14}
               style={{ color: 'var(--hc-success)' }}
             />
             <span style={{ color: 'var(--hc-success)' }}>Ready</span>

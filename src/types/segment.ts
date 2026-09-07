@@ -18,6 +18,12 @@ export interface Segment {
   /** Rust model always emits this nullable actor field. */
   modified_by: string | null;
   /**
+   * Optimistic-concurrency token. A revision-checked write sends back the
+   * value it read; if the stored one has moved, the write is rejected rather
+   * than overwriting somebody else's edit.
+   */
+  revision: number;
+  /**
    * Speaker tag exactly as the source file carried it. Never normalized and
    * never alias-resolved; null means the file had no unambiguous marker.
    */

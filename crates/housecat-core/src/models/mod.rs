@@ -9,6 +9,7 @@ pub mod glossary;
 pub mod voice_profile;
 pub mod character_card;
 pub mod character;
+pub mod operation;
 pub mod prompt;
 pub mod sillytavern;
 pub mod language;
@@ -29,6 +30,7 @@ pub use character::{
 };
 pub use sillytavern::{distill, CardData, CharacterCardV2, ExampleLine, VoiceSpec};
 pub use prompt::{PromptContext, PromptSummary, TranslationPrompt};
+pub use operation::*;
 
 // Use MtProviderConfig from mt module (it has more fields like priority, rate_limit)
 pub use mt::MtProviderConfig;

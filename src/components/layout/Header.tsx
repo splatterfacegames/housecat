@@ -8,13 +8,9 @@ import { useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
+import { Plus as AddIcon, CircleHelp as HelpOutlineOutlinedIcon, Bell as NotificationsNoneOutlinedIcon, Search as SearchIcon, Settings as SettingsOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import SearchIcon from '@mui/icons-material/Search';
-import AddIcon from '@mui/icons-material/Add';
-import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
-import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 
 export function Header() {
   const { currentProject, closeProject } = useProjectStore();
@@ -117,7 +113,7 @@ export function Header() {
             e.currentTarget.style.borderColor = 'var(--hc-n40)';
           }}
         >
-          <SearchIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-n200)' }} />
+          <SearchIcon size={18} style={{ color: 'var(--hc-n200)' }} />
           <span style={{ flex: 1 }}>Search or run a command</span>
           <span
             style={{
@@ -140,18 +136,18 @@ export function Header() {
           onClick={openNewProjectModal}
           className="btn btn-primary"
         >
-          <AddIcon sx={{ fontSize: 18 }} />
+          <AddIcon size={18} />
           <span>Create</span>
         </button>
 
         {/* Notifications */}
         <button className="icon-btn" title="Notifications">
-          <NotificationsNoneOutlinedIcon sx={{ fontSize: 22 }} />
+          <NotificationsNoneOutlinedIcon size={22} />
         </button>
 
         {/* Help */}
         <button className="icon-btn" title="Keyboard shortcuts" onClick={openKeyboardShortcutsModal}>
-          <HelpOutlineOutlinedIcon sx={{ fontSize: 22 }} />
+          <HelpOutlineOutlinedIcon size={22} />
         </button>
 
         {/* Settings */}
@@ -160,7 +156,7 @@ export function Header() {
           className="icon-btn"
           title="Settings"
         >
-          <SettingsOutlinedIcon sx={{ fontSize: 22 }} />
+          <SettingsOutlinedIcon size={22} />
         </button>
 
         {/* User avatar */}

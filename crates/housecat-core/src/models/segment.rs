@@ -40,6 +40,13 @@ pub struct Segment {
     pub modified_at: DateTime<Utc>,
     /// Who last modified (for future collaboration)
     pub modified_by: Option<String>,
+    /// Optimistic-concurrency token, mirroring `segments.edit_revision`.
+    ///
+    /// A revision-checked write presents the value it read; if the stored one
+    /// has moved, the write is rejected rather than silently overwriting
+    /// somebody else's edit.
+    #[serde(default)]
+    pub revision: i64,
     /// Speaker tag exactly as it appeared in the source file — the evidence.
     ///
     /// Never normalized, never alias-resolved. `None` means the file carried no
@@ -80,6 +87,7 @@ impl Segment {
             created_at: now,
             modified_at: now,
             modified_by: None,
+            revision: 0,
             speaker_raw: None,
             speaker_id: None,
             speaker_source: None,

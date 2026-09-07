@@ -11,11 +11,9 @@ import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
 import { errorMessage } from '../../lib/errors';
 import { tmApi } from '../../lib/api';
+import { CircleCheck as CheckCircleOutlineIcon, File as InsertDriveFileOutlinedIcon, FileUp as UploadFileOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 
 interface TmImportModalProps {
   isOpen: boolean;
@@ -393,7 +391,7 @@ export function TMImportModal({
           >
             {filePath ? (
               <div style={dropzoneContentStyle}>
-                <InsertDriveFileOutlinedIcon sx={{ fontSize: 48 }} style={iconSelectedStyle} />
+                <InsertDriveFileOutlinedIcon size={48} style={iconSelectedStyle} />
                 <div>
                   <p style={fileNameStyle}>{filename}</p>
                   <p style={helpTextStyle}>
@@ -403,7 +401,7 @@ export function TMImportModal({
               </div>
             ) : (
               <div style={dropzoneContentStyle}>
-                <UploadFileOutlinedIcon sx={{ fontSize: 48 }} style={iconStyle} />
+                <UploadFileOutlinedIcon size={48} style={iconStyle} />
                 <div>
                   <p style={fileNameStyle}>Select File</p>
                   <p style={helpTextStyle}>
@@ -438,7 +436,7 @@ export function TMImportModal({
         {/* Complete State */}
         {state === 'complete' && progress && (
           <div style={completeContainerStyle}>
-            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={completeIconStyle} />
+            <CheckCircleOutlineIcon size={64} style={completeIconStyle} />
             <p style={completeTitleStyle}>
               Import Complete!
             </p>

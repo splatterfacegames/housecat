@@ -13,17 +13,9 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { generateFuzzyDiff } from '../../lib/diff';
 import type { TmMatch, TranslationUnit, TmSourceType } from '../../types';
+import { Sparkles as AutoAwesomeOutlinedIcon, ClipboardPaste as ContentPasteOutlinedIcon, Diamond as DiamondOutlinedIcon, Folder as FolderOutlinedIcon, Link as LinkOutlinedIcon, BookOpen as MenuBookOutlinedIcon, UserRound as PersonOutlinedIcon, Search as SearchOutlinedIcon, Bot as SmartToyOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined';
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
-import DiamondOutlinedIcon from '@mui/icons-material/DiamondOutlined';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import PersonOutlinedIcon from '@mui/icons-material/PersonOutlined';
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 
 export function TMPanel() {
   const [concordanceQuery, setConcordanceQuery] = useState('');
@@ -202,7 +194,7 @@ function MatchList({ matches, requestToken, onInsert }: MatchListProps) {
         color: 'var(--hc-text-subtle)',
         fontSize: '14px',
       }}>
-        <AutoAwesomeOutlinedIcon sx={{ fontSize: 32, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+        <AutoAwesomeOutlinedIcon size={32} style={{ opacity: 0.3, marginBottom: '12px' }} />
         <p>No TM matches found</p>
       </div>
     );
@@ -311,7 +303,7 @@ function MatchCard({ match, index, requestToken, onInsert }: MatchCardProps) {
             onInsert(match, requestToken);
           }}
         >
-          <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+          <ContentPasteOutlinedIcon size={16} />
         </button>
       </div>
 
@@ -397,7 +389,7 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
       }}
       title={tooltip}
     >
-      {isContextMatch && <LinkOutlinedIcon sx={{ fontSize: 10 }} />}
+      {isContextMatch && <LinkOutlinedIcon size={10} />}
       {getLabel()}
       {hasPenalty && (
         <span style={{ opacity: 0.7, fontSize: '8px' }}>(-{penalty})</span>
@@ -419,28 +411,28 @@ function TmSourceIcon({ tmSource, fromProjectTm, matchType }: {
     case 'mt':
       return (
         <span title="Machine Translation" style={{ color: 'var(--hc-match-mt)' }}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 14 }} />
+          <SmartToyOutlinedIcon size={14} />
         </span>
       );
 
     case 'client':
       return (
         <span title="Client TM (quarantined)" style={{ color: 'var(--hc-warning)' }}>
-          <PersonOutlinedIcon sx={{ fontSize: 14 }} />
+          <PersonOutlinedIcon size={14} />
         </span>
       );
 
     case 'project':
       return (
         <span title="Project TM" style={{ color: 'var(--hc-secondary)' }}>
-          <FolderOutlinedIcon sx={{ fontSize: 14 }} />
+          <FolderOutlinedIcon size={14} />
         </span>
       );
 
     case 'reference':
       return (
         <span title="Reference TM (read-only)" style={{ color: 'var(--hc-text-subtle)' }}>
-          <MenuBookOutlinedIcon sx={{ fontSize: 14 }} />
+          <MenuBookOutlinedIcon size={14} />
         </span>
       );
 
@@ -448,7 +440,7 @@ function TmSourceIcon({ tmSource, fromProjectTm, matchType }: {
     default:
       return (
         <span title="Master TM (your career corpus)" style={{ color: 'var(--hc-success)' }}>
-          <DiamondOutlinedIcon sx={{ fontSize: 14 }} />
+          <DiamondOutlinedIcon size={14} />
         </span>
       );
   }
@@ -519,7 +511,7 @@ function ConcordancePanel({
       }}>
         <div style={{ position: 'relative' }}>
           <SearchOutlinedIcon
-            sx={{ fontSize: 18 }}
+            size={18}
             style={{
               position: 'absolute',
               left: '12px',

@@ -35,6 +35,9 @@ pub mod character;
 // Project context (metadata, guidelines)
 pub mod project_context;
 
+// Runtime events core emits for a shell to forward to its UI
+pub mod events;
+
 // Shared application state
 pub mod state;
 

@@ -530,6 +530,27 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
             conn.execute_batch(TRANSLATION_PROMPT_TABLES)?;
         }
 
+        // Version 8: segment revisions and the operation log.
+        8 => {
+            conn.execute_batch(OPERATION_TABLES)?;
+            // An abandoned development lineage shipped a table that shares the
+            // name `segment_revisions` and nothing else - it keys off a
+            // character card and carries a body column. CREATE TABLE IF NOT
+            // EXISTS leaves such a table alone, which is right, but then its
+            // indexes must be skipped too rather than failing on columns that
+            // are not there. Repairing that lineage belongs to the
+            // character-card repair path, which owns the data.
+            if column_exists(conn, "segment_revisions", "segment_id")? {
+                conn.execute_batch(SEGMENT_REVISION_INDEXES)?;
+            }
+            // The revision token every optimistic write compares against.
+            if !column_exists(conn, "segments", "edit_revision")? {
+                conn.execute_batch(
+                    "ALTER TABLE segments ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
+        }
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -1945,6 +1966,97 @@ CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_targ
 CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
 CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
+"#;
+
+/// Schema v8: segment revision history and the operation log.
+///
+/// Behind every revision-checked edit: `segments.edit_revision` is the token a
+/// caller must present, `operations` records what was asked and answered so a
+/// retry can be recognised rather than reapplied, and `edit_drafts` keeps a
+/// client's unsaved text across a failure.
+/// Indexes over `segment_revisions`, applied only once the table is known to be
+/// this schema's rather than a same-named table from an abandoned lineage.
+const SEGMENT_REVISION_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_sr_segment ON segment_revisions(segment_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sr_segment_version_unique
+    ON segment_revisions(segment_id, version);
+CREATE INDEX IF NOT EXISTS idx_sr_character_card ON segment_revisions(character_card_id);
+CREATE INDEX IF NOT EXISTS idx_sr_prompt ON segment_revisions(prompt_id);
+CREATE INDEX IF NOT EXISTS idx_sr_source_type ON segment_revisions(source_type);
+CREATE INDEX IF NOT EXISTS idx_sr_operation ON segment_revisions(operation_id);
+"#;
+
+const OPERATION_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS segment_revisions (
+    id TEXT PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    target_text TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
+    character_card_id TEXT,
+    prompt_id TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_by TEXT,
+    operation_id TEXT,
+    edit_revision INTEGER,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
+    FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+
+-- The durable audit trail behind every revision-checked edit: what was asked
+-- for, what it changed, and what the caller was told.
+CREATE TABLE IF NOT EXISTS operations (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+    request_sha256 TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    outcome_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operation_changes (
+    operation_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    before_revision INTEGER CHECK (before_revision IS NULL OR before_revision >= 0),
+    after_revision INTEGER CHECK (after_revision IS NULL OR after_revision >= 0),
+    before_json TEXT,
+    after_json TEXT,
+    PRIMARY KEY (operation_id, ordinal),
+    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_operation_changes_entity
+    ON operation_changes(entity_kind, entity_id);
+
+CREATE TABLE IF NOT EXISTS edit_drafts (
+    client_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+    generation INTEGER NOT NULL CHECK (generation >= 0),
+    latest_target TEXT NOT NULL,
+    pending_operation_id TEXT,
+    pending_generation INTEGER CHECK (
+        pending_generation IS NULL OR pending_generation >= 0
+    ),
+    pending_request_json TEXT,
+    state TEXT NOT NULL CHECK (
+        state IN ('dirty', 'pending', 'failed', 'conflict')
+    ),
+    error_code TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, segment_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_edit_drafts_project ON edit_drafts(project_id);
 "#;
 
 const CHARACTER_CARD_TABLES: &str = r#"

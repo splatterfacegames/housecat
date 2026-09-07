@@ -9,26 +9,17 @@ import { useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
-import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
-import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
-import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
-import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
-import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
-import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined';
-import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+
 import { openDialog } from '../../lib/tauri';
 import { errorMessage } from '../../lib/errors';
+import { CircleCheck as CheckCircleOutlineIcon, X as CloseIcon, Code as CodeOutlinedIcon, FileText as DescriptionOutlinedIcon, Upload as FileUploadOutlinedIcon, FolderOpen as FolderOpenOutlinedIcon, Smartphone as PhoneAndroidOutlinedIcon, Gamepad2 as SportsEsportsOutlinedIcon, Captions as SubtitlesOutlinedIcon, Table as TableChartOutlinedIcon, FileText as TextSnippetOutlinedIcon } from 'lucide-react';
 
 interface FileFormat {
   id: string;
   name: string;
   description: string;
   extensions: string[];
-  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
+  Icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>;
   color: string;
 }
 
@@ -282,7 +273,7 @@ export function ImportFileModal() {
                 borderRadius: '3px',
               }}
             >
-              <FileUploadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+              <FileUploadOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
             </div>
             <div>
               <h2
@@ -312,7 +303,7 @@ export function ImportFileModal() {
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 
@@ -366,9 +357,9 @@ export function ImportFileModal() {
                   }}
                 >
                   {detectedFormat?.Icon ? (
-                    <detectedFormat.Icon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
+                    <detectedFormat.Icon size={24} style={{ color: 'white' }} />
                   ) : (
-                    <DescriptionOutlinedIcon sx={{ fontSize: 24 }} style={{ color: 'white' }} />
+                    <DescriptionOutlinedIcon size={24} style={{ color: 'white' }} />
                   )}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -396,14 +387,14 @@ export function ImportFileModal() {
                   </p>
                 </div>
                 <CheckCircleOutlineIcon
-                  sx={{ fontSize: 24 }}
+                  size={24}
                   style={{ color: 'var(--hc-success)', flexShrink: 0 }}
                 />
               </div>
             ) : (
               <div style={{ textAlign: 'center' }}>
                 <FolderOpenOutlinedIcon
-                  sx={{ fontSize: 48 }}
+                  size={48}
                   style={{ color: 'var(--hc-n200)', marginBottom: '12px' }}
                 />
                 <p
@@ -474,7 +465,7 @@ export function ImportFileModal() {
                       backgroundColor: format.color,
                     }}
                   >
-                    <format.Icon sx={{ fontSize: 16 }} style={{ color: 'white' }} />
+                    <format.Icon size={16} style={{ color: 'white' }} />
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <p

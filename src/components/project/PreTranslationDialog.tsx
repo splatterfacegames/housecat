@@ -17,15 +17,9 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { projectApi } from '../../lib/api';
 import type { PreTranslationSettings, PreTranslationResult } from '../../types';
+import { Sparkles as AutoAwesomeOutlinedIcon, CircleCheck as CheckCircleOutlineIcon, X as CloseOutlinedIcon, Lock as LockOutlinedIcon, Play as PlayArrowOutlinedIcon, Languages as TranslateOutlinedIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import PlayArrowOutlinedIcon from '@mui/icons-material/PlayArrowOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
 
 interface PreTranslationDialogProps {
   isOpen: boolean;
@@ -440,14 +434,14 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
       <div style={containerStyle}>
         {/* Header */}
         <div style={headerStyle}>
-          <AutoAwesomeOutlinedIcon sx={{ fontSize: 20 }} />
+          <AutoAwesomeOutlinedIcon size={20} />
           <span>Apply TM matches to untranslated segments</span>
         </div>
 
         {/* Error */}
         {error && (
           <div style={errorContainerStyle}>
-            <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} />
+            <WarningAmberOutlinedIcon size={18} />
             {error}
           </div>
         )}
@@ -549,7 +543,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
                     style={checkboxStyle}
                   />
                   <span style={{ ...checkboxTextStyle, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <LockOutlinedIcon sx={{ fontSize: 14 }} />
+                    <LockOutlinedIcon size={14} />
                     Lock After
                   </span>
                 </label>
@@ -596,7 +590,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
                   e.currentTarget.style.opacity = compatibleTms.length === 0 ? '0.5' : '1';
                 }}
               >
-                <PlayArrowOutlinedIcon sx={{ fontSize: 18 }} />
+                <PlayArrowOutlinedIcon size={18} />
                 Run Pre-translation
               </button>
             </div>
@@ -606,7 +600,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
         {/* Running View */}
         {state === 'running' && (
           <div style={runningContainerStyle}>
-            <TranslateOutlinedIcon sx={{ fontSize: 48 }} style={{ ...spinnerStyle, color: 'var(--hc-primary)' }} />
+            <TranslateOutlinedIcon size={48} style={{ ...spinnerStyle, color: 'var(--hc-primary)' }} />
             <p style={runningTitleStyle}>Pre-translating...</p>
             <p style={runningSubtitleStyle}>
               This may take a moment for large projects
@@ -628,9 +622,9 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
               }
             >
               {result.errors.length > 0 ? (
-                <WarningAmberOutlinedIcon sx={{ fontSize: 24 }} style={{ color: '#d97706' }} />
+                <WarningAmberOutlinedIcon size={24} style={{ color: '#d97706' }} />
               ) : (
-                <CheckCircleOutlineIcon sx={{ fontSize: 24 }} style={{ color: '#16a34a' }} />
+                <CheckCircleOutlineIcon size={24} style={{ color: '#16a34a' }} />
               )}
               <div>
                 <p style={successTextStyle}>
@@ -695,7 +689,7 @@ export function PreTranslationDialog({ isOpen, onClose }: PreTranslationDialogPr
                   e.currentTarget.style.opacity = '1';
                 }}
               >
-                <CloseOutlinedIcon sx={{ fontSize: 18 }} />
+                <CloseOutlinedIcon size={18} />
                 Close
               </button>
             </div>

@@ -18,16 +18,9 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { qaApi } from '../../lib/api';
 import type { BatchQaResult, QaResult, QaIssue, QaSeverity } from '../../types';
+import { ArrowDown as ArrowDownwardOutlinedIcon, ArrowUp as ArrowUpwardOutlinedIcon, CircleCheck as CheckCircleOutlineIcon, CircleAlert as ErrorOutlineIcon, ListFilter as FilterListOutlinedIcon, Info as InfoOutlinedIcon, RefreshCw as RefreshOutlinedIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
-import ArrowUpwardOutlinedIcon from '@mui/icons-material/ArrowUpwardOutlined';
-import ArrowDownwardOutlinedIcon from '@mui/icons-material/ArrowDownwardOutlined';
 
 interface BatchQaDialogProps {
   isOpen: boolean;
@@ -406,11 +399,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const SeverityIcon = ({ severity }: { severity: QaSeverity }) => {
     switch (severity) {
       case 'error':
-        return <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-error)' }} />;
+        return <ErrorOutlineIcon size={18} style={{ color: 'var(--hc-error)' }} />;
       case 'warning':
-        return <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} style={{ color: '#d97706' }} />;
+        return <WarningAmberOutlinedIcon size={18} style={{ color: '#d97706' }} />;
       default:
-        return <InfoOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-primary)' }} />;
+        return <InfoOutlinedIcon size={18} style={{ color: 'var(--hc-primary)' }} />;
     }
   };
 
@@ -418,8 +411,8 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const SortIndicator = ({ field }: { field: SortField }) => {
     if (sortField !== field) return null;
     return sortDirection === 'asc'
-      ? <ArrowUpwardOutlinedIcon sx={{ fontSize: 14 }} />
-      : <ArrowDownwardOutlinedIcon sx={{ fontSize: 14 }} />;
+      ? <ArrowUpwardOutlinedIcon size={14} />
+      : <ArrowDownwardOutlinedIcon size={14} />;
   };
 
   return (
@@ -436,21 +429,21 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             {result && (
               <>
                 <div style={summaryItemStyle}>
-                  <ErrorOutlineIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-error)' }} />
+                  <ErrorOutlineIcon size={20} style={{ color: 'var(--hc-error)' }} />
                   <span style={{ fontSize: '14px' }}>
                     <span style={{ ...summaryCountStyle, color: 'var(--hc-error)' }}>{severityTotals.error}</span>
                     <span style={summaryLabelStyle}>errors</span>
                   </span>
                 </div>
                 <div style={summaryItemStyle}>
-                  <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} style={{ color: '#d97706' }} />
+                  <WarningAmberOutlinedIcon size={20} style={{ color: '#d97706' }} />
                   <span style={{ fontSize: '14px' }}>
                     <span style={{ ...summaryCountStyle, color: '#d97706' }}>{severityTotals.warning}</span>
                     <span style={summaryLabelStyle}>warnings</span>
                   </span>
                 </div>
                 <div style={summaryItemStyle}>
-                  <InfoOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+                  <InfoOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
                   <span style={{ fontSize: '14px' }}>
                     <span style={{ ...summaryCountStyle, color: 'var(--hc-primary)' }}>{severityTotals.note}</span>
                     <span style={summaryLabelStyle}>notes</span>
@@ -463,7 +456,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
           <div style={controlsStyle}>
             {/* Severity filter */}
             <div style={filterContainerStyle}>
-              <FilterListOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-text-muted)' }} />
+              <FilterListOutlinedIcon size={18} style={{ color: 'var(--hc-text-muted)' }} />
               <select
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
@@ -491,7 +484,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
               }}
             >
               <RefreshOutlinedIcon
-                sx={{ fontSize: 18 }}
+                size={18}
                 style={isLoading ? spinnerStyle : {}}
               />
               Re-check
@@ -510,12 +503,12 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
         {/* Content */}
         {isLoading ? (
           <div style={loadingStyle}>
-            <RefreshOutlinedIcon sx={{ fontSize: 32 }} style={spinnerStyle} />
+            <RefreshOutlinedIcon size={32} style={spinnerStyle} />
             <span style={{ fontSize: '18px' }}>Checking all segments...</span>
           </div>
         ) : result && flattenedIssues.length === 0 ? (
           <div style={successContainerStyle}>
-            <CheckCircleOutlineIcon sx={{ fontSize: 64 }} style={successIconStyle} />
+            <CheckCircleOutlineIcon size={64} style={successIconStyle} />
             <span style={{ fontSize: '20px', fontWeight: 500 }}>All checks passed!</span>
             <span style={{ fontSize: '14px', color: 'var(--hc-text-muted)', marginTop: '8px' }}>
               No issues found in {result.total_segments} segments

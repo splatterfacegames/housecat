@@ -14,8 +14,7 @@ import { CharacterCardPreview } from '../characters/CharacterCardPreview';
 import { SpeakerMappingPanel } from '../characters/SpeakerMappingPanel';
 import { ReworkQueuePanel } from '../characters/ReworkQueuePanel';
 import { openDialog } from '../../lib/tauri';
-import { PlusIcon, ArrowDownTrayIcon } from '@heroicons/react/24/outline';
-
+import { Download as ArrowDownTrayIcon, Plus as PlusIcon } from 'lucide-react';
 type Tab = 'card' | 'preview' | 'speakers' | 'rework' | 'history';
 
 const TABS: Array<{ id: Tab; label: string }> = [

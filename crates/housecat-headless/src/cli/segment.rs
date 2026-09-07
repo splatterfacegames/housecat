@@ -1,9 +1,16 @@
 use clap::{Args, Subcommand};
 use uuid::Uuid;
 use housecat_core::db::SegmentRepository;
-use housecat_core::models::{SegmentStatus, SegmentNote, NoteType};
+use housecat_core::models::{
+    ActorId, ApplyOutcome, EditReceipt, EditSegmentRequest, FieldChange, NewNote, NoteType,
+    OperationId, RevisionToken, SegmentPatch, SegmentStatus,
+};
+use housecat_core::services::edit::apply_edit;
+use serde::Serialize;
 
 use super::Runtime;
+
+const CLI_ACTOR_ID: &str = "cli:local";
 
 #[derive(Args)]
 pub struct SegmentArgs {
@@ -29,14 +36,34 @@ enum SegmentCommand {
         target: String,
         #[arg(long, default_value = "draft")]
         status: String,
+        /// Revision returned by the read this edit is based on
+        #[arg(long)]
+        expected_revision: i64,
+        /// Stable retry identity (generated and printed when omitted)
+        #[arg(long)]
+        operation_id: Option<Uuid>,
     },
     /// Confirm a segment (mark reviewed)
-    Confirm { id: String },
+    Confirm {
+        id: String,
+        /// Revision returned by the read this edit is based on
+        #[arg(long)]
+        expected_revision: i64,
+        /// Stable retry identity (generated and printed when omitted)
+        #[arg(long)]
+        operation_id: Option<Uuid>,
+    },
     /// Lock/unlock a segment
     Lock {
         id: String,
         #[arg(short = 'l', long)]
         lock: bool,
+        /// Revision returned by the read this edit is based on
+        #[arg(long)]
+        expected_revision: i64,
+        /// Stable retry identity (generated and printed when omitted)
+        #[arg(long)]
+        operation_id: Option<Uuid>,
     },
     /// Get segment with surrounding context
     Context { id: String },
@@ -46,6 +73,12 @@ enum SegmentCommand {
         content: String,
         #[arg(long, default_value = "comment")]
         note_type: String,
+        /// Revision returned by the read this edit is based on
+        #[arg(long)]
+        expected_revision: i64,
+        /// Stable retry identity (generated and printed when omitted)
+        #[arg(long)]
+        operation_id: Option<Uuid>,
     },
     /// Find and replace across segments
     Find {
@@ -69,14 +102,59 @@ enum SegmentCommand {
     Stats { project_id: String },
 }
 
-fn parse_status(s: &str) -> SegmentStatus {
+fn parse_status(s: &str) -> anyhow::Result<SegmentStatus> {
     match s {
-        "draft" => SegmentStatus::Draft,
-        "translated" => SegmentStatus::Translated,
-        "reviewed" => SegmentStatus::Reviewed,
-        "approved" => SegmentStatus::Approved,
-        "rejected" => SegmentStatus::Rejected,
-        _ => SegmentStatus::Draft,
+        "draft" => Ok(SegmentStatus::Draft),
+        "translated" => Ok(SegmentStatus::Translated),
+        "reviewed" => Ok(SegmentStatus::Reviewed),
+        "approved" => Ok(SegmentStatus::Approved),
+        "rejected" => Ok(SegmentStatus::Rejected),
+        _ => anyhow::bail!("invalid segment status {s:?}"),
+    }
+}
+
+fn parse_note_type(s: &str) -> anyhow::Result<NoteType> {
+    match s {
+        "comment" => Ok(NoteType::Comment),
+        "instruction" => Ok(NoteType::Instruction),
+        "warning" => Ok(NoteType::Warning),
+        "context" => Ok(NoteType::Context),
+        _ => anyhow::bail!("invalid segment note type {s:?}"),
+    }
+}
+
+#[derive(Serialize)]
+struct CliEditOutput {
+    operation_id: OperationId,
+    outcome: ApplyOutcome<EditReceipt>,
+}
+
+fn apply_cli_edit(
+    rt: &Runtime,
+    operation_id: Option<Uuid>,
+    segment_id: Uuid,
+    expected_revision: i64,
+    patch: SegmentPatch,
+) -> anyhow::Result<()> {
+    let operation_id = OperationId(operation_id.unwrap_or_else(Uuid::new_v4));
+    let request = EditSegmentRequest {
+        operation_id,
+        actor_id: ActorId(CLI_ACTOR_ID.to_string()),
+        segment_id,
+        expected_revision: RevisionToken(expected_revision),
+        patch,
+        draft_key: None,
+    };
+    let outcome = apply_edit(&rt.db, &request).map_err(|error| anyhow::anyhow!(error))?;
+    let applied = matches!(&outcome, ApplyOutcome::Applied { .. });
+    println!("{}", serde_json::to_string_pretty(&CliEditOutput {
+        operation_id,
+        outcome,
+    })?);
+    if applied {
+        Ok(())
+    } else {
+        anyhow::bail!("segment edit was not applied")
     }
 }
 
@@ -92,7 +170,7 @@ impl SegmentArgs {
             SegmentCommand::List { project_id, status, file_id } => {
                 let p_uuid = Uuid::parse_str(project_id)?;
                 let segments = if let Some(s) = status {
-                    repo.list_segments_by_status(&p_uuid, parse_status(s))
+                    repo.list_segments_by_status(&p_uuid, parse_status(s)?)
                         .map_err(|e| anyhow::anyhow!("{}", e))?
                 } else if let Some(fid) = file_id {
                     let f_uuid = Uuid::parse_str(fid)?;
@@ -117,23 +195,27 @@ impl SegmentArgs {
                     println!("{}", serde_json::to_string_pretty(&segments)?);
                 }
             }
-            SegmentCommand::UpdateTarget { id, target, status } => {
+            SegmentCommand::UpdateTarget { id, target, status, expected_revision, operation_id } => {
                 let uuid = Uuid::parse_str(id)?;
-                repo.update_segment_target(&uuid, target, parse_status(status))
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::json!({ "updated": id }));
+                apply_cli_edit(rt, *operation_id, uuid, *expected_revision, SegmentPatch {
+                    target: FieldChange::Set(target.clone()),
+                    status: FieldChange::Set(parse_status(status)?),
+                    ..SegmentPatch::default()
+                })?;
             }
-            SegmentCommand::Confirm { id } => {
+            SegmentCommand::Confirm { id, expected_revision, operation_id } => {
                 let uuid = Uuid::parse_str(id)?;
-                repo.update_segment_status(&uuid, SegmentStatus::Reviewed)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::json!({ "confirmed": id }));
+                apply_cli_edit(rt, *operation_id, uuid, *expected_revision, SegmentPatch {
+                    status: FieldChange::Set(SegmentStatus::Reviewed),
+                    ..SegmentPatch::default()
+                })?;
             }
-            SegmentCommand::Lock { id, lock } => {
+            SegmentCommand::Lock { id, lock, expected_revision, operation_id } => {
                 let uuid = Uuid::parse_str(id)?;
-                repo.set_segment_locked(&uuid, *lock)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::json!({ "locked": lock, "segment": id }));
+                apply_cli_edit(rt, *operation_id, uuid, *expected_revision, SegmentPatch {
+                    locked: FieldChange::Set(*lock),
+                    ..SegmentPatch::default()
+                })?;
             }
             SegmentCommand::Context { id } => {
                 let uuid = Uuid::parse_str(id)?;
@@ -146,18 +228,21 @@ impl SegmentArgs {
                     "next": result.2,
                 }))?);
             }
-            SegmentCommand::Note { segment_id, content, note_type } => {
+            SegmentCommand::Note {
+                segment_id,
+                content,
+                note_type,
+                expected_revision,
+                operation_id,
+            } => {
                 let uuid = Uuid::parse_str(segment_id)?;
-                let kind = match note_type.as_str() {
-                    "instruction" => NoteType::Instruction,
-                    "warning" => NoteType::Warning,
-                    "context" => NoteType::Context,
-                    _ => NoteType::Comment,
-                };
-                let note = SegmentNote::new(content.clone(), kind);
-                repo.add_segment_note(&uuid, &note)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                println!("{}", serde_json::to_string_pretty(&note)?);
+                apply_cli_edit(rt, *operation_id, uuid, *expected_revision, SegmentPatch {
+                    append_note: Some(NewNote {
+                        content: content.clone(),
+                        note_type: parse_note_type(note_type)?,
+                    }),
+                    ..SegmentPatch::default()
+                })?;
             }
             SegmentCommand::Find { project_id, find, replace, regex, case_sensitive, source } => {
                 let p_uuid = Uuid::parse_str(project_id)?;

@@ -15,15 +15,9 @@ import { Modal } from '../ui/Modal';
 import { useProjectStore } from '../../stores/projectStore';
 import { projectApi } from '../../lib/api';
 import type { DetailedProjectStats } from '../../types';
+import { Sparkles as AutoAwesomeOutlinedIcon, ChartColumn as BarChartOutlinedIcon, CircleCheck as CheckCircleOutlineIcon, Lock as LockOutlinedIcon, RefreshCw as RefreshOutlinedIcon, CaseSensitive as TextFieldsOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import BarChartOutlinedIcon from '@mui/icons-material/BarChartOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import TextFieldsOutlinedIcon from '@mui/icons-material/TextFieldsOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 
 interface StatisticsDialogProps {
   isOpen: boolean;
@@ -381,7 +375,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
         {/* Header with refresh */}
         <div style={headerRowStyle}>
           <div style={headerLeftStyle}>
-            <BarChartOutlinedIcon sx={{ fontSize: 20 }} />
+            <BarChartOutlinedIcon size={20} />
             <span>{currentProject?.name || 'Project'}</span>
           </div>
           <button
@@ -398,7 +392,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
             }}
           >
             <RefreshOutlinedIcon
-              sx={{ fontSize: 16 }}
+              size={16}
               style={isLoading ? spinnerStyle : {}}
             />
             Refresh
@@ -413,7 +407,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
         {/* Loading state */}
         {isLoading && !stats && (
           <div style={loadingContainerStyle}>
-            <RefreshOutlinedIcon sx={{ fontSize: 32 }} style={spinnerStyle} />
+            <RefreshOutlinedIcon size={32} style={spinnerStyle} />
             <span style={{ fontSize: '18px' }}>Calculating statistics...</span>
           </div>
         )}
@@ -443,30 +437,30 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
             {/* Segment Stats */}
             <div>
               <h3 style={sectionTitleStyle}>
-                <TranslateOutlinedIcon sx={{ fontSize: 18 }} />
+                <TranslateOutlinedIcon size={18} />
                 Segment Statistics
               </h3>
               <div style={statsGridStyle}>
                 <StatCard
-                  icon={<TextFieldsOutlinedIcon sx={{ fontSize: 16 }} />}
+                  icon={<TextFieldsOutlinedIcon size={16} />}
                   label="Total"
                   value={stats.total_segments}
                 />
                 <StatCard
-                  icon={<CheckCircleOutlineIcon sx={{ fontSize: 16 }} />}
+                  icon={<CheckCircleOutlineIcon size={16} />}
                   label="Translated"
                   value={stats.translated_segments}
                   subValue={formatPercent(stats.segment_progress)}
                   color="#16a34a"
                 />
                 <StatCard
-                  icon={<CheckCircleOutlineIcon sx={{ fontSize: 16 }} />}
+                  icon={<CheckCircleOutlineIcon size={16} />}
                   label="Reviewed"
                   value={stats.reviewed_segments}
                   color="#2563eb"
                 />
                 <StatCard
-                  icon={<LockOutlinedIcon sx={{ fontSize: 16 }} />}
+                  icon={<LockOutlinedIcon size={16} />}
                   label="Locked"
                   value={stats.locked_segments}
                   color="#d97706"
@@ -477,7 +471,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
             {/* Word Stats */}
             <div>
               <h3 style={sectionTitleStyle}>
-                <TextFieldsOutlinedIcon sx={{ fontSize: 18 }} />
+                <TextFieldsOutlinedIcon size={18} />
                 Word Counts
               </h3>
               <div style={wordCountsContainerStyle}>
@@ -522,7 +516,7 @@ export function StatisticsDialog({ isOpen, onClose }: StatisticsDialogProps) {
             {/* Match Leverage */}
             <div>
               <h3 style={sectionTitleStyle}>
-                <AutoAwesomeOutlinedIcon sx={{ fontSize: 18 }} />
+                <AutoAwesomeOutlinedIcon size={18} />
                 Match Leverage (by source words)
               </h3>
               <div style={matchLeverageContainerStyle}>

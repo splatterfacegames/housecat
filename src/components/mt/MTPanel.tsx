@@ -29,15 +29,9 @@ import type {
 } from '../../types';
 
 // MUI Icons
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
-import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
-import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
+
 import { errorMessage } from '../../lib/errorMessage';
+import { CircleCheck as CheckCircleOutlinedIcon, ClipboardPaste as ContentPasteOutlinedIcon, CircleAlert as ErrorOutlineIcon, RefreshCw as RefreshOutlinedIcon, Settings as SettingsOutlinedIcon, Bot as SmartToyOutlinedIcon, Drama as TheaterComedyOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
 // Provider configurations
 const PROVIDERS: { id: MtProvider; name: string; icon: string; description: string }[] = [
@@ -1132,7 +1126,7 @@ export function MTPanel() {
         borderBottom: '1px solid var(--hc-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <SmartToyOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />
+          <SmartToyOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
           <span style={{
             fontSize: '12px',
             fontWeight: 600,
@@ -1156,7 +1150,7 @@ export function MTPanel() {
           }}
           title="MT Settings"
         >
-          <SettingsOutlinedIcon sx={{ fontSize: 18 }} />
+          <SettingsOutlinedIcon size={18} />
         </button>
       </div>
 
@@ -1328,7 +1322,7 @@ export function MTPanel() {
               checked={useVoiceContext}
               onChange={(e) => setUseVoiceContext(e.target.checked)}
             />
-            <TheaterComedyOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-primary)' }} />
+            <TheaterComedyOutlinedIcon size={16} style={{ color: 'var(--hc-primary)' }} />
             <span>
               {`Use ${voiceContext.character_name}'s card (rev ${voiceContext.card_revision}) as context`}
             </span>
@@ -1426,12 +1420,12 @@ export function MTPanel() {
         >
           {currentTranslationLoading ? (
             <>
-              <RefreshOutlinedIcon sx={{ fontSize: 18 }} style={{ animation: 'spin 1s linear infinite' }} />
+              <RefreshOutlinedIcon size={18} style={{ animation: 'spin 1s linear infinite' }} />
               Translating...
             </>
           ) : (
             <>
-              <TranslateOutlinedIcon sx={{ fontSize: 18 }} />
+              <TranslateOutlinedIcon size={18} />
               Translate with {PROVIDERS.find(p => p.id === provider)?.name}
             </>
           )}
@@ -1451,7 +1445,7 @@ export function MTPanel() {
             border: '1px solid var(--hc-error)',
             color: 'var(--hc-error)',
           }}>
-            <ErrorOutlineIcon sx={{ fontSize: 18 }} style={{ marginTop: '2px', flexShrink: 0 }} />
+            <ErrorOutlineIcon size={18} style={{ marginTop: '2px', flexShrink: 0 }} />
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 500, fontSize: '14px' }}>Translation failed</div>
               <div style={{ fontSize: '12px', marginTop: '4px', opacity: 0.8 }}>{currentMtError}</div>
@@ -1474,7 +1468,7 @@ export function MTPanel() {
                   transition: 'background-color 0.15s ease',
                 }}
               >
-                <RefreshOutlinedIcon sx={{ fontSize: 14 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
+                <RefreshOutlinedIcon size={14} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                 Retry
               </button>
             </div>
@@ -1507,7 +1501,7 @@ export function MTPanel() {
               borderBottom: '1px solid var(--hc-border)',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <CheckCircleOutlinedIcon sx={{ fontSize: 16 }} style={{ color: 'var(--hc-success)' }} />
+                <CheckCircleOutlinedIcon size={16} style={{ color: 'var(--hc-success)' }} />
                 <span style={{
                   fontSize: '10px',
                   fontWeight: 700,
@@ -1554,7 +1548,7 @@ export function MTPanel() {
                     }}
                     disabled={currentTranslationLoading}
                   >
-                    <RefreshOutlinedIcon sx={{ fontSize: 16 }} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
+                    <RefreshOutlinedIcon size={16} style={{ animation: currentTranslationLoading ? 'spin 1s linear infinite' : 'none' }} />
                   </button>
                 )}
                 <button
@@ -1576,7 +1570,7 @@ export function MTPanel() {
                     handleInsert();
                   }}
                 >
-                  <ContentPasteOutlinedIcon sx={{ fontSize: 16 }} />
+                  <ContentPasteOutlinedIcon size={16} />
                 </button>
               </div>
             </div>
@@ -1674,7 +1668,7 @@ export function MTPanel() {
             height: '192px',
             color: 'var(--hc-text-subtle)',
           }}>
-            <TranslateOutlinedIcon sx={{ fontSize: 40, opacity: 0.3 }} style={{ marginBottom: '12px' }} />
+            <TranslateOutlinedIcon size={40} style={{ opacity: 0.3, marginBottom: '12px' }} />
             <p style={{ fontSize: '14px' }}>No translation yet</p>
             <p style={{ fontSize: '12px', marginTop: '4px', opacity: 0.6 }}>
               Select a segment and click Translate

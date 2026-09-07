@@ -9,19 +9,9 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { ProjectFile } from '../../types';
+import { Plus as AddIcon, FileText as DescriptionOutlinedIcon, Download as FileDownloadOutlinedIcon, History as HistoryOutlinedIcon, File as InsertDriveFileOutlinedIcon, ChevronDown as KeyboardArrowDownIcon, BookOpen as MenuBookOutlinedIcon, RefreshCw as RefreshOutlinedIcon, Settings as SettingsOutlinedIcon, Drama as TheaterComedyOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import TheaterComedyOutlinedIcon from '@mui/icons-material/TheaterComedyOutlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import AddIcon from '@mui/icons-material/Add';
-import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 
 interface FileContextMenuPosition {
   x: number;
@@ -230,7 +220,7 @@ export function Sidebar() {
                   }}
                 />
               )}
-              <item.Icon sx={{ fontSize: 20 }} />
+              <item.Icon size={20} />
               <span>{item.label}</span>
             </button>
           );
@@ -280,7 +270,7 @@ export function Sidebar() {
               cursor: 'pointer',
             }}
           >
-            <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />
+            <KeyboardArrowDownIcon size={16} />
             <span>Files</span>
           </button>
           <button
@@ -289,7 +279,7 @@ export function Sidebar() {
             style={{ width: '24px', height: '24px' }}
             title="Import file"
           >
-            <AddIcon sx={{ fontSize: 16 }} />
+            <AddIcon size={16} />
           </button>
         </div>
 
@@ -304,7 +294,7 @@ export function Sidebar() {
           {files.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '32px 0' }}>
               <InsertDriveFileOutlinedIcon
-                sx={{ fontSize: 40 }}
+                size={40}
                 style={{ color: 'var(--hc-n50)', marginBottom: '8px' }}
               />
               <p
@@ -383,7 +373,7 @@ export function Sidebar() {
                           />
                         )}
                         <InsertDriveFileOutlinedIcon
-                          sx={{ fontSize: 16 }}
+                          size={16}
                           style={{ color: isSelected ? 'var(--hc-primary)' : 'var(--hc-text-subtle)' }}
                         />
                         <span
@@ -405,7 +395,7 @@ export function Sidebar() {
                         style={{ width: '28px', height: '28px' }}
                         title="Export file"
                       >
-                        <FileDownloadOutlinedIcon sx={{ fontSize: 14 }} />
+                        <FileDownloadOutlinedIcon size={14} />
                       </button>
                     </div>
                   </li>
@@ -519,7 +509,7 @@ export function Sidebar() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <RefreshOutlinedIcon sx={{ fontSize: 16 }} />
+              <RefreshOutlinedIcon size={16} />
               {isReimporting ? 'Reimporting...' : 'Reimport'}
             </button>
             <button
@@ -543,7 +533,7 @@ export function Sidebar() {
               onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)'}
               onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
             >
-              <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
+              <FileDownloadOutlinedIcon size={16} />
               Export
             </button>
           </div>

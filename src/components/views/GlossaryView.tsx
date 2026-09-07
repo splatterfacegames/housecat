@@ -7,12 +7,7 @@
 import { useEffect, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { useGlossaryStore } from '../../stores/glossaryStore';
-import {
-  PlusIcon,
-  MagnifyingGlassIcon,
-  TrashIcon,
-} from '@heroicons/react/24/outline';
-
+import { Search as MagnifyingGlassIcon, Plus as PlusIcon, Trash2 as TrashIcon } from 'lucide-react';
 export function GlossaryView() {
   const { openNewGlossaryModal } = useUIStore();
   const {

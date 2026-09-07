@@ -67,7 +67,7 @@ const segmentOne: Segment = {
   notes: [],
   created_at: '2026-09-01T00:00:00Z',
   modified_at: '2026-09-01T00:00:00Z',
-  modified_by: null, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null,
+  modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null,
 };
 
 const segmentTwo: Segment = {

@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
+import { X as CloseIcon } from 'lucide-react';
 
 // Common language codes
 const LANGUAGES = [
@@ -149,7 +149,7 @@ export function NewTmModal({ initialType = 'project' }: { initialType?: 'master'
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 

@@ -8,10 +8,11 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import SearchIcon from '@mui/icons-material/Search';
+
 import { useUIStore } from '../../stores/uiStore';
 import { useCommands, COMMAND_GROUP_ORDER, type Command, type CommandGroup } from '../../hooks/useCommands';
 import { rankCandidate } from '../../lib/fuzzyMatch';
+import { Search as SearchIcon } from 'lucide-react';
 
 interface Entry {
   command: Command;
@@ -278,7 +279,7 @@ export function CommandPalette() {
             borderBottom: '1px solid var(--hc-border)',
           }}
         >
-          <SearchIcon aria-hidden sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+          <SearchIcon aria-hidden size={20} style={{ color: 'var(--hc-text-subtle)' }} />
           <input
             ref={inputRef}
             style={inputStyle}

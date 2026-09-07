@@ -198,6 +198,9 @@ CREATE TABLE IF NOT EXISTS segments (
     speaker_source TEXT,
     phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL,
     phase_source TEXT,
+    -- Optimistic-concurrency token (v8): every revision-checked write presents
+    -- the value it read and fails if it has moved.
+    edit_revision INTEGER NOT NULL DEFAULT 0 CHECK (edit_revision >= 0),
     FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -520,7 +523,88 @@ CREATE INDEX IF NOT EXISTS idx_tp_model_target ON translation_prompts(model_targ
 CREATE INDEX IF NOT EXISTS idx_tp_parent ON translation_prompts(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tp_name_version ON translation_prompts(name, version);
 CREATE INDEX IF NOT EXISTS idx_tp_deleted ON translation_prompts(is_deleted);
+
+-- ============================================================
+-- Segment revisions and the operation log (v8). Also created by
+-- migration 8 for existing databases; segments.edit_revision is
+-- added there, and declared on the segments table above.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS segment_revisions (
+    id TEXT PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    target_text TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
+    character_card_id TEXT,
+    prompt_id TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_by TEXT,
+    operation_id TEXT,
+    edit_revision INTEGER,
+    FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
+    FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
+    FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
+);
+
+-- The segment_revisions indexes live only in migration 8. This batch is
+-- replayed against existing databases before migrations run, and one of those
+-- may carry a same-named table from an abandoned lineage whose columns these
+-- indexes do not describe.
+
+-- The durable audit trail behind every revision-checked edit: what was asked
+-- for, what it changed, and what the caller was told.
+CREATE TABLE IF NOT EXISTS operations (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+    request_sha256 TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    outcome_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operation_changes (
+    operation_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    before_revision INTEGER CHECK (before_revision IS NULL OR before_revision >= 0),
+    after_revision INTEGER CHECK (after_revision IS NULL OR after_revision >= 0),
+    before_json TEXT,
+    after_json TEXT,
+    PRIMARY KEY (operation_id, ordinal),
+    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_operation_changes_entity
+    ON operation_changes(entity_kind, entity_id);
+
+CREATE TABLE IF NOT EXISTS edit_drafts (
+    client_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+    generation INTEGER NOT NULL CHECK (generation >= 0),
+    latest_target TEXT NOT NULL,
+    pending_operation_id TEXT,
+    pending_generation INTEGER CHECK (
+        pending_generation IS NULL OR pending_generation >= 0
+    ),
+    pending_request_json TEXT,
+    state TEXT NOT NULL CHECK (
+        state IN ('dirty', 'pending', 'failed', 'conflict')
+    ),
+    error_code TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, segment_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_edit_drafts_project ON edit_drafts(project_id);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 7;
+pub const SCHEMA_VERSION: i32 = 8;

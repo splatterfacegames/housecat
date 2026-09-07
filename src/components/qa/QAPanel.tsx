@@ -12,16 +12,9 @@ import { qaApi } from '../../lib/api';
 import type { ApiInvokeOptions } from '../../lib/api';
 import type { QaResult, QaIssue } from '../../types';
 import { CollapsiblePanel } from '../common/CollapsiblePanel';
+import { CircleCheck as CheckCircleOutlineIcon, CircleAlert as ErrorOutlineIcon, ClipboardCheck as FactCheckOutlinedIcon, Info as InfoOutlinedIcon, RefreshCw as RefreshOutlinedIcon, EyeOff as VisibilityOffOutlinedIcon, Eye as VisibilityOutlinedIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
-import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
-import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 
 // Global store for ignored QA issues (keyed by segment ID + rule type + message hash)
 const ignoredIssuesStore = new Map<string, Set<string>>();
@@ -131,7 +124,7 @@ export function QAPanel() {
     <CollapsiblePanel
       panelType="qa"
       title="QA Check"
-      icon={<FactCheckOutlinedIcon sx={{ fontSize: 18 }} style={{ color: 'var(--hc-primary)' }} />}
+      icon={<FactCheckOutlinedIcon size={18} style={{ color: 'var(--hc-primary)' }} />}
       badge={currentQaResult && !currentQaResult.passed && currentQaResult.issues && (
         <SeveritySummary issues={currentQaResult.issues} />
       )}
@@ -155,7 +148,7 @@ export function QAPanel() {
           title="Re-run QA"
         >
           <RefreshOutlinedIcon
-            sx={{ fontSize: 18 }}
+            size={18}
             style={{
               animation: isLoading ? 'spin 1s linear infinite' : 'none',
             }}
@@ -185,7 +178,7 @@ export function QAPanel() {
             height: '192px',
             color: 'var(--hc-success)',
           }}>
-            <CheckCircleOutlineIcon sx={{ fontSize: 48, opacity: 0.4 }} style={{ marginBottom: '12px' }} />
+            <CheckCircleOutlineIcon size={48} style={{ opacity: 0.4, marginBottom: '12px' }} />
             <span style={{ fontSize: '14px', fontWeight: 500 }}>All checks passed</span>
           </div>
         ) : currentQaResult?.issues && currentQaResult.issues.length > 0 ? (
@@ -228,9 +221,9 @@ export function QAPanel() {
                   title={showIgnored ? 'Hide ignored issues' : 'Show ignored issues'}
                 >
                   {showIgnored ? (
-                    <VisibilityOutlinedIcon sx={{ fontSize: 14 }} />
+                    <VisibilityOutlinedIcon size={14} />
                   ) : (
-                    <VisibilityOffOutlinedIcon sx={{ fontSize: 14 }} />
+                    <VisibilityOffOutlinedIcon size={14} />
                   )}
                   {showIgnored ? 'Hide ignored' : 'Show all'}
                 </button>
@@ -284,7 +277,7 @@ function SeveritySummary({ issues }: { issues: QaIssue[] }) {
           backgroundColor: 'var(--hc-error-container)',
           color: 'var(--hc-error)',
         }}>
-          <ErrorOutlineIcon sx={{ fontSize: 12 }} />
+          <ErrorOutlineIcon size={12} />
           {errors}
         </span>
       )}
@@ -300,7 +293,7 @@ function SeveritySummary({ issues }: { issues: QaIssue[] }) {
           backgroundColor: 'var(--hc-warning-container)',
           color: 'var(--hc-warning)',
         }}>
-          <WarningAmberOutlinedIcon sx={{ fontSize: 12 }} />
+          <WarningAmberOutlinedIcon size={12} />
           {warnings}
         </span>
       )}
@@ -316,7 +309,7 @@ function SeveritySummary({ issues }: { issues: QaIssue[] }) {
           backgroundColor: 'var(--hc-info-container)',
           color: 'var(--hc-primary)',
         }}>
-          <InfoOutlinedIcon sx={{ fontSize: 12 }} />
+          <InfoOutlinedIcon size={12} />
           {info}
         </span>
       )}
@@ -333,9 +326,9 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
 
   const getIcon = () => {
     switch (issue.severity) {
-      case 'error': return <ErrorOutlineIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-error)' }} />;
-      case 'warning': return <WarningAmberOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-warning)' }} />;
-      default: return <InfoOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-primary)' }} />;
+      case 'error': return <ErrorOutlineIcon size={20} style={{ color: 'var(--hc-error)' }} />;
+      case 'warning': return <WarningAmberOutlinedIcon size={20} style={{ color: 'var(--hc-warning)' }} />;
+      default: return <InfoOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />;
     }
   };
 
@@ -397,9 +390,9 @@ function IssueItem({ issue, isIgnored = false, onToggleIgnore }: {
                 title={isIgnored ? 'Show this warning' : 'Ignore this warning'}
               >
                 {isIgnored ? (
-                  <VisibilityOutlinedIcon sx={{ fontSize: 16 }} />
+                  <VisibilityOutlinedIcon size={16} />
                 ) : (
-                  <VisibilityOffOutlinedIcon sx={{ fontSize: 16 }} />
+                  <VisibilityOffOutlinedIcon size={16} />
                 )}
               </button>
             )}

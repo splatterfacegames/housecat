@@ -306,6 +306,9 @@ fn cli_drives_a_full_translation_round_trip() {
         assert_eq!(seg["status"], "draft", "segment {i} did not import as draft");
     }
     let first_id = str_field(&segments[0], "id").to_string();
+    let first_revision = segments[0]["revision"]
+        .as_i64()
+        .expect("segment list omitted its revision token");
     let second_source = segments[1]["source"].as_str().unwrap().to_string();
 
     // -- 4. Translate a segment ---------------------------------------------
@@ -316,16 +319,28 @@ fn cli_drives_a_full_translation_round_trip() {
         FIRST_TARGET,
         "--status",
         "translated",
+        "--expected-revision",
+        &first_revision.to_string(),
     ]);
-    assert_eq!(str_field(&updated, "updated"), first_id);
+    let updated = &updated["outcome"]["applied"]["value"];
+    assert_eq!(updated["segment"]["segment_id"], first_id);
+    assert_eq!(updated["segment"]["revision"], first_revision + 1);
 
     let fetched = cli.json(["segment", "get", &first_id]);
     assert_eq!(fetched["target"], FIRST_TARGET);
     assert_eq!(fetched["status"], "translated");
 
     // -- 5. Confirm it -------------------------------------------------------
-    let confirmed = cli.json(["segment", "confirm", &first_id]);
-    assert_eq!(str_field(&confirmed, "confirmed"), first_id);
+    let confirmed = cli.json([
+        "segment",
+        "confirm",
+        &first_id,
+        "--expected-revision",
+        &(first_revision + 1).to_string(),
+    ]);
+    let confirmed = &confirmed["outcome"]["applied"]["value"];
+    assert_eq!(confirmed["segment"]["segment_id"], first_id);
+    assert_eq!(confirmed["segment"]["revision"], first_revision + 2);
 
     let fetched = cli.json(["segment", "get", &first_id]);
     assert_eq!(fetched["status"], "reviewed", "confirm did not stick");

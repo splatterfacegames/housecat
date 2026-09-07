@@ -11,7 +11,9 @@ pub mod glossary_repo;
 pub mod migrations;
 pub mod project_backup;
 pub mod project_repo;
+pub mod operation_repo;
 pub mod prompt_repo;
+pub mod revision_repo;
 pub mod schema;
 pub mod segment_repo;
 pub mod tm_repo;
@@ -21,6 +23,8 @@ pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
 pub use voice_repo::VoiceRepository;
 pub use prompt_repo::PromptRepository;
+pub use operation_repo::*;
+pub use revision_repo::{RevisionRepository, RevisionSourceType};
 pub use connection::*;
 pub use datetime::{parse_datetime, parse_datetime_opt};
 
@@ -43,6 +47,13 @@ pub fn run_migrations(db: &Database) -> Result<(), migrations::MigrationError> {
     let mut conn = db.get().map_err(|e| {
         migrations::MigrationError::Sqlite(rusqlite::Error::InvalidParameterName(e.to_string()))
     })?;
+    // A file-backed database is snapshotted first, so a failed migration cannot
+    // take the only copy with it. An in-memory one has no file to snapshot and
+    // nothing that outlives the process, so backing it up is both impossible
+    // and pointless - migrate it directly rather than refusing.
+    if db.path() == std::path::Path::new(":memory:") {
+        return migrations::migrate(&mut conn);
+    }
     migrations::migrate_with_backup(&mut conn, db.path())
 }
 

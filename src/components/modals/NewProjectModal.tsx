@@ -7,9 +7,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
+
 import { openDialog } from '../../lib/tauri';
+import { X as CloseIcon, Folder as FolderOutlinedIcon } from 'lucide-react';
 
 // Common language codes
 const LANGUAGES = [
@@ -243,7 +243,7 @@ export function NewProjectModal() {
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 
@@ -358,7 +358,7 @@ export function NewProjectModal() {
                   padding: '8px 12px',
                 }}
               >
-                <FolderOutlinedIcon sx={{ fontSize: 20 }} />
+                <FolderOutlinedIcon size={20} />
               </button>
             </div>
             {pendingImportPath && (

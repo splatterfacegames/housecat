@@ -10,16 +10,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { gitApi, mtApi } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import type { SegmentChange, ChangeSummary } from '../../types';
-import {
-  ArrowPathIcon,
-  CheckCircleIcon,
-  MinusCircleIcon,
-  PlusCircleIcon,
-  DocumentTextIcon,
-  SparklesIcon,
-} from '@heroicons/react/24/outline';
-import { CheckIcon } from '@heroicons/react/24/solid';
-
+import { RefreshCw as ArrowPathIcon, CircleCheck as CheckCircleIcon, Check as CheckIcon, FileText as DocumentTextIcon, CircleMinus as MinusCircleIcon, CirclePlus as PlusCircleIcon, Sparkles as SparklesIcon } from 'lucide-react';
 interface ChangesPanelProps {
   onCommitComplete?: () => void;
 }

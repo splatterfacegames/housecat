@@ -549,6 +549,7 @@ impl<'a> SegmentRepository<'a> {
             created_at,
             modified_at,
             modified_by: row.get("modified_by")?,
+            revision: row.get("edit_revision")?,
             speaker_raw: row.get("speaker_raw")?,
             speaker_id: row
                 .get::<_, Option<String>>("speaker_id")?
