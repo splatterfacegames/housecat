@@ -4,6 +4,8 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { runEditorIntent } from '../../lib/editorCommands';
 import { runLogout } from '../../lib/sessionCommands';
+import { canDetachPanel, runDetachPanel } from '../../lib/windowCommands';
+import { editorToolPanelId } from './editorToolPanels';
 import type { EditorIntent } from '../../lib/editorSession';
 import { toast } from '../ui/Toast';
 
@@ -98,6 +100,16 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
       aliases: ['horizontal', 'vertical', 'layout'],
       run: () => useUIStore.getState().toggleSplitViewOrientation() },
   ];
+  // Moving a panel to its own window is otherwise a drag or an overflow menu
+  // item, so it is the one workspace operation with no keyboard route.
+  const windowCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'detach-workspace', label: 'Move editor to a new window',
+      aliases: ['detach', 'separate', 'second window', 'split off'],
+      run: () => { void runDetachPanel('housecat.workspace').catch(reportActionError); } },
+    { id: 'detach-tm', label: 'Move TM matches to a new window',
+      aliases: ['detach', 'separate', 'second window'],
+      run: () => { void runDetachPanel(editorToolPanelId('tm')).catch(reportActionError); } },
+  ];
   /** A project-scoped action that reads its authority again at invocation. */
   const projectScoped = (
     group: string,
@@ -139,6 +151,8 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
     ...projectScoped('Project', projectCommands),
     ...projectScoped('Tools', toolCommands),
     ...projectScoped('View', viewCommands),
+    ...projectScoped('Window', windowCommands,
+      canDetachPanel() ? undefined : 'Separate windows require the desktop application'),
     { id: 'shortcuts', label: 'Keyboard shortcuts', aliases: ['help', 'keys'], group: 'Help', onInvoke: ui.openKeyboardShortcutsModal },
     { id: 'account', label: 'Account settings', group: 'Account', onInvoke: ui.openSettingsModal },
     { id: 'logout', label: 'Log out', group: 'Account', onInvoke: runLogout },
@@ -160,6 +174,7 @@ export const housecatMenus: readonly MenuDefinition[] = [
   { id: 'tools', label: 'Tools', items: items('search-segments', 'find-replace', 'concordance',
       'pretranslate', 'batch-qa', 'propagation') },
   { id: 'view', label: 'View', items: items('toggle-sidebar', 'toggle-right-panel', 'split-orientation') },
+  { id: 'window', label: 'Window', items: items('detach-workspace', 'detach-tm') },
   { id: 'panels', label: 'Panels', items: items('panel-tm', 'panel-qa', 'panel-glossary', 'panel-mt', 'panel-notes', 'panel-chat') },
   { id: 'application', label: 'Application', items: items('settings') },
   { id: 'account', label: 'Account', items: items('account', 'logout') },

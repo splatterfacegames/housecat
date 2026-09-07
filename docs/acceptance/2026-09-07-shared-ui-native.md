@@ -339,10 +339,64 @@ Found and fixed during the run, each in b2257b3:
   stylesheet was imported inside the component that is unmounted exactly when
   that banner shows.
 
+### Detach, return and guarded logout, verified at 88de992+
+
+The panel overflow menu could not be driven from outside the process — four
+approaches failed, recorded below — so the affordance was added where it should
+have been anyway: `Move editor to a new window` and `Move TM matches to a new
+window` are now commands in the action catalog, reachable from the Window menu
+and from Cmd/Ctrl+K. The dock's own routes are a drag and an overflow menu item,
+neither of which is keyboard-reachable, so this is a real gap closed rather than
+a test hook.
+
+Verified through that command, in order, in one session:
+
+- Detach produced a second native window titled `Project workbench` carrying the
+  editor and the same committed selection. The main window unmounted its editor
+  and kept navigation and the tool panels.
+- Return closed the child; the main window reacquired the editor with segment 1
+  still selected and its translation intact.
+- Detach again, then Log out from the main window's Account menu, was refused
+  with `Secondary windows or pending transfers remain`. Both windows stayed
+  alive — confirmed by enumerating the process's windows, not only visually.
+- Returning the child, dismissing that error and logging out again succeeded and
+  showed the login screen.
+
+Two defects had to be fixed before any of it worked, both consequences of the
+replay rather than of either branch alone:
+
+- `flushDraft` was `saveSegment()`, which master reports as `false` when there
+  is nothing to save. Read as a failed flush, that refused every panel move made
+  from a saved editor — the normal case. A clean editor is a flushed one.
+- `EditorView` loaded segments whenever the selection changed, and hydration
+  calls `selectFile`. Every hydration attempt therefore started a load that
+  replaced `currentSegment` and failed the next attempt; with four attempts and
+  no convergence the detached window sat frozen on `Editor context changed
+  during committed hydration` with only its Retry button reachable. The load
+  moves to `useEditorWorkspaceData` at the window session, which does not load
+  at all when a native host owns hydration. That hook is the migration line's,
+  and this is exactly why it exists.
+
+The four automation approaches that failed on the overflow menu, so the next run
+need not rediscover them: targeted `WM_LBUTTONDOWN`/`WM_LBUTTONUP` to the
+renderer (which does drive ordinary buttons, menu bar menus and list rows
+correctly), the same after activating the window in case the popup was closing
+on blur, UI Automation against the WebView (its DOM is not exposed), and UIA
+with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--force-renderer-accessibility`
+(still not exposed). A full-desktop capture was tried to see whether the menu
+renders outside the window bounds and was abandoned at once: it captured
+unrelated windows belonging to the user, which is not acceptance evidence, and
+it and its helper were deleted.
+
 ### Still unverified at this pin
 
-**Detach and return, and guarded logout, were not re-verified here.** They need
-the panel overflow menu, and four separate approaches failed to open it:
+Detach, return and guarded logout are covered above. What remains unverified is
+native 200% zoom and real IME composition, for the reasons recorded earlier in
+this document; nothing in this run changed either.
+
+The overflow menu itself is still undriveable from outside the process, so the
+dock's own drag and menu routes to detach remain unexercised — only the command
+route is verified. Historical note on the attempts:
 targeted `WM_LBUTTONDOWN`/`WM_LBUTTONUP` to the renderer (which does work for
 ordinary clicks — it opened the project and drove the editor), the same against
 the workspace panel's own menu button, UI Automation against the WebView (its

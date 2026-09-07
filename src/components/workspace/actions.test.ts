@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHousecatActions, housecatMenus, selectEditorFile } from './actions';
 import { registerEditorIntentDispatcher } from '../../lib/editorCommands';
 import { registerLogoutDispatcher } from '../../lib/sessionCommands';
+import { registerDetachDispatcher } from '../../lib/windowCommands';
 import { useAuthStore } from '../../stores/authStore';
 import { toast } from '../ui/Toast';
 import { useUIStore } from '../../stores/uiStore';
@@ -31,6 +32,8 @@ describe('HouseCat action catalog', () => {
       'search-segments', 'find-replace', 'concordance', 'pretranslate',
       'batch-qa', 'propagation',
       'toggle-sidebar', 'toggle-right-panel', 'split-orientation',
+      // Detach has no keyboard route through the dock itself.
+      'detach-workspace', 'detach-tm',
     ]) {
       expect(ids, `${id} is missing from the action catalog`).toContain(id);
     }
@@ -54,6 +57,42 @@ describe('HouseCat action catalog', () => {
       for (const item of menu.items) {
         expect(ids, `${menu.id} names a missing action`).toContain(item.id);
       }
+    }
+  });
+
+  it('explains that separate windows need the desktop application', async () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    const actions = createHousecatActions();
+    const detach = actions.find(action => action.id === 'detach-workspace');
+    expect(detach?.disabledReason).toBe('Separate windows require the desktop application');
+    // Invoking it anyway must not throw past the caller.
+    await detach?.onInvoke();
+  });
+
+  it('detaches through the registered native dispatcher', async () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    const detachPanel = vi.fn().mockResolvedValue(undefined);
+    const stop = registerDetachDispatcher(detachPanel);
+    try {
+      const detach = createHousecatActions().find(action => action.id === 'detach-workspace');
+      expect(detach?.disabledReason).toBeUndefined();
+      await detach?.onInvoke();
+      expect(detachPanel).toHaveBeenCalledWith('housecat.workspace');
+    } finally {
+      stop();
+    }
+  });
+
+  it('surfaces a refused detach rather than throwing past the caller', async () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    const stop = registerDetachDispatcher(() =>
+      Promise.reject(new Error('Save the current draft before moving panels')));
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+    try {
+      await createHousecatActions().find(action => action.id === 'detach-workspace')?.onInvoke();
+      expect(error).toHaveBeenCalledWith('Save the current draft before moving panels');
+    } finally {
+      stop();
     }
   });
 

@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -16,10 +16,8 @@ import { SourcePanel } from '../editor/SourcePanel';
 import { TargetEditor } from '../editor/TargetEditor';
 
 export function EditorView() {
-  const { currentProject, currentFile } = useProjectStore();
+  const { currentProject } = useProjectStore();
   const {
-    loadSegments,
-    loadProjectSegments,
     currentSegment,
     selectionToken,
     segmentContext,
@@ -32,7 +30,6 @@ export function EditorView() {
   const tmIdsKey = (currentProject?.settings.tm_ids || []).join('\u001f');
   const tmIds = useMemo(() => currentProject?.settings.tm_ids || [], [currentProject?.settings.tm_ids]);
   const currentProjectId = currentProject?.id;
-  const currentFileId = currentFile?.id;
   const currentSegmentId = currentSegment?.id;
   const currentSegmentProjectId = currentSegment?.project_id;
   const currentSegmentFileId = currentSegment?.file_id;
@@ -41,16 +38,6 @@ export function EditorView() {
   const currentProjectTargetLang = currentProject?.target_lang;
   const matchThreshold = currentProject?.settings.match_threshold ?? 75;
   const segmentContextStatus = segmentContextRequest?.status;
-
-  // Keyed on ids: the project object is replaced whenever its stats refresh,
-  // and reloading segments here would reset the selection mid-edit.
-  useEffect(() => {
-    if (currentFileId) {
-      loadSegments(currentFileId);
-    } else if (currentProjectId) {
-      loadProjectSegments(currentProjectId);
-    }
-  }, [currentFileId, currentProjectId, loadSegments, loadProjectSegments]);
 
   // Invalidate the prior ready result before the settings-driven lookup can
   // paint. This prevents a same-segment settings change from briefly making

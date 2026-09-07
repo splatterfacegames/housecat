@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useAppTheme } from './hooks/useAppTheme';
 import { useNativeWorkspace } from './hooks/useNativeWorkspace';
+import { useEditorWorkspaceData } from './hooks/useEditorWorkspaceData';
 import { isSecondaryHostRoute } from './lib/windowHost';
 import { Button } from './components/ui/Button';
 import { useUIStore } from './stores/uiStore';
@@ -66,6 +67,14 @@ function App() {
   const nativeNeedsHost = nativeWorkspace.native && (!!currentProject || isSecondaryHostRoute());
   const retryButton = useRef<HTMLButtonElement>(null);
   const nativeFrozen = nativeNeedsHost && (!nativeState.ready || nativeState.busy);
+
+  // A native window's host hydrates committed segments and verifies the
+  // selection held while it did, so nothing else may load them from a
+  // selection change.
+  useEditorWorkspaceData(
+    isAuthenticated && (!nativeNeedsHost || nativeState.ready),
+    !nativeWorkspace.native,
+  );
 
   useEffect(() => {
     if (runtime && nativeState.host) void acknowledgeReady();

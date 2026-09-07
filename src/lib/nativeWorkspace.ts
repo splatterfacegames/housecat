@@ -48,8 +48,15 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     // Initial local selection follows auto-import completion. Explicit remote IDs never do.
     const deadline = Date.now() + 10000;
     for (let attempt = 0; attempt < 4; attempt++) {
+      // The editor's own load has to be settled too, not just the project's.
+      // Master loads segments asynchronously after the project opens, so a
+      // hydration that started while that was still running had currentSegment
+      // change under it on every attempt and exhausted the retries — which is
+      // what a detached window hit, leaving it frozen on "Editor context
+      // changed during committed hydration" with only Retry reachable.
       while (current() && snapshot().projectId === projectId &&
-        (useProjectStore.getState().isLoading || snapshot().transitioning)) {
+        (useProjectStore.getState().isLoading || useEditorStore.getState().isLoading
+          || snapshot().transitioning)) {
         if (useEditorStore.getState().isDirty) throw new Error('Committed hydration cannot replace a dirty draft');
         if (Date.now() >= deadline) throw new Error('Project initialization has not settled; retry when imports finish');
         await new Promise(resolve => setTimeout(resolve, 25));
@@ -110,7 +117,12 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
       if (after.projectId !== before.projectId || after.transitioning || after.selection.fileId !== before.selection.fileId) return;
       await useEditorStore.getState().refreshCommittedSegments();
     },
-    flushDraft: () => useEditorStore.getState().saveSegment(), isDirty: () => useEditorStore.getState().isDirty,
+    // A clean editor is a flushed one. saveSegment() reports false when there
+    // is nothing to save, which is not a failure — treating it as one refused
+    // every panel move and project change made from a saved editor, which is
+    // the normal case.
+    flushDraft: async () => !useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment(),
+    isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
     async executeIntent(intent, expected, current) {
       const assertExpected = () => {
@@ -385,6 +397,10 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   }
   return { start, dispose, retry, acknowledgeReady, dispatchIntent, requestClose, requestLogout, refreshCommitted,
     clearError() { localError = null; coordinator.clearError(); publish(); },
+    /** Move a panel into its own native window. Guarded like every other
+        ownership operation: the draft is flushed first and a stale shell is
+        refused. */
+    detachPanel: (panelId: string) => coordinator.detachPanel(panelId),
     returnToMain: () => coordinator.returnToMain(), getState: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; } };
 }

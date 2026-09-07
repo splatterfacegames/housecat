@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
 import type { EditorSessionMessage, EditorSessionTransport } from './editorSession';
-import { createNativeWorkspace, type NativeWorkspaceDomain } from './nativeWorkspace';
+import { createNativeWorkspace, createStoreNativeWorkspaceDomain,
+  type NativeWorkspaceDomain } from './nativeWorkspace';
+import { useEditorStore } from '../stores/editorStore';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture(secondary = false, owns = true) {
@@ -244,4 +246,33 @@ it('rejects secondary account logout without abandoning its session', async () =
   const f = fixture(true, true); await f.runtime.start(); await f.runtime.acknowledgeReady();
   const logout = vi.fn(); await expect(f.runtime.requestLogout(logout)).rejects.toThrow('main window');
   expect(logout).not.toHaveBeenCalled(); expect(f.host.dispose).not.toHaveBeenCalled(); f.runtime.dispose();
+});
+
+describe('the real store-backed domain', () => {
+  it('treats a clean editor as already flushed', async () => {
+    // saveSegment() reports false when there is nothing to save. Read as a
+    // failed flush, that refused every panel move and project change made from
+    // a saved editor - which is the normal case, and is exactly what the
+    // native detach hit.
+    const domain = createStoreNativeWorkspaceDomain();
+    const saveSegment = vi.spyOn(useEditorStore.getState(), 'saveSegment');
+    useEditorStore.setState({ isDirty: false });
+
+    await expect(domain.flushDraft()).resolves.toBe(true);
+    expect(saveSegment).not.toHaveBeenCalled();
+  });
+
+  it('still requires a dirty editor to save successfully', async () => {
+    const domain = createStoreNativeWorkspaceDomain();
+    useEditorStore.setState({ isDirty: true });
+    const saveSegment = vi
+      .spyOn(useEditorStore.getState(), 'saveSegment')
+      .mockResolvedValue(false);
+
+    await expect(domain.flushDraft()).resolves.toBe(false);
+    expect(saveSegment).toHaveBeenCalledOnce();
+
+    saveSegment.mockResolvedValue(true);
+    await expect(domain.flushDraft()).resolves.toBe(true);
+  });
 });

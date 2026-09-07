@@ -4,6 +4,7 @@ import type { DockLayout } from '@jethac/tools-frontend-stack/ui';
 import { createNativeWorkspace, type NativeWorkspace, type NativeWorkspaceState } from '../lib/nativeWorkspace';
 import { registerEditorIntentDispatcher } from '../lib/editorCommands';
 import { registerLogoutDispatcher } from '../lib/sessionCommands';
+import { registerDetachDispatcher } from '../lib/windowCommands';
 import { isTauri } from '../lib/tauri';
 import { editorToolIds, editorToolPanelId } from '../components/workspace/editorToolPanels';
 
@@ -29,6 +30,15 @@ export function useNativeWorkspace(enabled: boolean) {
   }, [runtime]);
   const acknowledgeReady = useCallback(() => run('acknowledgeReady'), [run]);
   const returnToMain = useCallback(() => run('returnToMain'), [run]);
+  const detachPanel = useCallback(async (panelId: string) => {
+    if (!runtime || activeRuntime.current !== runtime) return;
+    try { await runtime.detachPanel(panelId); }
+    catch (error) {
+      if (activeRuntime.current === runtime) {
+        setState(previous => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+  }, [runtime]);
   const clearError = useCallback(() => {
     if (!runtime || activeRuntime.current !== runtime) return;
     runtime.clearError();
@@ -55,6 +65,7 @@ export function useNativeWorkspace(enabled: boolean) {
     let stopState: (() => void) | undefined;
     let stopDispatch: (() => void) | undefined;
     let stopLogout: (() => void) | undefined;
+    let stopDetach: (() => void) | undefined;
     const fail = (error: unknown) => {
       if (active) setState(previous => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
     };
@@ -68,6 +79,7 @@ export function useNativeWorkspace(enabled: boolean) {
       stopState = current.subscribe(() => { if (active) setState(current.getState()); });
       stopDispatch = registerEditorIntentDispatcher(current.dispatchIntent);
       stopLogout = registerLogoutDispatcher(current.requestLogout);
+      stopDetach = registerDetachDispatcher(panelId => current.detachPanel(panelId));
       setState(current.getState());
       void (async () => {
         const stop = await nativeWindow.onCloseRequested(event => {
@@ -84,10 +96,10 @@ export function useNativeWorkspace(enabled: boolean) {
     return () => {
       active = false;
       if (activeRuntime.current === workspace) activeRuntime.current = null;
-      stopClose?.(); stopState?.(); stopDispatch?.(); stopLogout?.(); workspace?.dispose();
+      stopClose?.(); stopState?.(); stopDispatch?.(); stopLogout?.(); stopDetach?.(); workspace?.dispose();
     };
   }, [native, enabled, captureLayout]);
 
   return { native, runtime: native && enabled ? runtime : null, state: native && enabled ? state : emptyState,
-    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, clearError, retry, readinessRevision };
+    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, detachPanel, clearError, retry, readinessRevision };
 }
