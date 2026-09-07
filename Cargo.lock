@@ -1212,6 +1212,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
 
 [[package]]
+name = "flatbuffers"
+version = "25.12.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
+dependencies = [
+ "bitflags 2.13.1",
+ "rustc_version",
+ "serde",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1783,6 +1794,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tools-frontend-host-tauri",
  "unicode-normalization",
  "unicode-segmentation",
  "uuid",
@@ -4994,6 +5006,30 @@ name = "toml_writer"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+
+[[package]]
+name = "tools-frontend-contracts"
+version = "0.1.0"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
+dependencies = [
+ "flatbuffers",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tools-frontend-host-tauri"
+version = "0.1.0"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
+dependencies = [
+ "flatbuffers",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "tools-frontend-contracts",
+ "uuid",
+]
 
 [[package]]
 name = "tower"

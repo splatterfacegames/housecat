@@ -38,6 +38,76 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
     { id: 'next-segment', label: 'Next segment', intent: { type: 'navigate', direction: 'next' } },
     { id: 'previous-segment', label: 'Previous segment', intent: { type: 'navigate', direction: 'previous' } },
   ];
+  // Editor actions with no intent of their own; they act on the current
+  // segment through the store, and are only offered when there is one.
+  const editor = useEditorStore.getState();
+  const needsSegment = editor.currentSegment ? undefined : 'Select a segment first';
+  const segmentCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'segment-save', label: 'Save segment', run: () => void useEditorStore.getState().saveSegment() },
+    { id: 'segment-insert-tags', label: 'Insert all missing tags', aliases: ['placeholders', 'markup'],
+      run: () => useEditorStore.getState().insertAllMissingTags() },
+    { id: 'segment-bookmark', label: 'Toggle bookmark on segment', aliases: ['flag', 'marked'],
+      run: () => useEditorStore.getState().toggleBookmark() },
+    { id: 'segment-lock', label: editor.currentSegment?.locked ? 'Unlock segment' : 'Lock segment',
+      run: () => void useEditorStore.getState().lockSegment(!useEditorStore.getState().currentSegment?.locked) },
+    { id: 'segment-glossary-term', label: 'Add glossary term…', aliases: ['terminology', 'new term'],
+      run: () => useUIStore.getState().openAddGlossaryTermModal() },
+  ];
+  // Navigation that moves the selection rather than changing the view.
+  const navigationCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'jump-to-segment', label: 'Jump to segment…', aliases: ['goto', 'line', 'number'],
+      run: () => useUIStore.getState().openJumpToSegmentModal() },
+    { id: 'next-untranslated', label: 'Next untranslated segment',
+      run: () => void useEditorStore.getState().nextUntranslated() },
+    { id: 'next-bookmark', label: 'Next bookmark', aliases: ['flag', 'marked'],
+      run: () => void useEditorStore.getState().nextBookmark() },
+  ];
+  // Project-wide operations and the batch tools.
+  const projectCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'statistics', label: 'Project statistics', aliases: ['word count', 'progress', 'report'],
+      run: () => useUIStore.getState().openStatisticsModal() },
+    { id: 'checkpoint', label: 'Create checkpoint…', aliases: ['commit', 'snapshot', 'save version'],
+      run: () => useUIStore.getState().openCheckpointModal() },
+    { id: 'new-tm', label: 'New translation memory…', aliases: ['create tm'],
+      run: () => useUIStore.getState().openNewTmModal() },
+    { id: 'new-glossary', label: 'New glossary…', aliases: ['create termbase'],
+      run: () => useUIStore.getState().openNewGlossaryModal() },
+    { id: 'close-project', label: 'Close project', aliases: ['leave', 'home', 'switch project'],
+      run: () => void useProjectStore.getState().closeProject() },
+  ];
+  const toolCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'search-segments', label: 'Search segments…', aliases: ['find', 'filter'],
+      run: () => useUIStore.getState().openSearchSegmentModal() },
+    { id: 'find-replace', label: 'Find and replace…', aliases: ['substitute'],
+      run: () => useUIStore.getState().openFindReplaceModal() },
+    { id: 'concordance', label: 'Concordance search', aliases: ['tm search', 'lookup'],
+      run: () => useUIStore.getState().openConcordanceSearch() },
+    { id: 'pretranslate', label: 'Pre-translate project…', aliases: ['batch', 'tm leverage'],
+      run: () => useUIStore.getState().openPretranslateModal() },
+    { id: 'batch-qa', label: 'Run batch QA…', aliases: ['quality', 'check', 'verify'],
+      run: () => useUIStore.getState().openBatchQaModal() },
+    { id: 'propagation', label: 'Propagate repetitions…', aliases: ['duplicates', 'identical'],
+      run: () => useUIStore.getState().openPropagationModal() },
+  ];
+  const viewCommands: { id: string; label: string; aliases?: string[]; run: () => void }[] = [
+    { id: 'toggle-sidebar', label: 'Toggle sidebar', aliases: ['files', 'left panel'],
+      run: () => useUIStore.getState().toggleLeftPanel() },
+    { id: 'toggle-right-panel', label: 'Toggle right panel', aliases: ['matches', 'assistance'],
+      run: () => useUIStore.getState().toggleRightPanel() },
+    { id: 'split-orientation', label: 'Toggle split view orientation',
+      aliases: ['horizontal', 'vertical', 'layout'],
+      run: () => useUIStore.getState().toggleSplitViewOrientation() },
+  ];
+  /** A project-scoped action that reads its authority again at invocation. */
+  const projectScoped = (
+    group: string,
+    entries: { id: string; label: string; aliases?: string[]; run: () => void }[],
+    extraReason?: string,
+  ): ActionPresentation[] => entries.map(({ id, label, aliases, run }) => ({
+    id, label, group, ...(aliases ? { aliases } : {}),
+    ...availability(needsProject ?? extraReason),
+    onInvoke: () => { if (useProjectStore.getState().currentProject) run(); },
+  }));
   const actions: ActionPresentation[] = [
     { id: 'new', label: 'New project', aliases: ['create'], group: 'File', onInvoke: ui.openNewProjectModal },
     { id: 'settings', label: 'Settings', aliases: ['preferences', 'theme'], group: 'Application', onInvoke: ui.openSettingsModal },
@@ -64,6 +134,11 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
         useUIStore.getState().setCurrentView(view);
       },
     })),
+    ...projectScoped('Navigate', navigationCommands),
+    ...projectScoped('Editor', segmentCommands, needsSegment),
+    ...projectScoped('Project', projectCommands),
+    ...projectScoped('Tools', toolCommands),
+    ...projectScoped('View', viewCommands),
     { id: 'shortcuts', label: 'Keyboard shortcuts', aliases: ['help', 'keys'], group: 'Help', onInvoke: ui.openKeyboardShortcutsModal },
     { id: 'account', label: 'Account settings', group: 'Account', onInvoke: ui.openSettingsModal },
     { id: 'logout', label: 'Log out', group: 'Account', onInvoke: runLogout },
@@ -76,9 +151,15 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
 
 const items = (...ids: string[]) => ids.map(id => ({ id, actionId: id }));
 export const housecatMenus: readonly MenuDefinition[] = [
-  { id: 'file', label: 'File', items: items('new', 'import', 'export') },
-  { id: 'navigate', label: 'Navigate', items: items(...views.map(([id]) => id)) },
-  { id: 'editor', label: 'Editor', items: items('copy-source', 'confirm', 'previous-segment', 'next-segment') },
+  { id: 'file', label: 'File', items: items('new', 'import', 'export', 'new-tm', 'new-glossary',
+      'statistics', 'checkpoint', 'close-project') },
+  { id: 'navigate', label: 'Navigate', items: items(...views.map(([id]) => id),
+      'jump-to-segment', 'next-untranslated', 'next-bookmark') },
+  { id: 'editor', label: 'Editor', items: items('copy-source', 'confirm', 'previous-segment', 'next-segment',
+      'segment-save', 'segment-insert-tags', 'segment-bookmark', 'segment-lock', 'segment-glossary-term') },
+  { id: 'tools', label: 'Tools', items: items('search-segments', 'find-replace', 'concordance',
+      'pretranslate', 'batch-qa', 'propagation') },
+  { id: 'view', label: 'View', items: items('toggle-sidebar', 'toggle-right-panel', 'split-orientation') },
   { id: 'panels', label: 'Panels', items: items('panel-tm', 'panel-qa', 'panel-glossary', 'panel-mt', 'panel-notes', 'panel-chat') },
   { id: 'application', label: 'Application', items: items('settings') },
   { id: 'account', label: 'Account', items: items('account', 'logout') },

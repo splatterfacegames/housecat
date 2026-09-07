@@ -15,6 +15,48 @@ describe('HouseCat action catalog', () => {
     useUIStore.setState({ currentView: 'editor', importFileModalOpen: false, exportFileModalOpen: false });
   });
 
+  it('offers everything the hand-built palette offered', () => {
+    // The shared shell replaced a palette with its own command registry. That
+    // registry was the larger of the two, so this is the list Cmd/Ctrl+K would
+    // otherwise have quietly lost — every id here answers to a command the
+    // deleted useCommands.ts had.
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    useEditorStore.setState({ currentSegment: { id: 's1', locked: false } as never });
+    const ids = new Set(createHousecatActions().map(action => action.id));
+    for (const id of [
+      'jump-to-segment', 'next-untranslated', 'next-bookmark',
+      'segment-save', 'segment-insert-tags', 'segment-bookmark', 'segment-lock',
+      'segment-glossary-term',
+      'statistics', 'checkpoint', 'new-tm', 'new-glossary', 'close-project',
+      'search-segments', 'find-replace', 'concordance', 'pretranslate',
+      'batch-qa', 'propagation',
+      'toggle-sidebar', 'toggle-right-panel', 'split-orientation',
+    ]) {
+      expect(ids, `${id} is missing from the action catalog`).toContain(id);
+    }
+  });
+
+  it('withholds segment commands until a segment is selected', () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    useEditorStore.setState({ currentSegment: null });
+    const actions = createHousecatActions();
+    expect(actions.find(action => action.id === 'segment-save')?.disabledReason)
+      .toBe('Select a segment first');
+    // A project-scoped command is unaffected by the absence of a segment.
+    expect(actions.find(action => action.id === 'concordance')?.disabledReason).toBeUndefined();
+  });
+
+  it('names every menu item after an action that exists', () => {
+    useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+    useEditorStore.setState({ currentSegment: { id: 's1', locked: false } as never });
+    const ids = new Set(createHousecatActions().map(action => action.id));
+    for (const menu of housecatMenus) {
+      for (const item of menu.items) {
+        expect(ids, `${menu.id} names a missing action`).toContain(item.id);
+      }
+    }
+  });
+
   it('explains unavailable actions and guards even a stale invocation', async () => {
     const actions = createHousecatActions();
     expect(actions.find(action => action.id === 'import')?.disabledReason).toBe('Open a project first');
