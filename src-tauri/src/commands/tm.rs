@@ -122,6 +122,9 @@ pub async fn find_tm_matches(
         include_project_tm: true,
         fuzzy_threshold: request.fuzzy_threshold,
         max_results: Some(10),
+        // No voice scope resolved here yet; services::tm_match is the
+        // caller that supplies one once a project enables voice.
+        voice: None,
     };
     
     engine.find_matches(&request.source_text, &source, &target, &tm_uuids, &context)

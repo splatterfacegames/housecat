@@ -401,7 +401,10 @@ pub async fn pretranslate_project(
             include_project_tm: true,
             fuzzy_threshold: Some(settings.tm_threshold),
             max_results: Some(1),
-        };
+        // No voice scope resolved here yet; services::tm_match is the
+        // caller that supplies one once a project enables voice.
+        voice: None,
+    };
 
         let matches = engine
             .find_matches(
@@ -427,6 +430,11 @@ pub async fn pretranslate_project(
                     TmMatchType::ContextDouble => MatchType::ContextDouble,
                     TmMatchType::ContextSingle => MatchType::ContextSingle,
                     TmMatchType::Exact => MatchType::Exact,
+                    // Demoted below 100 by the out-of-scope penalty, so
+                    // `is_exact` above is already false and this can never be
+                    // auto-applied as an exact match. It is recorded as fuzzy
+                    // because that is what it now is for this segment's voice.
+                    TmMatchType::ExactOutOfVoice => MatchType::Fuzzy,
                     TmMatchType::Fuzzy => MatchType::Fuzzy,
                 };
 

@@ -368,8 +368,15 @@ function MatchBadge({ type, percentage, originalPercentage, penalty }: {
 
   const isContextMatch = type === 'context_101' || type === 'context_102';
   const hasPenalty = penalty && penalty > 0 && originalPercentage;
+  // The words match exactly; the stored voice does not. Saying so is the point
+  // of demoting the match instead of hiding it.
+  const outOfVoice = type === 'exact_out_of_voice';
 
-  const tooltip = hasPenalty
+  const tooltip = outOfVoice
+    ? `Exact match from a different voice${
+        hasPenalty ? ` — original ${originalPercentage}%, penalty -${penalty}%` : ''
+      }`
+    : hasPenalty
     ? `Original: ${originalPercentage}%, Penalty: -${penalty}%`
     : isContextMatch
     ? `Context match: ${type === 'context_102' ? 'before + after' : 'before only'}`

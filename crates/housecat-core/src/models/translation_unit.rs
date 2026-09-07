@@ -307,6 +307,13 @@ pub enum TmMatchType {
     ContextSingle,
     /// Exact text match (100%)
     Exact,
+    /// Exact text match whose stored voice scope conflicts with the querying
+    /// segment's speaker or narrative phase.
+    ///
+    /// Demoted, not dropped: the score carries the out-of-scope penalty while
+    /// `original_score` keeps the 100, so the translator still sees that the
+    /// words match — it just must not auto-apply.
+    ExactOutOfVoice,
     /// Fuzzy match (< 100%)
     Fuzzy,
 }
@@ -317,7 +324,21 @@ impl TmMatchType {
             Self::ContextDouble => "102% Context Match",
             Self::ContextSingle => "101% Context Match",
             Self::Exact => "100% Match",
+            Self::ExactOutOfVoice => "100% Match (different voice)",
             Self::Fuzzy => "Fuzzy Match",
+        }
+    }
+
+    /// Rank for match-list ordering: context matches, then exact, then an
+    /// out-of-voice exact (which still surfaces near the top, where it will be
+    /// noticed), then fuzzy.
+    pub fn sort_rank(&self) -> u8 {
+        match self {
+            Self::ContextDouble => 0,
+            Self::ContextSingle => 1,
+            Self::Exact => 2,
+            Self::ExactOutOfVoice => 3,
+            Self::Fuzzy => 4,
         }
     }
 }

@@ -65,6 +65,13 @@ export type MatchType =
   | 'exact'          // 100%
   | 'context_101'    // 101% (previous segment matches)
   | 'context_102'    // 102% (prev + next segments match)
+  /**
+   * 100% on the words, but the stored voice conflicts with this segment's
+   * speaker or narrative phase, so the score carries a penalty and the match
+   * must not auto-apply. Reaches the UI on TM match lists; a segment's own
+   * stored match_info records it as `fuzzy`, which is what it has become.
+   */
+  | 'exact_out_of_voice'
   | 'fuzzy'          // 75-99%
   | 'mt'             // Machine translation
   | 'none';
