@@ -1,0 +1,67 @@
+[package]
+name = "housecat-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88.0"
+license = "AGPL-3.0-or-later"
+
+# Mirrors src-tauri's dependency versions exactly, minus tauri itself. The
+# desktop shell keeps the tauri plugins; everything a front end shares lives
+# here.
+[dependencies]
+libc = "0.2"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+tokio = { version = "1.41", features = ["full"] }
+
+rusqlite = { version = "0.32", features = ["bundled", "backup", "functions", "trace"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.25"
+
+git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
+
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+
+quick-xml = { version = "0.36", features = ["serialize"] }
+
+zip = "2.2"
+fs2 = "0.4"
+
+strsim = "0.11"
+
+unicode-segmentation = "1.12"
+unicode-normalization = "0.1"
+
+base64 = "0.22"
+
+async-trait = "0.1"
+
+uuid = { version = "1.11", features = ["v4", "serde"] }
+
+chrono = { version = "0.4", features = ["serde"] }
+
+log = "0.4"
+env_logger = "0.11"
+
+thiserror = "2.0"
+anyhow = "1.0"
+
+directories = "5.0"
+
+regex = "1.11"
+
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+blake3 = "1.5"
+hex = "0.4"
+
+rayon = "1.10"
+
+once_cell = "1.20"
+serde_yaml = "0.9.34"
+
+notify = "6.1"
+
+[dev-dependencies]
+tempfile = "3.14"

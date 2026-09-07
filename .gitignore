@@ -63,3 +63,6 @@ test-output/
 
 # Tauri generated per-platform capability schemas
 src-tauri/gen/schemas/*-schema.json
+
+# Restore reservations and destination locks written by the restore tests
+.housecat-restores/

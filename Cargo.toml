@@ -1,0 +1,13 @@
+[workspace]
+members = ["src-tauri", "crates/housecat-core"]
+resolver = "2"
+
+# Release profile lives at the workspace root: cargo ignores `[profile.*]`
+# in non-root members, so this mirrors src-tauri/Cargo.toml verbatim to keep
+# `tauri build` output identical to the pre-workspace layout.
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
