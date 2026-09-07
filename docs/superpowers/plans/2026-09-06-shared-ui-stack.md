@@ -77,3 +77,22 @@ to `d4262e42eb4f54998a9f7d7b3294f09fa23640e8` initially.
   native Windows picker paths. Recheck provider, TM, glossary and voice flows.
 - [ ] Record evidence and remaining limitations; audit every spec requirement.
   Commit reviewed migration changes without unrelated worktree files.
+
+## Status at pin bdade495
+
+The consumer now pins shared JavaScript and Rust to `bdade495f02b27203bf3b9b80396a93f10e63c14`.
+Green at that pin: typecheck, lint, 364 frontend tests in 59 files, production
+bundle, `cargo check --locked`, the locked custom-protocol native build, and 15
+desktop crate tests including the edit contract.
+
+The open boxes above stay open deliberately. `docs/acceptance/2026-09-07-shared-ui-native.md`
+is the authoritative record of what each native run actually covered and at
+which commit; read it rather than inferring coverage from this checklist.
+
+Boxes 2.5, 5.2: WebView console and CSP diagnostics are still outstanding.
+Box 3.3: Space text entry is verified natively and IME guards are unit-tested,
+but real IME composition and native 200% zoom are not automatable with the
+available tooling. Window resizing exposed a shared-library dock sizing defect,
+reported as tools-frontend-stack #25 rather than patched here.
+Boxes 4.3, 5.3: detach/return, guarded logout, Light theme and the compact/wide
+passes were evidenced at `251c1d3` and have not been repeated at the new pin.
