@@ -228,3 +228,54 @@ wrapped Japanese row `Good morning, 日本語.` does not overlap the row beneath
 it, and the bookmark, segment ID and lock in the selected row do not collide.
 The wide 1400x900 logical layout also renders correctly in Light
 (`light-wide-newpin.png`).
+
+### Native IME composition: tested, and blocked for a specific reason
+
+This was previously recorded as "not automatable". That was too vague, so it
+was pushed until the failure had a measurement behind it.
+
+A Microsoft Japanese IME is installed on this machine (`0411:{D5A86FD5-...}`),
+so a genuine composition was worth attempting rather than synthesising one.
+Faking it with posted `WM_IME_*` messages cannot work in any case: Chromium
+reads the composition string with `ImmGetCompositionString` against its own
+thread's `HIMC`, so a synthesised message has no data behind it.
+
+Three escalating attempts were made against the real IME:
+
+1. `PostMessage(WM_INPUTLANGCHANGEREQUEST)` to the top-level window, then
+   romaji through `keybd_event`. Nothing appeared at all.
+2. A sanity check first, to separate the two halves: `keybd_event` with the
+   fixture focused typed `XY` straight into the target textarea, taking it from
+   49 to 51 characters. So input delivery works and the click had focused the
+   right element.
+3. `AttachThreadInput` onto the fixture's UI thread, then
+   `ActivateKeyboardLayout`, plus the change request to both the focused HWND
+   and the top-level window — the textbook cross-process sequence. The helper
+   then reads the layout back:
+
+   ```
+   attached=True renderer layout=0x0409 (want 0x0411)
+   ```
+
+   The layout does not take. `nihongo` consequently arrived as literal ASCII
+   with no composition, taking the field to 58 characters.
+
+So the blocker is specific and measured: keyboard input reaches the WebView
+fine, but another process's UI-thread input language cannot be switched from
+outside, and without that switch there is no composition for the guards to be
+tested against. Producing one needs a human to switch to the Japanese IME and
+type, or an in-page harness dispatching real `compositionstart`/`compositionend`
+events — which would test the handlers but not the WebView's own IME path.
+
+What is verified instead: the guards are covered by unit tests, including one
+asserting the concordance search does not fire on the Enter that commits a
+candidate, and `useSpaceHotbox` is independently guarded on `isComposing` and
+on focused text controls. Ordinary Space entry is verified natively. Native IME
+composition itself remains unverified, and this record does not claim otherwise.
+
+Closing the application flushed the pending junk draft to revision 5, which is
+the documented pending-save-on-close behaviour working rather than a defect.
+The fixture text was restored through the headless CLI at
+`--expected-revision 5`, which also exercised the revision-checked adapter; the
+segment is back to its prior text at revision 6 and `verify_roundtrip.py` still
+passes.
