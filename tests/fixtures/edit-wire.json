@@ -1,0 +1,18 @@
+{
+  "operation_id": "f396fb66-54cf-4b75-9cbf-cdcda5147f49",
+  "segment_id": "79f11e6f-b4ee-4487-96b0-bbf11c30fbea",
+  "expected_revision": 7,
+  "patch": {
+    "match_info": {
+      "set": {
+        "match_type": "contextsingle",
+        "score": 101,
+        "tm_id": "f70dac80-9a32-4ffa-8e24-5d808c8cb22d",
+        "tu_id": "0dabef85-f7f0-4f26-9100-f6e3357c7930",
+        "from_client_tm": true,
+        "original_source": null
+      }
+    },
+    "append_note": { "content": "Scene context", "note_type": "context" }
+  }
+}
