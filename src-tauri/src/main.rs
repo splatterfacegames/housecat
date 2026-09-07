@@ -7,11 +7,12 @@
     windows_subsystem = "windows"
 )]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use housecat_lib::{
     commands::{AppState, WatcherState},
-    db::{run_migrations, Database},
+    db::Database,
 };
 
 fn main() {
@@ -165,27 +166,51 @@ fn main() {
         .expect("error while running tauri application");
 }
 
-/// Initialize the application database
-fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
-    // Get the application data directory
-    let dirs = directories::ProjectDirs::from("com", "housecat", "HouseCat")
-        .ok_or("Could not determine application data directory")?;
+/// The database this launch should open, if the command line named one.
+///
+/// `--db <path>` (or `--db=<path>`) exists so a build can be exercised against
+/// a scratch database instead of the one holding the user's real work. Without
+/// it the platform application-data location is used, as before.
+fn db_override_from_args() -> Option<PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let arg = arg.to_string_lossy().into_owned();
+        if let Some(path) = arg.strip_prefix("--db=") {
+            return Some(PathBuf::from(path));
+        }
+        if arg == "--db" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
+}
 
-    let data_dir = dirs.data_dir();
-    std::fs::create_dir_all(data_dir)?;
-    if let Err(error) = housecat_lib::resilience::init_logging(data_dir) {
+/// Initialize the application database.
+///
+/// The path resolution, the startup backup and the migrations all live in
+/// `housecat_core::init`, shared with the headless binary; file logging is the
+/// one part that belongs to the desktop shell.
+fn initialize_database() -> Result<Database, Box<dyn std::error::Error>> {
+    let db_override = db_override_from_args();
+
+    let log_dir = match &db_override {
+        Some(path) => path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".")),
+        None => directories::ProjectDirs::from("com", "housecat", "HouseCat")
+            .ok_or("Could not determine application data directory")?
+            .data_dir()
+            .to_path_buf(),
+    };
+    std::fs::create_dir_all(&log_dir)?;
+    if let Err(error) = housecat_lib::resilience::init_logging(&log_dir) {
         let _ = error;
         eprintln!("Failed to initialize file logging");
         housecat_lib::resilience::install_fallback_panic_hook();
     }
 
-    let db_path = data_dir.join("housecat.db");
-
-    // Create database connection pool
-    let db = Database::new(db_path.clone())?;
-
-    // Run migrations
-    run_migrations(&db)?;
+    let db = housecat_lib::init::initialize_database(db_override)?;
 
     log::info!("Database initialized");
 

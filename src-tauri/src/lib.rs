@@ -7,7 +7,7 @@
 // The tauri-free core library. Re-exported at the crate root so the existing
 // `crate::db::...` paths in commands/ keep resolving: this split is a move, not
 // a rewrite of every call site.
-pub use housecat_core::{core, db, git, models, mt, parser, resilience};
+pub use housecat_core::{core, db, git, init, models, mt, parser, resilience};
 
 // File system watcher (forwards core events to the webview)
 pub mod watcher;

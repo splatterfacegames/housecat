@@ -151,6 +151,13 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
     let tx = conn.transaction()?;
     ensure_restore_publish_columns(&tx)?;
     if current == SCHEMA_VERSION {
+        // Recording the current version is not proof that every migration ran
+        // — the legacy character-card repair writes a version directly, and a
+        // build whose repair stamped too high leaves databases in the wild
+        // that claim the top of the ladder without the columns from the rungs
+        // it skipped. Every ladder column is guarded, so putting back the
+        // missing ones is additive and repairs such a database in place.
+        ensure_ladder_columns(&tx, SCHEMA_VERSION)?;
         tx.commit()?;
         eprintln!("Database is up to date, no migrations needed");
         return Ok(());
@@ -179,6 +186,49 @@ fn ensure_restore_publish_columns(conn: &Connection) -> MigrationResult<()> {
         conn.execute("ALTER TABLE restore_journal ADD COLUMN publish_state TEXT NOT NULL DEFAULT 'not_started'", [])?;
     }
     ensure_parser_metadata_column(conn)?;
+    Ok(())
+}
+
+/// Every column the ladder adds to a table that already exists, with the
+/// version that introduced it.
+///
+/// `CREATE TABLE IF NOT EXISTS` in `SCHEMA_SQL` brings a stale database's
+/// *tables* up to date on its own; a column on a table that is already there
+/// it cannot touch. These are exactly the columns that therefore depend on
+/// their migration having run, which is why they can be missing from a
+/// database whose recorded version says otherwise.
+const LADDER_COLUMNS: &[(i32, &str, &str, &str)] = &[
+    (6, "segments", "speaker_raw",
+     "ALTER TABLE segments ADD COLUMN speaker_raw TEXT"),
+    (6, "segments", "speaker_id",
+     "ALTER TABLE segments ADD COLUMN speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL"),
+    (6, "segments", "speaker_source",
+     "ALTER TABLE segments ADD COLUMN speaker_source TEXT"),
+    (6, "segments", "phase_id",
+     "ALTER TABLE segments ADD COLUMN phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL"),
+    (6, "segments", "phase_source",
+     "ALTER TABLE segments ADD COLUMN phase_source TEXT"),
+    (6, "translation_units", "voice_character_key",
+     "ALTER TABLE translation_units ADD COLUMN voice_character_key TEXT"),
+    (6, "translation_units", "voice_phase_key",
+     "ALTER TABLE translation_units ADD COLUMN voice_phase_key TEXT"),
+    (8, "segments", "edit_revision",
+     "ALTER TABLE segments ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// Add any ladder column introduced at or below `up_to` that is missing.
+///
+/// Each one is guarded, so this is idempotent and safe to run against a
+/// database that is already correct.
+fn ensure_ladder_columns(conn: &Connection, up_to: i32) -> MigrationResult<()> {
+    for (introduced_in, table, column, ddl) in LADDER_COLUMNS {
+        if *introduced_in <= up_to
+            && table_exists(conn, table)?
+            && !column_exists(conn, table, column)?
+        {
+            conn.execute_batch(ddl)?;
+        }
+    }
     Ok(())
 }
 
@@ -219,11 +269,11 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
             CREATE INDEX IF NOT EXISTS idx_project_character_cards_card
                 ON project_character_cards(character_card_id);
             INSERT INTO project_character_cards SELECT project_id, character_card_id FROM project_character_cards_legacy;")?;
-            if plan.version >= 4 {
+            if LEGACY_CARD_LINEAGE_VERSIONS.contains(&plan.version) {
                 normalize_schema_version(&tx)?;
             }
             tx.commit()?;
-        } else if plan.version >= 4 {
+        } else if LEGACY_CARD_LINEAGE_VERSIONS.contains(&plan.version) {
             let tx = conn.transaction()?;
             normalize_schema_version(&tx)?;
             tx.commit()?;
@@ -320,7 +370,7 @@ pub fn repair_legacy_character_cards(conn: &mut Connection) -> MigrationResult<(
       FROM character_cards c
       WHERE c.project_id = '00000000-0000-0000-0000-000000000001';",
     )?;
-    if plan.version >= 4 {
+    if LEGACY_CARD_LINEAGE_VERSIONS.contains(&plan.version) {
         normalize_schema_version(&tx)?;
     }
     tx.commit()?;
@@ -419,14 +469,22 @@ fn classify_legacy_character_card_repair(
     })
 }
 
+/// Settle a repaired legacy database on the top of the burned lineage.
+///
+/// It must be the lineage ceiling and not `SCHEMA_VERSION`: repair establishes
+/// the character-card shape and nothing else, so stamping the ladder's current
+/// top would claim every later migration had run and the loop in
+/// `migrate_transaction` would then skip them. While the ladder ended at the
+/// lineage the two were the same number and the distinction did not show.
 fn normalize_schema_version(conn: &Connection) -> MigrationResult<()> {
+    let lineage_top = *LEGACY_CARD_LINEAGE_VERSIONS.end();
     conn.execute(
         "DELETE FROM schema_version WHERE version > ?",
         [SCHEMA_VERSION],
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
-        [SCHEMA_VERSION],
+        [lineage_top],
     )?;
     Ok(())
 }
@@ -488,28 +546,10 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
         6 => {
             conn.execute_batch(VOICE_MODEL_TABLES)?;
 
-            // Columns on pre-existing tables, each guarded so the migration is
-            // idempotent and safe to re-run.
-            for (table, column, ddl) in [
-                ("segments", "speaker_raw",
-                 "ALTER TABLE segments ADD COLUMN speaker_raw TEXT"),
-                ("segments", "speaker_id",
-                 "ALTER TABLE segments ADD COLUMN speaker_id TEXT REFERENCES characters(id) ON DELETE SET NULL"),
-                ("segments", "speaker_source",
-                 "ALTER TABLE segments ADD COLUMN speaker_source TEXT"),
-                ("segments", "phase_id",
-                 "ALTER TABLE segments ADD COLUMN phase_id TEXT REFERENCES character_phases(id) ON DELETE SET NULL"),
-                ("segments", "phase_source",
-                 "ALTER TABLE segments ADD COLUMN phase_source TEXT"),
-                ("translation_units", "voice_character_key",
-                 "ALTER TABLE translation_units ADD COLUMN voice_character_key TEXT"),
-                ("translation_units", "voice_phase_key",
-                 "ALTER TABLE translation_units ADD COLUMN voice_phase_key TEXT"),
-            ] {
-                if !column_exists(conn, table, column)? {
-                    conn.execute_batch(ddl)?;
-                }
-            }
+            // The speaker/phase columns on segments and the voice keys on
+            // translation units. Declared in LADDER_COLUMNS so the startup
+            // repair can put back any that a version stamp skipped past.
+            ensure_ladder_columns(conn, 6)?;
 
             // Indexes over those columns, necessarily after the ALTERs and
             // deliberately not alongside the table DDL above.
@@ -544,11 +584,7 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
                 conn.execute_batch(SEGMENT_REVISION_INDEXES)?;
             }
             // The revision token every optimistic write compares against.
-            if !column_exists(conn, "segments", "edit_revision")? {
-                conn.execute_batch(
-                    "ALTER TABLE segments ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0",
-                )?;
-            }
+            ensure_ladder_columns(conn, 8)?;
         }
 
         _ => {
@@ -2910,6 +2946,127 @@ mod tests {
         );
     }
 
+    /// A database from before the voice model: its `segments` predates the
+    /// ladder columns, so `SCHEMA_SQL`'s `CREATE TABLE IF NOT EXISTS` leaves
+    /// it alone and only the migrations can add them.
+    fn write_pre_voice_tables(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, created_at TEXT NOT NULL, modified_at TEXT NOT NULL, path TEXT NOT NULL, settings TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', client_id TEXT);
+             INSERT INTO projects VALUES ('p','Project','en','ja','2020','2020','/tmp/p','{}','{}',NULL);
+             CREATE TABLE segments(
+                 id TEXT PRIMARY KEY,
+                 file_id TEXT NOT NULL,
+                 project_id TEXT NOT NULL,
+                 idx INTEGER NOT NULL,
+                 source TEXT NOT NULL,
+                 target TEXT NOT NULL DEFAULT '',
+                 status TEXT NOT NULL DEFAULT 'draft',
+                 locked INTEGER NOT NULL DEFAULT 0,
+                 staged INTEGER NOT NULL DEFAULT 0,
+                 match_info TEXT,
+                 notes TEXT,
+                 metadata TEXT,
+                 created_at TEXT NOT NULL DEFAULT '2020',
+                 modified_at TEXT NOT NULL DEFAULT '2020',
+                 modified_by TEXT
+             );
+             INSERT INTO segments(id,file_id,project_id,idx,source,target)
+                 VALUES ('s','f','p',0,'hello','こんにちは');",
+        )
+        .unwrap();
+    }
+
+    fn assert_ladder_columns_present(conn: &Connection) {
+        for (_, table, column, _) in LADDER_COLUMNS {
+            assert!(
+                column_exists(conn, table, column).unwrap(),
+                "{table}.{column} missing after opening the database"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_card_repair_leaves_the_rest_of_the_ladder_to_run() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lineage-v5.db");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (5);",
+        )
+        .unwrap();
+        write_pre_voice_tables(&raw);
+        // The current card layout plus the legacy relation: the shape that
+        // sends `repair_legacy_character_cards` down its normalizing path.
+        raw.execute_batch(
+            "CREATE TABLE character_cards(id TEXT PRIMARY KEY, name TEXT NOT NULL, voice_profile TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             INSERT INTO character_cards VALUES ('c','Hero','calm','2020','2021');
+             CREATE TABLE project_character_cards(project_id TEXT NOT NULL, character_card_id TEXT NOT NULL, PRIMARY KEY(project_id,character_card_id), FOREIGN KEY(project_id) REFERENCES projects(id), FOREIGN KEY(character_card_id) REFERENCES character_cards(id));
+             INSERT INTO project_character_cards VALUES ('p','c');",
+        )
+        .unwrap();
+        drop(raw);
+
+        let db = Database::new(path).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        // Repair settles on the lineage top and the ladder walks on from
+        // there, so every later rung is recorded rather than assumed.
+        for version in (*LEGACY_CARD_LINEAGE_VERSIONS.end() + 1)..=SCHEMA_VERSION {
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM schema_version WHERE version = ?",
+                    [version],
+                    |r| r.get::<_, i32>(0)
+                )
+                .unwrap(),
+                1,
+                "migration {version} was skipped"
+            );
+        }
+        assert_ladder_columns_present(&conn);
+        // The pre-existing rows survive, with the new columns null.
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM segments WHERE speaker_id IS NULL", [], |r| r
+                .get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_version_stamp_past_the_ladder_is_repaired_on_open() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("overstamped.db");
+        let raw = Connection::open(&path).unwrap();
+        // What a build whose repair stamped SCHEMA_VERSION left behind: the
+        // current version recorded, none of the ladder's columns added.
+        raw.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO schema_version VALUES (?)",
+            [SCHEMA_VERSION],
+        )
+        .unwrap();
+        write_pre_voice_tables(&raw);
+        drop(raw);
+
+        let db = Database::new(path).unwrap();
+        let conn = db.get().unwrap();
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_ladder_columns_present(&conn);
+        assert_eq!(
+            conn.query_row("SELECT edit_revision FROM segments WHERE id='s'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn file_backed_v5_repair_snapshots_original_and_is_idempotent() {
         let dir = tempdir().unwrap();
@@ -3647,9 +3804,10 @@ mod tests {
         .unwrap();
         // Fires on whatever version normalization writes, so this keeps
         // testing the rollback rather than silently passing after a bump.
+        let normalized_to = *LEGACY_CARD_LINEAGE_VERSIONS.end();
         raw.execute_batch(&format!(
             "CREATE TRIGGER fail_normalization BEFORE INSERT ON schema_version
-               WHEN NEW.version = {SCHEMA_VERSION}
+               WHEN NEW.version = {normalized_to}
                BEGIN SELECT RAISE(ABORT, 'forced normalization failure'); END;
              PRAGMA wal_checkpoint(TRUNCATE);"
         ))
