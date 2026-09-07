@@ -94,11 +94,14 @@ no <style> elements, and two app-owned runtime keyframe injections that the
 nonce policy silently blocked were moved into the bundled stylesheet. Startup,
 project open and the chat panel report no violations. Box 5.2 remains open for
 the screens that run did not walk.
-Box 3.3: Space text entry is verified natively and IME guards are unit-tested,
-but real IME composition and native 200% zoom are not automatable with the
-available tooling. Window resizing exposed a shared-library dock sizing defect,
-reported as tools-frontend-stack #25 rather than patched here.
+Box 3.3: Space text entry, compact and wide layouts, modal focus and settings
+persistence are verified natively. 200% zoom is now verifiable at all — the app
+had no zoom, so zoomHotkeysEnabled was turned on — and at that scale the shared
+shell hides the menu bar with no replacement, leaving the palette as the only
+route. Real IME composition remains unautomatable; the guards are unit-tested.
+Window resizing exposed a shared-library dock sizing defect, reported as
+tools-frontend-stack #25 rather than patched here.
 Box 4.3 is now closed at the new pin: detach to a native window, hydration of
 committed rows, single editor authority, refused logout with a live child,
-return, and logout after return were all re-run against bdade495. Light theme
-and the compact/wide passes are still only evidenced at `251c1d3`.
+return, and logout after return were all re-run against bdade495. Light theme selection, its persistence across restart, and the compact and wide
+layouts are now also evidenced at the new pin.

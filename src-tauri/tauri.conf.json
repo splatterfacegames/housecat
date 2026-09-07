@@ -19,6 +19,7 @@
         "minWidth": 1024,
         "minHeight": 768,
         "resizable": true,
+        "zoomHotkeysEnabled": true,
         "fullscreen": false,
         "center": true,
         "decorations": true,

@@ -168,3 +168,63 @@ renderers:
 `verify_roundtrip.py` still passes afterwards and the edited fixture segment is
 unchanged at `edit_revision` 4, so the sequence neither lost nor double-applied
 a write.
+
+### Native zoom: the app had none, and now does
+
+The repeated failures to establish 200% zoom in earlier runs were not an
+automation problem. Housecat exposed no zoom at all: `zoom` appears nowhere in
+its source or in the shared shell's bundle, and `tauri-utils` 2.8.1 defaults
+`zoom_hotkeys_enabled` to `false`, which Housecat never overrode. Ctrl+Plus
+therefore never reached WebView2, and posting Ctrl+mouse-wheel to the renderer
+changed nothing (the capture was pixel-identical). The only user-reachable
+scaling was the editor/source/target font-size settings, which scale
+translation text but not the interface.
+
+`zoomHotkeysEnabled: true` is now set on the window. This is a deliberate
+one-line product change, made because the spec lists 200% zoom as an
+acceptance criterion and a desktop translation tool with no interface zoom is
+an accessibility gap; it is easy to revert if unwanted.
+
+With it enabled, Ctrl+Plus was driven through `SendInput` on the deliberately
+focused fixture window — `PostMessage` cannot carry modifier state, since
+`GetKeyState` reads thread-local input. The helper asserts the fixture is
+actually foreground before sending and refuses otherwise, and evidence is still
+taken with occlusion-independent `PrintWindow`. Five presses reached 200%
+(`zoom100.png`, `zoom200.png`).
+
+At 200%:
+
+- The interface scales proportionally and stays legible. Panels keep their own
+  scrollbars, nothing overlaps, and the status bar stays readable.
+- **The whole menu bar disappears.** At 200% the CSS viewport falls to roughly
+  700px, tripping the shared shell's `@media (max-width: 860px)` rule, which
+  sets `.atelier-menu-bar { display:none }`. Its intended replacement,
+  `.atelier-mobile-views`, renders nothing for a consumer that registers no
+  viewport panels — which is Housecat, the same root cause as
+  tools-frontend-stack#27. File, Navigate, Editor, Panels, Application, Account
+  and Help are all unreachable from the bar at that scale.
+- The mitigation holds: the media query keeps `.atelier-command-trigger`, so
+  the magnifier and its `Ctrl K` hint remain visible and every menu action is
+  still reachable through the command palette, which is why this is a
+  degradation rather than a dead end.
+- A horizontal scrollbar appears on the dock surface. Content scrolls rather
+  than clipping.
+
+Zoom does not survive a restart — WebView2 zoom is per-session, so a user who
+zooms for accessibility must do it again each launch.
+
+### Light theme and layouts at bdade495
+
+Theme was changed to Light through the shared SettingsScreen — which rendered
+its categories, search field, theme select, checkbox and number fields
+correctly — and saved. The whole interface switched cleanly with no dark
+remnants (`light-theme-newpin.png`). After a restart the Light selection
+persisted (`light-compact-newpin.png`), so saving settings still does not
+dispose the native session.
+
+At 1024x768 logical (1536x1152 physical) in Light, navigation names ellipsize
+rather than forcing a horizontal scrollbar, all three regions stay visible, the
+wrapped Japanese row `Good morning, 日本語.` does not overlap the row beneath
+it, and the bookmark, segment ID and lock in the selected row do not collide.
+The wide 1400x900 logical layout also renders correctly in Light
+(`light-wide-newpin.png`).
