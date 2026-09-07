@@ -100,3 +100,43 @@ Evidence: `dock-cap-1400x1000-fits.png`, `dock-cap-2600x1600-stuck.png`.
 ### Still unverified at this pin
 
 Native 200% zoom and real IME composition remain unverified; the available automation cannot drive WebView2 zoom or cross-process IMM composition, and the Housecat-side IME fix is covered by unit tests rather than a native composition run. Comprehensive WebView console and CSP diagnostics are still outstanding — native stderr is not the WebView console. Detach/return, guarded logout, Light theme and the compact/wide layout passes were verified at `251c1d3` and have not been repeated against `bdade495`; the shared docking and controls changed in that range, so those earlier results do not automatically carry over.
+
+### WebView console and CSP diagnostics
+
+Captured with a temporary in-page collector that proxied `console.error`/`warn`
+and listened for `error`, `unhandledrejection` and `securitypolicyviolation`,
+rendering the results into an overlay a window capture could read. The overlay
+was styled through CSSOM properties only, never a `<style>` element or a style
+attribute, so the instrumentation could not itself trip `style-src` and
+pollute its own report. It was removed after the run and the binary rebuilt
+without it.
+
+The desktop policy is unchanged by the migration:
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https:
+```
+
+The first instrumented run reported `csp:1 err:1` at startup:
+`style-src-elem blocked inline @http://tauri.localhost/assets/index-*.js`,
+plus a resource-load failure from the same blocked element. Tauri adds a nonce
+to the desktop `style-src`, and under CSP3 a nonce disables `'unsafe-inline'`
+for that directive, so the two `<style>` elements Housecat injected at runtime
+without a nonce were dropped: `blink` from ChatMessage at module scope, on
+every launch, and `slideInRight` from SegmentHistoryPanel. The streaming cursor
+and history slide-in never animated in the native app. Both are static
+keyframes and now live in `index.css`, a `'self'` stylesheet.
+
+After the fix, startup, opening a project and opening the chat panel each
+report `csp:0 err:0 warn:0`. Evidence: `csp-startup-overlay.png` (before),
+`csp-after-fix-overlay.png` and `csp-chat-overlay.png` (after).
+
+This closes the CSP half of the outstanding diagnostics item for the surfaces
+exercised — startup, project open, editor, and the chat panel. It is not a
+claim that every screen has been walked; panels not opened during this run
+were not observed.
+
+The shared theme/token injection path needs no change: `AppStyles` and
+`HousecatWorkspace` already read the bootstrap style nonce, and the shared
+package injects no `<style>` elements of its own.
