@@ -17,6 +17,7 @@ pub mod voice_repo;
 
 pub use character_card_repo::CharacterCardRepository;
 pub use character_repo::CharacterRepository;
+pub use voice_repo::VoiceRepository;
 pub use connection::*;
 pub use datetime::{parse_datetime, parse_datetime_opt};
 

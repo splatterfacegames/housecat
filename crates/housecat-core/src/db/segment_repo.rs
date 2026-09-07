@@ -433,6 +433,81 @@ impl<'a> SegmentRepository<'a> {
     // Helper functions
     // =========================================================
 
+    /// Attribute a segment to a character, or clear the attribution with `None`.
+    pub fn set_speaker(
+        &self,
+        id: &Uuid,
+        speaker_id: Option<&Uuid>,
+        source: Option<AttributionSource>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        // Provenance without an attribution would be a lie, so clearing one
+        // clears the other.
+        let source = speaker_id.and(source);
+        conn.execute(
+            "UPDATE segments SET speaker_id = ?, speaker_source = ? WHERE id = ?",
+            params![
+                speaker_id.map(|id| id.to_string()),
+                source.map(|s| s.as_str()),
+                id.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Set one segment's narrative phase, or clear it with `None`.
+    pub fn set_phase(
+        &self,
+        id: &Uuid,
+        phase_id: Option<&Uuid>,
+        source: Option<PhaseSource>,
+    ) -> DbResult<()> {
+        let conn = self.db.get()?;
+        let source = phase_id.and(source);
+        conn.execute(
+            "UPDATE segments SET phase_id = ?, phase_source = ? WHERE id = ?",
+            params![
+                phase_id.map(|id| id.to_string()),
+                source.map(|s| s.as_str()),
+                id.to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stamp a narrative phase onto many segments at once, or clear it.
+    pub fn bulk_set_phase(
+        &self,
+        segment_ids: &[Uuid],
+        phase_id: Option<&Uuid>,
+        source: Option<PhaseSource>,
+    ) -> DbResult<usize> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let source = phase_id.and(source);
+        let conn = self.db.get()?;
+        let placeholders = segment_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE segments SET phase_id = ?, phase_source = ? WHERE id IN ({})",
+            placeholders
+        );
+
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![
+            Box::new(phase_id.map(|id| id.to_string())),
+            Box::new(source.map(|s| s.as_str().to_string())),
+        ];
+        params.extend(
+            segment_ids
+                .iter()
+                .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>),
+        );
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let count = conn.execute(&sql, param_refs.as_slice())?;
+        Ok(count)
+    }
+
     fn row_to_segment(row: &Row) -> rusqlite::Result<Segment> {
         // Use named column access for robustness (handles both fresh DBs and migrated DBs)
         let match_info: Option<MatchInfo> = row

@@ -127,8 +127,9 @@ impl<'a> TmRepository<'a> {
             INSERT INTO translation_units 
             (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
              context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-             usage_count, created_by, origin, quality, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             usage_count, created_by, origin, quality, metadata,
+             voice_character_key, voice_phase_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 tu.id.to_string(),
@@ -150,6 +151,8 @@ impl<'a> TmRepository<'a> {
                 tu.origin,
                 tu.quality,
                 metadata_json,
+                tu.voice_character_key,
+                tu.voice_phase_key,
             ],
         )?;
 
@@ -436,8 +439,9 @@ impl<'a> TmRepository<'a> {
                 INSERT INTO translation_units 
                 (id, tm_id, source_lang, target_lang, source, target, source_normalized, source_hash,
                  context_prev, context_next, context_prev_hash, created_at, modified_at, last_used_at,
-                 usage_count, created_by, origin, quality, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 usage_count, created_by, origin, quality, metadata,
+                 voice_character_key, voice_phase_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )?;
 
@@ -463,6 +467,8 @@ impl<'a> TmRepository<'a> {
                     tu.origin,
                     tu.quality,
                     metadata_json,
+                    tu.voice_character_key,
+                    tu.voice_phase_key,
                 ])?;
             }
         }
@@ -527,6 +533,11 @@ impl<'a> TmRepository<'a> {
             origin: row.get(16)?,
             quality: row.get::<_, Option<i64>>(17)?.map(|q| q as u8),
             metadata,
+            // Read by name: the surrounding reads are positional, but these two
+            // were appended by a migration on existing databases and there is
+            // no reason to depend on where they landed.
+            voice_character_key: row.get("voice_character_key")?,
+            voice_phase_key: row.get("voice_phase_key")?,
         })
     }
 }

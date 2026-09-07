@@ -98,6 +98,11 @@ pub struct ProjectSettings {
     /// TM penalty settings
     #[serde(default)]
     pub tm_penalties: TmPenaltySettings,
+    /// Voice-scoping settings. Disabled by default: while `voice.enabled` is
+    /// false the match engine skips scope resolution entirely and behaviour is
+    /// exactly what it was before the voice model existed.
+    #[serde(default)]
+    pub voice: super::character::VoiceSettings,
 }
 
 /// TM penalty settings - penalties are subtracted from match percentage
@@ -142,6 +147,7 @@ impl Default for ProjectSettings {
             spellcheck_enabled: true,
             custom_fields: Vec::new(),
             tm_penalties: TmPenaltySettings::default(),
+            voice: Default::default(),
         }
     }
 }

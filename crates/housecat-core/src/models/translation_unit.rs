@@ -47,6 +47,17 @@ pub struct TranslationUnit {
     pub quality: Option<u8>,
     /// Additional metadata
     pub metadata: TuMetadata,
+    /// Portable `characters.key` this TU's voice belongs to, if any.
+    ///
+    /// Stored as text rather than a foreign key on purpose: a TU outlives any
+    /// project's character rows, and an `ON DELETE SET NULL` would silently
+    /// turn a scoped TU into an unscoped one — which would then be
+    /// 100%-eligible everywhere.
+    #[serde(default)]
+    pub voice_character_key: Option<String>,
+    /// Portable `character_phases.key` this TU's voice belongs to, if any.
+    #[serde(default)]
+    pub voice_phase_key: Option<String>,
 }
 
 impl TranslationUnit {
@@ -82,6 +93,16 @@ impl TranslationUnit {
             origin: None,
             quality: None,
             metadata: TuMetadata::default(),
+            voice_character_key: None,
+            voice_phase_key: None,
+        }
+    }
+
+    /// The voice scope this TU carries, for [`VoiceScope::compare`].
+    pub fn voice_scope(&self) -> crate::models::VoiceScope {
+        crate::models::VoiceScope {
+            character_key: self.voice_character_key.clone(),
+            phase_key: self.voice_phase_key.clone(),
         }
     }
 
