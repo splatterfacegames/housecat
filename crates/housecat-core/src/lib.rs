@@ -27,6 +27,15 @@ pub mod mt;
 // Retry and failure-handling helpers
 pub mod resilience;
 
+// Project context (metadata, guidelines)
+pub mod project_context;
+
+// Shared application state
+pub mod state;
+
+// Database initialization
+pub mod init;
+
 // OS credential store access
 pub mod secrets;
 
@@ -35,3 +44,4 @@ pub mod services;
 
 // Re-export commonly used types
 pub use db::Database;
+pub use state::AppState;

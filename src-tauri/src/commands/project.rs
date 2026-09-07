@@ -8,11 +8,8 @@ use uuid::Uuid;
 
 use crate::core::segmentation::word_count;
 use crate::core::{TmContext, TmEngine, TmEngineConfig};
-use crate::db::{
-    backup_project as write_project_backup, project_backup::restore_project_to,
-    restore_project as restore_project_backup,
-};
-use crate::db::{Database, ProjectRepository, SegmentRepository};
+use crate::db::{backup_project as write_project_backup, project_backup::restore_project_to, restore_project as restore_project_backup};
+use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{
@@ -20,9 +17,9 @@ use crate::models::{
 };
 
 /// Application state
-pub struct AppState {
-    pub db: Arc<Database>,
-}
+// Defined in the core crate so the headless binary shares it; re-exported here
+// because every command in this module refers to it by this path.
+pub use housecat_core::state::AppState;
 
 #[tauri::command]
 pub async fn create_project(
