@@ -2,6 +2,7 @@
 //!
 //! These commands are exposed to the frontend via Tauri's invoke API.
 
+pub mod secrets;
 pub mod project;
 pub mod segment;
 pub mod tm;
@@ -14,6 +15,7 @@ pub mod settings;
 pub mod watcher;
 pub mod character;
 
+pub use secrets::*;
 pub use project::*;
 pub use segment::*;
 pub use tm::*;

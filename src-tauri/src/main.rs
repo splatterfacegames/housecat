@@ -136,6 +136,8 @@ fn main() {
             housecat_lib::commands::translate_with_ollama,
             housecat_lib::commands::test_deepl_connection,
             housecat_lib::commands::test_openai_connection,
+            housecat_lib::commands::set_secret,
+            housecat_lib::commands::get_secret,
             housecat_lib::commands::test_ollama_connection,
             housecat_lib::commands::detect_ollama_server,
             housecat_lib::commands::list_ollama_server_models,

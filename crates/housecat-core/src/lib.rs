@@ -27,5 +27,8 @@ pub mod mt;
 // Retry and failure-handling helpers
 pub mod resilience;
 
+// OS credential store access
+pub mod secrets;
+
 // Re-export commonly used types
 pub use db::Database;
