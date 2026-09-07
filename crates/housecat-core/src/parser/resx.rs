@@ -147,6 +147,7 @@ impl BilingualParser for ResxParser {
                                                 .unwrap_or_default(),
                                             context: Some(name),
                                             max_length: None,
+                                            speaker: None,
                                             properties,
                                         });
                                     }

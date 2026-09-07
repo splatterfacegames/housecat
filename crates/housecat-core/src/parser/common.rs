@@ -63,6 +63,14 @@ pub struct ParsedSegment {
     pub context: Option<String>,
     /// Maximum length constraint
     pub max_length: Option<u32>,
+    /// Speaker tag exactly as it appeared in the file — original script,
+    /// original casing, trimmed only.
+    ///
+    /// A parser never guesses: no marker, a malformed marker, or a file mixing
+    /// conventions all yield `None`. Ambiguity resolves to absence, always.
+    /// Normalization and alias resolution happen at import, not here, because
+    /// doing them in the parser destroys the evidence.
+    pub speaker: Option<String>,
     /// Additional properties
     pub properties: std::collections::HashMap<String, String>,
 }

@@ -256,6 +256,7 @@ impl BilingualParser for PropertiesParser {
                     notes: comments.clone(),
                     context: Some(key_decoded),
                     max_length: None,
+                    speaker: None,
                     properties: std::collections::HashMap::new(),
                 });
                 

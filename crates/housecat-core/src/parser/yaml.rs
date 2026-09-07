@@ -57,6 +57,7 @@ impl YamlParser {
                         notes: Vec::new(),
                         context: Some(path.to_string()),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }

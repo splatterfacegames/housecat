@@ -87,6 +87,7 @@ impl BilingualParser for MarkdownParser {
                     notes: Vec::new(),
                     context: Some("YAML front matter".to_string()),
                     max_length: None,
+                    speaker: None,
                     properties,
                 });
             }
@@ -139,6 +140,7 @@ impl BilingualParser for MarkdownParser {
                             if lang.is_empty() { "plain" } else { lang }
                         )),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }
@@ -164,6 +166,7 @@ impl BilingualParser for MarkdownParser {
                         notes: Vec::new(),
                         context: Some(format!("Heading {level}")),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }
@@ -193,6 +196,7 @@ impl BilingualParser for MarkdownParser {
                         notes: Vec::new(),
                         context: Some("List item".to_string()),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }
@@ -230,6 +234,7 @@ impl BilingualParser for MarkdownParser {
                         notes: Vec::new(),
                         context: Some("Block quote".to_string()),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }
@@ -272,6 +277,7 @@ impl BilingualParser for MarkdownParser {
                                 cell_idx + 1
                             )),
                             max_length: None,
+                            speaker: None,
                             properties,
                         });
                     }
@@ -314,6 +320,7 @@ impl BilingualParser for MarkdownParser {
                         notes: Vec::new(),
                         context: Some("Paragraph".to_string()),
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }

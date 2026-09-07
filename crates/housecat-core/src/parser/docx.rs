@@ -159,6 +159,7 @@ impl BilingualParser for DocxParser {
                 notes: Vec::new(),
                 context: None,
                 max_length: None,
+                speaker: None,
                 properties: std::collections::HashMap::new(),
             })
             .collect();

@@ -225,6 +225,7 @@ impl BilingualParser for VttParser {
                         notes: Vec::new(),
                         context: None,
                         max_length: None,
+                        speaker: None,
                         properties,
                     });
                 }

@@ -1406,6 +1406,7 @@ impl LuaTableParser {
                 notes,
                 context,
                 max_length: None,
+                speaker: None,
                 properties,
             });
         }

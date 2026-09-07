@@ -111,6 +111,7 @@ impl BilingualParser for JsonI18nParser {
                 notes: Vec::new(),
                 context: Some(key),
                 max_length: None,
+                speaker: None,
                 properties: std::collections::HashMap::new(),
             })
             .collect();

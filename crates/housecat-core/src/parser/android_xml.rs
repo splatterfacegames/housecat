@@ -217,6 +217,7 @@ impl BilingualParser for AndroidXmlParser {
                                     notes: Vec::new(),
                                     context: current_name.clone(),
                                     max_length: None,
+                                    speaker: None,
                                     properties,
                                 });
                                 
@@ -246,6 +247,7 @@ impl BilingualParser for AndroidXmlParser {
                             notes: Vec::new(),
                             context: current_name.clone(),
                             max_length: None,
+                            speaker: None,
                             properties,
                         });
                     }
@@ -266,6 +268,7 @@ impl BilingualParser for AndroidXmlParser {
                             notes: Vec::new(),
                             context: current_name.clone(),
                             max_length: None,
+                            speaker: None,
                             properties,
                         });
                     }

@@ -183,6 +183,7 @@ impl BilingualParser for PoParser {
                 notes: comments.to_vec(),
                 context: msgctxt.clone(),
                 max_length: None,
+                speaker: None,
                 properties,
             });
         };

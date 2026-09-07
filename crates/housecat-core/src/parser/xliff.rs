@@ -91,6 +91,7 @@ impl XliffParser {
                                 notes: Vec::new(),
                                 context: resname,
                                 max_length: max_width,
+                                speaker: None,
                                 properties: std::collections::HashMap::new(),
                             });
                         }
@@ -268,6 +269,7 @@ impl XliffParser {
                                     notes: Vec::new(),
                                     context: None,
                                     max_length: None,
+                                    speaker: None,
                                     properties: std::collections::HashMap::new(),
                                 });
                             }

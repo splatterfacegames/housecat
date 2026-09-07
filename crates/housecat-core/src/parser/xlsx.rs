@@ -167,6 +167,7 @@ impl XlsxParser {
                 notes,
                 context,
                 max_length: None,
+                speaker: None,
                 properties,
             });
         }
@@ -551,6 +552,7 @@ mod tests {
                     notes: vec![],
                     context: Some("TEXT, input.moon".to_string()),
                     max_length: None,
+                    speaker: None,
                     properties: HashMap::new(),
                 },
                 ParsedSegment {
@@ -561,6 +563,7 @@ mod tests {
                     notes: vec![],
                     context: None,
                     max_length: None,
+                    speaker: None,
                     properties: HashMap::new(),
                 },
             ],
