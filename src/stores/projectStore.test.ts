@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileApi, projectApi } from '../lib/api';
-import { deriveProjectProgress, useProjectStore } from './projectStore';
+import {
+  deriveProjectProgress,
+  prepareProjectTransition,
+  registerBeforeProjectTransition,
+  useProjectStore,
+} from './projectStore';
+import { useEditorStore } from './editorStore';
 import { useTmStore } from './tmStore';
 import type { ImportResult, ProjectFile } from '../types';
 
@@ -526,5 +532,60 @@ describe('project store', () => {
     await Promise.all([reimporting, importing]);
 
     expect(useProjectStore.getState().files.map(file => file.id)).toEqual(['file-a', 'file-b']);
+  });
+
+  it('runs transition hooks before the project changes, and unregisters cleanly', async () => {
+    useProjectStore.setState({ currentProject: project as never });
+    const seen: string[] = [];
+    const unregister = registerBeforeProjectTransition(async transition => {
+      seen.push(`${transition.kind}:${transition.fromProjectId}->${transition.toProjectId}`);
+    });
+
+    await prepareProjectTransition('open', 'p2');
+    expect(seen).toEqual(['open:p1->p2']);
+
+    unregister();
+    await prepareProjectTransition('close', null);
+    expect(seen).toEqual(['open:p1->p2']);
+  });
+
+  it('refuses a transition whose hook cannot release, leaving the project open', async () => {
+    useProjectStore.setState({ currentProject: project as never });
+    const unregister = registerBeforeProjectTransition(async () => {
+      throw new Error('a secondary window still owns the editor');
+    });
+    try {
+      await expect(prepareProjectTransition('open', 'p2')).rejects.toThrow(
+        'a secondary window still owns the editor',
+      );
+      // The caller aborts before touching the store, so the project stands.
+      expect(useProjectStore.getState().currentProject?.id).toBe('p1');
+    } finally {
+      unregister();
+    }
+  });
+
+  it('refuses a transition that would abandon a dirty draft', async () => {
+    useProjectStore.setState({ currentProject: project as never });
+    useEditorStore.setState({ isDirty: true, error: null });
+    vi.spyOn(useEditorStore.getState(), 'saveSegment').mockResolvedValue(false);
+    await expect(prepareProjectTransition('open', 'p2')).rejects.toThrow(/draft/i);
+    useEditorStore.setState({ isDirty: false });
+  });
+
+  it('refreshFiles re-reads the open project and ignores a superseded session', async () => {
+    const files = [{ id: 'f1', project_id: 'p1', filename: 'a.xlf' }] as unknown as ProjectFile[];
+    useProjectStore.setState({ currentProject: project as never, files: [] });
+    vi.spyOn(fileApi, 'list').mockResolvedValue(files);
+
+    await useProjectStore.getState().refreshFiles();
+    expect(useProjectStore.getState().files).toHaveLength(1);
+
+    // A refresh whose project was closed underneath it must not publish.
+    useProjectStore.setState({ files: [] });
+    const pending = useProjectStore.getState().refreshFiles();
+    useProjectStore.getState().closeProject();
+    await pending;
+    expect(useProjectStore.getState().files).toEqual([]);
   });
 });
