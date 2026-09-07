@@ -45,7 +45,7 @@ to `d4262e42eb4f54998a9f7d7b3294f09fa23640e8` initially.
   persistence callbacks, preserving provider and credential domain editors.
 - [x] Remove obsolete Header, palette, runtime Emotion provider and dependencies
   after their final consumers migrate. Adapt behavioral tests to shared UI.
-- [ ] Verify production assets and native token styles under unchanged CSP;
+- [x] Verify production assets and native token styles under unchanged CSP;
   resolve library nonce support upstream if required.
 
 ## 3. Domain workspaces and docking
@@ -89,7 +89,11 @@ The open boxes above stay open deliberately. `docs/acceptance/2026-09-07-shared-
 is the authoritative record of what each native run actually covered and at
 which commit; read it rather than inferring coverage from this checklist.
 
-Boxes 2.5, 5.2: WebView console and CSP diagnostics are still outstanding.
+Box 2.5 is now closed: the desktop CSP is unchanged, the shared package injects
+no <style> elements, and two app-owned runtime keyframe injections that the
+nonce policy silently blocked were moved into the bundled stylesheet. Startup,
+project open and the chat panel report no violations. Box 5.2 remains open for
+the screens that run did not walk.
 Box 3.3: Space text entry is verified natively and IME guards are unit-tested,
 but real IME composition and native 200% zoom are not automatable with the
 available tooling. Window resizing exposed a shared-library dock sizing defect,
