@@ -122,10 +122,64 @@ and the review is about presentation versus logic rather than directory moves.
 acceptance items the acceptance record lists as outstanding, against the
 integrated tree rather than against `match-plan`.
 
-## What this handoff did not do
+## Stage 1 was attempted and is blocked on a data-model decision
 
-Stage 1 was not executed. It is a large, separate piece of work whose target
-depends on the unanswered Stage 0 question, and resolving 87 conflicts across
-the Rust core and the frontend against 259 commits of feature work is not
-something to start on an assumed integration target. The measurements above
-are intended to make that decision cheap for whoever takes it.
+The merge was started on a branch off `shared-ui-foundation` and produced the
+expected 87 conflicts: 62 both-modified, 10 both-added, 6 added-by-master,
+5 deleted-by-us, 4 deleted-by-master. Git's rename detection matched most of
+the restructure's moves. Five files it could not match were merged by hand with
+`git merge-file`, and every one of them came back as a single whole-file
+conflict, because both lines rewrote them independently:
+
+| File | base | origin/master | foundation |
+| --- | --- | --- | --- |
+| `db/migrations.rs` | 128 | 3650 | 586 |
+| `db/schema.rs` | 314 | 396 | 556 |
+| `core/tm_engine.rs` | 357 | 349 | 716 |
+| `parser/mod.rs` | 33 | 42 | 158 |
+| `db/mod.rs` | 24 | 32 | 106 |
+
+That prompted a check of the database schema, which is where the merge stops
+being mechanical.
+
+### The two lines are not database-compatible
+
+`SCHEMA_VERSION` is **6** on the foundation line and **3** on `origin/master`.
+Both lines advanced the same integer through different DDL, so the version
+number does not identify a shape. Neither table set is a subset of the other:
+
+- Foundation only: `characters`, `character_phases`, `character_aliases`,
+  `character_phase_boundaries`, `project_characters`, `character_card_groups`,
+  `segment_revisions`, `translation_prompts`.
+- `origin/master` only: `speaker_card_links`, `character_card_revisions`,
+  `rework_requests`, `restore_journal`.
+
+These are competing designs for the same domain. The foundation carries the
+Voice model that `CLAUDE.md` documents as authoritative — ordered phases,
+`VoiceScope::compare` as the single in-voice decision, boundaries never
+inferred — plus `segment_revisions`, which backs the revision-checked editing
+this migration hardened. `origin/master` carries a different speaker/character
+card design plus its restore-journal and rework-request hardening.
+
+The breakage is concrete, not theoretical. Foundation migration arm 4 runs
+`ALTER TABLE translation_prompts ADD COLUMN is_deleted`, and
+`translation_prompts` is a table `origin/master` never creates. A database
+written by the master line reports version 3, so merged code targeting 6 would
+skip arm 3 — which is what creates those tables — and then run arm 4 against
+tables that do not exist. Master-line databases cannot be opened by the
+foundation line, and the reverse fails for the same reason in mirror image.
+
+### What has to be decided before Stage 1 can finish
+
+1. **Which character/speaker model survives**, or how the two are unified. This
+   is a product decision with data consequences, not a conflict resolution.
+2. **How schema versions are renumbered** so that an existing database from
+   either line is recognised and migrated into the unified shape, rather than
+   being fed migrations written for a different lineage.
+3. Only then the code merge, validated against the union of both test suites.
+
+Resolving the 87 conflicts before those answers exist would produce a tree that
+compiles and whose tests may well pass, while silently failing to open real
+users' databases. The merge was therefore aborted and the branch deleted; no
+half-resolved state was left behind. Everything above is reproducible from the
+two refs.
