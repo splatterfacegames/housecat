@@ -1081,12 +1081,21 @@ fn validate_presence_column_shape(
         [table],
         |row| row.get(0),
     )?;
+    let normalized_table_sql = normalize_schema_token(&table_sql);
+    let exact_declaration = [
+        format!("({expected_fragment},"),
+        format!(",{expected_fragment},"),
+        format!(",{expected_fragment})"),
+        format!("({expected_fragment})"),
+    ]
+    .iter()
+    .any(|candidate| normalized_table_sql.contains(candidate));
     if normalize_schema_token(&data_type) != "integer"
         || !not_null
         || normalize_optional_schema_token(default.as_deref()) != Some("0".into())
         || primary_key != 0
         || hidden != 0
-        || !normalize_schema_token(&table_sql).contains(&expected_fragment)
+        || !exact_declaration
     {
         return Err(presence_migration_error(format!(
             "{table}.{column} has an incompatible schema"
@@ -1141,6 +1150,7 @@ fn validate_target_presence_objects(conn: &Connection) -> MigrationResult<()> {
 }
 
 fn install_target_presence(conn: &Connection) -> MigrationResult<()> {
+    let mut newly_added = Vec::new();
     for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
         let has_column = validate_presence_column_shape(conn, table, presence_column)?;
         if has_column {
@@ -1150,10 +1160,11 @@ fn install_target_presence(conn: &Connection) -> MigrationResult<()> {
                 "ALTER TABLE {table} ADD COLUMN {presence_column} INTEGER NOT NULL DEFAULT 0
                  CHECK ({presence_column} IN (0, 1));",
             ))?;
+            newly_added.push((table, text_column, presence_column));
         }
     }
 
-    for (table, text_column, presence_column) in TARGET_PRESENCE_COLUMNS {
+    for (table, text_column, presence_column) in newly_added {
         conn.execute(
             &format!(
                 "UPDATE {} SET {} = CASE WHEN {} <> '' THEN 1 ELSE 0 END",
@@ -3194,6 +3205,78 @@ mod tests {
         assert_eq!(get_version(&conn).unwrap(), 9);
         assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
         assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_rejects_a_presence_column_with_extra_constraints() {
+        let mut conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1)) CHECK (target_present = 0);",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let error = run_migration(&tx, 10).unwrap_err().to_string();
+        assert!(error.contains("incompatible schema"), "{error}");
+        tx.rollback().unwrap();
+
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert!(!column_exists(&conn, "segment_revisions", "target_present").unwrap());
+        assert!(!column_exists(&conn, "edit_drafts", "latest_target_present").unwrap());
+    }
+
+    #[test]
+    fn migration_10_preserves_exact_preexisting_presence_and_backfills_only_new_columns() {
+        let conn = target_presence_predecessor();
+        conn.execute_batch(
+            "ALTER TABLE segments ADD COLUMN target_present INTEGER NOT NULL DEFAULT 0
+             CHECK (target_present IN (0, 1));
+             UPDATE segments SET target_present=1 WHERE id IN ('empty-translated','text-draft');",
+        )
+        .unwrap();
+
+        run_migration(&conn, 10).unwrap();
+
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments
+                 WHERE id='empty-translated'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            ":1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target || ':' || target_present FROM segments WHERE id='text-draft'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "translated text:1"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_present FROM segment_revisions WHERE id='text-revision'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT latest_target_present FROM edit_drafts WHERE client_id='empty-draft'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        validate_target_presence_objects(&conn).unwrap();
     }
 
     #[test]
