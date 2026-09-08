@@ -120,12 +120,10 @@ impl QaEngine {
                 let variants_preview: Vec<String> = unique_translations.iter()
                     .take(3)
                     .map(|t| {
-                        let preview = if t.len() > 30 {
-                            format!("\"{}...\"", &t[..30])
-                        } else {
-                            format!("\"{t}\"")
-                        };
-                        preview
+                        let mut chars = t.chars();
+                        let preview: String = chars.by_ref().take(30).collect();
+                        let suffix = if chars.next().is_some() { "..." } else { "" };
+                        format!("\"{preview}{suffix}\"")
                     })
                     .collect();
                 
@@ -1137,6 +1135,7 @@ fn group_bracket_pairs(pairs: &[(char, char)]) -> Vec<(Vec<char>, Vec<char>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::QaCategory;
 
     fn make_segment(source: &str) -> Segment {
         Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string())
@@ -1146,6 +1145,31 @@ mod tests {
         let mut seg = Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string());
         seg.target = target.to_string();
         seg
+    }
+
+    fn inconsistency_profile(enabled: bool) -> QaProfile {
+        QaProfile {
+            name: "Inconsistency test profile".to_string(),
+            rules: vec![QaRule {
+                id: "inconsistent_translation".to_string(),
+                name: "Inconsistent Translation".to_string(),
+                category: QaCategory::Consistency,
+                severity: QaSeverity::Warning,
+                enabled,
+                settings: Default::default(),
+            }],
+            auto_check: true,
+            block_on_error: true,
+            block_on_warning: false,
+        }
+    }
+
+    fn inconsistency_issue<'a>(result: &'a QaResult) -> &'a QaIssue {
+        result
+            .issues
+            .iter()
+            .find(|issue| issue.rule_id == "inconsistent_translation")
+            .expect("inconsistency issue")
     }
 
     #[test]
@@ -1211,5 +1235,97 @@ mod tests {
         let segment = make_segment_with_target("Hello {name}", "こんにちは");
         let result = engine.check_segment(&segment);
         assert!(result.has_errors());
+    }
+
+    #[test]
+    fn check_batch_inconsistency_preview_handles_multibyte_text_without_ellipsis() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let first_target = format!("a{}", "あ".repeat(20));
+        let segments = vec![
+            make_segment_with_target("Same source", &first_target),
+            make_segment_with_target("Same source", "別の訳"),
+        ];
+
+        let batch = engine.check_batch(&segments);
+        let issue = inconsistency_issue(&batch.results[0]);
+
+        assert!(issue.message.contains("Inconsistent translation (2 variants):"));
+        assert!(issue.message.contains(&format!("\"{first_target}\"")));
+        assert!(!issue.message.contains("..."));
+        assert_eq!(batch.results.len(), 2);
+        assert!(batch.results.iter().all(|result| {
+            result
+                .issues
+                .iter()
+                .any(|issue| issue.rule_id == "inconsistent_translation")
+        }));
+    }
+
+    #[test]
+    fn check_batch_inconsistency_preview_uses_scalar_count_and_keeps_short_multibyte_text() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let short = "あいうえお";
+        let segments = vec![
+            make_segment_with_target("Same source", short),
+            make_segment_with_target("Same source", "別の訳"),
+        ];
+
+        let batch = engine.check_batch(&segments);
+        let issue = inconsistency_issue(&batch.results[0]);
+
+        assert!(issue.message.contains(&format!("\"{short}\"")));
+        assert!(!issue.message.contains("..."));
+    }
+
+    #[test]
+    fn check_batch_inconsistency_preview_limits_ascii_and_supplementary_scalars() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let ascii = "a".repeat(31);
+        let supplementary = "😀".repeat(31);
+
+        let ascii_batch = engine.check_batch(&[
+            make_segment_with_target("ASCII source", &ascii),
+            make_segment_with_target("ASCII source", "other"),
+        ]);
+        let ascii_message = inconsistency_issue(&ascii_batch.results[0]).message.as_str();
+        assert!(ascii_message.contains(&format!("\"{}...\"", "a".repeat(30))));
+        assert!(!ascii_message.contains(&format!("\"{}\"", ascii)));
+
+        let supplementary_batch = engine.check_batch(&[
+            make_segment_with_target("Emoji source", &supplementary),
+            make_segment_with_target("Emoji source", "other"),
+        ]);
+        let supplementary_message = inconsistency_issue(&supplementary_batch.results[0])
+            .message
+            .as_str();
+        assert!(supplementary_message.contains(&format!("\"{}...\"", "😀".repeat(30))));
+        assert!(!supplementary_message.contains(&format!("\"{}\"", supplementary)));
+    }
+
+    #[test]
+    fn check_batch_inconsistency_preserves_sorting_assignment_limit_and_rule_gate() {
+        let engine = QaEngine::new(inconsistency_profile(true));
+        let segments = vec![
+            make_segment_with_target("Same source", "zeta"),
+            make_segment_with_target("Same source", "alpha"),
+            make_segment_with_target("Same source", "middle"),
+            make_segment_with_target("Same source", "delta"),
+        ];
+
+        let batch = engine.check_batch(&segments);
+        let first_message = inconsistency_issue(&batch.results[0]).message.clone();
+        assert_eq!(
+            first_message,
+            "Inconsistent translation (4 variants): \"alpha\", \"delta\", \"middle\", ..."
+        );
+        assert!(batch.results.iter().all(|result| {
+            inconsistency_issue(result).message == first_message
+                && inconsistency_issue(result).severity == QaSeverity::Warning
+        }));
+
+        let disabled_engine = QaEngine::new(inconsistency_profile(false));
+        let disabled_batch = disabled_engine.check_batch(&segments[..2]);
+        assert_eq!(disabled_batch.results.len(), 2);
+        assert!(disabled_batch.results.iter().all(|result| result.issues.is_empty()));
     }
 }
