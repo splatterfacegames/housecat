@@ -90,12 +90,12 @@ fn undo_desktop_batch(
     })
 }
 
-fn validate_grid_binding(project_id: Uuid, binding: &WindowHostBinding) -> Result<(), String> {
+fn validate_batch_binding(project_id: Uuid, binding: &WindowHostBinding) -> Result<(), String> {
     if binding.app_id != "housecat" {
-        return Err("grid propagation requires the HouseCat native host".to_string());
+        return Err("batch mutation requires the HouseCat native host".to_string());
     }
     if binding.project_id != project_id.to_string() {
-        return Err("grid propagation binding project does not match the request".to_string());
+        return Err("batch mutation binding project does not match the request".to_string());
     }
     Ok(())
 }
@@ -138,24 +138,40 @@ fn discover_desktop_batch_recovery(
 
 #[tauri::command]
 pub async fn apply_segment_batch(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     request: DesktopBatchEditRequest,
+    binding: WindowHostBinding,
 ) -> Result<DesktopBatchEditResponse, String> {
+    validate_batch_binding(request.project_id, &binding)?;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || apply_desktop_batch(&db, request))
-        .await
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            apply_desktop_batch(&db, request)
+        })
         .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn undo_segment_batch(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     request: DesktopUndoBatchRequest,
+    binding: WindowHostBinding,
 ) -> Result<DesktopBatchEditResponse, String> {
+    validate_batch_binding(request.project_id, &binding)?;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || undo_desktop_batch(&db, request))
-        .await
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            undo_desktop_batch(&db, request)
+        })
         .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -165,7 +181,7 @@ pub async fn apply_grid_propagation_batch(
     request: DesktopGridPropagationRequest,
     binding: WindowHostBinding,
 ) -> Result<DesktopBatchEditResponse, String> {
-    validate_grid_binding(request.project_id, &binding)?;
+    validate_batch_binding(request.project_id, &binding)?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
@@ -398,13 +414,13 @@ mod tests {
     fn desktop_grid_binding_rejects_wrong_app_and_project_before_core_work() {
         let request = grid_request();
         let binding = grid_binding();
-        validate_grid_binding(request.project_id, &binding).unwrap();
+        validate_batch_binding(request.project_id, &binding).unwrap();
 
         let wrong_app = WindowHostBinding {
             app_id: "other".to_string(),
             ..binding.clone()
         };
-        assert!(validate_grid_binding(request.project_id, &wrong_app)
+        assert!(validate_batch_binding(request.project_id, &wrong_app)
             .unwrap_err()
             .contains("HouseCat"));
 
@@ -412,7 +428,7 @@ mod tests {
             project_id: Uuid::new_v4().to_string(),
             ..binding
         };
-        assert!(validate_grid_binding(request.project_id, &wrong_project)
+        assert!(validate_batch_binding(request.project_id, &wrong_project)
             .unwrap_err()
             .contains("does not match"));
     }
