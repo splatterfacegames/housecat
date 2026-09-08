@@ -532,8 +532,8 @@ mod tests {
             json(&snapshot),
             serde_json::from_str::<serde_json::Value>(V1_SNAPSHOT).unwrap()
         );
-        assert_eq!(json(&request), serde_json::from_str(V1_EDIT).unwrap());
-        assert_eq!(json(&receipt), serde_json::from_str(V1_BATCH).unwrap());
+        assert_eq!(json(&request), serde_json::from_str::<serde_json::Value>(V1_EDIT).unwrap());
+        assert_eq!(json(&receipt), serde_json::from_str::<serde_json::Value>(V1_BATCH).unwrap());
         assert_eq!(json(&patch), serde_json::json!({"set":"x"}));
         let patch_value: serde_json::Value = serde_json::from_str(V1_PATCH).unwrap();
         let rich_patch: super::super::SegmentPatch =
@@ -561,7 +561,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(V2_RECEIPT).unwrap()
         );
         let patch: SegmentPatchV2 = serde_json::from_str(V2_PATCH).unwrap();
-        assert_eq!(json(&patch), serde_json::from_str(V2_PATCH).unwrap());
+        assert_eq!(json(&patch), serde_json::from_str::<serde_json::Value>(V2_PATCH).unwrap());
         assert!(
             serde_json::from_str::<SegmentPatchV2>("{\"notes\":{\"set\":[],\"extra\":true}}")
                 .is_err()
