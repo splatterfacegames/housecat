@@ -11,7 +11,14 @@ import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
 import { batchEditApi, DurableBatchUnavailableError } from '../lib/batchEditApi';
-import type { BatchEditReceipt, BatchSegmentEditRequest, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
+import type {
+  BatchEditReceipt,
+  BatchSegmentEditRequest,
+  GridPropagationRequest,
+  NativeWindowHostBinding,
+  SegmentChangeReceipt,
+  UndoSegmentBatchRequest,
+} from '../types/batchOperation';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
@@ -31,6 +38,21 @@ let qaRequestToken = 0;
 let committedRefreshRequest = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
 const pendingWrites = createPendingWrites();
+export type EditorNativeBindingProvider = () => NativeWindowHostBinding | null;
+let editorNativeBindingProvider: EditorNativeBindingProvider | null = null;
+
+/** Registers the live native owner projection used by durable grid writes. */
+export function registerEditorNativeBindingProvider(provider: EditorNativeBindingProvider): () => void {
+  editorNativeBindingProvider = provider;
+  return () => {
+    if (editorNativeBindingProvider === provider) editorNativeBindingProvider = null;
+  };
+}
+
+function currentEditorNativeBinding(): NativeWindowHostBinding | null {
+  return editorNativeBindingProvider?.() ?? null;
+}
+
 function trackConfirmation(task: () => Promise<void>): Promise<void> {
   return pendingWrites.track(task());
 }
@@ -41,7 +63,8 @@ export async function settleEditorWrites(): Promise<boolean> {
   if (!await pendingWrites.settle()) return false;
   const state = useEditorStore.getState();
   const hasUncertainBatch = Boolean(
-    state.pendingPropagationOperation?.uncertain || state.pendingUndoOperation?.uncertain,
+    state.pendingPropagationOperation?.uncertain || state.pendingGridPropagationOperation?.phase === 'uncertain' ||
+      state.pendingUndoOperation?.uncertain,
   );
   return !hasUncertainBatch && !state.committedConflict && !(waited && state.error);
 }
@@ -97,6 +120,7 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const guardedTask = (): Promise<T> => {
     const state = useEditorStore.getState();
     const uncertain = (state.pendingPropagationOperation?.uncertain && state.pendingPropagationOperation.affectedKeys.includes(key)) ||
+      (state.pendingGridPropagationOperation?.phase === 'uncertain' && state.pendingGridPropagationOperation.affectedKeys.includes(key)) ||
       (state.pendingUndoOperation?.uncertain && state.pendingUndoOperation.affectedKeys.includes(key));
     return uncertain
       ? Promise.reject(new Error(UNCERTAIN_MUTATION_MESSAGE))
@@ -253,6 +277,37 @@ export interface PropagationResult {
   undoOperationId?: string;
 }
 
+export type GridPropagationOutcome =
+  | { kind: 'applied' }
+  | { kind: 'conflict'; entityIds: string[] }
+  | { kind: 'rejected'; code: string; message: string }
+  | { kind: 'uncertain'; message: string }
+  | { kind: 'no_targets' }
+  | {
+      kind: 'not_dispatched';
+      reason: 'authority' | 'context_changed' | 'pending_operation';
+      message: string;
+    };
+
+export interface GridPropagationResult {
+  projectId: string;
+  scopeFileId: string | null;
+  operationId: string | null;
+  donorIdentities: SegmentIdentity[];
+  targetIdentities: SegmentIdentity[];
+  propagated: number;
+  skipped: number;
+  failed: number;
+  operationToken: string;
+  selectionOwnerToken: string;
+  projectSessionToken: number;
+  outcome: GridPropagationOutcome;
+  /** Reused while an undo transport result is uncertain. */
+  undoOperationId?: string;
+}
+
+export type UndoablePropagation = PropagationResult | GridPropagationResult;
+
 interface PendingPropagationOperation {
   signature: string;
   request: BatchSegmentEditRequest;
@@ -265,6 +320,30 @@ interface PendingPropagationOperation {
   sourceIdentity: SegmentIdentity;
   targetIdentities: SegmentIdentity[];
   uncertain: boolean;
+}
+
+interface FrozenGridPropagationGroup {
+  donorSnapshot: Segment;
+  donorIdentity: SegmentIdentity;
+  donorTarget: string;
+  targets: Array<{ snapshot: Segment; identity: SegmentIdentity; targetBaseline: string }>;
+}
+
+interface PendingGridPropagationOperation {
+  signature: string;
+  operationId: string;
+  request: GridPropagationRequest | null;
+  groups: FrozenGridPropagationGroup[];
+  donorIdentities: SegmentIdentity[];
+  targetIdentities: SegmentIdentity[];
+  affectedKeys: string[];
+  skipped: number;
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
+  scopeFileId: string | null;
+  operationToken: string;
+  phase: 'queued' | 'dispatching' | 'uncertain';
 }
 
 interface PendingUndoOperation {
@@ -335,8 +414,9 @@ interface EditorState {
   qaLoading: boolean;
   
   // Propagation state
-  lastPropagation: PropagationResult | null;
+  lastPropagation: UndoablePropagation | null;
   pendingPropagationOperation: PendingPropagationOperation | null;
+  pendingGridPropagationOperation: PendingGridPropagationOperation | null;
   pendingUndoOperation: PendingUndoOperation | null;
   
   // Undo/redo state
@@ -389,8 +469,8 @@ interface EditorState {
   // Propagation actions
   getIdenticalSegments: (segmentId: string, owner: Omit<SegmentIdentity, 'segmentId'>) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
-  undoLastPropagation: (expected?: PropagationResult) => Promise<void>;
-  batchPropagate: () => Promise<{ propagated: number; skipped: number; failed: number }>;
+  undoLastPropagation: (expected?: UndoablePropagation) => Promise<void>;
+  batchPropagate: () => Promise<GridPropagationResult>;
   
   // Batch operations
   confirmAllSegments: () => Promise<{ confirmed: number; skipped: number; failed: number }>;
@@ -545,6 +625,7 @@ export const useEditorStore = create<EditorState>()(
       qaLoading: false,
       lastPropagation: null,
       pendingPropagationOperation: null,
+      pendingGridPropagationOperation: null,
       pendingUndoOperation: null,
       undoStack: [],
       redoStack: [],
@@ -1631,8 +1712,7 @@ export const useEditorStore = create<EditorState>()(
         const propagationSelectionToken = selectionRequestToken;
         const propagationOwnerToken = get().selectionOwnerToken;
         const propagationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
-        const propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
-        latestPropagationOperationToken = propagationOperationToken;
+        let propagationOperationToken = latestPropagationOperationToken ?? 'propagation-not-dispatched';
         const targetIds = new Set(
           toSegmentIds.filter(targetId => segments.some(s =>
             s.id === targetId &&
@@ -1659,6 +1739,12 @@ export const useEditorStore = create<EditorState>()(
           mutationKey(segment, 'target'),
           mutationKey(segment, 'locked'),
         ]);
+        const pendingGrid = get().pendingGridPropagationOperation;
+        if (pendingGrid && overlapsMutationKeys(affectedKeys, pendingGrid.affectedKeys)) {
+          set({ error: pendingGrid.phase === 'uncertain' ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
         const pendingUndo = get().pendingUndoOperation;
         if (pendingUndo && overlapsMutationKeys(affectedKeys, pendingUndo.affectedKeys)) {
           set({ error: PENDING_BATCH_MUTATION_MESSAGE });
@@ -1677,6 +1763,8 @@ export const useEditorStore = create<EditorState>()(
           return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
             propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
         }
+        propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
+        latestPropagationOperationToken = propagationOperationToken;
 
         const predecessorDonorTarget = queuedTargetBaselines.get(mutationKey(sourceSegment, 'target')) ?? translatedText;
         const pending: PendingPropagationOperation = existingPending ?? {
@@ -1933,7 +2021,7 @@ export const useEditorStore = create<EditorState>()(
         // `undefined` is legacy (file-scoped); an explicit null is the
         // project-wide scope and must not collapse to the source file.
         const propagationScopeFileId = lastPropagation.scopeFileId === undefined
-          ? lastPropagation.fileId
+          ? ('fileId' in lastPropagation ? lastPropagation.fileId : null)
           : lastPropagation.scopeFileId;
         if (
           activeProject?.id !== lastPropagation.projectId ||
@@ -1952,16 +2040,22 @@ export const useEditorStore = create<EditorState>()(
         const undoInvocationSelectionToken = selectionRequestToken;
         const undoInvocationOwnerToken = get().selectionOwnerToken;
         const undoInvocationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
-        const undoTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
-          projectId: lastPropagation.projectId,
-          fileId: lastPropagation.fileId,
-          segmentId,
-        }));
+        const undoTargetIdentities = lastPropagation.targetIdentities ??
+          ('targetSegmentIds' in lastPropagation ? lastPropagation.targetSegmentIds.map(segmentId => ({
+            projectId: lastPropagation.projectId,
+            fileId: lastPropagation.fileId,
+            segmentId,
+          })) : []);
         const undoTargets = undoTargetIdentities.map(identity =>
           get().segments.find(s => s.id === identity.segmentId && s.project_id === identity.projectId && s.file_id === identity.fileId) ??
           ({ id: identity.segmentId, project_id: identity.projectId, file_id: identity.fileId } as Segment)
         );
         const affectedKeys = undoTargets.flatMap(target => [mutationKey(target, 'target'), mutationKey(target, 'locked')]);
+        const pendingGrid = get().pendingGridPropagationOperation;
+        if (pendingGrid && overlapsMutationKeys(affectedKeys, pendingGrid.affectedKeys)) {
+          set({ error: pendingGrid.phase === 'uncertain' ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return;
+        }
         const pendingPropagation = get().pendingPropagationOperation;
         if (pendingPropagation && overlapsMutationKeys(affectedKeys, pendingPropagation.affectedKeys)) {
           set({ error: PENDING_BATCH_MUTATION_MESSAGE });
@@ -2110,141 +2204,378 @@ export const useEditorStore = create<EditorState>()(
 
       // Batch propagate all identical segments in the project
       batchPropagate: async () => {
-        const { segments, selectionOwnerToken } = get();
+        const projectState = useProjectStore.getState();
+        const batchProjectId = projectState.currentProject?.id ?? '';
+        const batchFile = projectState.currentFile;
+        const scopeFileId = batchFile?.id ?? null;
+        const retained = get().pendingGridPropagationOperation;
+        const emptyResult = (
+          outcome: GridPropagationOutcome,
+          operationToken: string,
+          skipped = 0,
+          donors: SegmentIdentity[] = [],
+          targets: SegmentIdentity[] = [],
+        ): GridPropagationResult => ({
+          projectId: batchProjectId,
+          scopeFileId,
+          operationId: null,
+          donorIdentities: donors,
+          targetIdentities: targets,
+          propagated: 0,
+          skipped,
+          failed: targets.length,
+          operationToken,
+          selectionOwnerToken: get().selectionOwnerToken,
+          projectSessionToken: projectState.getProjectSessionToken(),
+          outcome,
+        });
+
+        if (retained && retained.phase !== 'uncertain') {
+          return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message: PENDING_BATCH_MUTATION_MESSAGE },
+            retained.operationToken, retained.skipped, retained.donorIdentities, retained.targetIdentities);
+        }
+        const retry = retained?.phase === 'uncertain' && retained.request?.project_id === batchProjectId &&
+          retained.scopeFileId === scopeFileId ? retained : null;
+        if (retained && !retry) {
+          return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message: UNCERTAIN_MUTATION_MESSAGE },
+            retained.operationToken, retained.skipped, retained.donorIdentities, retained.targetIdentities);
+        }
+
         const batchSelectionToken = selectionRequestToken;
-        const batchProjectId = useProjectStore.getState().currentProject?.id;
-        const batchFile = useProjectStore.getState().currentFile;
-        const batchFileId = batchFile?.id;
-        const batchOwnerToken = selectionOwnerToken;
+        const batchOwnerToken = get().selectionOwnerToken;
+        const batchProjectSessionToken = projectState.getProjectSessionToken();
+        let batchOperationToken = retry?.operationToken ?? latestPropagationOperationToken ?? 'propagation-not-dispatched';
         if (!batchProjectId || (batchFile && batchFile.project_id !== batchProjectId)) {
-          return { propagated: 0, skipped: 0, failed: 0 };
+          return emptyResult({ kind: 'not_dispatched', reason: 'context_changed', message: 'Propagation context is unavailable.' }, batchOperationToken);
         }
-        const activeSegments = segments.filter(segment => isActiveSegment(segment) &&
-          segment.project_id === batchProjectId &&
-          (!batchFileId || segment.file_id === batchFileId));
-        
-        // Find all segments that have translations
-        // Group segments by normalized source text
-        const sourceGroups = new Map<string, Segment[]>();
-        for (const segment of activeSegments) {
-          const normalizedSource = segment.source.toLowerCase().trim();
-          const groupKey = `${segment.project_id}\u0000${batchFile ? segment.file_id : ''}\u0000${normalizedSource}`;
-          if (!sourceGroups.has(groupKey)) {
-            sourceGroups.set(groupKey, []);
+
+        let pending = retry;
+        if (!pending) {
+          const activeSegments = get().segments.filter(segment => isActiveSegment(segment) &&
+            segment.project_id === batchProjectId && (!scopeFileId || segment.file_id === scopeFileId));
+          const sourceGroups = new Map<string, Segment[]>();
+          for (const segment of activeSegments) {
+            const normalizedSource = segment.source.trim().toLowerCase();
+            const groupKey = `${segment.project_id}\u0000${scopeFileId ? segment.file_id : ''}\u0000${normalizedSource}`;
+            const group = sourceGroups.get(groupKey);
+            if (group) group.push(segment);
+            else sourceGroups.set(groupKey, [segment]);
           }
-          sourceGroups.get(groupKey)!.push(segment);
-        }
-        
-        let propagated = 0;
-        let failed = 0;
-        let skipped = 0;
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const updatedSegmentKeys = new Set<string>();
-        const batchMutationVersions = new Map<string, number>();
-        const batchTargets: Array<{ target: Segment; source: Segment }> = [];
-        // Determine every target before the first await, preserving the source
-        // snapshot used by this aggregate.
-        for (const [, group] of sourceGroups) {
-          if (group.length <= 1) continue;
-          
-          // Find the first translated segment in the group
-          const sourceSegment = group.find(s => s.target && !s.locked);
-          if (!sourceSegment) {
-            skipped += group.length;
-            continue;
-          }
-          
-          // Propagate to all other segments in the group that don't have translations
-          for (const targetSegment of group) {
-            if (targetSegment.id === sourceSegment.id) continue;
-            if (targetSegment.locked) {
-              skipped++;
+
+          let skipped = 0;
+          const groups: FrozenGridPropagationGroup[] = [];
+          const allDonors: SegmentIdentity[] = [];
+          for (const group of sourceGroups.values()) {
+            if (group.length <= 1) continue;
+            const donor = group.find(segment => !segment.locked && Boolean(segment.target));
+            if (!donor) {
+              skipped += group.length;
               continue;
             }
-            if (targetSegment.target) {
-              skipped++;
-              continue; // Already has translation
+            const donorIdentity = toIdentity(donor);
+            allDonors.push(donorIdentity);
+            const donorTarget = queuedTargetBaselines.get(mutationKey(donor, 'target')) ?? donor.target;
+            const targets: FrozenGridPropagationGroup['targets'] = [];
+            for (const target of group) {
+              if (sameSegment(target, donor)) continue;
+              if (target.locked || target.target) {
+                skipped += 1;
+                continue;
+              }
+              targets.push({
+                snapshot: target,
+                identity: toIdentity(target),
+                targetBaseline: queuedTargetBaselines.get(mutationKey(target, 'target')) ?? target.target,
+              });
             }
-            batchTargets.push({ target: targetSegment, source: sourceSegment });
+            if (targets.length > 0) groups.push({ donorSnapshot: donor, donorIdentity, donorTarget, targets });
           }
-        }
-        for (const { target, source } of batchTargets) {
-          const targetKey = compositeKey(target);
-          const targetMutationKey = mutationKey(target, 'target');
-          batchMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, source.target);
-        }
-        // Execute the pre-authorized targets sequentially.
-        for (const { target: targetSegment, source: sourceSegment } of batchTargets) {
-          const targetKey = compositeKey(targetSegment);
-          const targetVersion = batchMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(targetSegment, 'target'), targetVersion)) continue;
-          try {
-            await enqueueMutation(mutationKey(targetSegment, 'target'), () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
-              notification: 'silent',
-              operation: 'segment-batch-propagation',
-              context: { segmentId: targetSegment.id },
-            }));
-            if (publishMutation(mutationKey(targetSegment, 'target'), targetVersion)) updatedSegmentKeys.add(targetKey);
-            propagated++;
-          } catch (err) {
-            failed++;
-            const message = `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(targetSegment, 'target'), targetVersion)) publisherErrors.push(message);
+          const targetIdentities = groups.flatMap(group => group.targets.map(target => target.identity));
+          if (targetIdentities.length === 0) {
+            return emptyResult({ kind: 'no_targets' }, batchOperationToken, skipped, allDonors, []);
           }
-        }
-        
-        const ownsBatchPublisher = batchSelectionToken === selectionRequestToken &&
-          batchOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === batchProjectId &&
-          useProjectStore.getState().currentFile?.id === batchFileId &&
-          useProjectStore.getState().currentFile?.project_id === (batchFile ? batchProjectId : undefined);
-        if (publisherErrors.length > 0 && ownsBatchPublisher) {
-          set({ error: publisherErrors.slice(0, 5).join('; ') + (publisherErrors.length > 5 ? ` and ${publisherErrors.length - 5} more...` : '') });
-        }
-        
-        // Update local state
-        const translationMap = new Map<string, string>();
-        for (const [, group] of sourceGroups) {
-          const source = group.find(segment => segment.target && !segment.locked);
-          if (!source) continue;
-          for (const target of group) translationMap.set(compositeKey(target), source.target);
-        }
-        
-        const latest = get();
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = batchMutationVersions.get(key);
-          if (updatedSegmentKeys.has(key) && targetVersion !== undefined &&
-            mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            const translation = translationMap.get(key);
-            if (translation) {
-              return { ...s, target: translation, status: 'draft' as SegmentStatus };
-            }
+          if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+            const message = 'Editor write authority is unavailable.';
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'authority', message }, batchOperationToken,
+              skipped, groups.map(group => group.donorIdentity), targetIdentities);
           }
-          return s;
-        });
-        
-        const filtered = applyFilters(updatedSegments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
-        const currentBatchKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentBatchVersion = currentBatchKey ? batchMutationVersions.get(currentBatchKey) : undefined;
-        const currentWasUpdated = Boolean(currentBatchKey && currentBatchVersion !== undefined && updatedSegmentKeys.has(currentBatchKey) &&
-          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentBatchVersion));
-        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
+          const affectedSegments = groups.flatMap(group => [group.donorSnapshot, ...group.targets.map(target => target.snapshot)]);
+          const affectedKeys = affectedSegments.flatMap(segment => [mutationKey(segment, 'target'), mutationKey(segment, 'locked')]);
+          const pendingDirect = get().pendingPropagationOperation;
+          const pendingUndo = get().pendingUndoOperation;
+          if ((pendingDirect && overlapsMutationKeys(affectedKeys, pendingDirect.affectedKeys)) ||
+            (pendingUndo && overlapsMutationKeys(affectedKeys, pendingUndo.affectedKeys))) {
+            const message = PENDING_BATCH_MUTATION_MESSAGE;
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message }, batchOperationToken,
+              skipped, groups.map(group => group.donorIdentity), targetIdentities);
+          }
+          batchOperationToken = `propagation-${++nextMutationOperationToken}`;
+          latestPropagationOperationToken = batchOperationToken;
+          pending = {
+            signature: JSON.stringify({ projectId: batchProjectId, scopeFileId,
+              donors: groups.map(group => group.donorIdentity), targets: targetIdentities }),
+            operationId: newOperationId(),
+            request: null,
+            groups,
+            donorIdentities: groups.map(group => group.donorIdentity),
+            targetIdentities,
+            affectedKeys,
+            skipped,
+            selectionToken: batchSelectionToken,
+            ownerToken: batchOwnerToken,
+            projectSessionToken: batchProjectSessionToken,
+            scopeFileId,
+            operationToken: batchOperationToken,
+            phase: 'queued',
+          };
+          set({ pendingGridPropagationOperation: pending });
+        } else {
+          if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+            const message = 'Editor write authority is unavailable.';
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'authority', message }, pending.operationToken,
+              pending.skipped, pending.donorIdentities, pending.targetIdentities);
+          }
+          pending = {
+            ...pending,
+            selectionToken: batchSelectionToken,
+            ownerToken: batchOwnerToken,
+            projectSessionToken: batchProjectSessionToken,
+            phase: 'queued',
+          };
+          set({ pendingGridPropagationOperation: pending });
+        }
+        if (retry) latestPropagationOperationToken = pending.operationToken;
 
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          isDirty: currentWasUpdated ? (ownsEditor ? false : latest.editingTarget !== (translationMap.get(compositeKey(latest.currentSegment!)) ?? latest.currentSegment?.target)) : latest.isDirty,
-          editingTarget: ownsEditor ? (translationMap.get(compositeKey(latest.currentSegment!)) ?? latest.editingTarget) : latest.editingTarget,
-          currentSegment: currentWasUpdated && latest.currentSegment
-            ? { ...latest.currentSegment, target: translationMap.get(compositeKey(latest.currentSegment)) ?? latest.currentSegment.target, status: 'draft' as SegmentStatus }
-            : latest.currentSegment,
+        const targetMutationVersions = new Map<string, number>();
+        for (const group of pending.groups) {
+          for (const target of group.targets) {
+            const key = mutationKey(target.snapshot, 'target');
+            targetMutationVersions.set(compositeKey(target.snapshot), reserveMutation(key));
+            queuedTargetBaselines.set(key, group.donorTarget);
+          }
+        }
+        const activePending = pending;
+        return enqueueGroupedMutation(activePending.affectedKeys, async () => {
+          const result = (outcome: GridPropagationOutcome, operationId: string | null, propagated: number, failed: number): GridPropagationResult => ({
+            projectId: activePending.request?.project_id ?? batchProjectId,
+            scopeFileId: activePending.scopeFileId,
+            operationId,
+            donorIdentities: activePending.donorIdentities,
+            targetIdentities: activePending.targetIdentities,
+            propagated,
+            skipped: activePending.skipped,
+            failed,
+            operationToken: activePending.operationToken,
+            selectionOwnerToken: activePending.ownerToken,
+            projectSessionToken: activePending.projectSessionToken,
+            outcome,
+          });
+          const ownsOriginalPublisher = () => {
+            const currentProject = useProjectStore.getState();
+            return activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === get().selectionOwnerToken &&
+              currentProject.currentProject?.id === batchProjectId &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken;
+          };
+          const clearOwnPending = () => {
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: null });
+            }
+          };
+          const notDispatched = (reason: 'authority' | 'context_changed', message: string): GridPropagationResult => {
+            if (!retry) clearOwnPending();
+            if (ownsOriginalPublisher()) set({ error: message });
+            return result({ kind: 'not_dispatched', reason, message }, null, 0, activePending.targetIdentities.length);
+          };
+
+          let request = activePending.request;
+          let dispatchBinding: NativeWindowHostBinding | null = null;
+          if (!retry) {
+            const currentProject = useProjectStore.getState();
+            const live = get();
+            const ownsContext = activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === live.selectionOwnerToken &&
+              currentProject.currentProject?.id === batchProjectId &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken &&
+              (activePending.scopeFileId === null
+                ? currentProject.currentFile === null
+                : currentProject.currentFile?.project_id === batchProjectId && currentProject.currentFile.id === activePending.scopeFileId);
+            if (!ownsContext) return notDispatched('context_changed', 'Propagation context changed before the durable operation started.');
+            if (!canEditEditor() || !canSaveEditor()) return notDispatched('authority', 'Editor write authority is unavailable.');
+
+            const wireGroups: GridPropagationRequest['groups'] = [];
+            let rowsValid = true;
+            for (const group of activePending.groups) {
+              const donor = live.segments.find(segment => sameIdentity(segment, group.donorIdentity));
+              const donorRevision = queuedRevision(mutationKey(group.donorSnapshot, 'target'), group.donorSnapshot.revision);
+              const normalizedSource = group.donorSnapshot.source.trim().toLowerCase();
+              if (!donor || donor.source !== group.donorSnapshot.source || donor.source.trim().toLowerCase() !== normalizedSource ||
+                donor.locked || !group.donorTarget || donor.target !== group.donorTarget || donor.revision !== donorRevision ||
+                (sameSegment(live.currentSegment, donor) && live.editingTarget !== group.donorTarget)) {
+                rowsValid = false;
+                break;
+              }
+              const wireTargets: GridPropagationRequest['groups'][number]['targets'] = [];
+              for (const frozenTarget of group.targets) {
+                const target = live.segments.find(segment => sameIdentity(segment, frozenTarget.identity));
+                const targetRevision = queuedRevision(mutationKey(frozenTarget.snapshot, 'target'), frozenTarget.snapshot.revision);
+                if (!target || target.locked || target.source.trim().toLowerCase() !== normalizedSource ||
+                  target.target !== frozenTarget.targetBaseline || target.target !== '' || target.revision !== targetRevision) {
+                  rowsValid = false;
+                  break;
+                }
+                wireTargets.push({ file_id: target.file_id, segment_id: target.id, expected_revision: targetRevision });
+              }
+              if (!rowsValid) break;
+              wireGroups.push({
+                donor_file_id: donor.file_id,
+                donor_segment_id: donor.id,
+                donor_expected_revision: donorRevision,
+                donor_expected_source: group.donorSnapshot.source,
+                targets: wireTargets,
+              });
+            }
+            if (!rowsValid) return notDispatched('context_changed', 'Propagation rows changed before the durable operation started.');
+            dispatchBinding = currentEditorNativeBinding();
+            if (!dispatchBinding) return notDispatched('authority', 'Editor write authority is unavailable.');
+            request = {
+              operation_id: activePending.operationId,
+              project_id: batchProjectId,
+              scope_file_id: activePending.scopeFileId,
+              groups: wireGroups,
+            };
+            const dispatching: PendingGridPropagationOperation = { ...activePending, request, phase: 'dispatching' };
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: dispatching });
+            }
+          } else {
+            const currentProject = useProjectStore.getState();
+            const currentFile = currentProject.currentFile;
+            const requestedProjectId = request?.project_id;
+            const ownsScope = Boolean(requestedProjectId) && currentProject.currentProject?.id === requestedProjectId &&
+              (activePending.scopeFileId === null
+                ? currentFile === null
+                : Boolean(currentFile && currentFile.project_id === requestedProjectId && currentFile.id === activePending.scopeFileId));
+            const ownsAttempt = ownsScope && activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === get().selectionOwnerToken &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken;
+            if (!ownsAttempt) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'context_changed', message: 'Propagation context is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            if (!canEditEditor() || !canSaveEditor()) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'authority', message: 'Editor write authority is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            dispatchBinding = currentEditorNativeBinding();
+            if (!dispatchBinding) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'authority', message: 'Editor write authority is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, phase: 'dispatching' } });
+            }
+          }
+
+          if (!request || !dispatchBinding) return notDispatched('context_changed', 'Propagation request was not ready.');
+          let response;
+          try {
+            response = await batchEditApi.applyGridPropagation(request, dispatchBinding);
+          } catch (error) {
+            const message = `${errorText(error)} The durable result is uncertain; retry the same propagation.`;
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, request, phase: 'uncertain' },
+                ...(ownsOriginalPublisher() ? { error: message } : {}) });
+            }
+            return result({ kind: 'uncertain', message }, request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          const invalidIdentity = response.operation_id !== request.operation_id ||
+            ('applied' in response.outcome && response.outcome.applied.operation_id !== request.operation_id);
+          const flattenedTargets = activePending.groups.flatMap(group => group.targets);
+          const receipt = 'applied' in response.outcome ? response.outcome.applied.value : null;
+          const validReceipt = !receipt || (receipt.changes.length === flattenedTargets.length &&
+            receipt.changes.every((change, index) => change.segment_id === flattenedTargets[index]?.identity.segmentId &&
+              change.before.segment_id === change.segment_id && change.after.segment_id === change.segment_id));
+          if (invalidIdentity || !validReceipt) {
+            const message = invalidIdentity
+              ? 'The propagation response identity was invalid; retry the same durable operation.'
+              : 'The propagation receipt was invalid; retry the same durable operation.';
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, request, phase: 'uncertain' },
+                ...(ownsOriginalPublisher() ? { error: message } : {}) });
+            }
+            return result({ kind: 'uncertain', message }, request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          clearOwnPending();
+          if ('conflict' in response.outcome) {
+            const message = `Propagation conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`;
+            if (ownsOriginalPublisher()) set({ error: message });
+            return result({ kind: 'conflict', entityIds: response.outcome.conflict.entity_ids }, request.operation_id, 0,
+              activePending.targetIdentities.length);
+          }
+          if ('rejected' in response.outcome) {
+            if (ownsOriginalPublisher()) set({ error: response.outcome.rejected.message });
+            return result({ kind: 'rejected', code: response.outcome.rejected.code, message: response.outcome.rejected.message },
+              request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          const changesByComposite = new Map<string, SegmentChangeReceipt>();
+          const publishedKeys = new Set<string>();
+          response.outcome.applied.value.changes.forEach((change, index) => {
+            const frozenTarget = flattenedTargets[index]!;
+            const key = `${frozenTarget.identity.projectId}\u0000${frozenTarget.identity.fileId}\u0000${frozenTarget.identity.segmentId}`;
+            changesByComposite.set(key, change);
+            acknowledgeRevision(mutationKey(frozenTarget.snapshot, 'target'), change.before.revision, change.after.revision);
+            const version = targetMutationVersions.get(compositeKey(frozenTarget.snapshot));
+            if (version !== undefined && publishMutation(mutationKey(frozenTarget.snapshot, 'target'), version)) publishedKeys.add(key);
+          });
+          const publicationProject = useProjectStore.getState();
+          const ownsProject = publicationProject.currentProject?.id === request.project_id &&
+            publicationProject.getProjectSessionToken() === activePending.projectSessionToken;
+          const latest = get();
+          const updatedSegments = ownsProject ? latest.segments.map(segment => {
+            const key = compositeKey(segment);
+            const change = changesByComposite.get(key);
+            return change && publishedKeys.has(key) ? mergeBatchSnapshot(segment, change) : segment;
+          }) : latest.segments;
+          const currentKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
+          const currentChange = currentKey ? changesByComposite.get(currentKey) : undefined;
+          const ownsSelection = ownsProject && activePending.selectionToken === selectionRequestToken &&
+            activePending.ownerToken === latest.selectionOwnerToken;
+          const currentOwned = Boolean(ownsSelection && currentKey && currentChange && publishedKeys.has(currentKey));
+          const currentSegment = currentOwned && latest.currentSegment && currentChange
+            ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+          const ownsEditor = Boolean(currentOwned && currentChange && latest.editingTarget === currentChange.before.target);
+          const appliedResult = result({ kind: 'applied' }, request.operation_id,
+            response.outcome.applied.value.changes.filter(change => change.changed).length, 0);
+          const canPublishPropagationRecord = ownsSelection && latestPropagationOperationToken === activePending.operationToken;
+          const filters = get();
+          set({
+            segments: updatedSegments,
+            filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+              filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+            currentSegment,
+            editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+            isDirty: ownsEditor ? false : latest.isDirty,
+            ...(canPublishPropagationRecord ? { lastPropagation: appliedResult, error: null } : {}),
+          });
+          if (ownsProject) scheduleStatsRefresh();
+          return appliedResult;
         });
-        
-        return { propagated, skipped, failed };
       },
 
       // Confirm all segments with translations
@@ -2866,6 +3197,10 @@ function sameSegment(a: Segment | null, b: Segment | null): boolean {
     a.file_id === b.file_id &&
     a.project_id === b.project_id
   );
+}
+
+function sameIdentity(segment: Segment, identity: SegmentIdentity): boolean {
+  return segment.id === identity.segmentId && segment.file_id === identity.fileId && segment.project_id === identity.projectId;
 }
 
 function compositeKey(segment: Segment): string {

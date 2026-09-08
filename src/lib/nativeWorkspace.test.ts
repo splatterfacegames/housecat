@@ -26,6 +26,7 @@ function fixture(secondary = false, owns = true) {
     hydrateSelection: vi.fn(async () => {}), refreshCommitted: vi.fn(async () => {}), executeIntent: vi.fn(async () => {}),
     flushDraft: vi.fn(async () => true), isDirty: () => false,
     registerBeforeTransition: vi.fn(() => () => {}), registerAuthority: vi.fn(() => () => {}),
+    registerNativeBindingProvider: vi.fn(() => () => {}),
   };
   let receive: ((message: EditorSessionMessage) => void) | null = null;
   const transport: EditorSessionTransport = { listen: vi.fn(async callback => { receive = callback; return () => { receive = null; }; }), send: vi.fn() };
@@ -47,6 +48,44 @@ describe('native workspace runtime', () => {
     const accepted = f.runtime.acknowledgeReady(); expect(f.runtime.getState().ready).toBe(false);
     hydrated.resolve(); await started; await accepted;
     expect(f.host.acceptPanels).toHaveBeenCalledOnce(); expect(f.runtime.getState()).toMatchObject({ ready: true, ownsWorkspace: true });
+    f.runtime.dispose();
+  });
+  it('projects only the current ready native owner and reads a fresh identity for every request', async () => {
+    const f = fixture();
+    const started = f.runtime.start();
+    await vi.waitFor(() => expect(f.domain.registerNativeBindingProvider).toHaveBeenCalledOnce());
+    const provider = vi.mocked(f.domain.registerNativeBindingProvider).mock.calls[0]![0];
+    expect(provider()).toBeNull();
+    await started;
+    expect(provider()).toBeNull();
+    await f.runtime.acknowledgeReady();
+    expect(provider()).toEqual({ app_id: 'housecat', project_id: 'p1', session_id: 's1', window_id: 'main', generation: 1 });
+    (f.host.identity as { sessionId: string; generation: number }).sessionId = 's2';
+    (f.host.identity as { sessionId: string; generation: number }).generation = 2;
+    expect(provider()).toEqual({ app_id: 'housecat', project_id: 'p1', session_id: 's2', window_id: 'main', generation: 2 });
+    f.own(false);
+    expect(provider()).toBeNull();
+    f.own(true);
+    await vi.waitFor(() => expect(f.runtime.getState().ready).toBe(true));
+    f.change({ transitioning: true });
+    expect(provider()).toBeNull();
+    f.change({ transitioning: false });
+    f.runtime.dispose();
+    expect(provider()).toBeNull();
+  });
+  it('withholds the grid binding while a native transfer is busy but preserves save authority for flush', async () => {
+    const f = fixture(); await f.runtime.start(); await f.runtime.acknowledgeReady();
+    const provider = vi.mocked(f.domain.registerNativeBindingProvider).mock.calls[0]![0];
+    const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0];
+    const flushed = deferred<boolean>();
+    vi.mocked(f.domain.flushDraft).mockImplementation(() => flushed.promise);
+    const transfer = f.runtime.detachPanel('housecat.workspace');
+    expect(provider()).toBeNull();
+    expect(authority.canEdit()).toBe(false);
+    expect(authority.canSave()).toBe(true);
+    flushed.resolve(false);
+    await expect(transfer).rejects.toThrow('draft');
+    expect(provider()).toMatchObject({ session_id: 's1', window_id: 'main' });
     f.runtime.dispose();
   });
   it('freezes store edits before a deferred flush while continuing to answer selection requests', async () => {

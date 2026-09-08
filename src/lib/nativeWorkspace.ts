@@ -3,7 +3,8 @@ import { createHousecatWindowHost, isSecondaryHostRoute, type HousecatWindowHost
 import { createEditorSession, createTauriEditorSessionTransport, type EditorIntent, type EditorSelection, type EditorSelectionIds, type EditorSessionTransport } from './editorSession';
 import { registerEditorAuthority, type EditorAuthority } from './editorAuthority';
 import { registerBeforeProjectTransition, useProjectStore, type ProjectTransition } from '../stores/projectStore';
-import { settleEditorWrites, useEditorStore } from '../stores/editorStore';
+import { registerEditorNativeBindingProvider, settleEditorWrites, useEditorStore } from '../stores/editorStore';
+import type { EditorNativeBindingProvider } from '../stores/editorStore';
 import { segmentApi } from './api';
 
 const WORKSPACE_PANEL = 'housecat.workspace';
@@ -19,6 +20,7 @@ export interface NativeWorkspaceDomain {
   isDirty(): boolean;
   registerBeforeTransition(callback: (transition: ProjectTransition) => Promise<void>): () => void;
   registerAuthority(authority: EditorAuthority): () => void;
+  registerNativeBindingProvider(provider: EditorNativeBindingProvider): () => void;
 }
 export interface NativeWorkspaceOptions extends Pick<HousecatWindowHostOptions, 'panelIds' | 'secondary' | 'search' | 'captureLayout' | 'createHost'> {
   domain?: NativeWorkspaceDomain;
@@ -125,6 +127,7 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
       (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
     isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
+    registerNativeBindingProvider: registerEditorNativeBindingProvider,
     async executeIntent(intent, expected, current) {
       const assertExpected = () => {
         if (!current() || !sameSelection(snapshot().selection, expected)) throw new Error('Editor ownership or selection changed');
@@ -303,6 +306,18 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     if (disposed) return Promise.reject(new Error('Native workspace is disposed'));
     return started ??= (async () => {
       stops.push(domain.registerAuthority({ canEdit, canSave: () => !disposed && hydrated && coordinator.getState().ready && owns() }));
+      stops.push(domain.registerNativeBindingProvider(() => {
+        const host = boundHost;
+        if (!host || !connected() || !owns() || coordinator.getState().busy || closeRequested || closing) return null;
+        const identity = host.identity;
+        return {
+          app_id: identity.appId,
+          project_id: identity.projectId,
+          session_id: identity.sessionId,
+          window_id: identity.windowId,
+          generation: identity.generation,
+        };
+      }));
       stops.push(domain.registerBeforeTransition(coordinator.beforeProjectTransition));
       stops.push(coordinator.subscribe(onHostChange));
       stops.push(domain.subscribe(onDomainChange));
