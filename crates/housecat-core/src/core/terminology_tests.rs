@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 fn entry(id: u128, source: &str, target: &str) -> GlossaryEntry {
     let mut entry = GlossaryEntry::new(Uuid::from_u128(id), source.into(), target.into());
+    entry.id = Uuid::from_u128(id);
     entry.status = TermStatus::Approved;
     entry
 }
