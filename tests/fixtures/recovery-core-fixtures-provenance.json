@@ -1,0 +1,14 @@
+{
+  "scope": "housecat_core_batch_recovery_fixture_emission",
+  "tested_commit": "1e6dfebb9e176a9bb7ea922f0656624904f7b1fa",
+  "tested_tree": "0345c35fbda8226e6fa37d8d9c2a1a676806f1af",
+  "finished_commit": "1e6dfebb9e176a9bb7ea922f0656624904f7b1fa",
+  "finished_tree": "0345c35fbda8226e6fa37d8d9c2a1a676806f1af",
+  "tracked_source_unchanged": true,
+  "probe_sha256": "39d4cedb45629af7740aec1e21a087fab3d0a7a4443ba9e290365e58dba4e146",
+  "batch_edit_sha256": "9888bb3c44821bce982ef32e0c870bbd8fecda161995b68c1d12ab7b5fc6c7e8",
+  "segment_repository_sha256": "1193cd109ba1abf0618eac8e6f1b9049b9bf1727f519c5ef151949e913d58e3d",
+  "runner_sha256": "8ad14abf952b330a978d67fecf972fd75657672b5249b30157dc26004d065a14",
+  "cargo_exit_code": 0,
+  "note": "Fixtures are emitted by public core direct, grid, undo, discovery, resume, and acknowledgement APIs. The SQLite trigger only forces completion failure after durable staging."
+}
