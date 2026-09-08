@@ -11,8 +11,9 @@ use crate::db::{
     RevisionSourceType, StoredOperation,
 };
 use crate::models::{
-    ActorId, ApplyOutcome, EditReceipt, EditSegmentRequest, FieldChange, OperationId,
-    RevisionToken, SegmentNote, SegmentPatch, SegmentSnapshot, VoiceAssignment,
+    ActorId, ApplyOutcome, BatchEditReceipt, EditReceipt, EditSegmentRequest, FieldChange,
+    OperationId, RevisionToken, SegmentChangeReceipt, SegmentNote, SegmentPatch, SegmentSnapshot,
+    VoiceAssignment,
 };
 
 const EDIT_REQUEST_SCHEMA: i64 = 1;
@@ -459,7 +460,7 @@ fn apply_patch(
     after
 }
 
-fn same_editable_state(
+pub(crate) fn same_editable_state(
     left: &SegmentSnapshot,
     right: &SegmentSnapshot,
 ) -> Result<bool, serde_json::Error> {
@@ -510,14 +511,14 @@ fn acknowledge_applied_draft(
     Ok(())
 }
 
-fn rejected<T>(code: impl Into<String>, message: impl Into<String>) -> ApplyOutcome<T> {
+pub(crate) fn rejected<T>(code: impl Into<String>, message: impl Into<String>) -> ApplyOutcome<T> {
     ApplyOutcome::Rejected {
         code: code.into(),
         message: message.into(),
     }
 }
 
-fn insert_outcome<T: Serialize>(
+pub(crate) fn insert_outcome<T: Serialize>(
     repo: &OperationRepository<'_>,
     operation_id: OperationId,
     actor_id: &ActorId,
@@ -540,7 +541,7 @@ fn insert_outcome<T: Serialize>(
     Ok(())
 }
 
-fn sha256(value: &str) -> String {
+pub(crate) fn sha256(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
@@ -554,7 +555,7 @@ fn legacy_source_for_patch(patch: &SegmentPatch) -> RevisionSourceType {
     }
 }
 
-fn verify_stored_operation(stored: &StoredOperation) -> Result<(), EditServiceError> {
+pub(crate) fn verify_stored_operation(stored: &StoredOperation) -> Result<(), EditServiceError> {
     serde_json::from_str::<serde_json::Value>(&stored.request_json).map_err(|error| {
         OperationRepoError::InvalidStoredData(format!(
             "stored canonical request JSON is invalid: {error}"
@@ -570,7 +571,7 @@ fn verify_stored_operation(stored: &StoredOperation) -> Result<(), EditServiceEr
     Ok(())
 }
 
-fn verify_stored_metadata(
+pub(crate) fn verify_stored_metadata(
     stored: &StoredOperation,
     kind: &str,
     request_schema: i64,
@@ -591,12 +592,11 @@ fn verify_stored_metadata(
 /// Apply a service-computed batch without reacquiring a pooled connection.
 /// Future B2/B3/B6 services can compose this with their own writes inside the
 /// caller's immediate transaction.
-#[allow(dead_code)]
 pub(crate) fn apply_planned_changes(
     tx: &rusqlite::Transaction<'_>,
     operation: &OperationEnvelope,
     changes: &[PlannedSegmentChange],
-) -> Result<ApplyOutcome<Vec<SegmentSnapshot>>, EditServiceError> {
+) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
     let repo = OperationRepository::new(tx);
     if let Some(stored) = repo.find_operation(operation.operation_id)? {
         verify_stored_operation(&stored)?;
@@ -654,12 +654,17 @@ pub(crate) fn apply_planned_changes(
         return Ok(outcome);
     }
 
-    let mut snapshots = Vec::with_capacity(loaded.len());
+    let mut receipts = Vec::with_capacity(loaded.len());
     let mut applied_changes = Vec::new();
     for (before, change) in loaded {
         let mut after = change.after.clone();
         if same_editable_state(&before, &after)? {
-            snapshots.push(before);
+            receipts.push(SegmentChangeReceipt {
+                segment_id: before.segment_id,
+                changed: false,
+                before: before.clone(),
+                after: before,
+            });
             continue;
         }
         after.revision = RevisionToken(
@@ -678,13 +683,18 @@ pub(crate) fn apply_planned_changes(
                 )),
             ));
         }
-        snapshots.push(after.clone());
+        receipts.push(SegmentChangeReceipt {
+            segment_id: before.segment_id,
+            changed: true,
+            before: before.clone(),
+            after: after.clone(),
+        });
         applied_changes.push((before, after));
     }
 
     let outcome = ApplyOutcome::Applied {
         operation_id: operation.operation_id,
-        value: snapshots,
+        value: BatchEditReceipt { changes: receipts },
     };
     insert_outcome(
         &repo,
