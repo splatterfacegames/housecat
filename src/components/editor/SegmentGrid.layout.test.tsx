@@ -19,7 +19,7 @@ vi.mock('../../stores/editorStore', () => ({ useEditorStore: Object.assign(() =>
 vi.mock('../../stores/projectStore', () => ({ useProjectStore: () => ({ currentProject: null, currentFile: null, getProjectSessionToken: () => 1 }) }));
 vi.mock('../../hooks/useGlossaryHighlight', () => ({ useGlossaryHighlight: () => ({ terms: state.terms }) }));
 vi.mock('../../lib/propagationUndo', () => ({ getPropagationUndoCandidate: () => null, invokePropagationUndo: vi.fn() }));
-vi.mock('./SegmentRow', () => ({ SegmentRow: ({ segment }: { segment: Segment }) => <div data-natural-row={segment.id}>{segment.source}</div> }));
+vi.mock('./SegmentRow', () => ({ SegmentRow: ({ segment, compactColumns }: { segment: Segment; compactColumns: boolean }) => <div data-natural-row={segment.id} data-compact-columns={compactColumns}>{segment.source}</div> }));
 
 import { SegmentGrid } from './SegmentGrid';
 
@@ -33,6 +33,7 @@ class RowObserver {
 let widths: Record<string, number>;
 let heights: Record<string, number>;
 let sizerHeight: number;
+let scrollbarWidth: number;
 function notify(predicate: (target: Element) => boolean = () => true) {
   act(() => { for (const observer of [...observers]) if (observer.target && predicate(observer.target)) observer.callback([], observer as unknown as ResizeObserver); });
 }
@@ -54,8 +55,13 @@ beforeEach(() => {
   state.editor.filteredSegments = state.editor.segments;
   widths = { first: 600, second: 900 };
   sizerHeight = 500;
+  scrollbarWidth = 17;
   heights = { 'first:a': 65.5, 'first:b': 133.75, 'first:c': 65.5, 'second:a': 80, 'second:b': 90, 'second:c': 80 };
   vi.stubGlobal('ResizeObserver', RowObserver);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.style.overflow === 'auto' ? 600 - scrollbarWidth : 600;
+  });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const scope = this.closest('[data-grid-scope]')?.getAttribute('data-grid-scope') ?? 'first';
     const id = this.firstElementChild?.getAttribute('data-natural-row');
@@ -98,6 +104,24 @@ it('updates real react-window offsets after dock width and natural content heigh
   heights['first:c'] = 60;
   notify();
   expectOffsets(view.container, ['a', 'b', 'c'], [60, 70, 60]);
+});
+
+it('selects matching compact header and row columns from dock width and tracks the list scrollbar gutter', () => {
+  const view = render(<div data-grid-scope="first"><SegmentGrid /></div>);
+  const header = view.container.querySelector<HTMLElement>('[data-segment-grid-header]')!;
+  const cellWidth = (name: string) => header.querySelector<HTMLElement>(`[data-segment-column="${name}"]`)!.style.width;
+  expect([cellWidth('id'), cellWidth('status'), cellWidth('match')]).toEqual(['84px', '32px', '48px']);
+  expect(header.querySelector('abbr')?.title).toBe('Status');
+  expect(header.style.borderLeftWidth).toBe('4px');
+  expect(header.style.paddingRight).toBe('17px');
+  expect(view.container.querySelector('[data-natural-row]')!.getAttribute('data-compact-columns')).toBe('true');
+  widths.first = 900;
+  scrollbarWidth = 0;
+  notify();
+  expect([cellWidth('id'), cellWidth('status'), cellWidth('match')]).toEqual(['112px', '48px', '80px']);
+  expect(header.style.paddingRight).toBe('0px');
+  expect(view.container.querySelector('[data-natural-row]')!.getAttribute('data-compact-columns')).toBe('false');
+  expectOffsets(view.container, ['a', 'b', 'c'], [65.5, 133.75, 65.5]);
 });
 
 it('remeasures replacement and reordered rows before computing their new offsets', () => {

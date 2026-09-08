@@ -14,6 +14,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
+import { COMPACT_SEGMENT_GRID_WIDTH, SEGMENT_GRID_COLUMNS } from './segmentGridLayout';
 import type { Segment, GlossaryEntry } from '../../types';
 import { getPropagationUndoCandidate, invokePropagationUndo } from '../../lib/propagationUndo';
 
@@ -33,13 +34,14 @@ interface RowData {
   selectSegment: (index: number) => void;
   measureRow: (index: number, height: number) => void;
   glossaryTerms: GlossaryEntry[];
+  compactColumns: boolean;
 }
 
 /**
  * Virtual row renderer for react-window
  */
 function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
-  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms } = data;
+  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms, compactColumns } = data;
   const segment = segments[index];
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = index === currentSegmentIndex;
@@ -62,7 +64,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(row);
     return () => { observing = false; observer?.disconnect(); };
-  }, [index, measureRow, segment, isSelected, glossaryTerms]);
+  }, [index, measureRow, segment, isSelected, glossaryTerms, compactColumns]);
 
   if (!segment) return null;
 
@@ -76,6 +78,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
           isSelected={isSelected}
           onSelect={() => selectSegment(index)}
           glossaryTerms={isSelected ? glossaryTerms : undefined}
+          compactColumns={compactColumns}
         />
       </div>
     </div>
@@ -121,6 +124,21 @@ export function SegmentGrid() {
 
   const compactToolbar = availableWidth > 0 && availableWidth < 900;
   const narrowToolbar = availableWidth > 0 && availableWidth < 700;
+  const compactColumns = availableWidth > 0 && availableWidth < COMPACT_SEGMENT_GRID_WIDTH;
+  const columns = SEGMENT_GRID_COLUMNS[compactColumns ? 'compact' : 'wide'];
+  const [listOuter, setListOuter] = useState<HTMLDivElement | null>(null);
+  const [listScrollbarWidth, setListScrollbarWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!listOuter) { setListScrollbarWidth(0); return; }
+    let observing = true;
+    const measure = () => {
+      if (observing) setListScrollbarWidth(Math.max(0, listOuter.offsetWidth - listOuter.clientWidth));
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(listOuter);
+    return () => { observing = false; observer?.disconnect(); };
+  }, [listOuter]);
 
   // Calculate segment stats
   const stats = {
@@ -451,6 +469,7 @@ export function SegmentGrid() {
     selectSegment,
     measureRow,
     glossaryTerms,
+    compactColumns,
   };
 
   return (
@@ -787,10 +806,12 @@ export function SegmentGrid() {
       >
         {/* Grid Header */}
         <div
+          data-segment-grid-header
           style={{
             display: 'flex',
             alignItems: 'center',
-            padding: '8px 16px',
+            padding: `8px ${listScrollbarWidth}px 8px 0`,
+            borderLeft: '4px solid transparent',
             backgroundColor: 'var(--hc-bg-subtle)',
             borderBottom: '1px solid var(--hc-border)',
             fontSize: '11px',
@@ -802,11 +823,13 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '112px', flexShrink: 0, textAlign: 'left' }}>ID</div>
-          <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
-          <div style={{ flex: 1, padding: '0 16px' }}>Source</div>
-          <div style={{ flex: 1, padding: '0 16px' }}>Target</div>
-          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0 }}>Match</div>
+          <div data-segment-column="id" style={{ width: columns.id, flexShrink: 0, textAlign: 'center' }}>ID</div>
+          <div data-segment-column="status" style={{ width: columns.status, textAlign: 'center', flexShrink: 0 }}>
+            {compactColumns ? <abbr title="Status" style={{ textDecoration: 'none' }}>St.</abbr> : 'Status'}
+          </div>
+          <div data-segment-column="source" style={{ flex: 1, minWidth: 0, padding: `0 ${columns.textPadding}px` }}>Source</div>
+          <div data-segment-column="target" style={{ flex: 1, minWidth: 0, padding: `0 ${columns.textPadding}px` }}>Target</div>
+          <div data-segment-column="match" style={{ width: columns.match, textAlign: 'center', flexShrink: 0 }}>Match</div>
         </div>
 
         {/* Virtualized Segment List */}
@@ -831,6 +854,7 @@ export function SegmentGrid() {
               {({ height, width }) => (
                 <List
                   ref={attachList}
+                  outerRef={setListOuter}
                   height={height}
                   width={width}
                   itemCount={filteredSegments.length}
