@@ -227,7 +227,7 @@ impl BilingualParser for PoParser {
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
         let content = String::from_utf8_lossy(data);
         let mut segments = Vec::new();
-        let metadata = FileMetadata::default();
+        let mut metadata = FileMetadata::default();
 
         // Parse state
         let mut current_msgctxt: Option<String> = None;
@@ -323,6 +323,9 @@ impl BilingualParser for PoParser {
             // Empty line - flush current entry
             if line.is_empty() {
                 if header_entry {
+                    metadata
+                        .properties
+                        .insert("housecat:po-header:v1".into(), current_msgstr.clone());
                     target_lang = Self::header_language(&current_msgstr).or(target_lang);
                     declared_plural_form_count = Self::header_plural_form_count(&current_msgstr)
                         .or(declared_plural_form_count);
@@ -482,6 +485,9 @@ impl BilingualParser for PoParser {
 
         // Flush last entry
         if header_entry {
+            metadata
+                .properties
+                .insert("housecat:po-header:v1".into(), current_msgstr.clone());
             target_lang = Self::header_language(&current_msgstr).or(target_lang);
             declared_plural_form_count =
                 Self::header_plural_form_count(&current_msgstr).or(declared_plural_form_count);
@@ -587,7 +593,11 @@ impl BilingualParser for PoParser {
             .map(|s| s.source.is_empty())
             .unwrap_or(false);
 
-        if !has_header {
+        if let Some(header) = file.metadata.properties.get("housecat:po-header:v1") {
+            writeln!(output, "msgid \"\"")?;
+            write!(output, "{}", Self::format_multiline("msgstr", header))?;
+            writeln!(output)?;
+        } else if !has_header {
             writeln!(output, "# SOME DESCRIPTIVE TITLE.")?;
             writeln!(
                 output,
@@ -697,6 +707,8 @@ fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
     let mut msgstr = String::new();
     let mut msgstr_plural = BTreeMap::new();
     let mut field = None;
+    let mut seen_msgid = false;
+    let mut seen_msgstr = false;
 
     for raw_line in block.lines() {
         let line = raw_line.trim();
@@ -704,15 +716,36 @@ fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
             continue;
         }
         if let Some(quoted) = extract_quoted(line, "msgctxt") {
+            if context.is_some() {
+                return Err(ParserError::InvalidFormat(
+                    "duplicate PO context directive".into(),
+                ));
+            }
             context = Some(PoParser::unescape(&quoted));
             field = Some(PoTemplateField::Context);
         } else if let Some(quoted) = extract_quoted(line, "msgid_plural") {
+            if msgid_plural.is_some() {
+                return Err(ParserError::InvalidFormat(
+                    "duplicate PO plural source directive".into(),
+                ));
+            }
             msgid_plural = Some(PoParser::unescape(&quoted));
             field = Some(PoTemplateField::MsgidPlural);
         } else if let Some(quoted) = extract_quoted(line, "msgid") {
+            if seen_msgid {
+                return Err(ParserError::InvalidFormat(
+                    "multiple PO entries without an unambiguous separator".into(),
+                ));
+            }
+            seen_msgid = true;
             msgid = PoParser::unescape(&quoted);
             field = Some(PoTemplateField::Msgid);
         } else if line.starts_with("msgstr[") {
+            if seen_msgstr {
+                return Err(ParserError::InvalidFormat(
+                    "mixed singular and plural PO targets".into(),
+                ));
+            }
             let (index, value) = PoParser::parse_plural_msgstr(line)?;
             if msgstr_plural.insert(index, value).is_some() {
                 return Err(ParserError::InvalidFormat(format!(
@@ -721,6 +754,12 @@ fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
             }
             field = Some(PoTemplateField::MsgstrPlural(index));
         } else if let Some(quoted) = extract_quoted(line, "msgstr") {
+            if seen_msgstr || !msgstr_plural.is_empty() {
+                return Err(ParserError::InvalidFormat(
+                    "duplicate or mixed PO target directives".into(),
+                ));
+            }
+            seen_msgstr = true;
             msgstr = PoParser::unescape(&quoted);
             field = Some(PoTemplateField::Msgstr);
         } else if line.starts_with('"') && line.ends_with('"') && line.len() >= 2 {
@@ -920,6 +959,41 @@ fn extract_quoted(line: &str, prefix: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ambiguous_adjacent_entries_cannot_retarget_output() {
+        let input = "msgid \"One\"\nmsgid_plural \"Ones\"\nmsgstr[0] \"UN\"\nmsgid \"Two\"\nmsgid_plural \"Twos\"\nmsgstr[1] \"DEUXS\"\n";
+        let parser = PoParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "CHANGED".into();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.po");
+        std::fs::write(&output, "sentinel").unwrap();
+        assert!(parser.write_file(&output, &parsed).is_err());
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "sentinel");
+    }
+
+    #[test]
+    fn template_free_export_preserves_plural_rule_and_custom_header() {
+        let input = "msgid \"\"\nmsgstr \"Language: fr\\nPlural-Forms: nplurals=2; plural=(n > 1);\\nX-Client: preserved\\n\"\n\nmsgid \"One\"\nmsgid_plural \"Ones\"\nmsgstr[0] \"UN\"\nmsgstr[1] \"UNS\"\n";
+        let parser = PoParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        let header = parsed.metadata.properties["housecat:po-header:v1"].clone();
+        parsed
+            .metadata
+            .properties
+            .remove(super::super::SOURCE_TEMPLATE_KEY);
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.po");
+        parser.write_file(&output, &parsed).unwrap();
+        let restored = parser.parse_file(&output).unwrap();
+        assert_eq!(
+            restored.metadata.properties["housecat:po-header:v1"],
+            header
+        );
+        assert_eq!(restored.segments[0].target, "UN");
+        assert_eq!(restored.segments[0].properties["msgstr_1"], "UNS");
+    }
+
     use super::*;
     use std::process::Command;
 
