@@ -6,6 +6,8 @@ pub mod fuzzy;
 pub mod context;
 pub mod segmentation;
 pub mod terminology;
+#[cfg(test)]
+mod terminology_tests;
 pub mod qa_engine;
 pub mod diff;
 
