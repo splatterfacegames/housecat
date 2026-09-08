@@ -4,6 +4,26 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Accepted target model and prepared remaining batch leases
+
+Target correction8838e05 is independently source-accepted and integratedd34011f.
+Root fixed remaining test type-inference sites ina83c3f1 and pinned immutable
+fixture JSON to LF inf21bcec. All six actual fixture hashes now match manifest;
+Windows CRLF checkout had changed each one before normalization. Root17629
+completed successfully: four target-model tests passed, and locked workspace
+check passed with two existing headless warnings. Logs target-model-checked-tests
+and target-model-checked-workspace (.log) are retained under attack artifacts.
+Earlier93864/37336 compile failures are superseded by this terminal result.
+Acceptance is additive model/serde compatibility only: no schema, core service
+cutover, export or intentional-empty UI behavior is enabled.
+
+Root prepared remaining direct/undo native leases asafd51b8 on attack/batch-leases;
+API now requires explicit binding and each backend command holds the actual
+Tauri window's housecat.workspace lease across its complete core operation.
+Test-onlyc12f950 updates wrapper binding/denial cases. This branch is not integrated
+or compiled; root must wire fresh per-attempt bindings into the accepted store
+and validate adapters/tests together after L02-04D. No frontend test lease was
+used by this preparation. The grid-store worker still owns that lease.
 ## TMX adapter progress and target-model correction
 
 Desktop548816d moves existing governed TMX import/export onto blocking workers,
