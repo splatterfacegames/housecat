@@ -9,6 +9,7 @@ Run the fixture self-check with:
 
 ```powershell
 python tests/acceptance/competitive/json-fidelity/validate_json_fidelity.py
+python tests/acceptance/competitive/json-fidelity/test_oracle.py
 ```
 
 The checker validates each source fixture, its byte digest, the exact no-op
@@ -17,6 +18,12 @@ expectation, JSON types, and each single-edit expectation. It also offers
 to hand its output to the independent oracle. `*.base64` fixtures are raw input
 bytes encoded as base64, so a UTF-8 BOM, CRLF, and invalid UTF-8 cannot be
 changed by a checkout's text conversion.
+
+The independent decoder rejects non-JSON NaN/Infinity constants and retains
+fractional numbers as decimal values, so precision loss cannot disappear in
+binary floating-point comparison. Oracle self-tests cover these cases,
+decoded duplicate keys and nested boolean/number changes. They validate the
+oracle, not the product's export behavior.
 
 `manifest.json` is the authoritative case list. JSON Pointer selectors in it
 are RFC 6901 selectors: `/a.b` identifies a literal dotted key, `/a~1b` a slash

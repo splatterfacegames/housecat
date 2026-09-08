@@ -7,7 +7,6 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
-use serde::Deserializer as _;
 use serde_json::{Map, Value};
 
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
