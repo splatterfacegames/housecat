@@ -64,7 +64,7 @@ Run from `B:\housecat\.worktrees\replay`, using
 | ESLint | No errors; two existing hook-dependency warnings |
 | Frontend suite | 51 files, 465 tests pass |
 | Final focused editor/native-domain suite | 120 tests pass after the remaining authority guards |
-| Release checks | 14 tests pass |
+| Release checks | 15 tests pass |
 | Production frontend build | Pass; existing bundle-size warning |
 | Core and headless Rust tests | 559 tests pass |
 | Desktop Rust tests | 26 tests pass |
@@ -89,3 +89,24 @@ it does not claim a new native GUI acceptance run. Native 200% zoom, real IME
 composition, and the dock's drag/overflow routes still require acceptance on
 the integrated branch. Windows local checks do not substitute for the Linux
 and macOS CI jobs. No release has been published by this reconciliation.
+
+## Remote integration gate
+
+PR #20 targets master: https://github.com/jethac/housecat/pull/20.
+The first GitHub Actions run failed before compilation because the private
+shared-stack dependency could not be authenticated. HouseCat had no Actions
+secrets configured. CI and release workflows now accept the
+`HOUSECAT_SHARED_STACK_READ_TOKEN` secret, scoped to Contents: read on
+`jethac/tools-frontend-stack`; setup is documented in `docs/releasing.md`.
+A fixture test verifies that missing credentials fail clearly and that the
+configured header does not apply to another repository. No personal credential
+was copied into Actions.
+
+The owner must supply that secret before remote CI can complete. The external
+Devin Review status also reported failure with only “Completed analysis in 3s”;
+it posted no review or inline findings to GitHub. Its linked review page was
+not accessible through the available unauthenticated web reader. This record
+does not interpret that status as either a code finding or a passed review.
+
+The branch is pushed; master is not merged while these remote gates remain
+unresolved. The old #19 has been left intact for history.

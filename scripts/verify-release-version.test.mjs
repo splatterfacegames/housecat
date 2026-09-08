@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,28 @@ const matching = {
   cargo: '1.2.3',
   tauri: '1.2.3',
 };
+
+test('CI authentication is required and scoped only to the private shared-stack repository', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'housecat-ci-auth-'));
+  const script = fileURLToPath(new URL('./configure-shared-stack-auth.sh', import.meta.url));
+  const bash = process.platform === 'win32' ? path.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(fixture, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  delete env.HOUSECAT_SHARED_STACK_READ_TOKEN;
+  try {
+    const missing = spawnSync(bash, [script], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /HOUSECAT_SHARED_STACK_READ_TOKEN/);
+    env.HOUSECAT_SHARED_STACK_READ_TOKEN = 'fixture-read-token';
+    execFileSync(bash, [script], { cwd: fixture, env, stdio: 'pipe' });
+    for (const suffix of ['', '.git']) {
+      const header = execFileSync('git', ['config', '--get-urlmatch', 'http.extraheader', `https://github.com/jethac/tools-frontend-stack${suffix}`], { cwd: fixture, env, encoding: 'utf8' });
+      assert.equal(header.trim(), `AUTHORIZATION: basic ${Buffer.from('x-access-token:fixture-read-token').toString('base64')}`);
+    }
+    const unrelated = spawnSync('git', ['config', '--get-urlmatch', 'http.extraheader', 'https://github.com/another/repository'], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(unrelated.status, 1);
+    assert.equal(unrelated.stdout, '');
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+});
 
 test('writes release checksums from the workspace target or its explicit override', () => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'housecat-checksums-'));

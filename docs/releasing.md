@@ -2,6 +2,17 @@
 
 ## Tagged release
 
+CI and installer builds fetch the private `jethac/tools-frontend-stack`
+repository. Configure the `HOUSECAT_SHARED_STACK_READ_TOKEN` Actions secret
+with a fine-grained token restricted to that repository and `Contents: read`.
+The ordinary repository `GITHUB_TOKEN` cannot read this other private repository.
+The authentication helper scopes its HTTP header to the shared-stack repository;
+Cargo uses Git CLI fetching and npm's SSH URL is rewritten to HTTPS.
+
+To store the credential, use GitHub's Actions secrets settings or
+`gh secret set HOUSECAT_SHARED_STACK_READ_TOKEN --repo jethac/housecat` and
+enter it at the prompt. Do not put the token in a commit or command argument.
+
 Push a semantic-version tag (for example `v0.1.1`) after updating the version in
 the three release manifests: `package.json`, `src-tauri/Cargo.toml`, and
 `src-tauri/tauri.conf.json`:
@@ -19,7 +30,7 @@ manually.
 
 ## Signing and notarization policy
 
-The repository does not contain signing keys. With no repository secrets configured,
+The repository does not contain signing keys. With no signing secrets configured,
 the workflow intentionally produces unsigned artifacts:
 
 * Windows may show an “unknown publisher” SmartScreen warning.
