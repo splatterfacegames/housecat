@@ -102,6 +102,7 @@ describe('App batch recovery freeze', () => {
     expect(workspace.hasAttribute('inert')).toBe(true);
     expect(workspace.contains(retry)).toBe(false);
     expect(screen.getByTestId('workspace-status').textContent).toBe('Batch recovery blocked');
+    expect(screen.queryByText('Synchronizing workspace…')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(retry));
 
     const editorAction = screen.getByRole('button', { name: 'Editor action' });

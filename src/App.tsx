@@ -231,7 +231,9 @@ function App() {
           )}
         </div>
       )}
-      {nativeFrozen && nativeState.host && <div role="status" className="px-3 py-1">Synchronizing workspace…</div>}
+      {nativeFrozen && nativeState.host
+        && batchRecovery.phase !== 'recovering' && batchRecovery.phase !== 'blocked'
+        && <div role="status" className="px-3 py-1">Synchronizing workspace…</div>}
 
       {/* The shared workbench: header, menus, status line, docking and the
           Cmd/Ctrl+K palette. Navigation and the active view stay ours. */}

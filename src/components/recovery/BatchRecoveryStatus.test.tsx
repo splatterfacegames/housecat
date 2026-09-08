@@ -45,7 +45,10 @@ describe('BatchRecoveryStatus', () => {
     render(<BatchRecoveryStatus recovery={recovery} onRetry={retry} />);
     const alert = screen.getByRole('alert');
     expect(alert.hasAttribute('data-native-recovery-surface')).toBe(true);
-    expect(alert.textContent).toContain('Upgrade HouseCat');
+    const lead = alert.firstElementChild!;
+    expect(lead.textContent).toContain('This batch operation format is not supported by this HouseCat version.');
+    expect(lead.textContent).not.toContain('Schema 2 is not supported.');
+    expect(lead.textContent).not.toContain('operation-very-long-identity');
     expect(alert.style.padding).toBe('8px 12px');
     const button = screen.getByRole('button', { name: 'Retry batch recovery' });
     expect(button.hasAttribute('data-native-recovery')).toBe(true);
@@ -60,6 +63,7 @@ describe('BatchRecoveryStatus', () => {
     fireEvent.click(within(disclosure).getByText('Show technical details'));
     expect(disclosure.open).toBe(true);
     expect(disclosure.textContent).toContain('operation-very-long-identity');
+    expect(disclosure.textContent).toContain('Recovery detail: Schema 2 is not supported.');
     const technical = disclosure.querySelector('div')!;
     expect(technical.style.maxHeight).toBe('144px');
     expect(technical.style.overflow).toBe('auto');

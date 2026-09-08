@@ -154,7 +154,9 @@ function NoticeDetails({ notice }: { notice: RecoveredBatchNotice }) {
 function blockedLead(recovery: Extract<BatchRecoveryPhase, { phase: 'blocked' }>): string {
   switch (recovery.reason) {
     case 'unsupported':
-      return 'This project contains batch work from an unsupported HouseCat version. Upgrade HouseCat, then retry recovery.';
+      return recovery.operation
+        ? 'This batch operation format is not supported by this HouseCat version.'
+        : 'This project contains batch work from an unsupported HouseCat version. Upgrade HouseCat, then retry recovery.';
     case 'malformed':
       return 'Stored batch recovery data could not be verified.';
     case 'reconciliation':
@@ -207,10 +209,11 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
   }
 
   if (recovery.phase === 'blocked') {
+    const operationUnsupported = recovery.reason === 'unsupported' && Boolean(recovery.operation);
     return (
       <div role="alert" data-native-recovery-surface style={{ ...shellStyle, color: 'var(--hc-error)' }}>
         <div style={rowStyle}>
-          <div><strong>Batch recovery blocked.</strong> {blockedLead(recovery)} {recovery.message}</div>
+          <div><strong>Batch recovery blocked.</strong> {blockedLead(recovery)}{!operationUnsupported && ` ${recovery.message}`}</div>
           <button type="button" ref={retryButtonRef} data-native-recovery data-native-recovery-control
             className="atelier-button"
             style={{ flex: '0 0 auto' }} onClick={() => void onRetry()}>
@@ -224,6 +227,7 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
               Operation: <code style={identityStyle}>{recovery.operation.operationId}</code><br />
               Kind: <code style={identityStyle}>{recovery.operation.kind}</code><br />
               Request schema: {recovery.operation.requestSchema}
+              {operationUnsupported && <><br />Recovery detail: {recovery.message}</>}
             </div>
           </details>
         )}
