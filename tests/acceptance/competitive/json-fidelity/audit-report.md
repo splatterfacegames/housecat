@@ -99,7 +99,7 @@ implementation decision in this commit.
    explicit encoding/BOM and newline convention. A no-op writes those bytes
    directly. Invalid UTF-8 fails before creating a document record or output.
 2. Define `format_identity` for an editable JSON leaf as a typed JSON Pointer
-   (RFC 6901 tokens, with `/` as the root) plus an explicit JSON profile. It is
+   (RFC 6901 tokens, with the empty string as root and `/` addressing an empty object key) plus an explicit JSON profile. It is
    structured external identity, not a database mutation ID. The persistent
    HouseCat `unit_id` remains a UUID and is reconciled against that identity.
 3. Preserve an immutable parsed JSON tree/skeleton with every non-editable
@@ -113,6 +113,8 @@ implementation decision in this commit.
 5. Explicitly reject duplicate decoded object keys and unsupported root arrays
    and scalars before an output path is written. A future profile can add root
    support only with an independently typed root identity and fixture update.
+   These root/array limits are proposed intermediate boundaries, not exclusions
+   from the overall format-delivery programme.
 6. Stage this beside existing `Segment.target`: for a singular JSON binding,
    `Segment.target` is the one canonical target authority. The preserved tree
    is file-level delivery state and an optional derived binding view must not

@@ -27,3 +27,14 @@ separate string leaf only.
 The expected-error cases require rejection before any output is emitted. In
 particular, a duplicate decoded key is rejected even when one spelling uses a
 JSON Unicode escape.
+
+`public_probe.rs` is a reconstructed, auditable public parser/writer diagnostic;
+the original temporary probe used for the historical baseline was not retained.
+Run `run_public_probe.ps1 -OutputDirectory <fresh-absolute-path>` from PowerShell
+after acquiring the Cargo target lease and configuring the pinned offline
+dictionary cache. The script temporarily installs the probe as a core integration
+test, waits for Cargo, removes only its own temporary source, and records its
+source hash and integration commit beside the emitted artifacts. A passing test
+means evidence was emitted, not that fidelity passed. Edit selection uses the
+fixture's unique source string and explicitly does not prove stable product
+JSON Pointer identity. Apply the independent Python oracle to the outputs.
