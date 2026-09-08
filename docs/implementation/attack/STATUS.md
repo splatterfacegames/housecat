@@ -4,6 +4,34 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Programme registry verified; JSON foundation under correction
+
+Registry source `489dfcf` is integrated as `1ef204c` and independently accepted
+within the L01-04A input-index scope. Root 93479 exited 1 because an old generated
+`ledger-pilot/__pycache__/validate_pilot.cpython-311.pyc` violated the exact input
+file inventory. Root removed only that resolved generated cache file and reran
+with Python bytecode generation disabled. Process 5122 exited 0: all 28 tests
+passed. Logs: `programme-registry-tests.log` and `programme-registry-clean-tests.log`
+under `B:\housecat\artifacts\attack`. Review verified exact Git/filter byte pins
+and review excerpts independently. The 753 gates remain an incomplete programme
+denominator with 44 explicit residual plan obligations and zero observations.
+
+JSON engine source `ef3693c` is integrated as `9f225d0`, registered in `9e9725c`.
+Root 90463 exited 0 with nine focused tests (`json-preserved-tests.log`). Source
+review still requires same-value edits to retain original escape spelling,
+empty containers to count toward depth limits, and a retained-storage budget
+to prevent long parent pointers expanding far beyond input size. The engine lane
+owns corrections and existing-fixture tests. The independent `attack/json-engine-probe`
+lane will emit exact engine artifacts for the unchanged Python Decimal oracle;
+it does not exercise or certify the existing public JSON route.
+
+Joint backup proposal `4b93ccc` is integrated as `7fdbdde` for independent design
+review before storage numbering. F1 source has narrow source acceptance, plus
+test-strengthening `c4a15b9` for explicit direct replay and exact acknowledgement
+timestamp persistence. Both F1 commits remain unintegrated pending E callers.
+Undo acceptance source `b3a7417` is likewise ready for that combined integration.
+No root Cargo, Python or frontend test handle remains live; E owns frontend tests.
+
 ## Lossless JSON engine dispatched; recovery adapter source ready
 
 Packet `L08-03A.md` is committed in `c50111b` and dispatched to
