@@ -8,6 +8,7 @@ pub mod character;
 pub mod edit;
 pub mod git_diff;
 pub mod pretranslate;
+pub mod qa;
 pub mod tm_match;
 pub mod tm_write;
 pub mod tmx_io;
