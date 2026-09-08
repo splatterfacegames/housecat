@@ -176,8 +176,10 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
                     aria-pressed={selectedCharacterId === character.id}
                     style={{ justifyContent: 'flex-start', textAlign: 'left', height: 'auto', padding: '9px 10px', whiteSpace: 'normal' }}
                   >
-                    <span style={{ display: 'block', fontWeight: 600 }}>{character.name}</span>
-                    <span style={{ color: 'var(--hc-text-subtle)', fontSize: '12px' }}>{character.key}</span>
+                    <span style={{ display: 'grid', gap: '2px', overflowWrap: 'anywhere' }}>
+                      <span style={{ fontWeight: 600 }}>{character.name}</span>
+                      <span style={{ color: 'var(--hc-text-subtle)', fontSize: '12px' }}>{character.key}</span>
+                    </span>
                   </Button>
                 ))}
               </div>
