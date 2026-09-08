@@ -4,6 +4,26 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Ownership review corrections integrated and independently accepted
+
+Correction `45160ef` is integrated as `4a8cd5c`. Direct and undo retries now
+claim pending state synchronously, preventing duplicate queued/in-flight
+dispatches while retaining exact uncertain requests after denied dispatch or
+lost responses. Direct/grid results retain their original receipt; successful
+undo must reverse exactly its ordered changed subset with the next revision.
+No-op or wrong-restoration receipts cannot clear pending state or undo history.
+The independent grid reviewer accepted the correction in source, including
+mixed changed/no-op behavior and the core's editable-state equality semantics.
+
+Root process 98090 exited 0 at `4a8cd5c`: TypeScript passed, all 230 tests in
+the four focused frontend suites passed, and all twelve competitive acceptance
+tests passed. Logs under `B:\housecat\artifacts\attack`:
+`ownership-corrected-typecheck.log`, `ownership-corrected-tests.log`, and
+`ownership-corrected-acceptance.log`. These terminal results supersede the six
+earlier harness failures and both E review blockers. Actual native ownership
+transfer and restart recovery UI remain unverified/unimplemented respectively;
+this acceptance does not close those product requirements.
+
 ## Full integrated core verification and next slices
 
 Root process 97512 exited 0: all 724 core library tests passed, with none ignored
