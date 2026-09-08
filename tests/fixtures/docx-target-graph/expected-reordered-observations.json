@@ -1,0 +1,9 @@
+{
+  "paragraph_text": "リンク本文",
+  "top_level_sequence": ["hyperlink", "run", "run"],
+  "hyperlink_relationship_id": "rIdLink",
+  "first_text_style": "bold",
+  "second_text_style": "regular",
+  "footnote_reference_count": 1,
+  "footnote_reference_style": "italic"
+}
