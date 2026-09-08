@@ -251,7 +251,6 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
                 describe_key(&bound.binding.key)
             )));
         }
-        validate_xml_characters(&segment.target)?;
         let rendered = render_annotated_fragment(&segment.target)?;
         let candidate = analyze_fragment(&rendered)?;
         validate_inline_edit(bound, &candidate, &segment.target)?;
@@ -283,134 +282,27 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
 }
 
 fn validate_xml_document(content: &str) -> ParserResult<()> {
-    validate_xml_characters(content)?;
-
-    let mut reader = Reader::from_str(content);
-    reader.config_mut().trim_text(false);
-    let mut stack: Vec<Vec<u8>> = Vec::new();
-    let mut root_count = 0usize;
-    let mut root_closed = false;
-    let mut declaration_seen = false;
-    let mut event_seen = false;
-    loop {
-        let position = reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|error| {
-            ParserError::Xml(format!("SDLXLIFF XML error at byte {position}: {error}"))
-        })?;
-        match event {
-            Event::Start(element) => {
-                if stack.is_empty() {
-                    if root_closed {
-                        return Err(ParserError::Xml(
-                            "SDLXLIFF contains more than one root element".to_string(),
-                        ));
-                    }
-                    root_count += 1;
-                }
-                stack.push(element.name().as_ref().to_vec());
-                event_seen = true;
-            }
-            Event::Empty(_) => {
-                if stack.is_empty() {
-                    if root_closed {
-                        return Err(ParserError::Xml(
-                            "SDLXLIFF contains more than one root element".to_string(),
-                        ));
-                    }
-                    root_count += 1;
-                    root_closed = true;
-                }
-                event_seen = true;
-            }
-            Event::End(element) => {
-                let found = element.name().as_ref().to_vec();
-                let expected = stack.pop().ok_or_else(|| {
-                    ParserError::Xml(format!(
-                        "unexpected SDLXLIFF closing element </{}>",
-                        String::from_utf8_lossy(&found)
-                    ))
-                })?;
-                if expected != found {
-                    return Err(ParserError::Xml(format!(
-                        "mismatched SDLXLIFF closing element: expected </{}>, found </{}>",
-                        String::from_utf8_lossy(&expected),
-                        String::from_utf8_lossy(&found)
-                    )));
-                }
-                if stack.is_empty() {
-                    root_closed = true;
-                }
-                event_seen = true;
-            }
-            Event::Text(text) => {
-                text.unescape().map_err(|error| {
-                    ParserError::Xml(format!(
-                        "invalid SDLXLIFF character/entity reference at byte {position}: {error}"
-                    ))
-                })?;
-                if stack.is_empty() && !text.as_ref().iter().all(u8::is_ascii_whitespace) {
-                    return Err(ParserError::Xml(
-                        "SDLXLIFF contains character data outside the root element".to_string(),
-                    ));
-                }
-                if !text.as_ref().is_empty() {
-                    event_seen = true;
-                }
-            }
-            Event::CData(_) => {
-                if stack.is_empty() {
-                    return Err(ParserError::Xml(
-                        "SDLXLIFF contains CDATA outside the root element".to_string(),
-                    ));
-                }
-                event_seen = true;
-            }
-            Event::Decl(_) => {
-                if declaration_seen || event_seen || !stack.is_empty() {
-                    return Err(ParserError::Xml(
-                        "SDLXLIFF XML declaration is not the first document event".to_string(),
-                    ));
-                }
-                declaration_seen = true;
-                event_seen = true;
-            }
-            Event::DocType(_) => {
-                return Err(ParserError::Unsupported(
-                    "SDLXLIFF documents with DTD declarations are unsupported".to_string(),
-                ));
-            }
-            Event::Comment(_) | Event::PI(_) => event_seen = true,
-            Event::Eof => break,
-        }
-    }
-    if !stack.is_empty() {
-        return Err(ParserError::Xml(format!(
-            "SDLXLIFF ended before closing element <{}>",
-            String::from_utf8_lossy(stack.last().unwrap())
-        )));
-    }
-    if root_count != 1 || !root_closed {
-        return Err(ParserError::Xml(format!(
-            "SDLXLIFF must contain exactly one complete root element, found {root_count}"
-        )));
+    // Validation must not impose a smaller document limit than HouseCat's
+    // existing import path. DTDs and external entity resolution stay disabled,
+    // so this parser performs no filesystem or network access.
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: u32::MAX,
+        entity_resolver: None,
+    };
+    let document = roxmltree::Document::parse_with_options(content, options).map_err(|error| {
+        ParserError::Xml(format!("strict SDLXLIFF XML validation failed: {error}"))
+    })?;
+    if document.descendants().any(|node| {
+        node.pi()
+            .is_some_and(|pi| pi.target.eq_ignore_ascii_case("xml"))
+    }) {
+        return Err(ParserError::Xml(
+            "strict SDLXLIFF XML validation rejected reserved processing-instruction target XML"
+                .to_string(),
+        ));
     }
     Ok(())
-}
-
-fn validate_xml_characters(content: &str) -> ParserResult<()> {
-    for (offset, character) in content.char_indices() {
-        if !is_xml_character(character) {
-            return Err(ParserError::Xml(format!(
-                "invalid XML character U+{:04X} at byte {offset}",
-                character as u32
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn is_xml_character(character: char) -> bool {
-    matches!(character as u32, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
 }
 
 fn scan_document(content: &str) -> ParserResult<ScannedDocument> {
@@ -1138,6 +1030,7 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
     let mut stack: Vec<InlineFrame> = Vec::new();
     let mut ids = HashSet::new();
     let mut editable = true;
+    let mut depth = 0usize;
     loop {
         let position = reader.buffer_position();
         let (resolved, event) = reader.read_resolved_event().map_err(|error| {
@@ -1149,9 +1042,14 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
         match event {
             Event::Start(element) => {
                 let name = String::from_utf8_lossy(element.local_name().as_ref()).to_string();
-                if name == "root" {
+                if depth == 0 {
+                    if name != "root" || namespace.as_deref() != Some(XLIFF_NS) {
+                        return Err(invalid("invalid synthetic SDLXLIFF inline wrapper"));
+                    }
+                    depth = 1;
                     continue;
                 }
+                depth += 1;
                 if stack
                     .last()
                     .is_some_and(|frame| frame.native_payload.is_some())
@@ -1214,9 +1112,15 @@ fn analyze_fragment(raw: &str) -> ParserResult<InlineGraph> {
             }
             Event::End(element) => {
                 let name = String::from_utf8_lossy(element.local_name().as_ref()).to_string();
-                if name == "root" {
+                if depth == 1 {
+                    if name != "root" || namespace.as_deref() != Some(XLIFF_NS) {
+                        return Err(invalid("invalid synthetic SDLXLIFF inline wrapper end"));
+                    }
                     break;
                 }
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid("unbalanced SDLXLIFF inline fragment depth"))?;
                 if namespace.as_deref() != Some(XLIFF_NS) || !is_inline_name(&name) {
                     editable = false;
                     continue;

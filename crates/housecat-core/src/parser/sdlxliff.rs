@@ -541,6 +541,16 @@ mod tests {
             assert_eq!(std::fs::read(&sentinel_path).unwrap(), sentinel);
         }
 
+        let native_text = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="native-text.txt"><body><trans-unit id="u"><source><ph id="p">&lt;br/&gt;</ph> hello</source><target><ph id="p">&lt;br/&gt;</ph> old</target></trans-unit></body></file></xliff>"#;
+        let mut parsed = parser.parse_bytes(native_text.as_bytes()).unwrap();
+        parsed.segments[0].target = "<ph id=\"p\"><br/></ph> changed".to_string();
+        let native_text_path = output_path(&directory, "native-text.sdlxliff");
+        parser.write_file(&native_text_path, &parsed).unwrap();
+        assert_eq!(
+            parser.parse_file(&native_text_path).unwrap().segments[0].target,
+            parsed.segments[0].target
+        );
+
         let container = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="container.txt"><body><trans-unit id="u"><source><g id="g">source text</g></source><target><g id="g">old target</g></target></trans-unit></body></file></xliff>"#;
         let mut parsed = parser.parse_bytes(container.as_bytes()).unwrap();
         parsed.segments[0].target = "<g id=\"g\">translated text</g>".to_string();
@@ -553,6 +563,21 @@ mod tests {
     }
 
     #[test]
+    fn imported_element_named_root_is_not_treated_as_synthetic_wrapper() {
+        let input = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="root-collision.txt"><body><trans-unit id="u"><source><root><x id="p"/></root></source><target><root><x id="p"/></root></target></trans-unit></body></file></xliff>"#;
+        let parser = SdlXliffParser::new();
+        let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        parsed.segments[0].target = "<x id=\"p\"/>".to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "root-collision.sdlxliff");
+        let sentinel = b"existing-client-artifact";
+        std::fs::write(&output, sentinel).unwrap();
+        let error = parser.write_file(&output, &parsed).unwrap_err();
+        assert!(error.to_string().contains("unsupported inline construct"));
+        assert_eq!(std::fs::read(&output).unwrap(), sentinel);
+    }
+
+    #[test]
     fn invalid_xml_character_edit_rejects_before_publish() {
         let parser = SdlXliffParser::new();
         let mut parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
@@ -562,17 +587,44 @@ mod tests {
         let sentinel = b"existing-client-artifact";
         std::fs::write(&output, sentinel).unwrap();
         let error = parser.write_file(&output, &parsed).unwrap_err();
-        assert!(error.to_string().contains("invalid XML character U+0000"));
+        assert!(matches!(
+            error,
+            ParserError::Xml(_) | ParserError::InvalidFormat(_)
+        ));
         assert_eq!(std::fs::read(&output).unwrap(), sentinel);
     }
 
     #[test]
-    fn incomplete_extra_root_and_undefined_entity_documents_are_rejected() {
+    fn strict_xml_preflight_rejects_reviewer_malformed_document_corpus() {
         let missing_root_close = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body></file>"#;
         let extra_root = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body></file></xliff><extra/>"#;
         let undefined_entity = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body><opaque>&undefined;</opaque></file></xliff>"#;
+        let reference_control = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>&#1;</target></trans-unit></body></file></xliff>"#;
+        let reference_noncharacter = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>&#xFFFE;</target></trans-unit></body></file></xliff>"#;
+        let bad_comment = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body><!-- bad -- comment --></file></xliff>"#;
+        let invalid_name = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body><1bad/></file></xliff>"#;
+        let undeclared_attribute_prefix = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target evil:a="b">old</target></trans-unit></body></file></xliff>"#;
+        let duplicate_expanded_attribute = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target xmlns:a="urn:test" xmlns:b="urn:test" a:x="1" b:x="2">old</target></trans-unit></body></file></xliff>"#;
+        let unescaped_attribute_less_than = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target data="a<b">old</target></trans-unit></body></file></xliff>"#;
+        let cdata_close_in_text = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>bad ]]> text</target></trans-unit></body></file></xliff>"#;
+        let reserved_pi = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body><?XML version="1.0"?></file></xliff>"#;
+        let doctype = r#"<!DOCTYPE xliff><xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body></file></xliff>"#;
         let parser = SdlXliffParser::new();
-        for malformed in [missing_root_close, extra_root, undefined_entity] {
+        for malformed in [
+            missing_root_close,
+            extra_root,
+            undefined_entity,
+            reference_control,
+            reference_noncharacter,
+            bad_comment,
+            invalid_name,
+            undeclared_attribute_prefix,
+            duplicate_expanded_attribute,
+            unescaped_attribute_less_than,
+            cdata_close_in_text,
+            reserved_pi,
+            doctype,
+        ] {
             assert!(matches!(
                 parser.parse_bytes(malformed.as_bytes()),
                 Err(ParserError::Xml(_))
