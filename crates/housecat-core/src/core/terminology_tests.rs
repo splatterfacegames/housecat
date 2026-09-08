@@ -133,6 +133,82 @@ fn japanese_locale_matching_is_case_insensitive_for_identifier_boundaries() {
 }
 
 #[test]
+fn japanese_identifier_boundaries_cover_digits_underscores_and_marks() {
+    let numeric = entry(22, "123", "123");
+    let underscore = entry(23, "_id", "_id");
+    let marked = entry(24, "API\u{0301}", "API");
+
+    let numeric_hit = recognize(vec![numeric.clone()], "猫123を使う。", None, "ja", "en");
+    assert_eq!(numeric_hit.source_hits.len(), 1);
+    assert_eq!(
+        (
+            numeric_hit.source_hits[0].span.start,
+            numeric_hit.source_hits[0].span.end
+        ),
+        (3, 6)
+    );
+    assert!(recognize(vec![numeric], "猫1234を使う。", None, "ja", "en")
+        .source_hits
+        .is_empty());
+
+    assert_eq!(
+        recognize(vec![underscore.clone()], "猫_idを使う。", None, "ja", "en")
+            .source_hits
+            .len(),
+        1
+    );
+    assert!(
+        recognize(vec![underscore], "猫_id_を使う。", None, "ja", "en")
+            .source_hits
+            .is_empty()
+    );
+
+    assert_eq!(
+        recognize(
+            vec![marked.clone()],
+            "猫API\u{0301}を使う。",
+            None,
+            "ja",
+            "en"
+        )
+        .source_hits
+        .len(),
+        1
+    );
+    assert!(
+        recognize(vec![marked], "猫API\u{0301}xを使う。", None, "ja", "en")
+            .source_hits
+            .is_empty()
+    );
+}
+
+#[test]
+fn japanese_mixed_terms_apply_identifier_checks_only_at_identifier_endpoints() {
+    let api_cat = entry(25, "API猫", "api cat");
+    assert_eq!(
+        recognize(vec![api_cat.clone()], "API猫x", None, "ja", "en")
+            .source_hits
+            .len(),
+        1,
+        "the Japanese end uses a UniDic token boundary, not the preceding API script"
+    );
+    assert!(recognize(vec![api_cat], "xAPI猫", None, "ja", "en")
+        .source_hits
+        .is_empty());
+
+    let cat_api = entry(26, "猫API", "cat api");
+    assert_eq!(
+        recognize(vec![cat_api.clone()], "猫APIを使う。", None, "ja", "en")
+            .source_hits
+            .len(),
+        1
+    );
+    assert!(recognize(vec![cat_api], "猫APIxを使う。", None, "ja", "en")
+        .source_hits
+        .is_empty());
+}
+
+#[test]
 fn full_fold_spans_are_original_utf8_and_atom_splits_do_not_match() {
     let result = recognize(
         vec![entry(3, "strasse", "street")],

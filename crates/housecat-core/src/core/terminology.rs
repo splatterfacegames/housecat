@@ -9,8 +9,9 @@ use std::sync::{Arc, OnceLock};
 
 use icu_casemap::CaseMapper;
 use icu_normalizer::ComposingNormalizer;
-use icu_properties::props::Script;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use icu_properties::script::ScriptWithExtensions;
+use icu_properties::CodePointMapData;
 use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
@@ -340,16 +341,16 @@ fn exact_boundary(
     span: &TextSpan,
 ) -> Result<bool, RecognitionError> {
     let japanese = locale.primary().eq_ignore_ascii_case("ja");
-    let scripts = identifier_scripts(term);
+    let identifier_boundary = identifier_boundary_profile(term);
     let has_japanese = has_japanese_script(term);
     if japanese && has_japanese {
         if !japanese_token_boundaries(input.original, span)? {
             return Ok(false);
         }
-        return Ok(scripts.is_empty() || identifier_boundary(input.original, span, &scripts));
+        return Ok(identifier_boundary.matches(input.original, span));
     }
-    if japanese && !scripts.is_empty() {
-        return Ok(identifier_boundary(input.original, span, &scripts));
+    if japanese && identifier_boundary.requires_any() {
+        return Ok(identifier_boundary.matches(input.original, span));
     }
     Ok(generic_boundary(input.original, span))
 }
@@ -382,26 +383,39 @@ fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-#[derive(Default)]
-struct IdentifierScripts {
-    latin: bool,
-    cyrillic: bool,
-    greek: bool,
+struct IdentifierBoundaryProfile {
+    start: bool,
+    end: bool,
 }
-impl IdentifierScripts {
-    fn is_empty(&self) -> bool {
-        !self.latin && !self.cyrillic && !self.greek
+impl IdentifierBoundaryProfile {
+    fn requires_any(&self) -> bool {
+        self.start || self.end
+    }
+
+    fn matches(&self, text: &str, span: &TextSpan) -> bool {
+        (!self.start
+            || !text[..span.start]
+                .chars()
+                .next_back()
+                .is_some_and(is_identifier_continuation))
+            && (!self.end
+                || !text[span.end..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier_continuation))
     }
 }
 
-fn identifier_scripts(text: &str) -> IdentifierScripts {
-    let swe = ScriptWithExtensions::new();
-    IdentifierScripts {
-        latin: text.chars().any(|c| swe.has_script(c, Script::Latin)),
-        cyrillic: text.chars().any(|c| swe.has_script(c, Script::Cyrillic)),
-        greek: text.chars().any(|c| swe.has_script(c, Script::Greek)),
+fn identifier_boundary_profile(text: &str) -> IdentifierBoundaryProfile {
+    IdentifierBoundaryProfile {
+        start: text.chars().next().is_some_and(is_identifier_continuation),
+        end: text
+            .chars()
+            .next_back()
+            .is_some_and(is_identifier_continuation),
     }
 }
+
 fn has_japanese_script(text: &str) -> bool {
     let swe = ScriptWithExtensions::new();
     text.chars().any(|c| {
@@ -410,20 +424,15 @@ fn has_japanese_script(text: &str) -> bool {
             || swe.has_script(c, Script::Katakana)
     })
 }
-fn identifier_boundary(text: &str, span: &TextSpan, scripts: &IdentifierScripts) -> bool {
+fn is_identifier_continuation(ch: char) -> bool {
     let swe = ScriptWithExtensions::new();
-    let continues = |c: char| {
-        c.is_numeric()
-            || c == '_'
-            || (scripts.latin && swe.has_script(c, Script::Latin))
-            || (scripts.cyrillic && swe.has_script(c, Script::Cyrillic))
-            || (scripts.greek && swe.has_script(c, Script::Greek))
-    };
-    !text[..span.start]
-        .chars()
-        .next_back()
-        .is_some_and(continues)
-        && !text[span.end..].chars().next().is_some_and(continues)
+    let general_category = CodePointMapData::<GeneralCategory>::new();
+    ch.is_numeric()
+        || ch == '_'
+        || GeneralCategoryGroup::Mark.contains(general_category.get(ch))
+        || swe.has_script(ch, Script::Latin)
+        || swe.has_script(ch, Script::Cyrillic)
+        || swe.has_script(ch, Script::Greek)
 }
 
 struct JapaneseTokenizer {
