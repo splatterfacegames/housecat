@@ -85,6 +85,9 @@ pub struct DocxTextSpan {
     pub source: String,
     content_range: Range<usize>,
     start_tag_range: Range<usize>,
+    content_kind: TextContentKind,
+    self_closing: bool,
+    end_tag: String,
     has_xml_space: bool,
     xml_space_preserve: bool,
 }
@@ -398,13 +401,24 @@ struct TextCapture {
     relationship_id: Option<String>,
     content_start: usize,
     start_tag_range: Range<usize>,
+    content_kind: Option<TextContentKind>,
+    end_tag: String,
     has_xml_space: bool,
     xml_space_preserve: bool,
     decoded: String,
     captured: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextContentKind {
+    Escaped,
+    CData,
+    Mixed,
+    Empty,
+}
+
 fn read_package(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<Package> {
+    verify_physical_central_directory(bytes, limits)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     if archive.len() > limits.max_members {
         return Err(limit_error(
@@ -469,6 +483,101 @@ fn read_package(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<Package
         entries.push((uri, content));
     }
     Ok(Package { entries })
+}
+
+/// `zip` 2.4 retains central-directory files in an `IndexMap`; an adversarial
+/// duplicate name therefore disappears before `ZipArchive::len()` and
+/// `by_index()` can see it. Inspect the bounded, classic central-directory
+/// records before constructing that view. ZIP64 is explicitly unsupported by
+/// this engine's finite DOCX profile rather than being partially interpreted.
+fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<()> {
+    const EOCD: &[u8; 4] = b"PK\x05\x06";
+    const CENTRAL: &[u8; 4] = b"PK\x01\x02";
+    let search_start = bytes.len().saturating_sub(65_557);
+    let eocd = (search_start..bytes.len().saturating_sub(21))
+        .rev()
+        .find(|&position| {
+            bytes.get(position..position + 4) == Some(EOCD)
+                && read_u16(bytes, position + 20)
+                    .is_some_and(|comment| position + 22 + comment as usize == bytes.len())
+        })
+        .ok_or_else(|| invalid("DOCX ZIP lacks a valid end-of-central-directory record"))?;
+    let entries = read_u16(bytes, eocd + 10)
+        .ok_or_else(|| invalid("truncated DOCX ZIP end-of-central-directory record"))?;
+    let directory_size = read_u32(bytes, eocd + 12)
+        .ok_or_else(|| invalid("truncated DOCX ZIP central-directory size"))?;
+    let directory_start = read_u32(bytes, eocd + 16)
+        .ok_or_else(|| invalid("truncated DOCX ZIP central-directory offset"))?;
+    if entries == u16::MAX || directory_size == u32::MAX || directory_start == u32::MAX {
+        return Err(ParserError::Unsupported(
+            "ZIP64 DOCX packages are not supported by the bounded preservation engine".into(),
+        ));
+    }
+    if entries as usize > limits.max_members {
+        return Err(limit_error(
+            "physical package member count",
+            entries as u64,
+            limits.max_members as u64,
+        ));
+    }
+    let directory_start = directory_start as usize;
+    let directory_end = directory_start
+        .checked_add(directory_size as usize)
+        .filter(|end| *end == eocd && *end <= bytes.len())
+        .ok_or_else(|| invalid("DOCX ZIP central directory is out of bounds"))?;
+    let mut offset = directory_start;
+    let mut names = HashSet::with_capacity(entries as usize);
+    for _ in 0..entries {
+        if bytes.get(offset..offset + 4) != Some(CENTRAL) {
+            return Err(invalid("DOCX ZIP central directory entry is malformed"));
+        }
+        let name_length = read_u16(bytes, offset + 28)
+            .ok_or_else(|| invalid("truncated DOCX ZIP member name length"))?
+            as usize;
+        let extra_length = read_u16(bytes, offset + 30)
+            .ok_or_else(|| invalid("truncated DOCX ZIP member extra length"))?
+            as usize;
+        let comment_length = read_u16(bytes, offset + 32)
+            .ok_or_else(|| invalid("truncated DOCX ZIP member comment length"))?
+            as usize;
+        let name_start = offset + 46;
+        let name_end = name_start
+            .checked_add(name_length)
+            .filter(|end| *end <= directory_end)
+            .ok_or_else(|| invalid("DOCX ZIP member name exceeds central directory"))?;
+        let name = std::str::from_utf8(&bytes[name_start..name_end])
+            .map_err(|error| {
+                ParserError::Encoding(format!("DOCX ZIP member name is not UTF-8: {error}"))
+            })?
+            .to_owned();
+        validate_member_uri(&name)?;
+        if !names.insert(name.clone()) {
+            return Err(invalid(format!("duplicate DOCX package member {name}")));
+        }
+        offset = name_end
+            .checked_add(extra_length)
+            .and_then(|position| position.checked_add(comment_length))
+            .filter(|end| *end <= directory_end)
+            .ok_or_else(|| invalid("DOCX ZIP central directory entry exceeds bounds"))?;
+    }
+    if offset != directory_end {
+        return Err(invalid(
+            "DOCX ZIP central directory has trailing or missing records",
+        ));
+    }
+    Ok(())
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn validate_member_uri(uri: &str) -> ParserResult<()> {
@@ -559,11 +668,20 @@ fn validate_relationship_targets(
     document: &roxmltree::Document<'_>,
     names: &HashSet<&str>,
 ) -> ParserResult<()> {
+    let mut relationship_ids = HashSet::new();
     for node in document.descendants().filter(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(OPC_REL_NS)
             && node.tag_name().name() == "Relationship"
     }) {
+        let id = node
+            .attribute("Id")
+            .ok_or_else(|| invalid(format!("DOCX relationship in {rel_uri} has no Id")))?;
+        if !relationship_ids.insert(id) {
+            return Err(invalid(format!(
+                "duplicate DOCX relationship Id {id:?} in {rel_uri}"
+            )));
+        }
         let target = node
             .attribute("Target")
             .ok_or_else(|| invalid(format!("DOCX relationship in {rel_uri} has no Target")))?;
@@ -647,6 +765,7 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
     let mut structures = Vec::new();
     let mut capture: Option<TextCapture> = None;
     let mut special_depth = 0usize;
+    let mut field_depth = 0usize;
 
     loop {
         let event_start = reader.buffer_position() as usize;
@@ -711,22 +830,88 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             .find_map(|frame| frame.relationship_id.clone()),
                         content_start: event_end,
                         start_tag_range: event_start..event_end,
+                        content_kind: None,
+                        end_tag: format!("</{}>", String::from_utf8_lossy(element.name().as_ref())),
                         has_xml_space,
                         xml_space_preserve,
                         decoded: String::new(),
-                        captured: paragraph.is_some() && special_depth == 0,
+                        captured: paragraph.is_some() && special_depth == 0 && field_depth == 0,
                     });
                 }
             }
             Event::Empty(element) => {
                 let local = element.local_name().as_ref().to_vec();
-                let path = temporary_path(&stack, namespace.clone(), local.clone());
-                if namespace.as_deref() == Some(WORD_NS) && is_nontext_structure(&local) {
+                let path = empty_path(&mut stack, namespace.clone(), local.clone());
+                let word = namespace.as_deref() == Some(WORD_NS);
+                if word && is_nontext_structure(&local) {
                     structures.push(DocxStructureNotice {
                         part_uri: uri.to_string(),
-                        node_path: path,
+                        node_path: path.clone(),
                         kind: String::from_utf8_lossy(&local).into_owned(),
                     });
+                }
+                if word && local.as_slice() == b"fldChar" {
+                    match word_attribute_value(&element, &reader, b"fldCharType", uri)?.as_deref() {
+                        Some("begin") => field_depth += 1,
+                        Some("end") => {
+                            field_depth = field_depth.checked_sub(1).ok_or_else(|| {
+                                invalid(format!("DOCX field end without begin in {uri}"))
+                            })?
+                        }
+                        Some("separate") => {}
+                        Some(other) => {
+                            return Err(invalid(format!(
+                                "unsupported DOCX field character type {other:?} in {uri}"
+                            )));
+                        }
+                        None => {
+                            return Err(invalid(format!("DOCX fldChar lacks fldCharType in {uri}")))
+                        }
+                    }
+                } else if word && local.as_slice() == b"t" {
+                    let paragraph_path = current_paragraph
+                        .as_ref()
+                        .map(|paragraph| paragraph.path.clone());
+                    if let Some(paragraph_path) =
+                        paragraph_path.filter(|_| special_depth == 0 && field_depth == 0)
+                    {
+                        let span_id = span_id(package_sha256, uri, &path);
+                        if let Some(paragraph) = current_paragraph.as_mut() {
+                            paragraph.span_ids.push(span_id.clone());
+                        }
+                        let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
+                        let xml_space_preserve =
+                            attribute_value(&element, b"xml:space")?.as_deref() == Some("preserve");
+                        spans.push(DocxTextSpan {
+                            span_id,
+                            part_uri: uri.to_string(),
+                            node_path: path,
+                            paragraph_path,
+                            run_path: stack
+                                .iter()
+                                .rev()
+                                .find(|frame| {
+                                    frame.namespace.as_deref() == Some(WORD_NS)
+                                        && frame.local.as_slice() == b"r"
+                                })
+                                .map(|frame| frame.path.clone()),
+                            relationship_id: stack
+                                .iter()
+                                .rev()
+                                .find_map(|frame| frame.relationship_id.clone()),
+                            source: String::new(),
+                            content_range: event_end..event_end,
+                            start_tag_range: event_start..event_end,
+                            content_kind: TextContentKind::Empty,
+                            self_closing: true,
+                            end_tag: format!(
+                                "</{}>",
+                                String::from_utf8_lossy(element.name().as_ref())
+                            ),
+                            has_xml_space,
+                            xml_space_preserve,
+                        });
+                    }
                 }
             }
             Event::Text(value) => {
@@ -735,6 +920,10 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                         ParserError::Xml(format!("DOCX text decode error in {uri}: {error}"))
                     })?;
                     active.decoded.push_str(&decoded);
+                    active.content_kind = Some(match active.content_kind {
+                        None | Some(TextContentKind::Escaped) => TextContentKind::Escaped,
+                        Some(_) => TextContentKind::Mixed,
+                    });
                 }
             }
             Event::CData(value) => {
@@ -743,6 +932,10 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                         ParserError::Encoding(format!("DOCX CDATA is not UTF-8 in {uri}: {error}"))
                     })?;
                     active.decoded.push_str(decoded);
+                    active.content_kind = Some(match active.content_kind {
+                        None | Some(TextContentKind::CData) => TextContentKind::CData,
+                        Some(_) => TextContentKind::Mixed,
+                    });
                 }
             }
             Event::End(element) => {
@@ -767,6 +960,9 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             source: active.decoded,
                             content_range: active.content_start..event_start,
                             start_tag_range: active.start_tag_range,
+                            content_kind: active.content_kind.unwrap_or(TextContentKind::Empty),
+                            self_closing: false,
+                            end_tag: active.end_tag,
                             has_xml_space: active.has_xml_space,
                             xml_space_preserve: active.xml_space_preserve,
                         });
@@ -796,11 +992,18 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     special_depth = special_depth.saturating_sub(1);
                 }
             }
+            Event::PI(instruction) => {
+                if instruction.target().eq_ignore_ascii_case(b"xml") {
+                    return Err(invalid(format!(
+                        "DOCX XML member {uri} uses reserved processing-instruction target"
+                    )));
+                }
+            }
             Event::Eof => break,
             _ => {}
         }
     }
-    if capture.is_some() || current_paragraph.is_some() || !stack.is_empty() {
+    if capture.is_some() || current_paragraph.is_some() || !stack.is_empty() || field_depth != 0 {
         return Err(invalid(format!("unclosed DOCX text structure in {uri}")));
     }
     Ok(ScannedPart {
@@ -849,10 +1052,18 @@ fn push_frame(
     Ok(path)
 }
 
-fn temporary_path(stack: &[ElementFrame], namespace: Option<Vec<u8>>, local: Vec<u8>) -> String {
+fn empty_path(stack: &mut [ElementFrame], namespace: Option<Vec<u8>>, local: Vec<u8>) -> String {
     let key = qualified_name(namespace.as_deref(), &local);
-    let parent = stack.last().map(|frame| frame.path.as_str()).unwrap_or("");
-    format!("{parent}/{key}[empty]")
+    let (parent, ordinal) = if let Some(parent) = stack.last_mut() {
+        let parent_path = parent.path.clone();
+        let next = parent.child_counts.entry(key.clone()).or_insert(0);
+        let ordinal = *next;
+        *next += 1;
+        (parent_path, ordinal)
+    } else {
+        (String::new(), 0)
+    };
+    format!("{parent}/{key}[{ordinal}]")
 }
 
 fn qualified_name(namespace: Option<&[u8]>, local: &[u8]) -> String {
@@ -882,12 +1093,31 @@ fn relationship_attribute(
     reader: &NsReader<&[u8]>,
     uri: &str,
 ) -> ParserResult<Option<String>> {
+    namespaced_attribute_value(element, reader, RELATIONSHIP_NS, b"id", uri)
+}
+
+fn word_attribute_value(
+    element: &quick_xml::events::BytesStart<'_>,
+    reader: &NsReader<&[u8]>,
+    local_name: &[u8],
+    uri: &str,
+) -> ParserResult<Option<String>> {
+    namespaced_attribute_value(element, reader, WORD_NS, local_name, uri)
+}
+
+fn namespaced_attribute_value(
+    element: &quick_xml::events::BytesStart<'_>,
+    reader: &NsReader<&[u8]>,
+    namespace_uri: &[u8],
+    local_name: &[u8],
+    uri: &str,
+) -> ParserResult<Option<String>> {
     for attribute in element.attributes() {
         let attribute = attribute
             .map_err(|error| ParserError::Xml(format!("DOCX attribute error in {uri}: {error}")))?;
         let (resolved, local) = reader.resolve_attribute(attribute.key);
-        if matches!(resolved, ResolveResult::Bound(namespace) if namespace.as_ref() == RELATIONSHIP_NS)
-            && local.as_ref() == b"id"
+        if matches!(resolved, ResolveResult::Bound(namespace) if namespace.as_ref() == namespace_uri)
+            && local.as_ref() == local_name
         {
             return attribute
                 .unescape_value()
@@ -951,55 +1181,182 @@ fn apply_span_replacement(
             span.span_id
         ))
     })?;
-    let decoded = quick_xml::escape::unescape(current).map_err(|error| {
-        ParserError::Xml(format!(
-            "DOCX span {} source entity decode failed: {error}",
-            span.span_id
-        ))
-    })?;
+    let decoded = decode_span_source(current, span)?;
     if decoded != span.source {
         return Err(invalid(format!(
             "DOCX span {} source bytes changed before write",
             span.span_id
         )));
     }
-    let escaped = escape_xml_text(replacement);
-    part.splice(span.content_range.clone(), escaped.bytes());
-    if needs_xml_space_preserve(replacement) && !span.xml_space_preserve {
+    let replacement_xml = replacement_xml(span, replacement)?;
+    let needs_space = needs_xml_space_preserve(replacement) && !span.xml_space_preserve;
+    if span.self_closing {
         let tag = std::str::from_utf8(&part[span.start_tag_range.clone()]).map_err(|error| {
             ParserError::Encoding(format!(
                 "DOCX span {} start tag is not UTF-8: {error}",
                 span.span_id
             ))
         })?;
-        let changed = set_xml_space_preserve(tag, span.has_xml_space)?;
-        part.splice(span.start_tag_range.clone(), changed.bytes());
+        let opened = if needs_space {
+            set_xml_space_preserve(tag, span.has_xml_space, true)?
+        } else {
+            open_self_closing_tag(tag)?
+        };
+        part.splice(
+            span.start_tag_range.clone(),
+            format!("{opened}{replacement_xml}{}", span.end_tag).bytes(),
+        );
+    } else {
+        part.splice(span.content_range.clone(), replacement_xml.bytes());
+        if needs_space {
+            let tag =
+                std::str::from_utf8(&part[span.start_tag_range.clone()]).map_err(|error| {
+                    ParserError::Encoding(format!(
+                        "DOCX span {} start tag is not UTF-8: {error}",
+                        span.span_id
+                    ))
+                })?;
+            let changed = set_xml_space_preserve(tag, span.has_xml_space, false)?;
+            part.splice(span.start_tag_range.clone(), changed.bytes());
+        }
     }
     Ok(())
 }
 
-fn set_xml_space_preserve(tag: &str, has_existing: bool) -> ParserResult<String> {
+fn decode_span_source<'a>(
+    current: &'a str,
+    span: &DocxTextSpan,
+) -> ParserResult<std::borrow::Cow<'a, str>> {
+    match span.content_kind {
+        TextContentKind::Escaped => quick_xml::escape::unescape(current).map_err(|error| {
+            ParserError::Xml(format!(
+                "DOCX span {} source entity decode failed: {error}",
+                span.span_id
+            ))
+        }),
+        TextContentKind::CData => current
+            .strip_prefix("<![CDATA[")
+            .and_then(|value| value.strip_suffix("]]>"))
+            .map(std::borrow::Cow::Borrowed)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "DOCX span {} CDATA source bytes changed before write",
+                    span.span_id
+                ))
+            }),
+        TextContentKind::Empty => {
+            if current.is_empty() {
+                Ok(std::borrow::Cow::Borrowed(""))
+            } else {
+                Err(invalid(format!(
+                    "DOCX span {} empty source bytes changed before write",
+                    span.span_id
+                )))
+            }
+        }
+        TextContentKind::Mixed => Err(ParserError::Unsupported(format!(
+            "DOCX span {} has mixed text and CDATA content and cannot be safely rewritten",
+            span.span_id
+        ))),
+    }
+}
+
+fn replacement_xml(span: &DocxTextSpan, replacement: &str) -> ParserResult<String> {
+    if span.content_kind == TextContentKind::CData && !replacement.contains("]]>") {
+        Ok(format!("<![CDATA[{replacement}]]>"))
+    } else {
+        Ok(escape_xml_text(replacement))
+    }
+}
+
+fn set_xml_space_preserve(
+    tag: &str,
+    has_existing: bool,
+    self_closing: bool,
+) -> ParserResult<String> {
     if !has_existing {
         let closing = tag
             .rfind('>')
             .ok_or_else(|| invalid("DOCX text start tag has no closing bracket"))?;
-        return Ok(format!(
+        let result = format!(
             "{} xml:space=\"preserve\"{}",
             &tag[..closing],
             &tag[closing..]
-        ));
+        );
+        return if self_closing {
+            open_self_closing_tag(&result)
+        } else {
+            Ok(result)
+        };
     }
-    let mut result = tag.to_string();
-    for quoted in ["\"default\"", "'default'", "\"preserve\"", "'preserve'"] {
-        let needle = format!("xml:space={quoted}");
-        if let Some(position) = result.find(&needle) {
-            result.replace_range(position..position + needle.len(), "xml:space=\"preserve\"");
-            return Ok(result);
+    let bytes = tag.as_bytes();
+    let mut cursor = 1usize;
+    while cursor < bytes.len()
+        && !bytes[cursor].is_ascii_whitespace()
+        && bytes[cursor] != b'>'
+        && bytes[cursor] != b'/'
+    {
+        cursor += 1;
+    }
+    while cursor < bytes.len() {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
         }
+        if cursor >= bytes.len() || bytes[cursor] == b'>' || bytes[cursor] == b'/' {
+            break;
+        }
+        let name_start = cursor;
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() && bytes[cursor] != b'='
+        {
+            cursor += 1;
+        }
+        let name_end = cursor;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'=') {
+            return Err(invalid("DOCX text start tag has malformed attribute"));
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let quote = *bytes
+            .get(cursor)
+            .filter(|byte| **byte == b'\'' || **byte == b'\"')
+            .ok_or_else(|| invalid("DOCX text start tag has unquoted attribute"))?;
+        cursor += 1;
+        let value_start = cursor;
+        while cursor < bytes.len() && bytes[cursor] != quote {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            return Err(invalid("DOCX text start tag has unterminated attribute"));
+        }
+        if &tag[name_start..name_end] == "xml:space" {
+            let mut result = tag.to_string();
+            result.replace_range(value_start..cursor, "preserve");
+            return if self_closing {
+                open_self_closing_tag(&result)
+            } else {
+                Ok(result)
+            };
+        }
+        cursor += 1;
     }
     Err(invalid(
         "DOCX text start tag has unrewritable xml:space attribute",
     ))
+}
+
+fn open_self_closing_tag(tag: &str) -> ParserResult<String> {
+    let closing = tag
+        .rfind("/>")
+        .ok_or_else(|| invalid("DOCX empty text node lacks a self-closing tag"))?;
+    if !tag[closing + 2..].trim().is_empty() {
+        return Err(invalid("DOCX empty text node has trailing start-tag data"));
+    }
+    Ok(format!("{}>", &tag[..closing]))
 }
 
 fn needs_xml_space_preserve(value: &str) -> bool {
@@ -1023,6 +1380,9 @@ fn escape_xml_text(value: &str) -> String {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
+            // XML normalizes a literal carriage return to a line feed. Keep
+            // the caller's valid Unicode text through an explicit reference.
+            '\r' => escaped.push_str("&#13;"),
             _ => escaped.push(character),
         }
     }
@@ -1110,19 +1470,37 @@ mod tests {
         output.finish().unwrap().into_inner()
     }
 
-    fn zip_with_duplicate_member(source: &[u8], duplicate: &str) -> Vec<u8> {
-        // zip 2.x refuses duplicate names at write time, so alter the final
-        // central-directory name only. The duplicate still has a valid local
-        // member and exercises the reader-side package-name guard.
-        assert_eq!(duplicate.len(), "word/footer1.xml".len());
+    fn zip_with_duplicate_member(source: &[u8]) -> Vec<u8> {
+        // zip 2.x refuses duplicate names at write time. Duplicate an actual
+        // central-directory record instead: ZipArchive's internal IndexMap
+        // presents nine entries from these ten physical records.
         let mut archive = source.to_vec();
-        let from = b"word/footer1.xml";
-        let position = archive
-            .windows(from.len())
-            .rposition(|window| window == from)
-            .expect("fixture central directory footer name");
-        archive[position..position + from.len()].copy_from_slice(duplicate.as_bytes());
+        let eocd = archive
+            .windows(4)
+            .rposition(|window| window == b"PK\x05\x06")
+            .expect("fixture EOCD");
+        let directory = read_u32(&archive, eocd + 16).unwrap() as usize;
+        assert_eq!(&archive[directory..directory + 4], b"PK\x01\x02");
+        let name = read_u16(&archive, directory + 28).unwrap() as usize;
+        let extra = read_u16(&archive, directory + 30).unwrap() as usize;
+        let comment = read_u16(&archive, directory + 32).unwrap() as usize;
+        let entry_end = directory + 46 + name + extra + comment;
+        let duplicate = archive[directory..entry_end].to_vec();
+        archive.splice(eocd..eocd, duplicate);
+        let new_eocd = eocd + entry_end - directory;
+        let count = read_u16(&archive, new_eocd + 10).unwrap() + 1;
+        archive[new_eocd + 8..new_eocd + 10].copy_from_slice(&count.to_le_bytes());
+        archive[new_eocd + 10..new_eocd + 12].copy_from_slice(&count.to_le_bytes());
+        let size = read_u32(&archive, new_eocd + 12).unwrap() + (entry_end - directory) as u32;
+        archive[new_eocd + 12..new_eocd + 16].copy_from_slice(&size.to_le_bytes());
         archive
+    }
+
+    fn package_with_document_body(body: &str) -> Vec<u8> {
+        let document = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        zip_with_member_replaced(FIXTURE, "word/document.xml", document.as_bytes())
     }
 
     #[test]
@@ -1359,6 +1737,80 @@ mod tests {
     }
 
     #[test]
+    fn fields_are_reported_and_never_exposed_as_editable_text() {
+        let input = package_with_document_body(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>FIELD_RESULT</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        let document = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
+        assert!(!document
+            .spans()
+            .iter()
+            .any(|span| span.source == "FIELD_RESULT"));
+        assert!(document
+            .structures()
+            .iter()
+            .any(|notice| notice.kind == "fldChar"));
+    }
+
+    #[test]
+    fn cdata_empty_nodes_and_spaced_xml_space_attributes_are_editable() {
+        for (source, expected, body) in [
+            (
+                "Hello",
+                "  padded  ",
+                r#"<w:p><w:r><w:t xml:space = "default">Hello</w:t></w:r></w:p>"#,
+            ),
+            (
+                "CDATA",
+                "A < B & C",
+                r#"<w:p><w:r><w:t><![CDATA[CDATA]]></w:t></w:r></w:p>"#,
+            ),
+            ("", "filled", r#"<w:p><w:r><w:t/></w:r></w:p>"#),
+        ] {
+            let input = package_with_document_body(body);
+            let document =
+                DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
+            let target = span(&document, source);
+            let directory = tempfile::tempdir().unwrap();
+            let destination = output(&directory, "edge-text.docx");
+            document
+                .write_edits(
+                    &destination,
+                    &[DocxSpanEdit::new(&target.span_id, source, expected)],
+                )
+                .unwrap();
+            let after = DocxPreservedDocument::parse(
+                &fs::read(destination).unwrap(),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap();
+            assert!(after.spans().iter().any(|span| span.source == expected));
+        }
+    }
+
+    #[test]
+    fn carriage_returns_are_written_as_character_references() {
+        let document = parsed();
+        let italic = span(&document, "italic source");
+        let directory = tempfile::tempdir().unwrap();
+        let destination = output(&directory, "carriage-return.docx");
+        document
+            .write_edits(
+                &destination,
+                &[DocxSpanEdit::new(&italic.span_id, &italic.source, "A\rB")],
+            )
+            .unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(fs::read(&destination).unwrap())).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("A&#13;B"));
+    }
+
+    #[test]
     fn rejected_edits_leave_destination_sentinel_unchanged() {
         let document = parsed();
         let body = span(&document, "Body plain source");
@@ -1422,8 +1874,21 @@ mod tests {
             writer.finish().unwrap().into_inner()
         };
         assert!(DocxPreservedDocument::parse(&unsafe_path, DocxArchiveLimits::default()).is_err());
-        let duplicate = zip_with_duplicate_member(FIXTURE, "word/header1.xml");
+        let duplicate = zip_with_duplicate_member(FIXTURE);
         assert!(DocxPreservedDocument::parse(&duplicate, DocxArchiveLimits::default()).is_err());
+        let reserved_pi =
+            package_with_document_body(r#"<?XML invalid?><w:p><w:r><w:t>Hello</w:t></w:r></w:p>"#);
+        assert!(DocxPreservedDocument::parse(&reserved_pi, DocxArchiveLimits::default()).is_err());
+        let duplicate_relationship = zip_with_member_replaced(
+            FIXTURE,
+            "word/_rels/document.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.test/l07" TargetMode="External"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#,
+        );
+        assert!(DocxPreservedDocument::parse(
+            &duplicate_relationship,
+            DocxArchiveLimits::default()
+        )
+        .is_err());
     }
 
     #[test]
