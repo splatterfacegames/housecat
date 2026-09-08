@@ -3,7 +3,12 @@
 //! These types are deliberately additive. They describe the explicit target
 //! presence contract without changing the schema-1 operation wire format.
 
-use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use std::fmt;
+
+use serde::{
+    de::{DeserializeOwned, MapAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 use uuid::Uuid;
 
 use super::{
@@ -237,10 +242,14 @@ impl SegmentSnapshotV2 {
         })
     }
 
-    pub fn target_state(&self) -> TargetState {
-        // The constructor and deserializer make this invariant permanent.
+    /// Re-check the cross-field invariant because public DTO fields can be
+    /// mutated after construction by a caller assembling an operation.
+    pub fn validate(&self) -> Result<(), TargetStateError> {
+        TargetState::try_new(self.target.clone(), self.target_present).map(|_| ())
+    }
+
+    pub fn target_state(&self) -> Result<TargetState, TargetStateError> {
         TargetState::try_new(self.target.clone(), self.target_present)
-            .expect("SegmentSnapshotV2 invariant")
     }
 
     pub fn lift_legacy(snapshot: SegmentSnapshot) -> Self {
@@ -261,7 +270,7 @@ impl SegmentSnapshotV2 {
     }
 
     pub fn project_legacy(&self) -> Result<SegmentSnapshot, TargetStateError> {
-        let target = self.target_state().try_into_legacy()?;
+        let target = self.target_state()?.try_into_legacy()?;
         Ok(SegmentSnapshot {
             segment_id: self.segment_id,
             revision: self.revision,
@@ -317,12 +326,144 @@ pub struct BatchEditReceiptV2 {
     pub changes: Vec<SegmentChangeReceiptV2>,
 }
 
+/// JSON parsed as a tree which preserves map entries long enough to reject a
+/// duplicate before converting to `serde_json::Value` (which would collapse
+/// it). It is used only by schema-2 strict patch fields.
+enum StrictJson {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<StrictJson>),
+    Object(Vec<(String, StrictJson)>),
+}
+
+impl<'de> Deserialize<'de> for StrictJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct StrictJsonVisitor;
+
+        impl<'de> Visitor<'de> for StrictJsonVisitor {
+            type Value = StrictJson;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::Null)
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::Number(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::Number(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(value)
+                    .map(StrictJson::Number)
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictJson::String(value))
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element()? {
+                    values.push(value);
+                }
+                Ok(StrictJson::Array(values))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut entries = Vec::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    entries.push((key, value));
+                }
+                Ok(StrictJson::Object(entries))
+            }
+        }
+
+        deserializer.deserialize_any(StrictJsonVisitor)
+    }
+}
+
+impl StrictJson {
+    fn into_value(self) -> Result<serde_json::Value, String> {
+        match self {
+            Self::Null => Ok(serde_json::Value::Null),
+            Self::Bool(value) => Ok(serde_json::Value::Bool(value)),
+            Self::Number(value) => Ok(serde_json::Value::Number(value)),
+            Self::String(value) => Ok(serde_json::Value::String(value)),
+            Self::Array(values) => values
+                .into_iter()
+                .map(Self::into_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map(serde_json::Value::Array),
+            Self::Object(entries) => {
+                let mut object = serde_json::Map::new();
+                for (key, value) in entries {
+                    if object.contains_key(&key) {
+                        return Err(format!("duplicate JSON field: {key}"));
+                    }
+                    object.insert(key, value.into_value()?);
+                }
+                Ok(serde_json::Value::Object(object))
+            }
+        }
+    }
+}
+
 fn deserialize_strict_change<'de, D, T>(deserializer: D) -> Result<FieldChange<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned + Serialize,
 {
-    let raw = serde_json::Value::deserialize(deserializer)?;
+    let raw = StrictJson::deserialize(deserializer)?
+        .into_value()
+        .map_err(serde::de::Error::custom)?;
     let decoded: FieldChange<T> =
         serde_json::from_value(raw.clone()).map_err(serde::de::Error::custom)?;
     let normalized = serde_json::to_value(&decoded).map_err(serde::de::Error::custom)?;
@@ -387,7 +528,10 @@ mod tests {
         let patch: super::FieldChange<String> = serde_json::from_str("{\"set\":\"x\"}").unwrap();
         let request: super::super::EditSegmentRequest = serde_json::from_str(V1_EDIT).unwrap();
         let receipt: super::super::BatchEditReceipt = serde_json::from_str(V1_BATCH).unwrap();
-        assert_eq!(json(&snapshot), serde_json::from_str(V1_SNAPSHOT).unwrap());
+        assert_eq!(
+            json(&snapshot),
+            serde_json::from_str::<serde_json::Value>(V1_SNAPSHOT).unwrap()
+        );
         assert_eq!(json(&request), serde_json::from_str(V1_EDIT).unwrap());
         assert_eq!(json(&receipt), serde_json::from_str(V1_BATCH).unwrap());
         assert_eq!(json(&patch), serde_json::json!({"set":"x"}));
@@ -412,7 +556,10 @@ mod tests {
         assert!(serde_json::from_str::<TargetChangeV2>("{\"set\":\"x\",\"extra\":true}").is_err());
         assert!(serde_json::from_str::<TargetChangeV2>("{\"set\":\"x\",\"set\":\"y\"}").is_err());
         let receipt: BatchEditReceiptV2 = serde_json::from_str(V2_RECEIPT).unwrap();
-        assert_eq!(json(&receipt), serde_json::from_str(V2_RECEIPT).unwrap());
+        assert_eq!(
+            json(&receipt),
+            serde_json::from_str::<serde_json::Value>(V2_RECEIPT).unwrap()
+        );
         let patch: SegmentPatchV2 = serde_json::from_str(V2_PATCH).unwrap();
         assert_eq!(json(&patch), serde_json::from_str(V2_PATCH).unwrap());
         assert!(
@@ -423,23 +570,48 @@ mod tests {
             "{\"match_info\":{\"set\":{},\"extra\":true}}"
         )
         .is_err());
-        let absent_nonempty = V2_RECEIPT.replace(
-            "\"target\": \"\",\n          \"target_present\": true",
-            "\"target\": \"nonempty\",\n          \"target_present\": false",
+        assert!(
+            serde_json::from_str::<SegmentPatchV2>("{\"notes\":{\"set\":[],\"set\":[]}}").is_err()
         );
+        assert!(serde_json::from_str::<SegmentPatchV2>(
+            "{\"notes\":{\"set\":[{\"id\":\"10000000-0000-4000-8000-000000000002\",\"id\":\"10000000-0000-4000-8000-000000000003\"}]}}"
+        )
+        .is_err());
+        assert!(serde_json::from_str::<SegmentPatchV2>(
+            "{\"match_info\":{\"set\":{\"match_type\":\"exact\",\"match_type\":\"fuzzy\"}}}"
+        )
+        .is_err());
+        let original: serde_json::Value = serde_json::from_str(V2_RECEIPT).unwrap();
+        let mut absent_nonempty_value = original.clone();
+        let after = absent_nonempty_value["changes"][0]["after"]
+            .as_object_mut()
+            .unwrap();
+        after.insert("target".to_owned(), serde_json::json!("nonempty"));
+        after.insert("target_present".to_owned(), serde_json::json!(false));
+        assert_ne!(absent_nonempty_value, original);
+        let absent_nonempty = serde_json::to_string(&absent_nonempty_value).unwrap();
         assert!(serde_json::from_str::<BatchEditReceiptV2>(&absent_nonempty).is_err());
-        let missing = V2_RECEIPT.replace(",\n          \"target_present\": true", "");
+        let mut missing_value = original.clone();
+        missing_value["changes"][0]["after"]
+            .as_object_mut()
+            .unwrap()
+            .remove("target_present");
+        assert_ne!(missing_value, original);
+        let missing = serde_json::to_string(&missing_value).unwrap();
         assert!(serde_json::from_str::<BatchEditReceiptV2>(&missing).is_err());
         let null_presence =
             V2_RECEIPT.replace("\"target_present\": true", "\"target_present\": null");
+        assert_ne!(null_presence, V2_RECEIPT);
         assert!(serde_json::from_str::<BatchEditReceiptV2>(&null_presence).is_err());
         let non_boolean_presence =
             V2_RECEIPT.replace("\"target_present\": true", "\"target_present\": \"yes\"");
+        assert_ne!(non_boolean_presence, V2_RECEIPT);
         assert!(serde_json::from_str::<BatchEditReceiptV2>(&non_boolean_presence).is_err());
         let duplicate_presence = V2_RECEIPT.replace(
             "\"target_present\": true",
             "\"target_present\": true, \"target_present\": true",
         );
+        assert_ne!(duplicate_presence, V2_RECEIPT);
         assert!(serde_json::from_str::<BatchEditReceiptV2>(&duplicate_presence).is_err());
     }
 
@@ -449,13 +621,29 @@ mod tests {
         let lifted = SegmentSnapshotV2::lift_legacy(legacy);
         assert_eq!(
             json(&lifted.project_legacy().unwrap()),
-            serde_json::from_str(V1_SNAPSHOT).unwrap()
+            serde_json::from_str::<serde_json::Value>(V1_SNAPSHOT).unwrap()
         );
         let present_empty: BatchEditReceiptV2 = serde_json::from_str(V2_RECEIPT).unwrap();
         let snapshot = &present_empty.changes[0].after;
         assert!(matches!(
             snapshot.project_legacy(),
             Err(TargetStateError::PresentEmptyCannotProjectToLegacy)
+        ));
+
+        let mut invalid = snapshot.clone();
+        invalid.target = "must be present".to_owned();
+        invalid.target_present = false;
+        assert!(matches!(
+            invalid.validate(),
+            Err(TargetStateError::AbsentTargetMustBeEmpty)
+        ));
+        assert!(matches!(
+            invalid.target_state(),
+            Err(TargetStateError::AbsentTargetMustBeEmpty)
+        ));
+        assert!(matches!(
+            invalid.project_legacy(),
+            Err(TargetStateError::AbsentTargetMustBeEmpty)
         ));
     }
 }
