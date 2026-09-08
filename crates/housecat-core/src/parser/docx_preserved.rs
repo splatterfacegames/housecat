@@ -2066,11 +2066,13 @@ fn scan_text_part(
                         let paragraph = current_paragraph.take().unwrap();
                         if !paragraph.items.is_empty() {
                             graph_budget.retain_bytes(uri.len() + paragraph.path.len())?;
-                            paragraphs.push(DocxParagraph {
-                                part_uri: uri.to_string(),
-                                node_path: paragraph.path.clone(),
-                                span_ids: paragraph.span_ids,
-                            });
+                            if !paragraph.span_ids.is_empty() {
+                                paragraphs.push(DocxParagraph {
+                                    part_uri: uri.to_string(),
+                                    node_path: paragraph.path.clone(),
+                                    span_ids: paragraph.span_ids,
+                                });
+                            }
                             paragraph_manifests_v1.push(DocxParagraphManifestV1 {
                                 part_uri: uri.to_string(),
                                 paragraph_path: paragraph.path,
@@ -3445,12 +3447,18 @@ mod tests {
             );
         }
 
-        assert_eq!(document.paragraphs().len(), expected.units.len());
-        for (paragraph, manifest) in document
-            .paragraphs()
+        let text_manifests = document
+            .paragraph_manifests_v1()
             .iter()
-            .zip(document.paragraph_manifests_v1())
-        {
+            .filter(|manifest| {
+                manifest
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, DocxParagraphItemV1::TextSlot { .. }))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(document.paragraphs().len(), text_manifests.len());
+        for (paragraph, manifest) in document.paragraphs().iter().zip(text_manifests) {
             assert_eq!(paragraph.part_uri, manifest.part_uri);
             assert_eq!(paragraph.node_path, manifest.paragraph_path);
             let graph_span_ids = manifest
@@ -3541,13 +3549,18 @@ mod tests {
             r#"<w:sdt><w:sdtPr><w:alias w:val="catalog entry"/></w:sdtPr><w:sdtEndPr><w:rPr><w:b/></w:rPr></w:sdtEndPr><w:sdtContent><w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>structured source</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:sdtContent></w:sdt>"#,
         );
         let document = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
-        assert_eq!(document.paragraph_manifests_v1().len(), 1);
+        let main_manifests = document
+            .paragraph_manifests_v1()
+            .iter()
+            .filter(|manifest| manifest.part_uri == "word/document.xml")
+            .collect::<Vec<_>>();
+        assert_eq!(main_manifests.len(), 1);
+        let manifest = main_manifests[0];
         assert!(matches!(
-            document.paragraph_manifests_v1()[0].items.as_slice(),
+            manifest.items.as_slice(),
             [DocxParagraphItemV1::TextSlot { source, .. }] if source == "structured source"
         ));
-        assert!(document.paragraph_manifests_v1()[0]
-            .paragraph_path
+        assert!(manifest.paragraph_path
             .contains("}tbl[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tc[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]"));
     }
 
