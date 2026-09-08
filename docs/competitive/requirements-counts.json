@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "assessment_date": "2026-09-06",
+  "reports": {
+    "cafetran": {
+      "capability_rows": 11,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 27,
+      "total_rows": 38
+    },
+    "crowdin": {
+      "capability_rows": 11,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 38,
+      "total_rows": 49
+    },
+    "memoq": {
+      "capability_rows": 10,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 25,
+      "total_rows": 35
+    },
+    "omegat": {
+      "capability_rows": 10,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 28,
+      "total_rows": 38
+    },
+    "phrase": {
+      "capability_rows": 12,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 31,
+      "total_rows": 43
+    },
+    "smartcat": {
+      "capability_rows": 12,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 30,
+      "total_rows": 42
+    },
+    "swordfish": {
+      "capability_rows": 11,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 21,
+      "total_rows": 32
+    },
+    "trados": {
+      "capability_rows": 11,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 22,
+      "total_rows": 33
+    },
+    "transit": {
+      "capability_rows": 11,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 19,
+      "total_rows": 30
+    },
+    "weblate": {
+      "capability_rows": 12,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 29,
+      "total_rows": 41
+    },
+    "wordfast": {
+      "capability_rows": 12,
+      "parent_scenarios": 5,
+      "scenario_child_rows": 25,
+      "total_rows": 37
+    }
+  },
+  "rival_count": 11,
+  "parent_scenario_count": 55,
+  "capability_row_count": 123,
+  "scenario_child_row_count": 295,
+  "total_row_count": 418,
+  "source_derived": true,
+  "web_refresh": "not run",
+  "statuses": "all rows unassessed"
+}
