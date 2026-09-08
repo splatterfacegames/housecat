@@ -63,3 +63,26 @@ L02 is adding both regression groups. All these findings are source-review
 evidence, separate from worker test counts. Root has not merged schema9 or grid.
 The next desktop wire contract is L02-04C at2e6a39e and may dispatch only after
 independent core acceptance and integration.
+
+## Final core acceptance: 608f91a
+
+The preceding held states are historical. Independent review accepted 608f91a:
+discovery validates acknowledged dispatch/terminal pairs as well as pending
+records, and establishes authoritative project relevance before validating
+foreign actor/kind/schema metadata. Relevant contradictions still fail closed.
+Root integrated schema9 and the correction series through b370e0a.
+
+Root full-core process58624 completed successfully: 700 passed, zero failed,
+ignored or filtered; retained log core-schema9-integration.log under
+B:\housecat\artifacts\attack. Root11024 subsequently completed the workspace
+check and all three existing desktop batch regressions successfully. These
+results establish integrated core and existing adapter compatibility, not native
+grid UI delivery or application restart recovery.
+
+L02-04C is now active. Its original lease panel literal "editor" was a contract
+error: HousecatWorkspace.tsx and useNativeWorkspace.ts register
+"housecat.workspace", which nativeWorkspace.ts uses as WORKSPACE_PANEL. The
+adapter must guard that exact registered panel. Root corrected the packet and
+notified its worker before adapter acceptance. Native acceptance must exercise
+an actual owner success and post-transfer rejection with product registration;
+a helper-only test cannot establish this boundary.
