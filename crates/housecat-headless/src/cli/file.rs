@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
-use housecat_core::models::{Segment, SegmentStatus};
+use housecat_core::models::Segment;
 use housecat_core::parser::{
     BilingualParser, detect_format, parse_file_by_format,
     XliffParser, SdlXliffParser, JsonI18nParser,
@@ -78,21 +78,7 @@ pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id:
         .segments
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let mut segment = Segment::new(file_id, project_id, i as u32, s.source.clone());
-            segment.target = s.target.clone();
-            if !s.target.is_empty() {
-                segment.status = SegmentStatus::Translated;
-            }
-            if let Some(ref ctx) = s.context {
-                segment.metadata.resname = Some(ctx.clone());
-            }
-            segment.metadata.original_id = s.id.clone();
-            segment.metadata.max_length = s.max_length;
-            segment.metadata.properties = s.properties.clone();
-            segment.speaker_raw = s.speaker.clone();
-            segment
-        })
+        .map(|(i, s)| housecat_core::parser::parsed_segment_to_model(file_id, project_id, i as u32, s))
         .collect()
 }
 
@@ -656,8 +642,8 @@ mod tests {
                 id: Some("cue-1".to_string()),
                 source: "おはよう。".to_string(),
                 target: String::new(),
-                state: None,
-                notes: Vec::new(),
+                state: Some("needs-review-translation".into()),
+                notes: vec!["確認してください".into()],
                 context: Some("scene-1".to_string()),
                 max_length: Some(40),
                 speaker: Some("  Miyako  ".to_string()),
@@ -678,6 +664,12 @@ mod tests {
         assert_eq!(segments[0].metadata.resname.as_deref(), Some("scene-1"));
         assert_eq!(segments[0].metadata.original_id.as_deref(), Some("cue-1"));
         assert_eq!(segments[0].metadata.max_length, Some(40));
+        assert_eq!(segments[0].metadata.state_qualifier.as_deref(), Some("needs-review-translation"));
+        assert_eq!(segments[0].notes[0].content, "確認してください");
+        let restored = housecat_core::parser::segments_to_parsed_file(
+            &segments, parsed.format, "fixture.vtt", &Default::default());
+        assert_eq!(restored.segments[0].state, parsed.segments[0].state);
+        assert_eq!(restored.segments[0].notes, parsed.segments[0].notes);
     }
 
     // ---------------------------------------------------------------

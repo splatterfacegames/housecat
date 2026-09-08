@@ -350,57 +350,7 @@ fn format_needs_source_template(format: &str) -> bool {
     )
 }
 
-fn parsed_segment_to_model(
-    file_id: Uuid,
-    project_id: Uuid,
-    index: u32,
-    parsed: &crate::parser::ParsedSegment,
-) -> Segment {
-    let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
-    segment.target = parsed.target.clone();
-    if !parsed.target.is_empty() {
-        segment.status = crate::models::SegmentStatus::Translated;
-    }
-    if let Some(state) = &parsed.state {
-        segment.metadata.state_qualifier = Some(state.clone());
-        segment
-            .metadata
-            .properties
-            .insert("state".to_string(), state.clone());
-    }
-    if let Some(ctx) = &parsed.context {
-        segment.metadata.resname = Some(ctx.clone());
-    }
-    segment.metadata.original_id = parsed.id.clone();
-    segment.metadata.max_length = parsed.max_length;
-    segment
-        .metadata
-        .properties
-        .extend(parsed.properties.clone());
-    segment.notes = parsed
-        .notes
-        .iter()
-        .map(|note| crate::models::SegmentNote::new(note.clone(), crate::models::NoteType::Comment))
-        .collect();
-    segment
-}
-
-fn model_to_parsed_segment(segment: &Segment) -> crate::parser::ParsedSegment {
-    let mut properties = segment.metadata.properties.clone();
-    let explicit_state = properties.remove("state");
-    let state = segment.metadata.state_qualifier.clone().or(explicit_state);
-    crate::parser::ParsedSegment {
-        id: segment.metadata.original_id.clone(),
-        source: segment.source.clone(),
-        target: segment.target.clone(),
-        state,
-        notes: segment.notes.iter().map(|n| n.content.clone()).collect(),
-        context: segment.metadata.resname.clone(),
-        max_length: segment.metadata.max_length,
-        speaker: None,
-        properties,
-    }
-}
+use housecat_core::parser::{model_to_parsed_segment, parsed_segment_to_model};
 
 fn parsed_file_from_database(file_info: &ProjectFile, segments: &[Segment]) -> ParsedFile {
     ParsedFile {
