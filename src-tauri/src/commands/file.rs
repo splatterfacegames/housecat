@@ -427,15 +427,20 @@ pub async fn import_tmx(
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
 
-    housecat_core::services::tmx_io::import_tmx(
-        &state.db, tm_uuid, &path,
-        Some(&|progress| {
-            let _ = window.emit("tm-import-progress", TmImportProgress {
-                processed: progress.processed, total: progress.total,
-                percentage: progress.percentage, message: progress.message,
-            });
-        }),
-    ).map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::tmx_io::import_tmx(
+            &db, tm_uuid, &path,
+            Some(&|progress| {
+                let _ = window.emit("tm-import-progress", TmImportProgress {
+                    processed: progress.processed, total: progress.total,
+                    percentage: progress.percentage, message: progress.message,
+                });
+            }),
+        ).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -527,8 +532,13 @@ pub async fn export_tmx(
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&output_path);
 
-    housecat_core::services::tmx_io::export_tmx(&state.db, tm_uuid, &path)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::tmx_io::export_tmx(&db, tm_uuid, &path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
