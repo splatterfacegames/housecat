@@ -1,0 +1,6 @@
+# Synthetic fixture created for L08-02 correction on 2026-09-08.
+# Provenance: hand-authored GNU gettext PO syntax; no rival or customer content.
+msgid "One"
+msgid_plural "Many"
+msgstr[0] "\nOne"
+msgstr[1] "many"

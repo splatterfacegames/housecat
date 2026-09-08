@@ -3,7 +3,7 @@
 //! Parses .po and .pot files used in GNU gettext internationalization.
 //! Format specification: https://www.gnu.org/software/gettext/manual/html_node/PO-Files.html
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -20,6 +20,36 @@ pub struct PoParser;
 /// A PO plural index is an integer in the file, so it must never drive an
 /// unbounded allocation while parsing untrusted input.
 const MAX_PO_PLURAL_INDEX: usize = 10_000;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct PoEntryIdentity {
+    context: Option<String>,
+    msgid: String,
+    msgid_plural: Option<String>,
+}
+
+impl PoEntryIdentity {
+    fn from_segment(segment: &ParsedSegment) -> Self {
+        Self {
+            context: segment.context.clone(),
+            msgid: segment.source.clone(),
+            msgid_plural: segment.properties.get("msgid_plural").cloned(),
+        }
+    }
+}
+
+struct PoTemplateBlock {
+    body: String,
+    separator: String,
+}
+
+enum PoTemplateField {
+    Context,
+    Msgid,
+    MsgidPlural,
+    Msgstr,
+    MsgstrPlural(usize),
+}
 
 impl PoParser {
     pub fn new() -> Self {
@@ -83,15 +113,10 @@ impl PoParser {
         // Split into multiple lines
         let mut result = format!("{prefix} \"\"\n");
 
+        let newline_count = escaped.matches("\\n").count();
         for (i, part) in escaped.split("\\n").enumerate() {
-            if i > 0 || !part.is_empty() {
-                let suffix = if i < escaped.matches("\\n").count() {
-                    "\\n"
-                } else {
-                    ""
-                };
-                result.push_str(&format!("\"{part}{suffix}\"\n"));
-            }
+            let suffix = if i < newline_count { "\\n" } else { "" };
+            result.push_str(&format!("\"{part}{suffix}\"\n"));
         }
 
         result
@@ -494,40 +519,61 @@ impl BilingualParser for PoParser {
             }
         }
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
-            let newline = if file
-                .metadata
-                .properties
-                .get(super::SOURCE_NEWLINE_KEY)
-                .map(String::as_str)
-                == Some("crlf")
-            {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let normalized = template.replace("\r\n", "\n");
-            let had_terminal_newline = normalized.ends_with('\n');
-            let mut blocks = Vec::new();
-            let mut segment_index = 0usize;
+            let mut segments_by_identity = HashMap::new();
+            for segment in &file.segments {
+                let identity = PoEntryIdentity::from_segment(segment);
+                if segments_by_identity.insert(identity, segment).is_some() {
+                    return Err(ParserError::InvalidFormat(
+                        "duplicate PO entry identity cannot be written safely".to_string(),
+                    ));
+                }
+            }
+
+            let mut output = String::with_capacity(template.len());
             let mut header_seen = false;
-            for block in normalized.split("\n\n") {
-                let has_msgid = block.lines().any(|line| line.starts_with("msgid \""));
-                let is_header = !header_seen && block.lines().any(|line| line == "msgid \"\"");
+            let mut used = HashSet::new();
+            for block in split_template_blocks(template) {
+                let has_msgid = block
+                    .body
+                    .lines()
+                    .any(|line| line.trim().starts_with("msgid \""));
+                let is_header =
+                    !header_seen && block.body.lines().any(|line| line.trim() == "msgid \"\"");
                 if is_header {
                     header_seen = true;
+                    output.push_str(&block.body);
+                    output.push_str(&block.separator);
+                    continue;
                 }
-                if has_msgid && !is_header {
-                    if let Some(segment) = file.segments.get(segment_index) {
-                        blocks.push(replace_msgstr(block, segment)?);
-                        segment_index += 1;
-                        continue;
-                    }
+                if !has_msgid {
+                    output.push_str(&block.body);
+                    output.push_str(&block.separator);
+                    continue;
                 }
-                blocks.push(block.to_string());
+
+                let original = parse_template_entry(&block.body)?;
+                let identity = PoEntryIdentity::from_segment(&original);
+                let Some(segment) = segments_by_identity.get(&identity) else {
+                    return Err(ParserError::InvalidFormat(
+                        "PO template entry has no matching parsed segment".to_string(),
+                    ));
+                };
+                if !used.insert(identity) {
+                    return Err(ParserError::InvalidFormat(
+                        "duplicate PO template entry identity cannot be written safely".to_string(),
+                    ));
+                }
+                if plural_targets_unchanged(&original, segment) {
+                    output.push_str(&block.body);
+                } else {
+                    output.push_str(&replace_msgstr(&block.body, segment)?);
+                }
+                output.push_str(&block.separator);
             }
-            let mut output = blocks.join(&format!("{newline}{newline}"));
-            if had_terminal_newline && !output.ends_with(newline) {
-                output.push_str(newline);
+            if used.len() != segments_by_identity.len() {
+                return Err(ParserError::InvalidFormat(
+                    "parsed PO segments do not match the source template".to_string(),
+                ));
             }
             std::fs::write(path, output)?;
             return Ok(());
@@ -644,8 +690,161 @@ impl BilingualParser for PoParser {
     }
 }
 
+fn parse_template_entry(block: &str) -> ParserResult<ParsedSegment> {
+    let mut context = None;
+    let mut msgid = String::new();
+    let mut msgid_plural = None;
+    let mut msgstr = String::new();
+    let mut msgstr_plural = BTreeMap::new();
+    let mut field = None;
+
+    for raw_line in block.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(quoted) = extract_quoted(line, "msgctxt") {
+            context = Some(PoParser::unescape(&quoted));
+            field = Some(PoTemplateField::Context);
+        } else if let Some(quoted) = extract_quoted(line, "msgid_plural") {
+            msgid_plural = Some(PoParser::unescape(&quoted));
+            field = Some(PoTemplateField::MsgidPlural);
+        } else if let Some(quoted) = extract_quoted(line, "msgid") {
+            msgid = PoParser::unescape(&quoted);
+            field = Some(PoTemplateField::Msgid);
+        } else if line.starts_with("msgstr[") {
+            let (index, value) = PoParser::parse_plural_msgstr(line)?;
+            if msgstr_plural.insert(index, value).is_some() {
+                return Err(ParserError::InvalidFormat(format!(
+                    "duplicate PO template plural form index: {index}"
+                )));
+            }
+            field = Some(PoTemplateField::MsgstrPlural(index));
+        } else if let Some(quoted) = extract_quoted(line, "msgstr") {
+            msgstr = PoParser::unescape(&quoted);
+            field = Some(PoTemplateField::Msgstr);
+        } else if line.starts_with('"') && line.ends_with('"') && line.len() >= 2 {
+            let value = PoParser::unescape(&line[1..line.len() - 1]);
+            match field.as_ref() {
+                Some(PoTemplateField::Context) => context
+                    .as_mut()
+                    .ok_or_else(|| ParserError::InvalidFormat("missing PO context".to_string()))?
+                    .push_str(&value),
+                Some(PoTemplateField::Msgid) => msgid.push_str(&value),
+                Some(PoTemplateField::MsgidPlural) => msgid_plural
+                    .as_mut()
+                    .ok_or_else(|| {
+                        ParserError::InvalidFormat("missing PO plural source".to_string())
+                    })?
+                    .push_str(&value),
+                Some(PoTemplateField::Msgstr) => msgstr.push_str(&value),
+                Some(PoTemplateField::MsgstrPlural(index)) => msgstr_plural
+                    .get_mut(index)
+                    .ok_or_else(|| {
+                        ParserError::InvalidFormat("missing PO plural target".to_string())
+                    })?
+                    .push_str(&value),
+                None => {
+                    return Err(ParserError::InvalidFormat(
+                        "PO continuation has no field".to_string(),
+                    ));
+                }
+            }
+        } else {
+            return Err(ParserError::InvalidFormat(format!(
+                "unrecognized PO template line: {raw_line}"
+            )));
+        }
+    }
+
+    if msgid.is_empty() && msgid_plural.is_none() {
+        return Err(ParserError::InvalidFormat(
+            "PO template entry has no identifiable source".to_string(),
+        ));
+    }
+    let mut properties = std::collections::HashMap::new();
+    if let Some(plural) = msgid_plural {
+        properties.insert("msgid_plural".to_string(), plural);
+    }
+    for (index, target) in msgstr_plural {
+        properties.insert(format!("msgstr_{index}"), target);
+    }
+    let target = if properties.contains_key("msgid_plural") {
+        properties.get("msgstr_0").cloned().unwrap_or_default()
+    } else {
+        msgstr
+    };
+    Ok(ParsedSegment {
+        id: context.clone(),
+        source: msgid,
+        target,
+        state: None,
+        notes: Vec::new(),
+        context,
+        max_length: None,
+        speaker: None,
+        properties,
+    })
+}
+
+fn split_template_blocks(template: &str) -> Vec<PoTemplateBlock> {
+    let mut blocks = Vec::new();
+    let mut body = String::new();
+    let mut separator = String::new();
+
+    for line in template.split_inclusive('\n') {
+        let content = line
+            .strip_suffix('\n')
+            .and_then(|without_lf| without_lf.strip_suffix('\r').or(Some(without_lf)))
+            .unwrap_or(line);
+        if content.trim().is_empty() {
+            if body.is_empty() {
+                // Preserve leading whitespace as part of the first block.
+                body.push_str(line);
+            } else {
+                separator.push_str(line);
+            }
+        } else {
+            if !separator.is_empty() {
+                blocks.push(PoTemplateBlock {
+                    body: std::mem::take(&mut body),
+                    separator: std::mem::take(&mut separator),
+                });
+            }
+            body.push_str(line);
+        }
+    }
+    if !body.is_empty() || !separator.is_empty() {
+        blocks.push(PoTemplateBlock { body, separator });
+    }
+    blocks
+}
+
+fn plural_targets_unchanged(original: &ParsedSegment, segment: &ParsedSegment) -> bool {
+    if original.properties.contains_key("msgid_plural") {
+        original.target == segment.target
+            && PoParser::plural_indices(&original.properties).ok()
+                == PoParser::plural_indices(&segment.properties).ok()
+            && PoParser::plural_indices(&original.properties)
+                .ok()
+                .is_some_and(|indices| {
+                    indices.into_iter().all(|index| {
+                        original.properties.get(&format!("msgstr_{index}"))
+                            == segment.properties.get(&format!("msgstr_{index}"))
+                    })
+                })
+    } else {
+        original.target == segment.target
+    }
+}
+
 fn replace_msgstr(block: &str, segment: &ParsedSegment) -> ParserResult<String> {
-    let mut lines: Vec<String> = block.lines().map(str::to_string).collect();
+    let newline = if block.contains("\r\n") { "\r\n" } else { "\n" };
+    let had_terminal_newline = block.ends_with('\n');
+    let mut lines: Vec<String> = block
+        .split_terminator('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+        .collect();
     let plural = segment.properties.contains_key("msgid_plural");
     let indices = if plural {
         PoParser::plural_indices(&segment.properties)?
@@ -687,9 +886,12 @@ fn replace_msgstr(block: &str, segment: &ParsedSegment) -> ParserResult<String> 
             segment.target.clone()
         };
         let rendered = PoParser::format_multiline(&prefix, &value);
-        let replacement: Vec<String> = rendered.lines().map(str::to_string).collect();
+        let replacement: Vec<String> = rendered
+            .split_terminator('\n')
+            .map(str::to_string)
+            .collect();
         let mut end = pos + 1;
-        while end < lines.len() && lines[end].starts_with('"') {
+        while end < lines.len() && lines[end].trim_start().starts_with('"') {
             end += 1;
         }
         lines.splice(pos..end, replacement);
@@ -697,7 +899,11 @@ fn replace_msgstr(block: &str, segment: &ParsedSegment) -> ParserResult<String> 
             break;
         }
     }
-    Ok(lines.join("\n"))
+    let mut output = lines.join(newline);
+    if had_terminal_newline {
+        output.push_str(newline);
+    }
+    Ok(output)
 }
 
 /// Extract quoted string from a line like 'prefix "content"'
@@ -977,6 +1183,59 @@ msgstr "old"
         // Without nplurals the parser can validate only represented forms; a
         // later PO validator must decide whether an absent index is required.
         assert_eq!(parsed.segments[0].state.as_deref(), Some("translated"));
+    }
+
+    #[test]
+    fn template_structure_and_multiline_targets_preserve_noop_and_edit_scope() {
+        let parser = PoParser::new();
+        let temp = tempfile::tempdir().unwrap();
+
+        let whitespace = std::fs::read(fixture_path("po-whitespace-separator.input.po")).unwrap();
+        let whitespace_parsed = parser.parse_bytes(&whitespace).unwrap();
+        assert_eq!(whitespace_parsed.segments.len(), 2);
+        let whitespace_output = temp.path().join("whitespace.po");
+        parser
+            .write_file(&whitespace_output, &whitespace_parsed)
+            .unwrap();
+        assert_python_fixture_oracle("po-noop-whitespace-separator", &whitespace_output);
+
+        let leading = std::fs::read(fixture_path("po-leading-newline.input.po")).unwrap();
+        let mut leading_parsed = parser.parse_bytes(&leading).unwrap();
+        assert_eq!(leading_parsed.segments[0].target, "\nOne");
+        let leading_output = temp.path().join("leading.po");
+        parser.write_file(&leading_output, &leading_parsed).unwrap();
+        assert_python_fixture_oracle("po-noop-leading-newline", &leading_output);
+        leading_parsed.segments[0].target = "\nChanged".into();
+        let leading_edited = temp.path().join("leading-edited.po");
+        parser.write_file(&leading_edited, &leading_parsed).unwrap();
+        assert_eq!(
+            parser.parse_file(&leading_edited).unwrap().segments[0].target,
+            "\nChanged"
+        );
+
+        let indented =
+            "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[0] \"\"\n  \"One\"\nmsgstr[1] \"many\"\n";
+        let mut indented_parsed = parser.parse_bytes(indented.as_bytes()).unwrap();
+        indented_parsed.segments[0].target = "Changed".into();
+        let indented_output = temp.path().join("indented-edited.po");
+        parser
+            .write_file(&indented_output, &indented_parsed)
+            .unwrap();
+        let indented_reparsed = parser.parse_file(&indented_output).unwrap();
+        assert_eq!(indented_reparsed.segments[0].target, "Changed");
+        assert_eq!(
+            indented_reparsed.segments[0]
+                .properties
+                .get("msgstr_1")
+                .map(String::as_str),
+            Some("many")
+        );
+
+        let crlf = b"msgid \"One\"\r\nmsgid_plural \"Many\"\r\nmsgstr[0] \"one\"\r\nmsgstr[1] \"many\"\r\n";
+        let crlf_parsed = parser.parse_bytes(crlf).unwrap();
+        let crlf_output = temp.path().join("crlf.po");
+        parser.write_file(&crlf_output, &crlf_parsed).unwrap();
+        assert_eq!(std::fs::read(&crlf_output).unwrap(), crlf);
     }
 
     #[test]

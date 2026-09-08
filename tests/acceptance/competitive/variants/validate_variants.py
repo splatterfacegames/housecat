@@ -133,6 +133,29 @@ def assert_po_noop_sparse(actual: Path) -> None:
         fail("sparse PO changed present forms, empty form, or index set")
 
 
+def assert_po_noop_whitespace_separator(actual: Path) -> None:
+    source = ROOT / "po-whitespace-separator.input.po"
+    expected = ROOT / "po-whitespace-separator.noop.expected.po"
+    if source.read_bytes() != expected.read_bytes() or actual.read_bytes() != expected.read_bytes():
+        fail("whitespace-separated PO no-op differs byte-for-byte from expected")
+    entries = po_entries(actual)
+    if len(entries) != 3:
+        fail("whitespace separator did not retain header plus two entries")
+    if entries[1].get("msgstr_plural") != {0: "UN", 1: "UNS"}:
+        fail("first whitespace-separated plural entry changed")
+    if entries[2].get("msgstr_plural") != {0: "DEUX", 1: "DEUXS"}:
+        fail("second whitespace-separated plural entry changed")
+
+
+def assert_po_noop_leading_newline(actual: Path) -> None:
+    source = ROOT / "po-leading-newline.input.po"
+    expected = ROOT / "po-leading-newline.noop.expected.po"
+    if source.read_bytes() != expected.read_bytes() or actual.read_bytes() != expected.read_bytes():
+        fail("leading-newline PO no-op differs byte-for-byte from expected")
+    if po_entries(actual)[0].get("msgstr_plural") != {0: "\nOne", 1: "many"}:
+        fail("leading newline was not retained in plural form zero")
+
+
 def assert_json_noop(actual: Path) -> None:
     before = json_tree(ROOT / "json-typed.input.json")
     if before != json_tree(ROOT / "json-typed.noop.expected.json"):
@@ -175,6 +198,8 @@ def main(argv: list[str]) -> None:
         "po-noop": (assert_po_noop, ROOT / "po-all-forms.noop.expected.po"),
         "po-edit-variant-1": (assert_po_edit_variant_1, ROOT / "po-all-forms.edit-variant-1.expected.po"),
         "po-noop-sparse": (assert_po_noop_sparse, ROOT / "po-sparse-empty.noop.expected.po"),
+        "po-noop-whitespace-separator": (assert_po_noop_whitespace_separator, ROOT / "po-whitespace-separator.noop.expected.po"),
+        "po-noop-leading-newline": (assert_po_noop_leading_newline, ROOT / "po-leading-newline.noop.expected.po"),
         "json-noop": (assert_json_noop, ROOT / "json-typed.noop.expected.json"),
         "json-edit-title": (assert_json_edit_title, ROOT / "json-typed.edit-title.expected.json"),
         "json-icu-message": (assert_json_icu_message, ROOT / "icu-message.edit.expected.json"),
