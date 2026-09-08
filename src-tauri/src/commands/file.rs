@@ -352,6 +352,8 @@ fn format_needs_source_template(format: &str) -> bool {
 }
 
 use housecat_core::parser::parsed_segment_to_model;
+#[cfg(test)]
+use housecat_core::parser::model_to_parsed_segment;
 
 fn parsed_file_from_database(
     file_info: &ProjectFile,
