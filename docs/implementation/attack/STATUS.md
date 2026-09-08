@@ -4,6 +4,21 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Safe close integrated; density and presence foundations active
+
+Safe recovery-blocked close is integrated as `7c700be` after independent source
+acceptance. The author reports282 focused tests, typecheck and lint passed;
+root native close verification is pending. Recovery presentation corrections
+are integrated through `ac76074` with34 author tests, also pending native rebuild.
+A42-segment native baseline found zero complete rows at1024x768 and two at1400x900,
+plus stale virtual heights after resizing. See
+`docs/acceptance/competitive/2026-09-09-native-editor-density-baseline.md`.
+Adaptive allocation and row measurement fixes are assigned. PacketL02-05B at
+`9c4f5d2` reserves schema10 for an isolated target-presence storage foundation;
+implementation is active and must remain behind the combined archive/cutover
+release gate. Archive ownership/inventory and DOCX target graph corrections
+continue independently; no full-plan completion or rival parity is claimed.
+
 ## Native keyboard and withheld-response recovery verified
 
 Recovery keyboard corrections are integrated through `4668613`; independent
