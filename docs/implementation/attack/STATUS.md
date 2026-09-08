@@ -4,6 +4,18 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native restart fixtures generated and checked
+
+Generator `7158bf3` is integrated as `c52b2ba`. Root session2847 exited0,
+emitting pending-grid, completed-applied and completed-rejected SQLite files
+under `B:\housecat\artifacts\attack\native-recovery-fixtures-01`.
+Provenance confirms unchanged tested source. Independent read-only SQLite
+checks passed integrity, exact manifest hashes and operation identities,
+expected pending/completed states, null acknowledgement timestamps and removal
+of the test completion-failure trigger. Results are in
+`independent-prelaunch-checks.json`. No native recovery UI has consumed these
+fixtures yet; expected core outcomes are not native observations.
+
 ## Shared header merged and native compact fixes verified
 
 Upstream PR #35 is merged as `9b0014c`; Housecat pins both frontend and Rust host
