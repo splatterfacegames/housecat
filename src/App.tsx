@@ -42,6 +42,13 @@ import { BatchRecoveryStatus } from './components/recovery/BatchRecoveryStatus';
 
 import { GlobalDialogs } from './components/layout/GlobalDialogs';
 
+function permitsRecoveryKey(event: KeyboardEvent): boolean {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'c') return true;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  return ['Tab', 'Enter', ' ', 'Spacebar', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'Home', 'End', 'PageUp', 'PageDown'].includes(event.key);
+}
+
 function App() {
   const effectiveTheme = useAppTheme();
   const {
@@ -118,8 +125,9 @@ function App() {
           return;
         }
       }
-      if (event.target instanceof Element
-        && event.target.closest('[data-native-recovery-surface], [data-native-recovery]')) return;
+      const recoveryTarget = event.target instanceof Element
+        && event.target.closest('[data-native-recovery-surface], [data-native-recovery-control], [data-native-recovery]');
+      if (recoveryTarget && (!(event instanceof KeyboardEvent) || permitsRecoveryKey(event))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };

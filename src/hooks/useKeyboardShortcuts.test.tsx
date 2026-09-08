@@ -202,6 +202,23 @@ it('does not let the global MT shortcut insert after result ownership changes', 
   expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
 });
 
+it('does not run global commands on the native recovery surface while preserving browser copy', () => {
+  render(<><Harness /><div data-native-recovery-surface><button type="button">Recovery control</button></div></>);
+  const target = screen.getByRole('textbox', { name: 'target' });
+  const recovery = screen.getByRole('button', { name: 'Recovery control' });
+
+  fireEvent.keyDown(target, { key: 'k', ctrlKey: true });
+  expect(mocks.toggleCommandPalette).toHaveBeenCalledOnce();
+  mocks.toggleCommandPalette.mockClear();
+
+  fireEvent.keyDown(recovery, { key: 'k', ctrlKey: true });
+  expect(mocks.toggleCommandPalette).not.toHaveBeenCalled();
+
+  const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+  recovery.dispatchEvent(copy);
+  expect(copy.defaultPrevented).toBe(false);
+});
+
 it('does not insert a result after the live selection changes synchronously', () => {
   render(<Harness />);
   const target = document.querySelector('textarea')!;

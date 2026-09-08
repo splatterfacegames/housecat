@@ -112,6 +112,10 @@ describe('App batch recovery freeze', () => {
     const summary = screen.getByText('Show technical details');
     fireEvent.keyDown(retry, { key: 'Tab' });
     expect(document.activeElement).toBe(summary);
+    expect(fireEvent.keyDown(summary, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(summary, { key: ' ', code: 'Space' })).toBe(true);
+    expect(fireEvent.keyDown(summary, { key: 'c', ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(summary, { key: 'k', ctrlKey: true })).toBe(false);
     fireEvent.click(summary);
     expect(summary.closest('details')?.open).toBe(true);
     expect(screen.getByRole('alert').textContent).toContain('operation-1');

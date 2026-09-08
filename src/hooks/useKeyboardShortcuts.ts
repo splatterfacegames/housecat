@@ -95,6 +95,12 @@ export function useKeyboardShortcuts() {
     // that emitted compositionstart; focus departure and unmount clear it.
     if (isComposing(e) || compositionTargetRef.current === e.target) return;
 
+    // Frozen native recovery has its own small keyboard surface. Its owning
+    // event boundary decides which browser gestures remain available; global
+    // editor and palette commands must never act on those controls.
+    const eventTarget = e.target instanceof Element ? e.target : null;
+    if (eventTarget?.closest('[data-native-recovery-surface], [data-native-recovery-control], [data-native-recovery]')) return;
+
     const isMod = e.ctrlKey || e.metaKey;
     // Read overlay state at event time. A stale listener from a replaced tree
     // must not consume keystrokes belonging to a modal or command palette.
