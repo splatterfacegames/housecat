@@ -4,6 +4,24 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Programme registry dispatched; first TMX hardening checks terminal
+
+Root process 55169 exited 0: 26 core TMX tests and seven MCP TMX tests passed,
+including the 100,001-unit round trip and no-write import regressions. Evidence:
+`tmx-hardened-core-tests.log` and `tmx-hardened-mcp-tests.log` under the attack
+artifact directory. This verifies `49039a2`; the additional root-boundary and
+CDATA defects identified below remain assigned for correction, not accepted.
+Root currently has no live Cargo or Python test handle. The grid-store lane
+retains the frontend lease for its three review corrections.
+
+Packet `L01-04A.md` was committed in `c4d0b3b` and dispatched to the dedicated
+`attack/programme-registry` worktree. It creates lossless pinned input indexes,
+scopes applicability identities, validates source membership and records plan
+reconciliation obligations. It explicitly keeps the programme denominator
+incomplete and cannot certify runtime results or infer dispatch readiness.
+The later metrics crosswalk, native evidence acquisition, actual benchmark
+execution and complete acceptance evaluators remain required.
+
 ## Integrated grid checks and remaining review findings
 
 L02-04D source `3ee23be4` is integrated as `5f98fa9`, with grid outcome/undo/retry
