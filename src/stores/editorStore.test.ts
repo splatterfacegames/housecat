@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/ui/Toast';
 import { projectApi, segmentApi, SegmentRevisionConflict } from '../lib/api';
 import { batchEditApi } from '../lib/batchEditApi';
-import type { BatchEditReceipt, BatchRecoveryState, BatchSegmentEditRequest, GridPropagationRequest, RecoverableBatchRequest, RecoveredPropagation, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
+import type { BatchEditOutcome, BatchEditReceipt, BatchRecoveryState, BatchSegmentEditRequest, GridPropagationRequest, RecoverableBatchRequest, RecoveredPropagation, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
 import type { SegmentSnapshot } from '../types/operation';
 import { registerEditorNativeBindingProvider, settleEditorWrites, useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
@@ -4138,9 +4138,11 @@ describe('editor store', () => {
   });
 
   it.each([
-    ['applied', canonicalDirectRecoveryRequest(), recoveryAppliedOutcome()],
-    ['conflict', canonicalDirectRecoveryRequest(), { conflict: { entity_ids: [RECOVERY_TARGET] } }],
-    ['rejected', canonicalDirectRecoveryRequest([]), { rejected: { code: 'empty_batch', message: 'batch is empty' } }],
+    ['applied', canonicalDirectRecoveryRequest(), recoveryAppliedOutcome() as BatchEditOutcome],
+    ['conflict', canonicalDirectRecoveryRequest(), { conflict: { entity_ids: [RECOVERY_TARGET] } } as BatchEditOutcome],
+    ['rejected', canonicalDirectRecoveryRequest([]), {
+      rejected: { code: 'empty_batch', message: 'batch is empty' },
+    } as BatchEditOutcome],
   ] as const)('retains a reconciled %s notice when acknowledgement commits but its response is lost', async (
     _name, request, outcome,
   ) => {
