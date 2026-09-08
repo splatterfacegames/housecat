@@ -4,7 +4,7 @@ import type { DockLayout } from '@jethac/tools-frontend-stack/ui';
 import { createNativeWorkspace, type NativeWorkspace, type NativeWorkspaceState } from '../lib/nativeWorkspace';
 import { registerEditorIntentDispatcher } from '../lib/editorCommands';
 import { registerLogoutDispatcher } from '../lib/sessionCommands';
-import { registerDetachDispatcher } from '../lib/windowCommands';
+import { registerWindowCommands } from '../lib/windowCommands';
 import { isTauri } from '../lib/tauri';
 import { editorToolIds, editorToolPanelId } from '../components/workspace/editorToolPanels';
 
@@ -79,7 +79,11 @@ export function useNativeWorkspace(enabled: boolean) {
       stopState = current.subscribe(() => { if (active) setState(current.getState()); });
       stopDispatch = registerEditorIntentDispatcher(current.dispatchIntent);
       stopLogout = registerLogoutDispatcher(current.requestLogout);
-      stopDetach = registerDetachDispatcher(panelId => current.detachPanel(panelId));
+      stopDetach = registerWindowCommands({
+        getHost: () => current.getState().host,
+        isReady: () => current.getState().ready,
+        isBusy: () => current.getState().busy,
+      });
       setState(current.getState());
       void (async () => {
         const stop = await nativeWindow.onCloseRequested(event => {

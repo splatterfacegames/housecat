@@ -6,6 +6,7 @@
  */
 
 import { create } from 'zustand';
+import { createPendingWrites } from '@jethac/tools-frontend-stack/host';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
@@ -27,23 +28,15 @@ let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
 let committedRefreshRequest = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
-const pendingConfirmations = new Set<Promise<void>>();
+const pendingWrites = createPendingWrites();
 function trackConfirmation(task: () => Promise<void>): Promise<void> {
-  const pending = task();
-  pendingConfirmations.add(pending);
-  const cleanup = () => { pendingConfirmations.delete(pending); };
-  void pending.then(cleanup, cleanup);
-  return pending;
+  return pendingWrites.track(task());
 }
 
 /** A native handoff must include accepted writes even when the buffer is clean. */
 export async function settleEditorWrites(): Promise<boolean> {
-  let waited = false;
-  while (mutationTails.size || pendingConfirmations.size) {
-    waited = true;
-    const results = await Promise.allSettled([...mutationTails.values(), ...pendingConfirmations]);
-    if (results.some(result => result.status === 'rejected' || result.value === false)) return false;
-  }
+  const waited = pendingWrites.pendingCount > 0;
+  if (!await pendingWrites.settle()) return false;
   const state = useEditorStore.getState();
   return !state.committedConflict && !(waited && state.error);
 }
@@ -98,6 +91,7 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   // queueing every later mutation behind it.
   const next = previous ? previous.then(task, task) : task();
   mutationTails.set(key, next);
+  pendingWrites.track(next);
   const cleanup = () => {
     if (mutationTails.get(key) === next) {
       mutationTails.delete(key);

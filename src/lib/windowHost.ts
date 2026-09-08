@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { createTauriWindowHost, type WindowHostOptions, type WindowHostSession } from '@jethac/tools-frontend-stack/host';
+import { createHandoffGuard, createTauriWindowHost, type WindowHostOptions, type WindowHostSession } from '@jethac/tools-frontend-stack/host';
 import type { ProjectTransition } from '../stores/projectStore';
 
 export interface HousecatWindowHostState {
@@ -43,17 +43,16 @@ export function createHousecatWindowHost(options: HousecatWindowHostOptions) {
   };
   const fail = (error: unknown) => publish({ error: error instanceof Error ? error.message : String(error) });
   const createHost = options.createHost ?? ((config: WindowHostOptions) => createTauriWindowHost({ ...config, invoke }));
+  const handoff = createHandoffGuard({
+    getHost: () => disposed ? null : raw,
+    isReady: () => state.ready,
+    flushDraft: options.flushDraft,
+    isDraftDirty: options.isDraftDirty,
+    onBusyChange: busy => publish({ busy, ...(busy ? { error: null } : {}) }),
+    onError: fail,
+  });
   async function guarded(operation: (host: WindowHostSession) => Promise<void>, allowBeforeReady = false): Promise<void> {
-    if (disposed || !raw) throw new Error('Window host is unavailable');
-    if (state.busy || (!allowBeforeReady && !state.ready)) throw new Error('Window host is not ready');
-    const host = raw;
-    publish({ busy: true, error: null });
-    try {
-      if (!await options.flushDraft() || options.isDraftDirty()) throw new Error('Save the current draft before moving panels or changing projects');
-      if (disposed || host !== raw) throw new Error('Window host is unavailable');
-      await operation(host);
-    } catch (error) { fail(error); throw error; }
-    finally { publish({ busy: false }); }
+    await handoff.run(operation, { allowBeforeReady });
   }
   function wrap(host: WindowHostSession): WindowHostSession {
     const current = async (operation: () => Promise<void>) => {
@@ -144,7 +143,7 @@ export function createHousecatWindowHost(options: HousecatWindowHostOptions) {
   }
   function dispose(): void {
     if (disposed) return;
-    disposed = true; raw?.dispose(); raw = null;
+    disposed = true; handoff.dispose(); raw?.dispose(); raw = null;
     state = { ...state, host: null, loading: false, ready: false, busy: false };
     listeners.clear();
   }

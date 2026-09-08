@@ -1,8 +1,9 @@
+import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHousecatActions, housecatMenus, selectEditorFile } from './actions';
 import { registerEditorIntentDispatcher } from '../../lib/editorCommands';
 import { registerLogoutDispatcher } from '../../lib/sessionCommands';
-import { registerDetachDispatcher } from '../../lib/windowCommands';
+import { registerWindowCommands } from '../../lib/windowCommands';
 import { useAuthStore } from '../../stores/authStore';
 import { toast } from '../ui/Toast';
 import { useUIStore } from '../../stores/uiStore';
@@ -72,7 +73,7 @@ describe('HouseCat action catalog', () => {
   it('detaches through the registered native dispatcher', async () => {
     useProjectStore.setState({ currentProject: { id: 'project' } as Project });
     const detachPanel = vi.fn().mockResolvedValue(undefined);
-    const stop = registerDetachDispatcher(detachPanel);
+    const stop = registerTestWindow(detachPanel);
     try {
       const detach = createHousecatActions().find(action => action.id === 'detach-workspace');
       expect(detach?.disabledReason).toBeUndefined();
@@ -85,7 +86,7 @@ describe('HouseCat action catalog', () => {
 
   it('surfaces a refused detach rather than throwing past the caller', async () => {
     useProjectStore.setState({ currentProject: { id: 'project' } as Project });
-    const stop = registerDetachDispatcher(() =>
+    const stop = registerTestWindow(() =>
       Promise.reject(new Error('Save the current draft before moving panels')));
     const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
     try {
@@ -165,3 +166,8 @@ it('keeps account authentication when the menu logout cannot release detached wi
     expect(report).toHaveBeenCalledWith('children remain');
   } finally { remove(); logout.mockRestore(); save.mockRestore(); report.mockRestore(); }
 });
+
+function registerTestWindow(detachPanel: (id: string) => Promise<void>) {
+  const host = { identity: { secondary: false }, ownedPanelIds: ['housecat.workspace'], detachPanel } as unknown as WindowHostSession;
+  return registerWindowCommands({ getHost: () => host, isReady: () => true, isBusy: () => false });
+}

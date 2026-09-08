@@ -5010,7 +5010,7 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 [[package]]
 name = "tools-frontend-contracts"
 version = "0.1.0"
-source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=a1c75dcc2127453443f25007a966428fb526f9d0#a1c75dcc2127453443f25007a966428fb526f9d0"
 dependencies = [
  "flatbuffers",
  "serde",
@@ -5020,7 +5020,7 @@ dependencies = [
 [[package]]
 name = "tools-frontend-host-tauri"
 version = "0.1.0"
-source = "git+https://github.com/jethac/tools-frontend-stack?rev=bdade495f02b27203bf3b9b80396a93f10e63c14#bdade495f02b27203bf3b9b80396a93f10e63c14"
+source = "git+https://github.com/jethac/tools-frontend-stack?rev=a1c75dcc2127453443f25007a966428fb526f9d0#a1c75dcc2127453443f25007a966428fb526f9d0"
 dependencies = [
  "flatbuffers",
  "serde",

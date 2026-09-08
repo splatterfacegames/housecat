@@ -4,6 +4,9 @@ import { HousecatWorkspace } from './HousecatWorkspace';
 import { Modal } from '../ui/Modal';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { registerWindowCommands } from '../../lib/windowCommands';
+import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
+import { mockProjects } from '../../lib/mockData';
 
 describe('shared HouseCat workspace', () => {
   beforeEach(() => {
@@ -15,6 +18,20 @@ describe('shared HouseCat workspace', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   const mount = () => render(<HousecatWorkspace theme="dark" navigation={<p>Navigation content</p>}><textarea aria-label="Translation" /></HousecatWorkspace>);
+
+  it('invokes the shared return-to-main action from the command palette', async () => {
+    const returnToMain = vi.fn(async () => {});
+    const host = { identity: { secondary: true }, ownedPanelIds: ['housecat.workspace'], returnToMain } as unknown as WindowHostSession;
+    const stop = registerWindowCommands({ getHost: () => host, isReady: () => true, isBusy: () => false });
+    useProjectStore.setState({ currentProject: mockProjects[0]! });
+    try {
+      mount();
+      fireEvent.click(screen.getByRole('button', { name: 'Search commands' }));
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Return to main window' } });
+      fireEvent.click(screen.getByRole('option', { name: /Return to main window/ }));
+      await waitFor(() => expect(returnToMain).toHaveBeenCalledOnce());
+    } finally { stop(); }
+  });
 
   it('renders shared menus and one workspace, and opens settings from the palette', () => {
     mount();

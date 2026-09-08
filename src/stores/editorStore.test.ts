@@ -19,7 +19,9 @@ const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_i
 const toIdentityForTest = (segment: Segment) => ({ projectId: segment.project_id, fileId: segment.file_id, segmentId: segment.id });
 
 describe('editor store', () => {
+  let releaseAuthority: () => void;
   beforeEach(() => {
+    releaseAuthority = registerEditorAuthority({ canEdit: () => true, canSave: () => true });
     useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, committedConflict: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, selectionToken: 'selection-0', selectionOwnerToken: 'selection-0', navigationHistory: [], navigationHistoryIndex: -1 });
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null, files: [], isTransitioning: false });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
@@ -31,7 +33,10 @@ describe('editor store', () => {
     });
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup(); releaseAuthority();
+    delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
 
   it('holds native handoff until a clean-buffer confirmation has committed', async () => {
     const segment = seg('s1', 'saved');

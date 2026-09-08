@@ -22,8 +22,13 @@ the branch to merge for this integration.
   master's payload cards with the voice-profile table of the same historical name.
 - Keep the application local. Optional translation-provider requests do not
   turn the product or its database into a cloud service.
-- Keep JavaScript and Rust shared-stack dependencies pinned to `bdade495`.
+- The initial replay pinned JavaScript and Rust shared-stack dependencies to `bdade495`.
   Previously filed shared-library work remains outside this reconciliation.
+
+The subsequent extraction is merged upstream as PR #32. HouseCat now consumes
+`a1c75dc` in npm and Cargo; see `SHARED_SESSION_ADOPTION.md` for the mapping and
+additional regression coverage. This does not merge the separately owned
+older upstream PR queue.
 
 ## Corrections after the replay
 

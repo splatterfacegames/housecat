@@ -1,18 +1,8 @@
-export interface EditorAuthority {
-  canEdit(): boolean;
-  canSave(): boolean;
-}
+import { createEditAuthority, type EditAuthority } from '@jethac/tools-frontend-stack/host';
+import { isTauri } from './tauri';
 
-let registration: { authority: EditorAuthority } | undefined;
-
-/** Native runtimes supply live ownership checks; standalone editors stay usable. */
-export function registerEditorAuthority(authority: EditorAuthority): () => void {
-  const current = { authority };
-  registration = current;
-  return () => {
-    if (registration === current) registration = undefined;
-  };
-}
-
-export const canEditEditor = (): boolean => registration?.authority.canEdit() ?? true;
-export const canSaveEditor = (): boolean => registration?.authority.canSave() ?? true;
+export type EditorAuthority = EditAuthority;
+const authority = createEditAuthority({ canEdit: () => !isTauri(), canSave: () => !isTauri() });
+export const registerEditorAuthority = authority.register;
+export const canEditEditor = authority.canEdit;
+export const canSaveEditor = authority.canSave;

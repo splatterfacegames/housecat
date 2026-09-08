@@ -30,7 +30,7 @@ export function HousecatWorkspace({ navigation, children, theme, windowHost, onD
   const { user } = useAuthStore();
   const { activeRightPanel, rightPanelRequestId } = useUIStore();
   const preferenceAdapter = useMemo(() => createBrowserPreferenceAdapter(), []);
-  const actions = useMemo(() => createHousecatActions({ ...useProjectStore.getState(), currentProject, currentFile }), [currentProject, currentFile]);
+  const actions = createHousecatActions({ ...useProjectStore.getState(), currentProject, currentFile });
   const docking = useMemo(() => ({
     appId: 'housecat', ...(windowHost ? { windowHost } : { workspaceId: currentProject?.id ?? 'welcome', windowId: 'main' }),
     version: currentProject ? 2 : 1,
