@@ -1,5 +1,5 @@
 {
-  "fixture_version": "1.0",
+  "fixture_version": "1.1",
   "provenance": {
     "kind": "synthetic-contract-fixture",
     "created_for": "L05-01 terminology recognition contract",
@@ -63,6 +63,66 @@
       "source_term": "café",
       "source_synonyms": [],
       "target_term": "カフェ",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "strasse",
+      "source_locale": "de",
+      "target_locale": "en",
+      "source_term": "strasse",
+      "source_synonyms": [],
+      "target_term": "street",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "istanbul-default-fold",
+      "source_locale": "tr",
+      "target_locale": "en",
+      "source_term": "istanbul",
+      "source_synonyms": [],
+      "target_term": "Istanbul",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "istanbul-dotted-i",
+      "source_locale": "tr",
+      "target_locale": "en",
+      "source_term": "i\u0307stanbul",
+      "source_synonyms": [],
+      "target_term": "Istanbul",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "reordered-mark",
+      "source_locale": "fr",
+      "target_locale": "en",
+      "source_term": "à\u0315",
+      "source_synonyms": [],
+      "target_term": "marked-a",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "dog-copula-ja",
+      "source_locale": "ja-JP",
+      "target_locale": "en",
+      "source_term": "犬です",
+      "source_synonyms": [],
+      "target_term": "dog",
       "target_synonyms": [],
       "forbidden_terms": [],
       "case_sensitive": false,
@@ -193,11 +253,88 @@
         "suggestion": {"entry_ids": ["cafe"], "preferred_targets": ["カフェ"]},
         "qa": {"issues": []}
       }
+    },
+    {
+      "id": "full-casefold-sharp-s-expansion-hit",
+      "purpose": "full default case folding expands ß to ss, but the source span remains the original Straße bytes",
+      "source": "Die Straße.",
+      "target": "street.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "strasse", "form": "canonical", "utf8": [4, 11], "utf16": [4, 10], "text": "Straße"}]},
+        "suggestion": {"entry_ids": ["strasse"], "preferred_targets": ["street"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "default-casefold-dotted-i-rejection",
+      "purpose": "default Unicode case folding maps U+0130 to i plus U+0307, so it is not equal to plain istanbul",
+      "source": "İstanbul",
+      "target": "Istanbul",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "default-casefold-dotted-i-hit",
+      "purpose": "a term containing i plus U+0307 matches U+0130 after default case folding and reports the original U+0130 byte span",
+      "source": "İstanbul",
+      "target": "Istanbul",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "istanbul-dotted-i", "form": "canonical", "utf8": [0, 9], "utf16": [0, 8], "text": "İstanbul"}]},
+        "suggestion": {"entry_ids": ["istanbul-dotted-i"], "preferred_targets": ["Istanbul"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "normalisation-reordered-marks-hit",
+      "purpose": "NFC reorders and composes marks; the emitted span is the minimal original grapheme span covering every source scalar that produced the match",
+      "source": "a\u0315\u0300",
+      "target": "marked-a",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "reordered-mark", "form": "canonical", "utf8": [0, 5], "utf16": [0, 3], "text": "a\u0315\u0300"}]},
+        "suggestion": {"entry_ids": ["reordered-mark"], "preferred_targets": ["marked-a"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-multi-token-term-hit",
+      "purpose": "a Japanese phrase may span consecutive lexical tokens, but its start and end must align to UniDic token endpoints",
+      "source": "犬です。",
+      "target": "dog.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "dog-copula-ja", "form": "canonical", "utf8": [0, 9], "utf16": [0, 3], "text": "犬です"}]},
+        "suggestion": {"entry_ids": ["dog-copula-ja"], "preferred_targets": ["dog"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-identifier-in-japanese-hit",
+      "purpose": "a Latin identifier uses the Latin identifier boundary rule, so adjacent Japanese text does not split API into A/P/I or suppress the API hit",
+      "source": "猫APIを使う。",
+      "target": "cat API.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "api", "form": "canonical", "utf8": [3, 6], "utf16": [1, 4], "text": "API"}]},
+        "suggestion": {"entry_ids": ["api"], "preferred_targets": ["API"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-identifier-in-japanese-longer-rejection",
+      "purpose": "the Latin identifier boundary rule rejects API when ASCII identifier continuation s is adjacent, even in Japanese text",
+      "source": "猫APIsを使う。",
+      "target": "cat APIs.",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
     }
   ],
   "validation": {
-    "command": "python -c \"import json, pathlib; p=pathlib.Path(r'tests/acceptance/competitive/terminology/recognition-v1.json'); d=json.loads(p.read_text(encoding='utf-8')); assert d['fixture_version']=='1.0' and d['cases']; print(len(d['cases']))\"",
-    "expected_stdout": "11",
+    "command": "python -X utf8 -c \"import json, pathlib; p=pathlib.Path(r'tests/acceptance/competitive/terminology/recognition-v1.json'); d=json.loads(p.read_text(encoding='utf-8')); assert d['fixture_version']=='1.1' and len(d['cases']) == 18; print(len(d['cases']))\"",
+    "expected_stdout": "18",
     "expected_exit_code": 0
   }
 }
