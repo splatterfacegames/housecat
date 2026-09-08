@@ -57,3 +57,18 @@ dispatch. Its acknowledgement remains null in the final closed fixture; this
 observation proves applied durable Undo, not new Undo acknowledgement. The
 native palette route retains component/helper evidence rather than a new
 native invocation in this case.
+
+## Native command-palette Undo
+
+The independent `palette-undo` case also uses the unchanged42-segment fixture.
+After project recovery, full summary dismissal and native file selection,
+actual Ctrl+K opens the palette. Clicking its uniquely observed text button
+Undo propagation creates operation `38c6252f-3a39-493c-a45d-1d8381ef649b` against
+the same recovered original. `palette-undo/undo-oracle.json` passes the exact
+original before/after receipt comparison, revision9 restoration, one additional
+operation/change/completed dispatch, and preservation of all41 unrelated segment
+rows and all previous ledger rows. Native toolbar and palette routes therefore
+both have real execution evidence after dismissal; no new acknowledgement claim
+is made. The fixture closed normally. A console-only attempt to print Unicode
+UI text under cp932 failed; reading the retained UTF-8 JSON and printing escaped
+text corrected the diagnostic without affecting the app.
