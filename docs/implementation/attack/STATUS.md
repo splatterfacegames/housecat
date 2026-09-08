@@ -52,7 +52,11 @@ Archive inventory proposal `46c8cd2` and successor proposal `7536485` are
 integrated as proposals; independent successor review is active. Independent review found three freeze blockers: exact draft-generation source
 context, historical source/avatar retention witnesses, and cross-process
 restore publication/admission with cascade-safe rollback. Corrections are
-assigned; contract freeze and implementation remain open. The reviewed DOCX target contract and
+assigned; contract freeze and implementation remain open. Archive correction `f93d60c` addresses the original three findings; re-review
+still requires shared-card private-history authorization and registered FTS
+derived-effect semantics. DOCX fixture review reproduced a namespace false
+acceptance; see `2026-09-09-docx-target-oracle-review.md` in acceptance/competitive.
+The reviewed DOCX target contract and
 L06-04B packet are integrated through `59f37cd`; pure-engine implementation is
 active, with public parser wiring and product delivery still pending.
 
