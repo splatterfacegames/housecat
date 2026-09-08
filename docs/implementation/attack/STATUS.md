@@ -2,7 +2,17 @@
 
 Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
-Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The cfcbe77 update immediately below supersedes earlier pending states in this file.
+Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
+
+## Terminal integration results through03ad147
+
+Root full core run12978 exited0 atcfcbe77 production source: **613 passed, zero failed/ignored/filtered**, including the generated63-case Unicode projection corpus. Frontend rerun13974 exited0: typecheck and production build both passed after normal dependency preparation; existing Vite mixed-import/large-chunk warnings remain. Workspace check57807 also passed at the new shared-library pin. These runs do not imply native recovery or complete UI/rival acceptance.
+
+Independent DOCX review accepted exact source03b2ba6 after every prior reproducer, thirteen malformed/archive rejection cases and eight additional XML normalization/edit cases passed. Root integrated the full corrected series as97907e3/14428a6/0c3ad17/03ad147, then actual integrated DOCX run76187 exited0: **14 passed**. Full613 was run before this DOCX addition; the focused run selected the fourteen new engine tests and filtered613. No whole-tree627 claim is made. Existing DocxParser/database/desktop flows are not yet switched to this preserved engine; package persistence, adapter integration and external Word verification remain required.
+
+Schema migration459748f is under independent review and deliberately not integrated until L02-04B dispatch writers can land with it. Its focused checks pass, but current legacy batch writers trigger the correct post9 missing-dispatch admission rejection after reopen. No schema weakening is authorized. CafeTran pilot corrections are back with the Astra planner after independent review found requirements lost in L01's attempted patch. QA context-aware methods are integrated and tested; repository snapshot and actual desktop/CLI/MCP consumers remain next, including strict corrupt-resource decoding.
+
+All root Cargo/npm sessions above are terminal. Root retains the warmed-target lease for the next integration run; transfer it explicitly. Current integration work is committed semantically; no attack push/master merge or full match/exceed certification.
 
 ## Latest integration at cfcbe77
 
