@@ -2554,8 +2554,8 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,0,'Repeated source','shared translation','reviewed','[]','{}',4)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,0,'Repeated source','shared translation',1,'reviewed','[]','{}',4)",
             params![
                 fixture.donor.to_string(),
                 fixture.file.to_string(),
@@ -2565,8 +2565,8 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,1,'Repeated source','B before propagation','translated',?,'{}',7)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,1,'Repeated source','B before propagation',1,'translated',?,'{}',7)",
             params![
                 fixture.target_b.to_string(),
                 fixture.file.to_string(),
@@ -2577,8 +2577,8 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,2,'Repeated source','C before propagation','approved',?,'{}',11)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,2,'Repeated source','C before propagation',1,'approved',?,'{}',11)",
             params![
                 fixture.target_c.to_string(),
                 fixture.file.to_string(),
@@ -2660,7 +2660,7 @@ mod tests {
         let target_y = Uuid::new_v4();
         let conn = db.get().unwrap();
         conn.execute(
-            "UPDATE segments SET target = '' WHERE id IN (?, ?)",
+            "UPDATE segments SET target = '', target_present = 0 WHERE id IN (?, ?)",
             params![base.target_b.to_string(), base.target_c.to_string()],
         )
         .unwrap();
@@ -2672,8 +2672,8 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,3,'Save file','enregistrer','reviewed','[]','{}',2)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,3,'Save file','enregistrer',1,'reviewed','[]','{}',2)",
             params![
                 donor_x.to_string(),
                 other_file.to_string(),
@@ -2683,8 +2683,8 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,4,'Save file','','approved','[]','{}',3)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,4,'Save file','',0,'approved','[]','{}',3)",
             params![
                 target_y.to_string(),
                 other_file.to_string(),
@@ -2996,7 +2996,7 @@ mod tests {
         db.get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target = 'shared translation', status = 'draft'
+                "UPDATE segments SET target = 'shared translation', target_present = 1, status = 'draft'
                  WHERE id = ?",
                 [fixture.target_b.to_string()],
             )
@@ -3061,7 +3061,7 @@ mod tests {
         db.get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target = 'shared translation', status = 'draft'
+                "UPDATE segments SET target = 'shared translation', target_present = 1, status = 'draft'
                  WHERE id IN (?, ?)",
                 params![fixture.target_b.to_string(), fixture.target_c.to_string()],
             )
@@ -3461,7 +3461,7 @@ mod tests {
         db.get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target = '' WHERE id = ?",
+                "UPDATE segments SET target = '', target_present = 0 WHERE id = ?",
                 [fixture.donor.to_string()],
             )
             .unwrap();
@@ -3502,8 +3502,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO segments (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,0,'Repeated source','Other','translated','[]','{}',3)",
+            "INSERT INTO segments (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,0,'Repeated source','Other',1,'translated','[]','{}',3)",
             params![
                 other_target.to_string(),
                 other_file.to_string(),
@@ -3701,7 +3701,7 @@ mod tests {
             .get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target='donor changed', edit_revision=edit_revision+1 WHERE id=?",
+                "UPDATE segments SET target='donor changed', target_present=1, edit_revision=edit_revision+1 WHERE id=?",
                 [fixture.donor_x.to_string()],
             )
             .unwrap();
@@ -3883,7 +3883,7 @@ mod tests {
                     db.get()
                         .unwrap()
                         .execute(
-                            "UPDATE segments SET target='late' WHERE id=?",
+                            "UPDATE segments SET target='late', target_present=1 WHERE id=?",
                             [fixture.target_y.to_string()],
                         )
                         .unwrap();
@@ -4110,7 +4110,7 @@ mod tests {
         db.get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target='later', edit_revision=edit_revision+1 WHERE id=?",
+                "UPDATE segments SET target='later', target_present=1, edit_revision=edit_revision+1 WHERE id=?",
                 [fixture.target_y.to_string()],
             )
             .unwrap();
@@ -4598,7 +4598,7 @@ mod tests {
         db.get()
             .unwrap()
             .execute(
-                "UPDATE segments SET target='later', edit_revision=edit_revision+1 WHERE id=?",
+                "UPDATE segments SET target='later', target_present=1, edit_revision=edit_revision+1 WHERE id=?",
                 [fixture.target_y.to_string()],
             )
             .unwrap();

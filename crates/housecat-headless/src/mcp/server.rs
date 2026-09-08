@@ -2843,6 +2843,7 @@ mod tests {
 
         let mut segment = Segment::new(file.id, project_id, 0, "猫".to_owned());
         segment.target = "kitten".to_owned();
+        segment.target_present = true;
         SegmentRepository::new(&mcp.rt.db)
             .create_segment(&segment)
             .expect("segment");

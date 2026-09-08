@@ -1434,6 +1434,7 @@ mod tests {
     fn make_segment_with_target(source: &str, target: &str) -> Segment {
         let mut seg = Segment::new(Uuid::new_v4(), Uuid::new_v4(), 0, source.to_string());
         seg.target = target.to_string();
+        seg.target_present = !target.is_empty();
         seg
     }
 

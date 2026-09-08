@@ -47,6 +47,7 @@ fn segment(source: &str, target: &str) -> Segment {
         source.to_owned(),
     );
     segment.target = target.to_owned();
+    segment.target_present = !target.is_empty();
     segment
 }
 

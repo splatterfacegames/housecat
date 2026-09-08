@@ -117,6 +117,7 @@ mod tests {
 
         let mut segment = Segment::new(file.id, project.id, 0, "cat".to_owned());
         segment.target = "chien".to_owned();
+        segment.target_present = true;
         SegmentRepository::new(&db)
             .create_segment(&segment)
             .expect("segment");

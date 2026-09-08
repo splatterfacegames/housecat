@@ -346,8 +346,8 @@ mod tests {
         for (group_index, group) in request.groups.iter().enumerate() {
             conn.execute(
                 "INSERT INTO segments
-                 (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-                 VALUES (?,?,?,?,?,?, 'reviewed','[]','{}',?)",
+                 (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                 VALUES (?,?,?,?,?,?,1, 'reviewed','[]','{}',?)",
                 params![
                     group.donor_segment_id.to_string(),
                     group.donor_file_id.to_string(),
@@ -363,8 +363,8 @@ mod tests {
             for target in &group.targets {
                 conn.execute(
                     "INSERT INTO segments
-                     (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-                     VALUES (?,?,?,?,?,'','draft','[]','{}',?)",
+                     (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                     VALUES (?,?,?,?,?,'',0,'draft','[]','{}',?)",
                     params![
                         target.segment_id.to_string(),
                         target.file_id.to_string(),
@@ -404,15 +404,15 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,0,'Repeated','Shared translation','reviewed','[]','{}',4)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,0,'Repeated','Shared translation',1,'reviewed','[]','{}',4)",
             params![donor, file, project],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO segments
-             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-             VALUES (?,?,?,1,'Repeated','Before','translated','[]','{}',7)",
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,1,'Repeated','Before',1,'translated','[]','{}',7)",
             params![target, file, project],
         )
         .unwrap();
@@ -521,15 +521,15 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO segments
-                 (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-                 VALUES (?,?,?,0,'Repeated','Shared translation','reviewed','[]','{}',4)",
+                 (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                 VALUES (?,?,?,0,'Repeated','Shared translation',1,'reviewed','[]','{}',4)",
                 params![donor, file, project],
             )
             .unwrap();
             conn.execute(
                 "INSERT INTO segments
-                 (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
-                 VALUES (?,?,?,1,'Repeated','Before','translated','[]','{}',7)",
+                 (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata,edit_revision)
+                 VALUES (?,?,?,1,'Repeated','Before',1,'translated','[]','{}',7)",
                 params![target, file, project],
             )
             .unwrap();

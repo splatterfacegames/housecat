@@ -900,13 +900,13 @@ mod tests {
             index,
             format!("line {index}"),
         );
-        segment.target = target.to_string();
+        segment.set_target(target.to_string());
         segment.status = SegmentStatus::Translated;
         segment.metadata.resname = resname.map(str::to_string);
         conn.execute(
             "INSERT INTO segments
-             (id, file_id, project_id, idx, source, target, status, locked, staged, metadata, created_at, modified_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'translated', 0, 0, ?, ?, ?)",
+             (id, file_id, project_id, idx, source, target, target_present, status, locked, staged, metadata, created_at, modified_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'translated', 0, 0, ?, ?, ?)",
             params![
                 segment.id.to_string(),
                 file_id,
@@ -914,6 +914,7 @@ mod tests {
                 index,
                 segment.source,
                 segment.target,
+                segment.target_present,
                 serde_json::to_string(&segment.metadata).unwrap(),
                 modified_at,
                 modified_at,

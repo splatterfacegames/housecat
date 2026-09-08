@@ -213,7 +213,7 @@ mod tests {
         phase: Option<Uuid>,
     ) -> Segment {
         let mut segment = Segment::new(fx.file_id, fx.project_id, idx, source.to_string());
-        segment.target = target.to_string();
+        segment.set_target(target.to_string());
         segment.status = SegmentStatus::Reviewed;
         segment.speaker_raw = speaker.map(|_| "Miyako".to_string());
         segment.speaker_id = speaker;
