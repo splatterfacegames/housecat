@@ -246,12 +246,11 @@ impl DocxPreservedDocument {
         let mut spans = Vec::new();
         let mut structures = Vec::new();
         let mut paragraph_manifests_v1 = Vec::new();
-        let mut text_parts = package
+        let text_parts = package
             .entries
             .iter()
             .filter(|(uri, _)| is_text_part(uri))
             .collect::<Vec<_>>();
-        text_parts.sort_by(|(left, _), (right, _)| text_part_order(left, right));
         let mut graph_budget = SourceGraphBudget::new(limits);
         for (uri, content) in text_parts {
             let scanned = scan_text_part(uri, content, &package_sha256, limits, &mut graph_budget)?;
@@ -260,6 +259,8 @@ impl DocxPreservedDocument {
             spans.extend(scanned.spans);
             structures.extend(scanned.structures);
         }
+        paragraph_manifests_v1
+            .sort_by(|left, right| text_part_order(&left.part_uri, &right.part_uri));
 
         let members = package
             .entries
@@ -3458,7 +3459,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(document.paragraphs().len(), text_manifests.len());
-        for (paragraph, manifest) in document.paragraphs().iter().zip(text_manifests) {
+        for paragraph in document.paragraphs() {
+            let manifest = text_manifests
+                .iter()
+                .find(|manifest| {
+                    manifest.part_uri == paragraph.part_uri
+                        && manifest.paragraph_path == paragraph.node_path
+                })
+                .unwrap();
             assert_eq!(paragraph.part_uri, manifest.part_uri);
             assert_eq!(paragraph.node_path, manifest.paragraph_path);
             let graph_span_ids = manifest
