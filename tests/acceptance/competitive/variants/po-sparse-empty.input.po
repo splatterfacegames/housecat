@@ -1,0 +1,12 @@
+# Synthetic fixture created for L08-02 on 2026-09-08.
+# Provenance: hand-authored GNU gettext PO syntax; no rival or customer content.
+msgid ""
+msgstr ""
+"Language: ja\n"
+"Plural-Forms: nplurals=4; plural=(n == 1 ? 0 : n == 2 ? 1 : n < 7 ? 2 : 3);\n"
+
+msgctxt "sparse.files"
+msgid "One file"
+msgid_plural "Many files"
+msgstr[1] "複数ファイル"
+msgstr[3] ""

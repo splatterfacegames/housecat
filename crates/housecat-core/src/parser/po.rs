@@ -3,6 +3,7 @@
 //! Parses .po and .pot files used in GNU gettext internationalization.
 //! Format specification: https://www.gnu.org/software/gettext/manual/html_node/PO-Files.html
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -15,6 +16,10 @@ use crate::models::FileFormat;
 
 /// PO/POT parser
 pub struct PoParser;
+
+/// A PO plural index is an integer in the file, so it must never drive an
+/// unbounded allocation while parsing untrusted input.
+const MAX_PO_PLURAL_INDEX: usize = 10_000;
 
 impl PoParser {
     pub fn new() -> Self {
@@ -91,6 +96,95 @@ impl PoParser {
 
         result
     }
+
+    fn plural_indices(
+        properties: &std::collections::HashMap<String, String>,
+    ) -> ParserResult<Vec<usize>> {
+        let mut indices = Vec::new();
+        for key in properties.keys() {
+            let Some(raw_index) = key.strip_prefix("msgstr_") else {
+                continue;
+            };
+            let index = raw_index.parse::<usize>().map_err(|_| {
+                ParserError::InvalidFormat(format!("invalid PO plural metadata key: {key}"))
+            })?;
+            if index > MAX_PO_PLURAL_INDEX {
+                return Err(ParserError::InvalidFormat(format!(
+                    "PO plural index {index} exceeds maximum {MAX_PO_PLURAL_INDEX}"
+                )));
+            }
+            indices.push(index);
+        }
+        indices.sort_unstable();
+        if indices.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ParserError::InvalidFormat(
+                "duplicate PO plural metadata index".to_string(),
+            ));
+        }
+        Ok(indices)
+    }
+
+    fn parse_plural_msgstr(line: &str) -> ParserResult<(usize, String)> {
+        let rest = line
+            .strip_prefix("msgstr[")
+            .ok_or_else(|| ParserError::InvalidFormat("invalid PO plural form".to_string()))?;
+        let closing = rest.find(']').ok_or_else(|| {
+            ParserError::InvalidFormat(format!("malformed PO plural form: {line}"))
+        })?;
+        let raw_index = &rest[..closing];
+        if raw_index.is_empty() {
+            return Err(ParserError::InvalidFormat(format!(
+                "missing PO plural index: {line}"
+            )));
+        }
+        let index = raw_index.parse::<usize>().map_err(|_| {
+            ParserError::InvalidFormat(format!("invalid PO plural index: {raw_index}"))
+        })?;
+        if index > MAX_PO_PLURAL_INDEX {
+            return Err(ParserError::InvalidFormat(format!(
+                "PO plural index {index} exceeds maximum {MAX_PO_PLURAL_INDEX}"
+            )));
+        }
+        let prefix = format!("msgstr[{index}]");
+        let quoted = extract_quoted(line, &prefix).ok_or_else(|| {
+            ParserError::InvalidFormat(format!("invalid PO plural value: {line}"))
+        })?;
+        Ok((index, Self::unescape(&quoted)))
+    }
+
+    fn plural_is_translated(
+        forms: &BTreeMap<usize, String>,
+        declared_form_count: Option<usize>,
+    ) -> bool {
+        match declared_form_count {
+            Some(count) if count > 0 => {
+                (0..count).all(|index| forms.get(&index).is_some_and(|value| !value.is_empty()))
+            }
+            // Without a header count, the parser cannot know whether a missing
+            // index is required. It can only require every represented form to
+            // be nonempty and leave completeness to later format validation.
+            _ => !forms.is_empty() && forms.values().all(|value| !value.is_empty()),
+        }
+    }
+
+    fn header_language(header: &str) -> Option<String> {
+        header.lines().find_map(|line| {
+            line.strip_prefix("Language:")
+                .map(|language| language.trim().to_string())
+                .filter(|language| !language.is_empty())
+        })
+    }
+
+    fn header_plural_form_count(header: &str) -> Option<usize> {
+        let plural_forms = header
+            .lines()
+            .find_map(|line| line.strip_prefix("Plural-Forms:"))?;
+        let raw_count = plural_forms
+            .split(';')
+            .find_map(|part| part.trim().strip_prefix("nplurals="))?;
+        let count = raw_count.trim().parse::<usize>().ok()?;
+        (count > 0 && count <= MAX_PO_PLURAL_INDEX.saturating_add(1)).then_some(count)
+    }
 }
 
 impl Default for PoParser {
@@ -115,7 +209,7 @@ impl BilingualParser for PoParser {
         let mut current_msgid = String::new();
         let mut current_msgid_plural: Option<String> = None;
         let mut current_msgstr = String::new();
-        let mut current_msgstr_plural: Vec<String> = Vec::new();
+        let mut current_msgstr_plural: BTreeMap<usize, String> = BTreeMap::new();
         let mut current_comments: Vec<String> = Vec::new();
         let mut current_flags: Vec<String> = Vec::new();
         let mut current_references: Vec<String> = Vec::new();
@@ -129,17 +223,19 @@ impl BilingualParser for PoParser {
 
         let source_lang: Option<String> = None;
         let mut target_lang: Option<String> = None;
+        let mut declared_plural_form_count: Option<usize> = None;
 
         let flush_entry = |segments: &mut Vec<ParsedSegment>,
                            msgctxt: &Option<String>,
                            msgid: &str,
                            msgid_plural: &Option<String>,
                            msgstr: &str,
-                           msgstr_plural: &[String],
+                           msgstr_plural: &BTreeMap<usize, String>,
                            comments: &[String],
                            flags: &[String],
                            references: &[String],
-                           header_entry: bool| {
+                           header_entry: bool,
+                           declared_plural_form_count: Option<usize>| {
             // Skip empty msgid (header entry)
             if msgid.is_empty() || header_entry {
                 return;
@@ -156,8 +252,8 @@ impl BilingualParser for PoParser {
             }
 
             if !msgstr_plural.is_empty() {
-                for (i, pl) in msgstr_plural.iter().enumerate() {
-                    properties.insert(format!("msgstr_{i}"), pl.clone());
+                for (index, value) in msgstr_plural {
+                    properties.insert(format!("msgstr_{index}"), value.clone());
                 }
             }
 
@@ -172,10 +268,18 @@ impl BilingualParser for PoParser {
             segments.push(ParsedSegment {
                 id: msgctxt.clone(),
                 source: msgid.to_string(),
-                target: msgstr.to_string(),
+                target: if msgid_plural.is_some() {
+                    msgstr_plural.get(&0).cloned().unwrap_or_default()
+                } else {
+                    msgstr.to_string()
+                },
                 state: if flags.contains(&"fuzzy".to_string()) {
                     Some("needs-translation".to_string())
-                } else if msgstr.is_empty() {
+                } else if msgid_plural.is_some()
+                    && !PoParser::plural_is_translated(msgstr_plural, declared_plural_form_count)
+                {
+                    Some("initial".to_string())
+                } else if msgid_plural.is_none() && msgstr.is_empty() {
                     Some("initial".to_string())
                 } else {
                     Some("translated".to_string())
@@ -193,6 +297,11 @@ impl BilingualParser for PoParser {
 
             // Empty line - flush current entry
             if line.is_empty() {
+                if header_entry {
+                    target_lang = Self::header_language(&current_msgstr).or(target_lang);
+                    declared_plural_form_count = Self::header_plural_form_count(&current_msgstr)
+                        .or(declared_plural_form_count);
+                }
                 flush_entry(
                     &mut segments,
                     &current_msgctxt,
@@ -204,6 +313,7 @@ impl BilingualParser for PoParser {
                     &current_flags,
                     &current_references,
                     header_entry,
+                    declared_plural_form_count,
                 );
 
                 current_msgctxt = None;
@@ -297,21 +407,14 @@ impl BilingualParser for PoParser {
 
                 if line.starts_with("msgstr[") {
                     // Plural form msgstr[N]
-                    if let Some(idx_end) = line.find(']') {
-                        if let Ok(idx) = line[7..idx_end].parse::<usize>() {
-                            in_msgstr_plural = Some(idx);
-                            in_msgstr = false;
-
-                            while current_msgstr_plural.len() <= idx {
-                                current_msgstr_plural.push(String::new());
-                            }
-
-                            if let Some(quoted) = extract_quoted(line, &format!("msgstr[{idx}] "))
-                            {
-                                current_msgstr_plural[idx] = Self::unescape(&quoted);
-                            }
-                        }
+                    let (index, value) = Self::parse_plural_msgstr(line)?;
+                    if current_msgstr_plural.insert(index, value).is_some() {
+                        return Err(ParserError::InvalidFormat(format!(
+                            "duplicate PO plural form index: {index}"
+                        )));
                     }
+                    in_msgstr_plural = Some(index);
+                    in_msgstr = false;
                 } else {
                     // Singular msgstr
                     in_msgstr = true;
@@ -342,14 +445,22 @@ impl BilingualParser for PoParser {
                 } else if in_msgstr {
                     current_msgstr.push_str(&unescaped);
                 } else if let Some(idx) = in_msgstr_plural {
-                    if idx < current_msgstr_plural.len() {
-                        current_msgstr_plural[idx].push_str(&unescaped);
-                    }
+                    let Some(value) = current_msgstr_plural.get_mut(&idx) else {
+                        return Err(ParserError::InvalidFormat(format!(
+                            "missing PO plural form for continuation: {idx}"
+                        )));
+                    };
+                    value.push_str(&unescaped);
                 }
             }
         }
 
         // Flush last entry
+        if header_entry {
+            target_lang = Self::header_language(&current_msgstr).or(target_lang);
+            declared_plural_form_count =
+                Self::header_plural_form_count(&current_msgstr).or(declared_plural_form_count);
+        }
         flush_entry(
             &mut segments,
             &current_msgctxt,
@@ -361,19 +472,8 @@ impl BilingualParser for PoParser {
             &current_flags,
             &current_references,
             header_entry,
+            declared_plural_form_count,
         );
-
-        // Try to parse header for language info
-        if let Some(first_segment) = segments.first() {
-            if first_segment.source.is_empty() {
-                // This is the header entry
-                for line in first_segment.target.lines() {
-                    if let Some(language) = line.strip_prefix("Language:") {
-                        target_lang = Some(language.trim().to_string());
-                    }
-                }
-            }
-        }
 
         Ok(ParsedFile {
             segments,
@@ -385,14 +485,13 @@ impl BilingualParser for PoParser {
     }
 
     fn write_file(&self, path: &Path, file: &ParsedFile) -> ParserResult<()> {
-        if !file
-            .metadata
-            .properties
-            .contains_key(super::SOURCE_TEMPLATE_KEY)
-        {
-            return Err(ParserError::InvalidFormat(
-                "PO export requires the imported source template".to_string(),
-            ));
+        // Validate internal plural metadata before creating an output file.
+        // This makes malformed hand-constructed ParsedFile values fail without
+        // truncating an existing destination.
+        for segment in &file.segments {
+            if segment.properties.contains_key("msgid_plural") {
+                Self::plural_indices(&segment.properties)?;
+            }
         }
         if let Some(template) = file.metadata.properties.get(super::SOURCE_TEMPLATE_KEY) {
             let newline = if file
@@ -419,7 +518,7 @@ impl BilingualParser for PoParser {
                 }
                 if has_msgid && !is_header {
                     if let Some(segment) = file.segments.get(segment_index) {
-                        blocks.push(replace_msgstr(block, segment));
+                        blocks.push(replace_msgstr(block, segment)?);
                         segment_index += 1;
                         continue;
                     }
@@ -507,24 +606,24 @@ impl BilingualParser for PoParser {
             // Write msgstr (or msgstr[N] for plurals)
             if segment.properties.contains_key("msgid_plural") {
                 // Plural forms
-                for i in 0..10 {
-                    let key = format!("msgstr_{i}");
-                    if let Some(val) = segment.properties.get(&key) {
-                        write!(
-                            output,
-                            "{}",
-                            Self::format_multiline(&format!("msgstr[{i}]"), val)
-                        )?;
-                    } else if i == 0 {
-                        // At least msgstr[0] is required
-                        write!(
-                            output,
-                            "{}",
-                            Self::format_multiline("msgstr[0]", &segment.target)
-                        )?;
+                for index in Self::plural_indices(&segment.properties)? {
+                    let value = if index == 0 {
+                        // Form zero is the legacy editable target. Its
+                        // metadata records presence; the target records its
+                        // current value, including an explicit user clear.
+                        segment.target.clone()
                     } else {
-                        break;
-                    }
+                        segment
+                            .properties
+                            .get(&format!("msgstr_{index}"))
+                            .cloned()
+                            .expect("plural index came from properties")
+                    };
+                    write!(
+                        output,
+                        "{}",
+                        Self::format_multiline(&format!("msgstr[{index}]"), &value)
+                    )?;
                 }
             } else {
                 write!(
@@ -545,19 +644,30 @@ impl BilingualParser for PoParser {
     }
 }
 
-fn replace_msgstr(block: &str, segment: &ParsedSegment) -> String {
+fn replace_msgstr(block: &str, segment: &ParsedSegment) -> ParserResult<String> {
     let mut lines: Vec<String> = block.lines().map(str::to_string).collect();
     let plural = segment.properties.contains_key("msgid_plural");
-    for index in 0.. {
+    let indices = if plural {
+        PoParser::plural_indices(&segment.properties)?
+    } else {
+        vec![0]
+    };
+    for index in indices {
         let prefix = if plural {
             format!("msgstr[{index}]")
         } else {
             "msgstr".to_string()
         };
-        let Some(pos) = lines
-            .iter()
-            .position(|line| line.starts_with(&format!("{prefix} ")))
-        else {
+        let Some(pos) = lines.iter().position(|line| {
+            line.strip_prefix(&prefix)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(char::is_whitespace)
+        }) else {
+            if plural {
+                return Err(ParserError::InvalidFormat(format!(
+                    "PO template does not contain plural form {index}"
+                )));
+            }
             break;
         };
         let value = if plural {
@@ -587,7 +697,7 @@ fn replace_msgstr(block: &str, segment: &ParsedSegment) -> String {
             break;
         }
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// Extract quoted string from a line like 'prefix "content"'
@@ -605,6 +715,7 @@ fn extract_quoted(line: &str, prefix: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     const PO_SAMPLE: &str = r#"# Translation file
 # Copyright (C) 2024
@@ -727,6 +838,216 @@ msgstr "old"
         assert!(output.contains("msgstr[0] \"edited zero\""), "{output}");
         assert!(!output.contains("stale zero"), "{output}");
         assert!(output.contains("msgstr[1] \"edited many\""), "{output}");
+    }
+
+    fn fixture_path(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("tests/acceptance/competitive/variants")
+            .join(name)
+    }
+
+    fn assert_python_fixture_oracle(case: &str, output: &std::path::Path) {
+        let status = Command::new("python")
+            .arg(fixture_path("validate_variants.py"))
+            .arg(case)
+            .arg(output)
+            .status()
+            .expect("Python standard-library fixture oracle is available");
+        assert!(status.success(), "fixture oracle failed for {case}");
+    }
+
+    #[test]
+    fn all_plural_forms_project_zero_and_noop_without_loss() {
+        let input_path = fixture_path("po-all-forms.input.po");
+        let input = std::fs::read(&input_path).unwrap();
+        let parser = PoParser::new();
+        let parsed = parser.parse_bytes(&input).unwrap();
+        assert_eq!(parsed.target_lang.as_deref(), Some("fr"));
+        assert_eq!(parsed.segments.len(), 1);
+        let segment = &parsed.segments[0];
+        assert_eq!(segment.target, "Supprimer un fichier");
+        assert_eq!(
+            segment.properties.get("msgstr_0").map(String::as_str),
+            Some("Supprimer un fichier")
+        );
+        assert_eq!(
+            segment.properties.get("msgstr_1").map(String::as_str),
+            Some("Supprimer {count} fichiers")
+        );
+        assert_eq!(segment.state.as_deref(), Some("needs-translation"));
+        assert_eq!(segment.context.as_deref(), Some("toolbar.delete"));
+        assert_eq!(
+            segment.properties.get("references").map(String::as_str),
+            Some("src/menu.rs:42 src/toolbar.rs:9")
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("all-forms.po");
+        parser.write_file(&output, &parsed).unwrap();
+        assert_python_fixture_oracle("po-noop", &output);
+    }
+
+    #[test]
+    fn plural_zero_edit_and_explicit_clear_do_not_touch_sibling() {
+        let parser = PoParser::new();
+        let input = std::fs::read(fixture_path("po-all-forms.input.po")).unwrap();
+        let mut parsed = parser.parse_bytes(&input).unwrap();
+        parsed.segments[0].target = "Supprimer exactement un fichier".into();
+        let temp = tempfile::tempdir().unwrap();
+        let edited = temp.path().join("edited.po");
+        parser.write_file(&edited, &parsed).unwrap();
+        let edited = parser.parse_file(&edited).unwrap();
+        assert_eq!(edited.segments[0].target, "Supprimer exactement un fichier");
+        assert_eq!(
+            edited.segments[0]
+                .properties
+                .get("msgstr_1")
+                .map(String::as_str),
+            Some("Supprimer {count} fichiers")
+        );
+
+        parsed.segments[0].target.clear();
+        let cleared_path = temp.path().join("cleared.po");
+        parser.write_file(&cleared_path, &parsed).unwrap();
+        let cleared = parser.parse_file(&cleared_path).unwrap();
+        assert!(cleared.segments[0].target.is_empty());
+        assert!(cleared.segments[0].properties.contains_key("msgstr_0"));
+        assert_eq!(
+            cleared.segments[0]
+                .properties
+                .get("msgstr_1")
+                .map(String::as_str),
+            Some("Supprimer {count} fichiers")
+        );
+    }
+
+    #[test]
+    fn sparse_plural_indices_and_explicit_empty_forms_are_not_normalized() {
+        let parser = PoParser::new();
+        let input = std::fs::read(fixture_path("po-sparse-empty.input.po")).unwrap();
+        let parsed = parser.parse_bytes(&input).unwrap();
+        assert_eq!(parsed.target_lang.as_deref(), Some("ja"));
+        assert_eq!(parsed.segments[0].target, "");
+        assert!(!parsed.segments[0].properties.contains_key("msgstr_0"));
+        assert_eq!(
+            parsed.segments[0]
+                .properties
+                .get("msgstr_1")
+                .map(String::as_str),
+            Some("複数ファイル")
+        );
+        assert_eq!(
+            parsed.segments[0]
+                .properties
+                .get("msgstr_3")
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(parsed.segments[0].state.as_deref(), Some("initial"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let template_output = temp.path().join("sparse-template.po");
+        parser.write_file(&template_output, &parsed).unwrap();
+        assert_python_fixture_oracle("po-noop-sparse", &template_output);
+
+        let mut template_free = parsed.clone();
+        template_free.metadata.properties.clear();
+        let rebuilt_output = temp.path().join("sparse-rebuilt.po");
+        parser.write_file(&rebuilt_output, &template_free).unwrap();
+        let rebuilt = std::fs::read_to_string(&rebuilt_output).unwrap();
+        assert!(!rebuilt.contains("msgstr[0]"), "{rebuilt}");
+        assert!(rebuilt.contains("msgstr[1] \"複数ファイル\""), "{rebuilt}");
+        assert!(rebuilt.contains("msgstr[3] \"\""), "{rebuilt}");
+    }
+
+    #[test]
+    fn plural_status_requires_every_header_declared_form() {
+        let parser = PoParser::new();
+        let missing_zero = "msgid \"\"\nmsgstr \"\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[0] \"\"\nmsgstr[1] \"many\"\n";
+        let parsed = parser.parse_bytes(missing_zero.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].state.as_deref(), Some("initial"));
+
+        let all_present = missing_zero.replace("msgstr[0] \"\"", "msgstr[0] \"one\"");
+        let parsed = parser.parse_bytes(all_present.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].state.as_deref(), Some("translated"));
+
+        let no_header = "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[1] \"represented\"\n";
+        let parsed = parser.parse_bytes(no_header.as_bytes()).unwrap();
+        // Without nplurals the parser can validate only represented forms; a
+        // later PO validator must decide whether an absent index is required.
+        assert_eq!(parsed.segments[0].state.as_deref(), Some("translated"));
+    }
+
+    #[test]
+    fn multiline_escaped_japanese_plural_forms_round_trip() {
+        let input = "msgid \"One \\\"file\\\"\"\nmsgid_plural \"Many files\\\\paths\"\nmsgstr[0] \"\"\n\"ひとつ\\n\"\n\"\\\"ファイル\\\"\"\nmsgstr[2] \"複数\\\\パス\"\n";
+        let parser = PoParser::new();
+        let parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].target, "ひとつ\n\"ファイル\"");
+        assert_eq!(
+            parsed.segments[0]
+                .properties
+                .get("msgstr_2")
+                .map(String::as_str),
+            Some("複数\\パス")
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("escaped.po");
+        parser.write_file(&output, &parsed).unwrap();
+        let reparsed = parser.parse_file(&output).unwrap();
+        assert_eq!(reparsed.segments[0].target, "ひとつ\n\"ファイル\"");
+        assert_eq!(
+            reparsed.segments[0]
+                .properties
+                .get("msgstr_2")
+                .map(String::as_str),
+            Some("複数\\パス")
+        );
+    }
+
+    #[test]
+    fn invalid_or_duplicate_plural_indices_fail_before_output() {
+        let parser = PoParser::new();
+        for invalid in [
+            "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[] \"bad\"\n",
+            "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[not-a-number] \"bad\"\n",
+            "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[10001] \"bad\"\n",
+            "msgid \"One\"\nmsgid_plural \"Many\"\nmsgstr[1] \"first\"\nmsgstr[1] \"second\"\n",
+        ] {
+            assert!(parser.parse_bytes(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("must-not-exist.po");
+        let mut parsed = ParsedFile {
+            segments: vec![ParsedSegment {
+                id: None,
+                source: "One".into(),
+                target: "One target".into(),
+                state: None,
+                notes: vec![],
+                context: None,
+                max_length: None,
+                speaker: None,
+                properties: std::collections::HashMap::from([
+                    ("msgid_plural".into(), "Many".into()),
+                    ("msgstr_bad".into(), "bad".into()),
+                ]),
+            }],
+            source_lang: None,
+            target_lang: None,
+            format: FileFormat::Po,
+            metadata: FileMetadata::default(),
+        };
+        assert!(parser.write_file(&output, &parsed).is_err());
+        assert!(!output.exists());
+        parsed.segments[0].properties.remove("msgstr_bad");
+        parsed.segments[0]
+            .properties
+            .insert("msgstr_10001".into(), "bad".into());
+        assert!(parser.write_file(&output, &parsed).is_err());
+        assert!(!output.exists());
     }
 
     #[test]

@@ -121,6 +121,18 @@ def assert_po_edit_variant_1(actual: Path) -> None:
         fail("PO variant 1 edit did not change variant 1")
 
 
+def assert_po_noop_sparse(actual: Path) -> None:
+    source = ROOT / "po-sparse-empty.input.po"
+    expected = ROOT / "po-sparse-empty.noop.expected.po"
+    if source.read_bytes() != expected.read_bytes():
+        fail("sparse PO no-op expected fixture is not byte-identical to input")
+    if actual.read_bytes() != expected.read_bytes():
+        fail("sparse PO no-op output differs byte-for-byte from expected")
+    entry = po_entries(actual)[1]
+    if entry.get("msgstr_plural") != {1: "複数ファイル", 3: ""}:
+        fail("sparse PO changed present forms, empty form, or index set")
+
+
 def assert_json_noop(actual: Path) -> None:
     before = json_tree(ROOT / "json-typed.input.json")
     if before != json_tree(ROOT / "json-typed.noop.expected.json"):
@@ -162,6 +174,7 @@ def main(argv: list[str]) -> None:
     cases = {
         "po-noop": (assert_po_noop, ROOT / "po-all-forms.noop.expected.po"),
         "po-edit-variant-1": (assert_po_edit_variant_1, ROOT / "po-all-forms.edit-variant-1.expected.po"),
+        "po-noop-sparse": (assert_po_noop_sparse, ROOT / "po-sparse-empty.noop.expected.po"),
         "json-noop": (assert_json_noop, ROOT / "json-typed.noop.expected.json"),
         "json-edit-title": (assert_json_edit_title, ROOT / "json-typed.edit-title.expected.json"),
         "json-icu-message": (assert_json_icu_message, ROOT / "icu-message.edit.expected.json"),
