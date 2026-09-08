@@ -4,6 +4,29 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## TMX adapter progress and target-model correction
+
+Desktop548816d moves existing governed TMX import/export onto blocking workers,
+retaining import progress events and core permission/atomicity rules. Locked
+workspace check passed; log tmx-worker-workspace-check.log is retained. This is
+executor scheduling improvement, not measured native latency superiority.
+L04-04 packet6d9fd8f dispatches MCP TMX import/export parity to attack-mcp-tmx,
+including actual dispatch100001-unit roundtrip and Master denial/output oracles.
+The worker owns only MCP server tool/handler/tests; root retains Cargo.
+
+Swordfish530f29e independently accepted for authoring and integrated20fbca6 and
+c30841e. Root10130 completed successfully:1719 cohorts/562 rejected mutations;
+log swordfish-integrated-validation.json retained. Other native-format gates,
+source locks and all32 original IDs remain; no runtime comparison claim.
+
+Target model32a37a6 integrated asdc010d1 and registered8012984 is not accepted.
+Root93864 failed test compilation with E0283 ambiguous serde_json::from_str
+comparisons. Independent source review also found a programmatic-invalid-state
+panic in checked projection and duplicate-key loss in the V2 strict-change JSON
+intermediate. Corrections and direct regressions are assigned to its worker.
+V1 services and schemas remain unchanged; no intentional-empty product behavior
+is enabled. Root Cargo93864 is terminal; workspace check chained after it did not
+run. Do not reuse the earlier desktop scheduling check as model acceptance.
 ## Target model foundation and current store review
 
 L02-05A is frozen in920f166 and assigned in isolated attack-target-model. It adds
