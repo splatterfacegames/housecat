@@ -4,6 +4,29 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## TMX envelope corrections verified
+
+Source `edc0557` is integrated as `002469a` and independently source-accepted
+by the memoQ reviewer for the reported structural and CDATA defects. Root
+process 11469 exited 0: 28 core TMX tests and eight MCP TMX tests passed, including
+the 100,001-unit round trip, unknown empty import, truncated/trailing XML no-write
+checks, Master export denial and mixed Unicode CDATA preservation. Locked offline
+workspace check also exited 0 with the two existing headless warnings. Logs:
+`tmx-envelope-core-tests.log`, `tmx-envelope-mcp-tests.log`, and
+`tmx-envelope-workspace-check.log` under `B:\housecat\artifacts\attack`.
+This closes the reported TMX adapter/parser findings within their tested scope;
+it does not prove full TMX conformance, native performance or rival superiority.
+No root Cargo process remains live.
+
+A separate `attack/cli-save-report` lane now owns CLI SaveAll's silently ignored
+write failures. It must report exact partial successes/failures as JSON, return
+nonzero on any file failure, and prove behavior through isolated compiled-binary
+tests. It owns only CLI file handling and its new integration test; no changes
+to format implementations or production data are authorized by this slice.
+Grid correction and programme registry workers continue their existing tasks.
+The target-presence cutover proposal is undergoing independent design review;
+no persistence migration or public presence-aware command has been enabled.
+
 ## Programme registry dispatched; first TMX hardening checks terminal
 
 Root process 55169 exited 0: 26 core TMX tests and seven MCP TMX tests passed,
