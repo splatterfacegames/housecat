@@ -179,7 +179,7 @@ describe('QAPanel report ownership and findings', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mocks.runCheck
       .mockResolvedValueOnce(result('qa-segment', [], true))
-      .mockRejectedValueOnce(new Error('service unavailable'))
+      .mockRejectedValueOnce('service unavailable')
       .mockImplementationOnce(() => retry.promise);
 
     render(<QAPanel />);

@@ -186,7 +186,7 @@ describe('BatchQaDialog report correctness', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mocks.runBatch
       .mockResolvedValueOnce(batch('batch-segment', []))
-      .mockRejectedValueOnce(new Error('batch service unavailable'))
+      .mockRejectedValueOnce('batch service unavailable')
       .mockResolvedValueOnce(batch('batch-segment', [issue('note', 'Retry finding')]));
 
     render(<BatchQaDialog isOpen onClose={vi.fn()} />);
@@ -217,5 +217,32 @@ describe('BatchQaDialog report correctness', () => {
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.getByText('Replacement finding')).toBeTruthy();
+  });
+
+  it('automatically reruns for the replacement file while the dialog stays open', async () => {
+    mocks.runBatch
+      .mockResolvedValueOnce(batch('batch-segment', [issue('note', 'Original file finding')]))
+      .mockResolvedValueOnce(batch('replacement-segment', [issue('warning', 'Replacement file finding')]));
+
+    render(<BatchQaDialog isOpen onClose={vi.fn()} />);
+    await screen.findByText('Original file finding');
+
+    const replacementFile = file('batch-project', 'replacement-file');
+    const replacementSegment = segment('batch-project', 'replacement-file', 'replacement-segment');
+    act(() => {
+      useProjectStore.setState({ currentFile: replacementFile, files: [replacementFile] });
+      useEditorStore.setState({
+        segments: [replacementSegment],
+        filteredSegments: [replacementSegment],
+        currentSegment: replacementSegment,
+        currentSegmentIndex: 0,
+        selectionGeneration: 2,
+        selectionToken: 'replacement-file-selection',
+        selectionOwnerToken: 'replacement-file-selection',
+      });
+    });
+
+    expect(await screen.findByText('Replacement file finding')).toBeTruthy();
+    expect(mocks.runBatch).toHaveBeenCalledTimes(2);
   });
 });

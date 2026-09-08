@@ -69,9 +69,10 @@ function isQaRequestOwnedByCurrentView(owner: QaRequestOwner, activeRequestId: n
 }
 
 function qaErrorMessage(error: unknown): string {
-  return error instanceof Error && error.message.trim()
-    ? `QA check failed: ${error.message}`
-    : 'QA check failed. Please try again.';
+  const detail = error instanceof Error
+    ? error.message.trim()
+    : typeof error === 'string' ? error.trim() : '';
+  return detail ? `QA check failed: ${detail}` : 'QA check failed. Please try again.';
 }
 
 export function QAPanel() {

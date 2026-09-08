@@ -74,9 +74,10 @@ function isBatchQaRequestOwnedByCurrentView(owner: BatchQaRequestOwner, activeRe
 }
 
 function batchQaErrorMessage(error: unknown): string {
-  return error instanceof Error && error.message.trim()
-    ? `Batch QA check failed: ${error.message}`
-    : 'Batch QA check failed. Please try again.';
+  const detail = error instanceof Error
+    ? error.message.trim()
+    : typeof error === 'string' ? error.trim() : '';
+  return detail ? `Batch QA check failed: ${detail}` : 'Batch QA check failed. Please try again.';
 }
 
 // Styles
@@ -296,6 +297,7 @@ const footerStyle: CSSProperties = {
 export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
   const { segments, selectSegmentById } = useEditorStore();
+  const currentProjectId = currentProject?.id;
   const projectSessionToken = getProjectSessionToken();
 
   const [isLoading, setIsLoading] = useState(false);
@@ -314,7 +316,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
     setResultState(null);
     setErrorState(null);
     setIsLoading(false);
-  }, [currentProject?.id, currentFile?.project_id, currentFile?.id, projectSessionToken]);
+  }, [currentProjectId, currentFile?.project_id, currentFile?.id, projectSessionToken]);
 
   // Run batch QA check
   const runBatchQa = useCallback(async () => {
@@ -358,10 +360,10 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
 
   // Run QA check when dialog opens
   useEffect(() => {
-    if (isOpen && currentProject) {
+    if (isOpen && currentProjectId) {
       runBatchQa();
     }
-  }, [isOpen, currentProject, runBatchQa]);
+  }, [isOpen, currentProjectId, currentFile?.project_id, currentFile?.id, projectSessionToken, runBatchQa]);
 
   const activeResultState = resultState &&
     isBatchQaRequestOwnedByCurrentView(resultState.owner, requestRef.current)
