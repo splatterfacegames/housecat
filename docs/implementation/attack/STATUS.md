@@ -4,6 +4,38 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Integrated grid checks and remaining review findings
+
+L02-04D source `3ee23be4` is integrated as `5f98fa9`, with grid outcome/undo/retry
+UI and sixteen component tests through `defd579`. Root process 94181 exited 0:
+typecheck and 192 tests across store, native workspace, API and grid component
+suites passed. Logs are `grid-integrated-typecheck.log` and
+`grid-integrated-tests.log` under `B:\housecat\artifacts\attack`.
+Independent review nevertheless found malformed response handling can strand or
+lose the exact pending request, historical retry receipts can rewind newer local
+committed rows, and retry can restore an older latest-operation token. The store
+lane owns fixes and regressions and holds the frontend lease. These checks do not
+accept D until those findings close. The separate competitive acceptance Vitest
+suite must also run after handoff. Packet `L02-04E.md` specifies the subsequent
+native direct/undo caller cutover; its prepared code remains unintegrated.
+
+OmegaT root validator 39028 exited 0: 3,820 cohorts, 64 gates and 599 rejected
+mutations. MCP root process 54501 exited 0: all five TMX tests, including the
+100,001-unit round trip, passed. Core corrections `e07788e` and MCP regressions
+`49039a2` reject unknown empty imports and incomplete XML; process 55169 is running
+their combined validation. Its core stage passed 26 tests, while MCP remains
+pending. Review additionally found an empty-segment event bypassing root checks,
+outside-root text/CDATA accepted, and segment CDATA discarded. The parser lane
+owns correction of all three; no complete TMX fidelity acceptance is claimed.
+
+The global ledger audit finds 753 authored gates and 21,765 cohorts, but this is
+not yet the complete programme denominator. Global MATCH_PLAN predicates can be
+stricter than rival predicates (including M05, M07, M12 and M18). The integration
+index must retain these as distinct residual obligations and preserve exact case
+subsets, source clauses and thresholds; it must not equate similarly named metrics
+or discard stricter requirements. Rival applicability identifiers require scoped
+keys. Global registry/dispatch design is being prepared from this audit.
+
 ## All rival protocols authored; MCP TMX integration under review
 
 Smartcat source `5ec25f9` passed independent narrow authoring review and is
