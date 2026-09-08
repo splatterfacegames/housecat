@@ -2899,6 +2899,22 @@ mod tests {
         conn
     }
 
+    fn schema9_connection() -> Connection {
+        let conn = schema8_connection();
+        run_migration(&conn, 9).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(
+            conn.query_row(
+                "SELECT singleton,installed_schema FROM operation_dispatch_meta",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (1, 9)
+        );
+        conn
+    }
+
     fn insert_dispatch_project(conn: &Connection, project_id: &str) {
         conn.execute(
             "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
@@ -3241,7 +3257,7 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let operation: (String, String, String, String) = conn
             .query_row(
@@ -3297,7 +3313,7 @@ mod tests {
         let mut conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "22222222-2222-4222-8222-222222222222",
@@ -3316,8 +3332,7 @@ mod tests {
 
     #[test]
     fn schema9_missing_meta_table_is_ambiguous_even_when_ledger_tables_are_empty() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         conn.execute("DROP TABLE operation_dispatch_meta", [])
             .unwrap();
 
@@ -3342,7 +3357,7 @@ mod tests {
                 run_migration(&conn, version).unwrap();
             }
             insert_dispatch_project(&conn, project_id);
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             insert_terminal_operation(
                 &conn,
                 "missing-marker-operation",
@@ -3374,10 +3389,10 @@ mod tests {
 
     #[test]
     fn schema9_unmarked_known_batch_terminal_is_corruption() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         insert_terminal_operation(
             &conn,
             "33333333-3333-4333-8333-333333333333",
@@ -3397,8 +3412,7 @@ mod tests {
 
     #[test]
     fn schema9_recreates_only_missing_additive_ledger_objects() {
-        let mut conn = schema8_connection();
-        migrate(&mut conn).unwrap();
+        let mut conn = schema9_connection();
         conn.execute_batch(
             "DROP INDEX idx_operation_dispatches_recovery;
              DROP TABLE operation_dispatches;
@@ -3418,11 +3432,11 @@ mod tests {
 
     #[test]
     fn schema9_refuses_to_invent_a_missing_legacy_table_beside_operations() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         insert_terminal_operation(&conn, "legacy-op", "future_operation", project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         conn.execute("DROP TABLE operation_dispatch_legacy", [])
             .unwrap();
 
@@ -3434,10 +3448,10 @@ mod tests {
 
     #[test]
     fn schema9_dispatch_constraints_and_project_delete_policy_are_enforced() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
 
         let insert = |state: &str, completed_at: Option<&str>, acknowledged_at: Option<&str>| {
             conn.execute(
@@ -3464,11 +3478,11 @@ mod tests {
 
     #[test]
     fn schema9_accepts_a_valid_completed_acknowledgement() {
-        let mut conn = schema8_connection();
+        let conn = schema8_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let operation_id = "77777777-7777-4777-8777-777777777777";
         insert_dispatch_project(&conn, project_id);
-        migrate(&mut conn).unwrap();
+        run_migration(&conn, 9).unwrap();
         let request_json = format!(
             r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
         );
@@ -3540,9 +3554,7 @@ mod tests {
             ),
         ];
         for (label, request_json, dispatch_project, forced_hash) in cases {
-            let db = Database::in_memory().unwrap();
-            let mut conn = db.get().unwrap();
-            migrate(&mut conn).unwrap();
+            let conn = schema9_connection();
             insert_dispatch_project(&conn, project_id);
             insert_dispatch_project(&conn, other_project_id);
             let request_hash = forced_hash
@@ -3571,9 +3583,7 @@ mod tests {
 
     #[test]
     fn schema9_does_not_structurally_decode_unknown_future_dispatch_requests() {
-        let db = Database::in_memory().unwrap();
-        let mut conn = db.get().unwrap();
-        migrate(&mut conn).unwrap();
+        let conn = schema9_connection();
         let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         insert_dispatch_project(&conn, project_id);
         conn.execute(
@@ -3666,7 +3676,7 @@ mod tests {
     }
 
     #[test]
-    fn migration9_file_backup_contains_original_operation_and_history() {
+    fn full_8_to_10_file_backup_contains_original_operation_and_history() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("schema8-operation.db");
         let mut conn = Connection::open(&path).unwrap();
@@ -3688,7 +3698,7 @@ mod tests {
         .unwrap();
 
         migrate_with_backup(&mut conn, &path).unwrap();
-        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
         assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 1);
         drop(conn);
 
@@ -3748,7 +3758,7 @@ mod tests {
             for version in 2..=8 {
                 run_migration(&conn, version).unwrap();
             }
-            migrate(&mut conn).unwrap();
+            run_migration(&conn, 9).unwrap();
             conn.execute("DROP INDEX idx_operation_dispatches_recovery", [])
                 .unwrap();
         }
@@ -3791,9 +3801,7 @@ mod tests {
     #[test]
     fn schema9_rejects_wrong_index_table_checks_foreign_key_and_meta_rows() {
         fn valid_schema9() -> Connection {
-            let mut conn = schema8_connection();
-            migrate(&mut conn).unwrap();
-            conn
+            schema9_connection()
         }
 
         let wrong_index = valid_schema9();
