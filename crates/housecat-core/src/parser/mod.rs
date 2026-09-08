@@ -6,6 +6,7 @@ pub mod tmx;
 pub mod tbx;
 pub mod docx;
 pub mod json_i18n;
+pub mod json_preserved;
 pub mod srt;
 pub mod vtt;
 pub mod markdown;
