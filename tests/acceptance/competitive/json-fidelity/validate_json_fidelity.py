@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,13 @@ def fixture_bytes(case: dict[str, Any], field: str = "input") -> bytes:
 
 def parse_json(raw: bytes) -> Any:
     # A valid UTF-8 BOM is an input encoding marker, not JSON content.
-    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    def reject_constant(value: str) -> Any:
+        raise ValueError(f"non-JSON numeric constant: {value}")
+
+    return json.loads(
+        raw.decode("utf-8-sig"), object_pairs_hook=unique_object,
+        parse_float=Decimal, parse_constant=reject_constant,
+    )
 
 
 def pointer_token(token: str) -> str:
@@ -132,7 +139,7 @@ def compare_json(case_id: str, actual_path: str) -> None:
         raise AssertionError(f"{case_id}: case has no edit oracle")
     actual = parse_json(Path(actual_path).read_bytes())
     expected = expected_edit(case)
-    if actual != expected or type(actual) is not type(expected):
+    if diff_pointers(expected, actual):
         raise AssertionError(f"{case_id}: edited JSON differs from expected semantic tree")
     source = parse_json(fixture_bytes(case))
     changed = diff_pointers(source, actual)
