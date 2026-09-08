@@ -26,7 +26,6 @@ export function Sidebar() {
     currentView,
     setCurrentView,
     leftPanelOpen,
-    leftPanelWidth,
     openImportFileModal,
     openExportFileModal,
   } = useUIStore();
@@ -115,7 +114,9 @@ export function Sidebar() {
   return (
     <aside
       style={{
-        width: leftPanelWidth,
+        // The dock owns width; a second fixed width creates a nested scrollbar.
+        width: '100%',
+        minWidth: 0,
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
@@ -220,8 +221,8 @@ export function Sidebar() {
                   }}
                 />
               )}
-              <item.Icon size={20} />
-              <span>{item.label}</span>
+              <item.Icon size={20} style={{ flexShrink: 0 }} />
+              <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{item.label}</span>
             </button>
           );
         })}
