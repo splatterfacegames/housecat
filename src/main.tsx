@@ -7,9 +7,10 @@ import App from './App';
 import '@jethac/tools-frontend-stack/ui/styles.css';
 import './index.css';
 import { ToastProvider } from './components/ui/Toast';
+import { AppStyles } from './components/AppStyles';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ToastProvider><App /></ToastProvider>
+    <AppStyles><ToastProvider><App /></ToastProvider></AppStyles>
   </React.StrictMode>
 );
