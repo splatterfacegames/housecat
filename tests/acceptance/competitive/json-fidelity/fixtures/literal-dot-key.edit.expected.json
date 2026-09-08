@@ -1,0 +1,7 @@
+{
+  "a.b": "literal translated",
+  "a": {
+    "b": "nested source"
+  },
+  "keep": "unchanged"
+}

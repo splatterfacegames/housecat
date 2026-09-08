@@ -1,0 +1,13 @@
+{
+  "open": {
+    "message": "Open $FILE$",
+    "description": "Opens the selected file.",
+    "placeholders": {
+      "file": {
+        "content": "$1",
+        "example": "report.txt"
+      }
+    }
+  },
+  "plain": "Plain source"
+}
