@@ -40,3 +40,7 @@ Core batch/undo b07935c integrated9059adc after independent review, with impleme
 Projection8d5bbd5 passed two core regressions, one headless projection regression and full workspace check. The first core-filter run selected zero and was rejected; cleaning only housecat-core build artifacts then rerunning selected the actual two tests. Shared Cargo targets can reuse a previous worktree's test artifact even under a serialized lease. Until isolated targets are provisioned, clean the affected package when changing worktrees and verify expected named regressions, never just exit code.
 
 PO1b4f4e0 is not integrated: independent review demonstrated whitespace-boundary retargeting, leading-newline loss, continuation duplication and no-op/header preservation gaps. Corrections remain with L08; no passing fixture count waives these cases. All scoped SDL and PO work still requires product writer output and independent XML/PO oracles.
+
+## Integrated validation at62f7428
+
+Root reran the integrated frontend:57 files /516 tests passed, production build passed with existing mixed-import/large-chunk warnings. Cleaned the affected core package artifact before validating this worktree:14 batch/undo tests and1 project-link phase ownership regression passed with named tests observed. `cargo check --locked --workspace` passed including the six registered desktop commands; two pre-existing headless dead-code warnings remain. Native custom-protocol build started against this code for isolated desktop acceptance; runtime acceptance not yet claimed.
