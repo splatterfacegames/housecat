@@ -96,8 +96,10 @@ impl BilingualParser for JsonI18nParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let content = String::from_utf8_lossy(data);
-        let value: Value = serde_json::from_str(&content)?;
+        let content = std::str::from_utf8(data).map_err(|error| {
+            super::ParserError::Encoding(format!("invalid_utf8: {error}"))
+        })?;
+        let value: Value = serde_json::from_str(content)?;
 
         let pairs = Self::flatten_json(&value, "");
 
@@ -192,6 +194,21 @@ impl JsonI18nParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_utf8_is_rejected_before_json_projection() {
+        let input = b"{\"message\":\"bad\xfftext\"}";
+        let error = JsonI18nParser::new().parse_bytes(input).unwrap_err();
+        assert!(matches!(error, super::super::ParserError::Encoding(_)));
+        assert!(error.to_string().contains("invalid_utf8"));
+    }
+
+    #[test]
+    fn valid_replacement_character_and_multilingual_text_are_retained() {
+        let input = "{\"message\":\"猫 🐈 café �\"}";
+        let parsed = JsonI18nParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments[0].source, "猫 🐈 café �");
+    }
 
     #[test]
     fn test_simple_json() {
