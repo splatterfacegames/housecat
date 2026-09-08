@@ -1,0 +1,39 @@
+# Rival authoring review queue
+
+All entries are proposals from L01-03, based on30bca26. No row below is accepted
+competitive evidence, and no proposal is integrated into the global denominator.
+Authors' validator counts do not establish semantic acceptance. Each worktree is
+`B:\housecat\.worktrees\attack-ledger-<rival>`.
+
+| Rival | Initial source commit | Independent review state |
+|---|---|---|
+| memoQ | ae056b9ac92e073c09b6afb106ce602cab8e8ef0 | Trados author independently found three blockers; memoQ author correcting |
+| Trados | 7a1f17baa80790d03c2559798e85de6b9de72a9d | Pending |
+| OmegaT | 6f50691f1068417f2296417219b612bb66e4cee9 | Pending |
+| Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | Pending |
+| Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Pending |
+| Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Pending |
+| Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Phrase author independently reviewing |
+| Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Crowdin author independently found five blockers; correction queued after Weblate review |
+| Smartcat | f7cdffab15c61a847d9f0440f72d0154f350b03e | Pending |
+| Crowdin | 24b9c2ce313e39e65eb6e2cbf5ca74dd47c0533c | Weblate author independently found four blockers; author correcting these plus AI prerequisite issue |
+
+memoQ blockers: automation metrics omit promised workflow/adapter/interruption
+cells; p95 exceed claims conflict with median-based sampling protocol; native
+XLSX/DOCX fault cases inherit a bilingual fixture without native fault recipes.
+
+Phrase blockers: pretranslation lacks a competing TM input and exact priority
+oracle; plural exclusion uses a nonmatching source, making the check vacuous;
+retrieval corpus/query bindings contradict each other; quality bootstrapping
+reuses latency blocks instead of independent queries; linguistic ceiling accepts
+an AI inference-cost-only win where post-edit effort improvement is required.
+
+Crowdin blockers: team metrics omit promised enterprise permission/stage tuples;
+workflow assignment/starting states are incomplete; length boundaries and actual
+metadata/sidecar preservation oracles are unspecified; no-op/edit and ICU branch
+rendering protocols lack exact outputs. The author also identified its analogous
+AI cost-only versus post-edit prerequisite mismatch during independent review.
+
+Corrections must preserve all original scope and source locks, add executable
+protocol details and rejection mutations, and return a new immutable commit for
+independent re-review. Do not silently mark unmaterialized fixtures executable.

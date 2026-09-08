@@ -6,6 +6,23 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 
 ## Latest integration: repository QA and report visibility
 
+JSON835c9c7 rejects invalid UTF-8 before parsing instead of silently replacing
+bytes. Root51699 exited0: five JSON parser tests passed. Public diagnostic26662
+also exited0; artifacts in `B:\housecat\artifacts\attack\json-strict-utf8` show
+the malformed-byte fixture rejected with `invalid_utf8` and no emitted output.
+This closes that single input-corruption finding; duplicate keys, schema/types,
+metadata, root/BOM handling, no-op and edited delivery still require work.
+Packet L08-03 at1385bb9 dispatches duplicate decoded-key rejection to the Sol
+worker in attack-json-strict; no Cargo lease granted to that worker.
+
+Recovery correctionea3a958 closes the original three source findings but remains
+rejected: historical rejection replay re-adjudicates current original state, and
+the new early project filter trusts a corrupt dispatch scope over canonical
+request scope. L02 is correcting both and adding minimal known-kind migration
+admission checks under explicit root authorization. No migration/grid integration.
+Rival initial commits and concrete semantic review findings are recorded in
+ledgers/REVIEW_QUEUE.md; proposed validator passes are not acceptance.
+
 Service series e5555e2/8820f0f/47475e8/2098089 adds strict project-selected terminology snapshots, stored profile selection and one-transaction database preparation. Root session37658 exited0: **20 service tests passed**, including the corrected WAL checkpoint before recognition. The pooled connection is explicitly released before preparation. Adapter f5c6488 routes desktop/CLI/MCP explicit QA through this service; desktop/MCP offload work to blocking threads. Workspace check85830 exited0. Session59453 exited0: **one desktop regression and one MCP dispatch regression passed** using persisted selected glossaries and stored custom severity. CLI subprocess regression a9d04a6 passed in terminal session98095: real segment/project commands honor resources/profile, while corrupt settings return nonzero without success JSON. Two existing headless dead-code warnings remain. These checks do not prove rendered/native IPC behavior or confirmation blocking: L10 still needs same-connection QA inside its write transaction with revision/profile/resource-bound evidence.
 
 QA UI ba2e166/be97111 preserves warning/note findings even when passed=true, keeps unloaded-file batch findings visible, counts all issue-bearing segments, preserves native string error details, and suppresses stale results/errors. Root integrated run47957 exited0: **11 component tests and frontend typecheck passed**. Cross-file navigation remains limited to loaded, verified segment identities. No visual/native acceptance is implied.
