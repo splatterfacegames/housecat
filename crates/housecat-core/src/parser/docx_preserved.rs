@@ -510,6 +510,7 @@ struct ElementFrame {
     child_counts: HashMap<String, usize>,
     relationship_id: Option<String>,
     special: bool,
+    opaque_field_depth: Option<usize>,
     field_end: bool,
     opaque_capture: Option<OpaqueCapture>,
 }
@@ -539,6 +540,7 @@ struct ComplexFieldCapture {
 struct SourceGraphBudget {
     items: usize,
     bytes: u64,
+    scanner_bytes: u64,
     limits: DocxArchiveLimits,
 }
 
@@ -547,6 +549,7 @@ impl SourceGraphBudget {
         Self {
             items: 0,
             bytes: 0,
+            scanner_bytes: 0,
             limits,
         }
     }
@@ -573,10 +576,13 @@ impl SourceGraphBudget {
             .bytes
             .checked_add(bytes as u64)
             .ok_or_else(|| invalid("DOCX source graph byte count overflow"))?;
-        if next_bytes > self.limits.max_source_graph_bytes {
+        let aggregate = next_bytes
+            .checked_add(self.scanner_bytes)
+            .ok_or_else(|| invalid("DOCX source graph aggregate byte count overflow"))?;
+        if aggregate > self.limits.max_source_graph_bytes {
             return Err(limit_error(
                 "source graph bytes",
-                next_bytes,
+                aggregate,
                 self.limits.max_source_graph_bytes,
             ));
         }
@@ -591,6 +597,7 @@ impl SourceGraphBudget {
         let projected = self
             .bytes
             .checked_add(candidate as u64)
+            .and_then(|value| value.checked_add(self.scanner_bytes))
             .ok_or_else(|| invalid("DOCX source graph byte count overflow"))?;
         if projected > self.limits.max_source_graph_bytes {
             return Err(limit_error(
@@ -599,6 +606,25 @@ impl SourceGraphBudget {
                 self.limits.max_source_graph_bytes,
             ));
         }
+        Ok(())
+    }
+
+    fn reserve_scanner_bytes(&mut self, bytes: usize) -> ParserResult<()> {
+        let next = self
+            .scanner_bytes
+            .checked_add(bytes as u64)
+            .ok_or_else(|| invalid("DOCX source graph scanner byte count overflow"))?;
+        let aggregate = next
+            .checked_add(self.bytes)
+            .ok_or_else(|| invalid("DOCX source graph aggregate byte count overflow"))?;
+        if aggregate > self.limits.max_source_graph_bytes {
+            return Err(limit_error(
+                "source graph scanner bytes",
+                aggregate,
+                self.limits.max_source_graph_bytes,
+            ));
+        }
+        self.scanner_bytes = next;
         Ok(())
     }
 }
@@ -890,7 +916,12 @@ fn validate_opc(package: &Package, limits: DocxArchiveLimits) -> ParserResult<()
     if package.get("word/document.xml").is_none() {
         return Err(invalid("DOCX package lacks word/document.xml"));
     }
-    let types = parse_xml("[Content_Types].xml", content_types, limits.max_xml_nodes)?;
+    let types = parse_xml(
+        "[Content_Types].xml",
+        content_types,
+        limits.max_xml_nodes,
+        limits.max_xml_nesting_depth,
+    )?;
     let has_document_type = types.descendants().any(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(OPC_TYPES_NS)
@@ -902,7 +933,12 @@ fn validate_opc(package: &Package, limits: DocxArchiveLimits) -> ParserResult<()
             "DOCX content types lack word/document.xml override",
         ));
     }
-    let root = parse_xml("_rels/.rels", root_rels, limits.max_xml_nodes)?;
+    let root = parse_xml(
+        "_rels/.rels",
+        root_rels,
+        limits.max_xml_nodes,
+        limits.max_xml_nesting_depth,
+    )?;
     let has_root_document = root.descendants().any(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(OPC_REL_NS)
@@ -924,7 +960,12 @@ fn validate_opc(package: &Package, limits: DocxArchiveLimits) -> ParserResult<()
         .collect();
     for (uri, content) in &package.entries {
         if uri.ends_with(".xml") || uri.ends_with(".rels") {
-            let document = parse_xml(uri, content, limits.max_xml_nodes)?;
+            let document = parse_xml(
+                uri,
+                content,
+                limits.max_xml_nodes,
+                limits.max_xml_nesting_depth,
+            )?;
             if uri.ends_with(".rels") {
                 validate_relationship_targets(uri, &document, &names)?;
             }
@@ -937,10 +978,12 @@ fn parse_xml<'a>(
     uri: &str,
     bytes: &'a [u8],
     max_xml_nodes: u32,
+    max_xml_nesting_depth: usize,
 ) -> ParserResult<roxmltree::Document<'a>> {
     let content = std::str::from_utf8(bytes).map_err(|error| {
         ParserError::Encoding(format!("DOCX XML member {uri} is not UTF-8: {error}"))
     })?;
+    preflight_xml_nesting(uri, content, max_xml_nesting_depth)?;
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
         nodes_limit: max_xml_nodes,
@@ -953,6 +996,52 @@ fn parse_xml<'a>(
     })?;
     reject_reserved_processing_instructions(uri, content)?;
     Ok(document)
+}
+
+fn preflight_xml_nesting(uri: &str, content: &str, limit: usize) -> ParserResult<()> {
+    let mut reader = Reader::from_str(content);
+    let mut depth = 0usize;
+    loop {
+        let position = reader.buffer_position();
+        match reader.read_event().map_err(|error| {
+            ParserError::Xml(format!(
+                "DOCX XML error in {uri} at byte {position}: {error}"
+            ))
+        })? {
+            Event::Start(_) => {
+                let next = depth
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("DOCX XML nesting depth overflow"))?;
+                if next > limit {
+                    return Err(limit_error("XML nesting depth", next as u64, limit as u64));
+                }
+                depth = next;
+            }
+            Event::Empty(_) => {
+                let node_depth = depth
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("DOCX XML nesting depth overflow"))?;
+                if node_depth > limit {
+                    return Err(limit_error(
+                        "XML nesting depth",
+                        node_depth as u64,
+                        limit as u64,
+                    ));
+                }
+            }
+            Event::End(_) => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid(format!("unbalanced DOCX XML in {uri}")))?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err(invalid(format!("unclosed DOCX XML in {uri}")));
+    }
+    Ok(())
 }
 
 fn reject_reserved_processing_instructions(uri: &str, content: &str) -> ParserResult<()> {
@@ -1083,7 +1172,7 @@ fn opaque_kind_v1(
     uri: &str,
 ) -> ParserResult<Option<DocxOpaqueKindV1>> {
     let kind = match local {
-        b"fldSimple" | b"instrText" => DocxOpaqueKindV1::Field,
+        b"fldSimple" => DocxOpaqueKindV1::Field,
         b"ins" => DocxOpaqueKindV1::RevisionInsertion,
         b"del" => DocxOpaqueKindV1::RevisionDeletion,
         b"moveFrom" => DocxOpaqueKindV1::RevisionMoveFrom,
@@ -1119,11 +1208,76 @@ fn opaque_kind_v1(
     Ok(Some(kind))
 }
 
-fn is_unsupported_visible_construct(local: &[u8]) -> bool {
-    matches!(
-        local,
-        b"pict" | b"txbxContent" | b"altChunk" | b"contentPart" | b"subDoc" | b"control"
-    )
+fn is_word_property_context(stack: &[ElementFrame]) -> bool {
+    stack.iter().any(|frame| {
+        frame.namespace.as_deref() == Some(WORD_NS)
+            && matches!(
+                frame.local.as_slice(),
+                b"pPr" | b"rPr" | b"sdtPr" | b"customXmlPr"
+            )
+    })
+}
+
+fn is_admitted_word_paragraph_element(local: &[u8], stack: &[ElementFrame]) -> bool {
+    is_word_property_context(stack)
+        || matches!(
+            local,
+            b"p" | b"pPr"
+                | b"r"
+                | b"rPr"
+                | b"t"
+                | b"hyperlink"
+                | b"smartTag"
+                | b"customXml"
+                | b"customXmlPr"
+                | b"sdt"
+                | b"sdtPr"
+                | b"sdtContent"
+                | b"dir"
+                | b"bdo"
+                | b"proofErr"
+                | b"bookmarkStart"
+                | b"bookmarkEnd"
+                | b"commentRangeStart"
+                | b"commentRangeEnd"
+                | b"moveFromRangeStart"
+                | b"moveFromRangeEnd"
+                | b"moveToRangeStart"
+                | b"moveToRangeEnd"
+                | b"customXmlInsRangeStart"
+                | b"customXmlInsRangeEnd"
+                | b"customXmlDelRangeStart"
+                | b"customXmlDelRangeEnd"
+                | b"customXmlMoveFromRangeStart"
+                | b"customXmlMoveFromRangeEnd"
+                | b"customXmlMoveToRangeStart"
+                | b"customXmlMoveToRangeEnd"
+                | b"permStart"
+                | b"permEnd"
+        )
+}
+
+fn validate_paragraph_element_v1(
+    namespace: Option<&[u8]>,
+    local: &[u8],
+    stack: &[ElementFrame],
+    opaque_kind: Option<DocxOpaqueKindV1>,
+    uri: &str,
+) -> ParserResult<()> {
+    if namespace == Some(WORD_NS)
+        && (opaque_kind.is_some()
+            || local == b"fldChar"
+            || is_admitted_word_paragraph_element(local, stack))
+    {
+        return Ok(());
+    }
+    Err(ParserError::Unsupported(format!(
+        "unsupported DOCX paragraph element {{{}}}{} in {uri}",
+        namespace
+            .map(String::from_utf8_lossy)
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed("")),
+        String::from_utf8_lossy(local)
+    )))
 }
 
 fn retain_opaque_item(
@@ -1149,6 +1303,27 @@ fn retain_opaque_item(
         node_path,
         kind,
         payload_sha256: sha256(raw_payload),
+    });
+    Ok(())
+}
+
+fn retain_structure_notice(
+    structures: &mut Vec<DocxStructureNotice>,
+    uri: &str,
+    node_path: &str,
+    local: &[u8],
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<()> {
+    let retained_bytes = uri
+        .len()
+        .checked_add(node_path.len())
+        .and_then(|value| value.checked_add(local.len()))
+        .ok_or_else(|| invalid("DOCX structure notice byte count overflow"))?;
+    graph_budget.retain_bytes(retained_bytes)?;
+    structures.push(DocxStructureNotice {
+        part_uri: uri.to_string(),
+        node_path: node_path.to_string(),
+        kind: String::from_utf8_lossy(local).into_owned(),
     });
     Ok(())
 }
@@ -1185,7 +1360,12 @@ fn scan_text_part(
     limits: DocxArchiveLimits,
     graph_budget: &mut SourceGraphBudget,
 ) -> ParserResult<ScannedPart> {
-    parse_xml(uri, bytes, limits.max_xml_nodes)?;
+    parse_xml(
+        uri,
+        bytes,
+        limits.max_xml_nodes,
+        limits.max_xml_nesting_depth,
+    )?;
     let text = std::str::from_utf8(bytes).map_err(|error| {
         ParserError::Encoding(format!("DOCX text member {uri} is not UTF-8: {error}"))
     })?;
@@ -1213,7 +1393,8 @@ fn scan_text_part(
         let event_end = reader.buffer_position() as usize;
         match event {
             Event::Start(element) => {
-                let local = element.local_name().as_ref().to_vec();
+                let local_name = element.local_name();
+                let local = local_name.as_ref();
                 let next_depth = stack
                     .len()
                     .checked_add(1)
@@ -1227,29 +1408,19 @@ fn scan_text_part(
                 }
                 let path = push_frame(
                     &mut stack,
-                    namespace.clone(),
-                    local.clone(),
+                    namespace,
+                    local,
                     &element,
                     &reader,
                     uri,
+                    graph_budget,
                 )?;
-                let word = namespace.as_deref() == Some(WORD_NS);
-                if word
-                    && current_paragraph.is_some()
-                    && special_depth == 0
-                    && field_depth == 0
-                    && is_unsupported_visible_construct(&local)
-                {
-                    return Err(ParserError::Unsupported(format!(
-                        "unsupported visible DOCX construct {} in {uri}",
-                        String::from_utf8_lossy(&local)
-                    )));
-                }
-
-                if word && local.as_slice() == b"p" && special_depth == 0 && field_depth == 0 {
+                let word = namespace == Some(WORD_NS);
+                if word && local == b"p" && special_depth == 0 && field_depth == 0 {
                     if current_paragraph.is_some() {
                         return Err(invalid(format!("nested DOCX paragraph in {uri}")));
                     }
+                    graph_budget.reserve_scanner_bytes(path.len())?;
                     current_paragraph = Some(ParagraphBuild {
                         path: path.clone(),
                         span_ids: Vec::new(),
@@ -1258,19 +1429,18 @@ fn scan_text_part(
                 }
 
                 let opaque_kind = if word {
-                    opaque_kind_v1(&local, &element, &reader, uri)?
+                    opaque_kind_v1(local, &element, &reader, uri)?
                 } else {
                     None
                 };
-                if word && (opaque_kind.is_some() || local.as_slice() == b"fldChar") {
-                    structures.push(DocxStructureNotice {
-                        part_uri: uri.to_string(),
-                        node_path: path.clone(),
-                        kind: String::from_utf8_lossy(&local).into_owned(),
-                    });
+                if current_paragraph.is_some() && special_depth == 0 && field_depth == 0 {
+                    validate_paragraph_element_v1(namespace, local, &stack, opaque_kind, uri)?;
+                }
+                if word && (opaque_kind.is_some() || local == b"fldChar") {
+                    retain_structure_notice(&mut structures, uri, &path, local, graph_budget)?;
                 }
 
-                if word && local.as_slice() == b"fldChar" {
+                if word && local == b"fldChar" {
                     match field_character_type(&element, &reader, uri)? {
                         FieldCharacter::Begin => {
                             if field_depth == 0 && special_depth == 0 {
@@ -1279,6 +1449,11 @@ fn scan_text_part(
                                         "DOCX complex field outside a paragraph in {uri}"
                                     ))
                                 })?;
+                                graph_budget.reserve_scanner_bytes(
+                                    path.len().checked_add(paragraph.path.len()).ok_or_else(
+                                        || invalid("DOCX field capture byte count overflow"),
+                                    )?,
+                                )?;
                                 field_capture = Some(ComplexFieldCapture {
                                     start_offset: event_start,
                                     node_path: path.clone(),
@@ -1312,8 +1487,10 @@ fn scan_text_part(
 
                 if let Some(kind) = opaque_kind {
                     let outermost = special_depth == 0 && field_depth == 0;
+                    stack.last_mut().unwrap().opaque_field_depth = Some(field_depth);
                     if outermost {
                         if current_paragraph.is_some() {
+                            graph_budget.reserve_scanner_bytes(path.len())?;
                             stack.last_mut().unwrap().opaque_capture = Some(OpaqueCapture {
                                 start_offset: event_start,
                                 node_path: path.clone(),
@@ -1328,28 +1505,37 @@ fn scan_text_part(
                     frame.special = true;
                 }
 
-                if word && local.as_slice() == b"t" {
+                if word && local == b"t" {
                     let paragraph = current_paragraph.as_ref();
                     let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
                     let xml_space_preserve =
                         attribute_value(&element, b"xml:space")?.as_deref() == Some("preserve");
+                    let run_path = stack
+                        .iter()
+                        .rev()
+                        .find(|frame| {
+                            frame.namespace.as_deref() == Some(WORD_NS)
+                                && frame.local.as_slice() == b"r"
+                        })
+                        .map(|frame| frame.path.as_str());
+                    let relationship_id = stack
+                        .iter()
+                        .rev()
+                        .find_map(|frame| frame.relationship_id.as_deref());
+                    let capture_clone_bytes = paragraph
+                        .map_or(0, |value| value.path.len())
+                        .checked_add(run_path.map_or(0, str::len))
+                        .and_then(|value| value.checked_add(relationship_id.map_or(0, str::len)))
+                        .and_then(|value| value.checked_add(element.name().as_ref().len() + 3))
+                        .ok_or_else(|| invalid("DOCX text capture byte count overflow"))?;
+                    graph_budget.reserve_scanner_bytes(capture_clone_bytes)?;
                     capture = Some(TextCapture {
                         node_path: path,
                         paragraph_path: paragraph
                             .map(|value| value.path.clone())
                             .unwrap_or_default(),
-                        run_path: stack
-                            .iter()
-                            .rev()
-                            .find(|frame| {
-                                frame.namespace.as_deref() == Some(WORD_NS)
-                                    && frame.local.as_slice() == b"r"
-                            })
-                            .map(|frame| frame.path.clone()),
-                        relationship_id: stack
-                            .iter()
-                            .rev()
-                            .find_map(|frame| frame.relationship_id.clone()),
+                        run_path: run_path.map(str::to_string),
+                        relationship_id: relationship_id.map(str::to_string),
                         content_start: event_end,
                         start_tag_range: event_start..event_end,
                         content_kind: None,
@@ -1362,33 +1548,23 @@ fn scan_text_part(
                 }
             }
             Event::Empty(element) => {
-                let local = element.local_name().as_ref().to_vec();
-                let path = empty_path(&mut stack, namespace.clone(), local.clone());
-                let word = namespace.as_deref() == Some(WORD_NS);
-                if word
-                    && current_paragraph.is_some()
-                    && special_depth == 0
-                    && field_depth == 0
-                    && is_unsupported_visible_construct(&local)
-                {
-                    return Err(ParserError::Unsupported(format!(
-                        "unsupported visible DOCX construct {} in {uri}",
-                        String::from_utf8_lossy(&local)
-                    )));
-                }
+                let local_name = element.local_name();
+                let local = local_name.as_ref();
+                graph_budget.reserve_scanner_bytes(element.len())?;
+                let path = empty_path(&mut stack, namespace, local, graph_budget)?;
+                let word = namespace == Some(WORD_NS);
                 let opaque_kind = if word {
-                    opaque_kind_v1(&local, &element, &reader, uri)?
+                    opaque_kind_v1(local, &element, &reader, uri)?
                 } else {
                     None
                 };
-                if word && (opaque_kind.is_some() || local.as_slice() == b"fldChar") {
-                    structures.push(DocxStructureNotice {
-                        part_uri: uri.to_string(),
-                        node_path: path.clone(),
-                        kind: String::from_utf8_lossy(&local).into_owned(),
-                    });
+                if current_paragraph.is_some() && special_depth == 0 && field_depth == 0 {
+                    validate_paragraph_element_v1(namespace, local, &stack, opaque_kind, uri)?;
                 }
-                if word && local.as_slice() == b"fldChar" {
+                if word && (opaque_kind.is_some() || local == b"fldChar") {
+                    retain_structure_notice(&mut structures, uri, &path, local, graph_budget)?;
+                }
+                if word && local == b"fldChar" {
                     match field_character_type(&element, &reader, uri)? {
                         FieldCharacter::Begin => {
                             if field_depth == 0 && special_depth == 0 {
@@ -1397,6 +1573,11 @@ fn scan_text_part(
                                         "DOCX complex field outside a paragraph in {uri}"
                                     ))
                                 })?;
+                                graph_budget.reserve_scanner_bytes(
+                                    path.len().checked_add(paragraph.path.len()).ok_or_else(
+                                        || invalid("DOCX field capture byte count overflow"),
+                                    )?,
+                                )?;
                                 field_capture = Some(ComplexFieldCapture {
                                     start_offset: event_start,
                                     node_path: path.clone(),
@@ -1466,7 +1647,7 @@ fn scan_text_part(
                             )?;
                         }
                     }
-                } else if word && local.as_slice() == b"t" {
+                } else if word && local == b"t" {
                     let paragraph_path = current_paragraph
                         .as_ref()
                         .map(|paragraph| paragraph.path.clone());
@@ -1477,23 +1658,34 @@ fn scan_text_part(
                         let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
                         let xml_space_preserve =
                             attribute_value(&element, b"xml:space")?.as_deref() == Some("preserve");
+                        let run_path = stack
+                            .iter()
+                            .rev()
+                            .find(|frame| {
+                                frame.namespace.as_deref() == Some(WORD_NS)
+                                    && frame.local.as_slice() == b"r"
+                            })
+                            .map(|frame| frame.path.as_str());
+                        let relationship_id = stack
+                            .iter()
+                            .rev()
+                            .find_map(|frame| frame.relationship_id.as_deref());
+                        let clone_bytes = paragraph_path
+                            .len()
+                            .checked_add(run_path.map_or(0, str::len))
+                            .and_then(|value| {
+                                value.checked_add(relationship_id.map_or(0, str::len))
+                            })
+                            .and_then(|value| value.checked_add(element.name().as_ref().len() + 3))
+                            .ok_or_else(|| invalid("DOCX empty text capture byte overflow"))?;
+                        graph_budget.reserve_scanner_bytes(clone_bytes)?;
                         let span = DocxTextSpan {
                             span_id,
                             part_uri: uri.to_string(),
                             node_path: path,
                             paragraph_path,
-                            run_path: stack
-                                .iter()
-                                .rev()
-                                .find(|frame| {
-                                    frame.namespace.as_deref() == Some(WORD_NS)
-                                        && frame.local.as_slice() == b"r"
-                                })
-                                .map(|frame| frame.path.clone()),
-                            relationship_id: stack
-                                .iter()
-                                .rev()
-                                .find_map(|frame| frame.relationship_id.clone()),
+                            run_path: run_path.map(str::to_string),
+                            relationship_id: relationship_id.map(str::to_string),
                             source: String::new(),
                             content_range: event_end..event_end,
                             start_tag_range: event_start..event_end,
@@ -1518,38 +1710,71 @@ fn scan_text_part(
             }
             Event::Text(value) => {
                 if let Some(active) = capture.as_mut() {
-                    let raw = std::str::from_utf8(value.as_ref()).map_err(|error| {
-                        ParserError::Encoding(format!("DOCX text is not UTF-8 in {uri}: {error}"))
-                    })?;
-                    let normalized = normalize_xml_line_endings(raw);
-                    let decoded = quick_xml::escape::unescape(&normalized).map_err(|error| {
-                        ParserError::Xml(format!("DOCX text decode error in {uri}: {error}"))
-                    })?;
                     if active.captured {
-                        graph_budget.check_text_growth(active.decoded.len(), decoded.len())?;
+                        graph_budget.reserve_scanner_bytes(value.as_ref().len())?;
+                        graph_budget
+                            .check_text_growth(active.decoded.len(), value.as_ref().len())?;
+                        let raw = std::str::from_utf8(value.as_ref()).map_err(|error| {
+                            ParserError::Encoding(format!(
+                                "DOCX text is not UTF-8 in {uri}: {error}"
+                            ))
+                        })?;
+                        let normalized = normalize_xml_line_endings(raw);
+                        let decoded =
+                            quick_xml::escape::unescape(&normalized).map_err(|error| {
+                                ParserError::Xml(format!(
+                                    "DOCX text decode error in {uri}: {error}"
+                                ))
+                            })?;
+                        active.decoded.push_str(&decoded);
+                        active.content_kind = Some(match active.content_kind {
+                            None | Some(TextContentKind::Escaped) => TextContentKind::Escaped,
+                            Some(_) => TextContentKind::Mixed,
+                        });
                     }
-                    active.decoded.push_str(&decoded);
-                    active.content_kind = Some(match active.content_kind {
-                        None | Some(TextContentKind::Escaped) => TextContentKind::Escaped,
-                        Some(_) => TextContentKind::Mixed,
-                    });
+                } else if current_paragraph.is_some()
+                    && special_depth == 0
+                    && field_depth == 0
+                    && value
+                        .as_ref()
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace())
+                {
+                    return Err(ParserError::Unsupported(format!(
+                        "unsupported direct text in DOCX paragraph in {uri}"
+                    )));
                 }
             }
             Event::CData(value) => {
                 if let Some(active) = capture.as_mut() {
-                    let decoded = std::str::from_utf8(value.as_ref()).map_err(|error| {
-                        ParserError::Encoding(format!("DOCX CDATA is not UTF-8 in {uri}: {error}"))
-                    })?;
                     if active.captured {
-                        graph_budget.check_text_growth(active.decoded.len(), decoded.len())?;
+                        graph_budget.reserve_scanner_bytes(value.as_ref().len())?;
+                        graph_budget
+                            .check_text_growth(active.decoded.len(), value.as_ref().len())?;
+                        let decoded = std::str::from_utf8(value.as_ref()).map_err(|error| {
+                            ParserError::Encoding(format!(
+                                "DOCX CDATA is not UTF-8 in {uri}: {error}"
+                            ))
+                        })?;
+                        active
+                            .decoded
+                            .push_str(&normalize_xml_line_endings(decoded));
+                        active.content_kind = Some(match active.content_kind {
+                            None => TextContentKind::CData,
+                            Some(_) => TextContentKind::Mixed,
+                        });
                     }
-                    active
-                        .decoded
-                        .push_str(&normalize_xml_line_endings(decoded));
-                    active.content_kind = Some(match active.content_kind {
-                        None => TextContentKind::CData,
-                        Some(_) => TextContentKind::Mixed,
-                    });
+                } else if current_paragraph.is_some()
+                    && special_depth == 0
+                    && field_depth == 0
+                    && value
+                        .as_ref()
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace())
+                {
+                    return Err(ParserError::Unsupported(format!(
+                        "unsupported direct CDATA in DOCX paragraph in {uri}"
+                    )));
                 }
             }
             Event::Comment(_) => {
@@ -1559,12 +1784,16 @@ fn scan_text_part(
             }
             Event::End(element) => {
                 let local = element.local_name();
-                let word = namespace.as_deref() == Some(WORD_NS);
+                let word = namespace == Some(WORD_NS);
                 if word && local.as_ref() == b"t" {
                     let active = capture
                         .take()
                         .ok_or_else(|| invalid(format!("DOCX text end without start in {uri}")))?;
                     if active.captured {
+                        let original_content_length = event_start
+                            .checked_sub(active.content_start)
+                            .ok_or_else(|| invalid("DOCX text content range underflow"))?;
+                        graph_budget.retain_bytes(original_content_length)?;
                         let span_id = span_id(package_sha256, uri, &active.node_path);
                         let span = DocxTextSpan {
                             span_id,
@@ -1597,10 +1826,15 @@ fn scan_text_part(
                 let frame = stack
                     .pop()
                     .ok_or_else(|| invalid(format!("unbalanced DOCX XML in {uri}")))?;
-                if frame.namespace != namespace.map(|value| value.to_vec())
-                    || frame.local != local.as_ref()
-                {
+                if frame.namespace.as_deref() != namespace || frame.local != local.as_ref() {
                     return Err(invalid(format!("DOCX XML frame mismatch in {uri}")));
+                }
+                if let Some(depth_at_start) = frame.opaque_field_depth {
+                    if field_depth != depth_at_start {
+                        return Err(ParserError::Unsupported(format!(
+                            "DOCX field and opaque ranges overlap without nesting in {uri}"
+                        )));
+                    }
                 }
                 if frame.special {
                     special_depth = special_depth.checked_sub(1).ok_or_else(|| {
@@ -1703,13 +1937,37 @@ fn scan_text_part(
 
 fn push_frame(
     stack: &mut Vec<ElementFrame>,
-    namespace: Option<Vec<u8>>,
-    local: Vec<u8>,
+    namespace: Option<&[u8]>,
+    local: &[u8],
     element: &quick_xml::events::BytesStart<'_>,
     reader: &NsReader<&[u8]>,
     uri: &str,
+    graph_budget: &mut SourceGraphBudget,
 ) -> ParserResult<String> {
-    let key = qualified_name(namespace.as_deref(), &local);
+    let key_len = qualified_name_len(namespace, local)?;
+    let parent_len = stack.last().map_or(0, |frame| frame.path.len());
+    let path_len = parent_len
+        .checked_add(1)
+        .and_then(|value| value.checked_add(key_len))
+        .and_then(|value| value.checked_add(2))
+        .and_then(|value| value.checked_add(decimal_digits(usize::MAX)))
+        .ok_or_else(|| invalid("DOCX namespace path length overflow"))?;
+    let key_copies = key_len
+        .checked_mul(2)
+        .ok_or_else(|| invalid("DOCX namespace key reservation overflow"))?;
+    let path_copies = path_len
+        .checked_mul(2)
+        .ok_or_else(|| invalid("DOCX namespace path reservation overflow"))?;
+    let reservation = namespace
+        .map_or(0, <[u8]>::len)
+        .checked_add(local.len())
+        .and_then(|value| value.checked_add(element.len()))
+        .and_then(|value| value.checked_add(key_copies))
+        .and_then(|value| value.checked_add(path_copies))
+        .and_then(|value| value.checked_add(128))
+        .ok_or_else(|| invalid("DOCX namespace path reservation overflow"))?;
+    graph_budget.reserve_scanner_bytes(reservation)?;
+    let key = qualified_name(namespace, local);
     let ordinal = if let Some(parent) = stack.last_mut() {
         let next = parent.child_counts.entry(key.clone()).or_insert(0);
         let ordinal = *next;
@@ -1723,27 +1981,46 @@ fn push_frame(
         .map(|frame| frame.path.clone())
         .unwrap_or_default();
     let path = format!("{parent_path}/{key}[{ordinal}]");
-    let relationship_id =
-        if namespace.as_deref() == Some(WORD_NS) && local.as_slice() == b"hyperlink" {
-            relationship_attribute(element, reader, uri)?
-        } else {
-            None
-        };
+    let relationship_id = if namespace == Some(WORD_NS) && local == b"hyperlink" {
+        relationship_attribute(element, reader, uri)?
+    } else {
+        None
+    };
     stack.push(ElementFrame {
-        namespace,
-        local,
+        namespace: namespace.map(<[u8]>::to_vec),
+        local: local.to_vec(),
         path: path.clone(),
         child_counts: HashMap::new(),
         relationship_id,
         special: false,
+        opaque_field_depth: None,
         field_end: false,
         opaque_capture: None,
     });
     Ok(path)
 }
 
-fn empty_path(stack: &mut [ElementFrame], namespace: Option<Vec<u8>>, local: Vec<u8>) -> String {
-    let key = qualified_name(namespace.as_deref(), &local);
+fn empty_path(
+    stack: &mut [ElementFrame],
+    namespace: Option<&[u8]>,
+    local: &[u8],
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<String> {
+    let key_len = qualified_name_len(namespace, local)?;
+    let parent_len = stack.last().map_or(0, |frame| frame.path.len());
+    let path_len = parent_len
+        .checked_add(1)
+        .and_then(|value| value.checked_add(key_len))
+        .and_then(|value| value.checked_add(2))
+        .and_then(|value| value.checked_add(decimal_digits(usize::MAX)))
+        .ok_or_else(|| invalid("DOCX namespace path length overflow"))?;
+    let reservation = key_len
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(path_len))
+        .and_then(|value| value.checked_add(64))
+        .ok_or_else(|| invalid("DOCX namespace path reservation overflow"))?;
+    graph_budget.reserve_scanner_bytes(reservation)?;
+    let key = qualified_name(namespace, local);
     let (parent, ordinal) = if let Some(parent) = stack.last_mut() {
         let parent_path = parent.path.clone();
         let next = parent.child_counts.entry(key.clone()).or_insert(0);
@@ -1753,7 +2030,26 @@ fn empty_path(stack: &mut [ElementFrame], namespace: Option<Vec<u8>>, local: Vec
     } else {
         (String::new(), 0)
     };
-    format!("{parent}/{key}[{ordinal}]")
+    Ok(format!("{parent}/{key}[{ordinal}]"))
+}
+
+fn qualified_name_len(namespace: Option<&[u8]>, local: &[u8]) -> ParserResult<usize> {
+    namespace.map_or(Ok(local.len()), |namespace| {
+        namespace
+            .len()
+            .checked_add(local.len())
+            .and_then(|value| value.checked_add(2))
+            .ok_or_else(|| invalid("DOCX qualified name length overflow"))
+    })
+}
+
+fn decimal_digits(mut value: usize) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
 }
 
 fn qualified_name(namespace: Option<&[u8]>, local: &[u8]) -> String {
@@ -1767,10 +2063,10 @@ fn qualified_name(namespace: Option<&[u8]>, local: &[u8]) -> String {
     }
 }
 
-fn resolved_namespace(result: ResolveResult<'_>, uri: &str) -> ParserResult<Option<Vec<u8>>> {
+fn resolved_namespace<'a>(result: ResolveResult<'a>, uri: &str) -> ParserResult<Option<&'a [u8]>> {
     match result {
         ResolveResult::Unbound => Ok(None),
-        ResolveResult::Bound(namespace) => Ok(Some(namespace.as_ref().to_vec())),
+        ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
         ResolveResult::Unknown(prefix) => Err(ParserError::Xml(format!(
             "DOCX member {uri} uses undeclared namespace prefix {}",
             String::from_utf8_lossy(&prefix)
@@ -3003,6 +3299,46 @@ mod tests {
     }
 
     #[test]
+    fn source_graph_rejects_math_and_markup_compatibility_branches() {
+        let cases = [
+            (
+                "oMath",
+                r#"<w:p><w:r><w:t>A</w:t></w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#,
+            ),
+            (
+                "AlternateContent",
+                r#"<w:p><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w"><w:r><w:t>choice</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>fallback</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>"#,
+            ),
+        ];
+        for (expected_name, body) in cases {
+            let error = DocxPreservedDocument::parse(
+                &package_with_document_body(body),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains(expected_name), "{error}");
+        }
+
+        let nested_extension = package_with_document_body(
+            r#"<w:p><w:r><w:drawing><a:unknown xmlns:a="urn:opaque"><a:text>retained only inside drawing</a:text></a:unknown></w:drawing></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
+        );
+        let document =
+            DocxPreservedDocument::parse(&nested_extension, DocxArchiveLimits::default()).unwrap();
+        let items = &document.paragraph_manifests_v1()[0].items;
+        assert!(matches!(
+            items.as_slice(),
+            [
+                DocxParagraphItemV1::OpaqueCode {
+                    kind: DocxOpaqueKindV1::Drawing,
+                    ..
+                },
+                DocxParagraphItemV1::TextSlot { source, .. }
+            ] if source == "tail"
+        ));
+    }
+
+    #[test]
     fn source_graph_limits_items_bytes_and_xml_depth_before_retention() {
         let item_error = DocxPreservedDocument::parse(
             SOURCE_GRAPH_FIXTURE,
@@ -3022,7 +3358,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(byte_error.to_string().contains("source graph bytes"));
+        assert!(byte_error.to_string().contains("source graph"));
 
         let depth_error = DocxPreservedDocument::parse(
             &package_with_document_body("<w:p><w:r><w:t>x</w:t></w:r></w:p>"),
@@ -3043,6 +3379,102 @@ mod tests {
         let error = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap_err();
         assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
         assert!(error.to_string().contains("crosses a paragraph"), "{error}");
+    }
+
+    #[test]
+    fn source_graph_rejects_overlapping_fields_and_revisions_but_accepts_nesting() {
+        let crossing = [
+            r#"<w:p><w:ins><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:ins><w:r><w:instrText>DATE</w:instrText></w:r><w:r><w:t>field result</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins><w:r><w:fldChar w:fldCharType="end"/><w:t>inside tail</w:t></w:r></w:ins><w:r><w:t>tail</w:t></w:r></w:p>"#,
+        ];
+        for body in crossing {
+            let error = DocxPreservedDocument::parse(
+                &package_with_document_body(body),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+            assert!(
+                error.to_string().contains("overlap without nesting"),
+                "{error}"
+            );
+        }
+
+        let nested = [
+            (
+                r#"<w:p><w:ins><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>DATE</w:instrText><w:fldChar w:fldCharType="end"/></w:r></w:ins><w:r><w:t>tail</w:t></w:r></w:p>"#,
+                DocxOpaqueKindV1::RevisionInsertion,
+            ),
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins><w:r><w:t>field result</w:t></w:r></w:ins><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
+                DocxOpaqueKindV1::Field,
+            ),
+        ];
+        for (body, expected_kind) in nested {
+            let document = DocxPreservedDocument::parse(
+                &package_with_document_body(body),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap();
+            assert!(matches!(
+                document.paragraph_manifests_v1()[0].items.as_slice(),
+                [
+                    DocxParagraphItemV1::OpaqueCode { kind, .. },
+                    DocxParagraphItemV1::TextSlot { source, .. }
+                ] if *kind == expected_kind && source == "tail"
+            ));
+        }
+    }
+
+    #[test]
+    fn source_graph_preallocation_and_empty_element_depth_limits_are_symmetric() {
+        for marker in ["<w:tab/>", "<w:tab></w:tab>"] {
+            let input = package_with_document_body(&format!("<w:p>{marker}</w:p>"));
+            let error = DocxPreservedDocument::parse(
+                &input,
+                DocxArchiveLimits {
+                    max_xml_nesting_depth: 3,
+                    ..DocxArchiveLimits::default()
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("XML nesting depth"), "{error}");
+        }
+
+        let huge_namespace = "x".repeat(4096);
+        let input = package_with_document_body(&format!(
+            "<w:p><z:unknown xmlns:z=\"{huge_namespace}\"/></w:p>"
+        ));
+        let error = DocxPreservedDocument::parse(
+            &input,
+            DocxArchiveLimits {
+                max_source_graph_bytes: 1024,
+                ..DocxArchiveLimits::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("source graph scanner bytes"),
+            "{error}"
+        );
+
+        let nested = format!(
+            "<w:p>{}<w:r><w:t>x</w:t></w:r>{}</w:p>",
+            "<w:smartTag>".repeat(40),
+            "</w:smartTag>".repeat(40)
+        );
+        let error = DocxPreservedDocument::parse(
+            &package_with_document_body(&nested),
+            DocxArchiveLimits {
+                max_source_graph_bytes: 20_000,
+                ..DocxArchiveLimits::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("source graph scanner bytes"),
+            "{error}"
+        );
     }
 
     #[test]
