@@ -28,8 +28,9 @@ const phase: CharacterPhase = {
 function resetStore() {
   useVoiceStore.setState({
     projectId: null, projectGeneration: 0, characters: [], charactersById: {}, phasesById: {},
-    phasesByCharacter: {}, boundaries: [], boundaryIndex: {}, unattributed: [], isLoading: false,
-    isMarking: false, isCreatingCharacter: false, error: null, failedCharacterLink: null,
+    phasesByCharacter: {}, libraryMutationGeneration: 0, libraryLoadGeneration: 0,
+    phaseLoadGenerationByCharacter: {}, boundaries: [], boundaryIndex: {}, unattributed: [], isLoading: false,
+    isMarking: false, isCreatingCharacter: false, error: null, failedCharacterLinksByProject: {},
   });
 }
 
@@ -72,6 +73,48 @@ describe('VoiceLibraryView', () => {
 
     expect((screen.getByRole('button', { name: 'New narrative character' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByLabelText('Phase key')).toBeNull();
+  });
+
+  it('loads the Narrative voices view once using only the restored character and phase routes', async () => {
+    const listCharacters = vi.spyOn(voiceApi, 'listCharactersForProject').mockResolvedValue([]);
+    const boundaries = vi.spyOn(voiceApi, 'listPhaseBoundaries').mockResolvedValue([]);
+    const unattributed = vi.spyOn(voiceApi, 'listUnattributedSpeakers').mockResolvedValue([]);
+
+    render(<VoiceLibraryView projectId="project-a" />);
+
+    await waitFor(() => expect(listCharacters).toHaveBeenCalledOnce());
+    expect(boundaries).not.toHaveBeenCalled();
+    expect(unattributed).not.toHaveBeenCalled();
+  });
+
+  it('keeps a current native library-load failure visible', async () => {
+    vi.spyOn(voiceApi, 'listCharactersForProject').mockRejectedValue(new Error('library unavailable'));
+    render(<VoiceLibraryView projectId="project-a" />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain('library unavailable');
+  });
+
+  it('keeps a current native create failure visible after the form handles its rejection', async () => {
+    vi.spyOn(voiceApi, 'createCharacter').mockRejectedValue(new Error('database unavailable'));
+    render(<VoiceLibraryView projectId="project-a" />);
+    fireEvent.change(screen.getByLabelText('Character key'), { target: { value: 'series/miyako' } });
+    fireEvent.change(screen.getByLabelText('Character name'), { target: { value: 'Miyako' } });
+    fireEvent.click(screen.getByRole('button', { name: 'New narrative character' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not create narrative character: database unavailable');
+  });
+
+  it('keeps a current native phase failure visible after the form handles its rejection', async () => {
+    vi.spyOn(voiceApi, 'listCharactersForProject').mockResolvedValue([character]);
+    vi.spyOn(voiceApi, 'createPhase').mockRejectedValue(new Error('phase service unavailable'));
+    render(<VoiceLibraryView projectId="project-a" />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Miyako/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Miyako/ }));
+    fireEvent.change(screen.getByLabelText('Phase key'), { target: { value: 'p1-shy' } });
+    fireEvent.change(screen.getByLabelText('Phase name'), { target: { value: 'Act 1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'New phase' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not create narrative phase: phase service unavailable');
   });
 
   it('disables duplicate character creation while the first request is pending', async () => {

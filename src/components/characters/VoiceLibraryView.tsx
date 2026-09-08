@@ -22,9 +22,9 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
     isLoading,
     isCreatingCharacter,
     error,
-    failedCharacterLink,
+    failedCharacterLinksByProject,
     setProjectId,
-    reload,
+    loadNarrativeLibrary,
     createCharacter,
     retryFailedCharacterLink,
     createPhase,
@@ -41,9 +41,12 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
 
   useEffect(() => {
     setIsCreatingPhase(false);
-    setProjectId(projectId);
-    void reload();
-  }, [projectId, reload, setProjectId]);
+    // This surface needs only the six restored character/phase commands. The
+    // full voice workspace also loads boundaries and speaker work, whose
+    // native routes are deliberately outside this restoration slice.
+    setProjectId(projectId, false);
+    void loadNarrativeLibrary();
+  }, [projectId, loadNarrativeLibrary, setProjectId]);
 
   useEffect(() => {
     if (!selectedCharacterId || characters.some((character) => character.id === selectedCharacterId)) {
@@ -54,6 +57,7 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
 
   const selectedCharacter = characters.find((character) => character.id === selectedCharacterId) ?? null;
   const phases = selectedCharacter ? phasesByCharacter[selectedCharacter.id] ?? [] : [];
+  const failedCharacterLinks = failedCharacterLinksByProject[projectId] ?? [];
   const isCurrentProject = activeProjectId === projectId;
   const canCreateCharacter = Boolean(
     isCurrentProject && !isCreatingCharacter && characterKey.trim() && characterName.trim()
@@ -123,8 +127,8 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
           </div>
         )}
 
-        {failedCharacterLink && failedCharacterLink.projectId === projectId && (
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        {failedCharacterLinks.map((failedCharacterLink) => (
+          <div key={failedCharacterLink.character.id} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
             <span style={{ fontSize: '13px' }}>
               {failedCharacterLink.character.name} exists in the library but is not linked to this project.
             </span>
@@ -133,12 +137,12 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
               variant="primary"
               size="sm"
               disabled={isCreatingCharacter || !isCurrentProject}
-              onClick={() => void retryFailedCharacterLink().catch(() => undefined)}
+              onClick={() => void retryFailedCharacterLink(failedCharacterLink.character.id).catch(() => undefined)}
             >
               Retry link
             </Button>
           </div>
-        )}
+        ))}
 
         <form onSubmit={handleCreateCharacter} style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'end' }}>
           <Input label="Character key" value={characterKey} onChange={(event) => setCharacterKey(event.target.value)} placeholder="series/miyako" disabled={!isCurrentProject || isCreatingCharacter} fullWidth containerClassName="min-w-0 flex-1 basis-44" />

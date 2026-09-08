@@ -99,6 +99,12 @@ interface VoiceState {
   phasesById: Record<string, CharacterPhase>;
   /** Phases grouped by their owning character, in narrative order. */
   phasesByCharacter: Record<string, CharacterPhase[]>;
+  /** Invalidates library reads that began before a successful library mutation. */
+  libraryMutationGeneration: number;
+  /** The newest whole-library request for the active project session. */
+  libraryLoadGeneration: number;
+  /** The newest phase request for each character in the active project session. */
+  phaseLoadGenerationByCharacter: Record<string, number>;
 
   // Boundaries
   boundaries: BoundaryStatus[];
@@ -113,18 +119,20 @@ interface VoiceState {
   isMarking: boolean;
   isCreatingCharacter: boolean;
   error: string | null;
-  /** A durable library character that could not be linked to its requested project. */
-  failedCharacterLink: FailedCharacterLink | null;
+  /** Durable library characters awaiting a link, retained for their original project. */
+  failedCharacterLinksByProject: Record<string, FailedCharacterLink[]>;
 
   // Actions — context
-  setProjectId: (projectId: string | null) => void;
+  setProjectId: (projectId: string | null, reload?: boolean) => void;
   reload: () => Promise<void>;
 
   // Actions — library
   loadCharacters: () => Promise<void>;
+  /** Character/phase-only refresh for the Narrative voices view. */
+  loadNarrativeLibrary: () => Promise<void>;
   loadPhases: (characterId: string) => Promise<CharacterPhase[]>;
   createCharacter: (key: string, name: string) => Promise<Character>;
-  retryFailedCharacterLink: () => Promise<void>;
+  retryFailedCharacterLink: (characterId?: string) => Promise<void>;
   createPhase: (characterId: string, key: string, name: string) => Promise<CharacterPhase>;
 
   // Actions — boundaries
@@ -180,6 +188,9 @@ export const useVoiceStore = create<VoiceState>()(
       charactersById: {},
       phasesById: {},
       phasesByCharacter: {},
+      libraryMutationGeneration: 0,
+      libraryLoadGeneration: 0,
+      phaseLoadGenerationByCharacter: {},
       boundaries: [],
       boundaryIndex: {},
       unattributed: [],
@@ -187,13 +198,13 @@ export const useVoiceStore = create<VoiceState>()(
       isMarking: false,
       isCreatingCharacter: false,
       error: null,
-      failedCharacterLink: null,
+      failedCharacterLinksByProject: {},
 
       // =====================================================================
       // Context
       // =====================================================================
 
-      setProjectId: (projectId) => {
+      setProjectId: (projectId, reload = true) => {
         if (get().projectId === projectId) return;
         set({
           projectId,
@@ -202,15 +213,16 @@ export const useVoiceStore = create<VoiceState>()(
           charactersById: {},
           phasesById: {},
           phasesByCharacter: {},
+          libraryLoadGeneration: get().libraryLoadGeneration + 1,
+          phaseLoadGenerationByCharacter: {},
           boundaries: [],
           boundaryIndex: {},
           unattributed: [],
           isLoading: false,
           isCreatingCharacter: false,
           error: null,
-          failedCharacterLink: null,
         });
-        if (projectId) void get().reload();
+        if (projectId && reload) void get().reload();
       },
 
       reload: async () => {
@@ -228,10 +240,12 @@ export const useVoiceStore = create<VoiceState>()(
       // =====================================================================
 
       loadCharacters: async () => {
-        const { projectId, projectGeneration } = get();
+        const { projectId, projectGeneration, libraryMutationGeneration } = get();
         if (!projectId) return;
 
-        set({ isLoading: true, error: null });
+        const libraryLoadGeneration = get().libraryLoadGeneration + 1;
+
+        set({ libraryLoadGeneration, isLoading: true, error: null });
         try {
           // A global character is not project-linked just because it exists in
           // the library. The narrative library view shows only explicit links.
@@ -241,7 +255,10 @@ export const useVoiceStore = create<VoiceState>()(
             characters.map((c) => voiceApi.listPhases(c.id))
           );
 
-          if (!isCurrentProject(get(), projectId, projectGeneration)) return;
+          const current = get();
+          if (!isCurrentProject(current, projectId, projectGeneration)
+            || current.libraryLoadGeneration !== libraryLoadGeneration
+            || current.libraryMutationGeneration !== libraryMutationGeneration) return;
 
           const phasesByCharacter: Record<string, CharacterPhase[]> = {};
           const allPhases: CharacterPhase[] = [];
@@ -253,6 +270,8 @@ export const useVoiceStore = create<VoiceState>()(
 
           set((state) =>
             isCurrentProject(state, projectId, projectGeneration)
+              && state.libraryLoadGeneration === libraryLoadGeneration
+              && state.libraryMutationGeneration === libraryMutationGeneration
               ? {
                   characters,
                   charactersById: byId(characters),
@@ -263,7 +282,10 @@ export const useVoiceStore = create<VoiceState>()(
               : state
           );
         } catch (error) {
-          if (isCurrentProject(get(), projectId, projectGeneration)) {
+          const current = get();
+          if (isCurrentProject(current, projectId, projectGeneration)
+            && current.libraryLoadGeneration === libraryLoadGeneration
+            && current.libraryMutationGeneration === libraryMutationGeneration) {
             set({
               error: errorMessage(error, 'Failed to load characters'),
               isLoading: false,
@@ -272,19 +294,34 @@ export const useVoiceStore = create<VoiceState>()(
         }
       },
 
+      loadNarrativeLibrary: async () => get().loadCharacters(),
+
       loadPhases: async (characterId) => {
-        const { projectId, projectGeneration } = get();
+        const { projectId, projectGeneration, libraryMutationGeneration } = get();
         if (!projectId) return [];
+        const phaseLoadGeneration = (get().phaseLoadGenerationByCharacter[characterId] ?? 0) + 1;
+        set((state) => ({
+          phaseLoadGenerationByCharacter: {
+            ...state.phaseLoadGenerationByCharacter,
+            [characterId]: phaseLoadGeneration,
+          },
+        }));
         try {
           const phases = await voiceApi.listPhases(characterId);
-          if (!isCurrentProject(get(), projectId, projectGeneration)) return [];
+          const current = get();
+          if (!isCurrentProject(current, projectId, projectGeneration)
+            || current.libraryMutationGeneration !== libraryMutationGeneration
+            || current.phaseLoadGenerationByCharacter[characterId] !== phaseLoadGeneration) return [];
           set((state) => ({
             phasesByCharacter: { ...state.phasesByCharacter, [characterId]: phases },
             phasesById: { ...state.phasesById, ...byId(phases) },
           }));
           return phases;
         } catch (error) {
-          if (isCurrentProject(get(), projectId, projectGeneration)) {
+          const current = get();
+          if (isCurrentProject(current, projectId, projectGeneration)
+            && current.libraryMutationGeneration === libraryMutationGeneration
+            && current.phaseLoadGenerationByCharacter[characterId] === phaseLoadGeneration) {
             set({ error: errorMessage(error, 'Failed to load phases') });
           }
           return [];
@@ -304,20 +341,37 @@ export const useVoiceStore = create<VoiceState>()(
           throw new Error('A narrative character is already being created');
         }
 
-        set({ isCreatingCharacter: true, error: null, failedCharacterLink: null });
+        set({ isCreatingCharacter: true, error: null });
         try {
-          const character = await voiceApi.createCharacter(keyText, nameText);
+          let character: Character;
+          try {
+            character = await voiceApi.createCharacter(keyText, nameText);
+          } catch (error) {
+            if (isCurrentProject(get(), projectId, projectGeneration)) {
+              set({ error: `Could not create narrative character: ${errorMessage(error, 'create failed')}` });
+            }
+            throw error;
+          }
           try {
             // The selected project belongs to the user action, not to whichever
             // project happens to be selected when the first request resolves.
             await voiceApi.linkCharacterToProject(projectId, character.id, null);
           } catch (error) {
-            if (isCurrentProject(get(), projectId, projectGeneration)) {
-              set({
-                failedCharacterLink: { character, projectId },
-                error: `Created ${character.name} in the library, but could not link it to this project: ${errorMessage(error, 'link failed')}`,
-              });
-            }
+            set((state) => {
+              const existing = state.failedCharacterLinksByProject[projectId] ?? [];
+              const pending = existing.some((item) => item.character.id === character.id)
+                ? existing
+                : [...existing, { character, projectId }];
+              return {
+                failedCharacterLinksByProject: {
+                  ...state.failedCharacterLinksByProject,
+                  [projectId]: pending,
+                },
+                ...(isCurrentProject(state, projectId, projectGeneration)
+                  ? { error: `Created ${character.name} in the library, but could not link it to this project: ${errorMessage(error, 'link failed')}` }
+                  : {}),
+              };
+            });
             throw error;
           }
 
@@ -326,6 +380,8 @@ export const useVoiceStore = create<VoiceState>()(
               characters: [...state.characters, character],
               charactersById: { ...state.charactersById, [character.id]: character },
               phasesByCharacter: { ...state.phasesByCharacter, [character.id]: [] },
+              libraryMutationGeneration: state.libraryMutationGeneration + 1,
+              isLoading: false,
             }));
           }
           return character;
@@ -336,8 +392,11 @@ export const useVoiceStore = create<VoiceState>()(
         }
       },
 
-      retryFailedCharacterLink: async () => {
-        const { failedCharacterLink, projectId, projectGeneration } = get();
+      retryFailedCharacterLink: async (characterId) => {
+        const { projectId, projectGeneration } = get();
+        const failedCharacterLink = projectId
+          ? (get().failedCharacterLinksByProject[projectId] ?? []).find((item) => !characterId || item.character.id === characterId)
+          : undefined;
         if (!failedCharacterLink) throw new Error('There is no failed character link to retry');
         if (projectId !== failedCharacterLink.projectId) {
           throw new Error('Return to the project where the character was created before retrying');
@@ -346,9 +405,18 @@ export const useVoiceStore = create<VoiceState>()(
         set({ isCreatingCharacter: true, error: null });
         try {
           await voiceApi.linkCharacterToProject(projectId, failedCharacterLink.character.id, null);
-          if (isCurrentProject(get(), projectId, projectGeneration)) {
-            const character = failedCharacterLink.character;
-            set((state) => ({
+          const character = failedCharacterLink.character;
+          set((state) => {
+            const pending = (state.failedCharacterLinksByProject[projectId] ?? [])
+              .filter((item) => item.character.id !== character.id);
+            const failedCharacterLinksByProject = { ...state.failedCharacterLinksByProject };
+            if (pending.length) failedCharacterLinksByProject[projectId] = pending;
+            else delete failedCharacterLinksByProject[projectId];
+            if (!isCurrentProject(state, projectId, projectGeneration)) {
+              return { failedCharacterLinksByProject };
+            }
+            return {
+              failedCharacterLinksByProject,
               characters: state.characters.some((item) => item.id === character.id)
                 ? state.characters
                 : [...state.characters, character],
@@ -356,9 +424,10 @@ export const useVoiceStore = create<VoiceState>()(
               phasesByCharacter: state.phasesByCharacter[character.id]
                 ? state.phasesByCharacter
                 : { ...state.phasesByCharacter, [character.id]: [] },
-              failedCharacterLink: null,
-            }));
-          }
+              libraryMutationGeneration: state.libraryMutationGeneration + 1,
+              isLoading: false,
+            };
+          });
         } catch (error) {
           if (isCurrentProject(get(), projectId, projectGeneration)) {
             set({
@@ -383,15 +452,37 @@ export const useVoiceStore = create<VoiceState>()(
           throw new Error('Choose a narrative character from this project first');
         }
 
-        const phase = await voiceApi.createPhase(characterId, keyText, nameText, null);
-        const phases = await voiceApi.listPhases(characterId);
-        if (isCurrentProject(get(), projectId, projectGeneration)) {
-          set((state) => ({
-            phasesByCharacter: { ...state.phasesByCharacter, [characterId]: phases },
-            phasesById: { ...state.phasesById, ...byId(phases) },
-          }));
+        let phase: CharacterPhase;
+        try {
+          phase = await voiceApi.createPhase(characterId, keyText, nameText, null);
+        } catch (error) {
+          if (isCurrentProject(get(), projectId, projectGeneration)) {
+            set({ error: `Could not create narrative phase: ${errorMessage(error, 'create failed')}` });
+          }
+          throw error;
         }
-        return phase;
+
+        if (!isCurrentProject(get(), projectId, projectGeneration)) return phase;
+        const mutationGeneration = get().libraryMutationGeneration + 1;
+        set({ libraryMutationGeneration: mutationGeneration, isLoading: false });
+        try {
+          const phases = await voiceApi.listPhases(characterId);
+          const current = get();
+          if (isCurrentProject(current, projectId, projectGeneration)
+            && current.libraryMutationGeneration === mutationGeneration) {
+            set((state) => ({
+              phasesByCharacter: { ...state.phasesByCharacter, [characterId]: phases },
+              phasesById: { ...state.phasesById, ...byId(phases) },
+            }));
+          }
+          return phase;
+        } catch (error) {
+          if (isCurrentProject(get(), projectId, projectGeneration)
+            && get().libraryMutationGeneration === mutationGeneration) {
+            set({ error: `Created ${phase.name}, but could not refresh its phases: ${errorMessage(error, 'load failed')}` });
+          }
+          throw error;
+        }
       },
 
       // =====================================================================
