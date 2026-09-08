@@ -64,6 +64,11 @@ The following source is already present at the reference commit:
   `changedTargetIdentities`. `settleEditorWrites` blocks native handoff for
   unresolved in-memory propagation/grid/undo results. There is no restart
   recovery action or recovery authority state yet.
+- The three local pending records deliberately survive
+  `clearSelectionOwnership` and native hydration. That retention preserves an
+  exact uncertain retry, but F2 must explicitly reconcile a matching retained
+  record or it continues to block writes, Undo, and `settleEditorWrites` after
+  recovery reports ready.
 - `src/lib/nativeWorkspace.ts` creates the only editor authority and native
   binding provider. Initial hydration finishes before `acknowledgeReady`, and
   the provider currently becomes available only when `connected()` is true.
@@ -90,9 +95,11 @@ These are the minimum cross-owner seams:
 2. L11 invokes that action from the accepted native owner lifecycle in
    `src/lib/nativeWorkspace.ts`, extends its tests, and presents the recovery
    state through `src/hooks/useNativeWorkspace.ts`, `src/App.tsx`, and a small
-   dedicated recovery status component and test if that keeps App focused. L11
-   also adds the persistent editor Undo control in `SegmentGrid.tsx` and the
-   matching command-palette action in `src/components/workspace/actions.ts`.
+   dedicated recovery status component and test if that keeps App focused.
+   Persistent propagation Undo is the separate frozen L11-05 slice at
+   `e16873e`; F2 consumes its `src/lib/propagationUndo.ts` helper/control and
+   must not edit its owned files concurrently. Root owns the matching palette
+   registration.
 3. L00 freezes the F2 packet and integrates the two owners. No command,
    manifest, schema, core, or shared wire-type edit is expected.
 
@@ -201,26 +208,37 @@ note, match, and voice validators. Add recovery-specific validators with these
 rules:
 
 1. Every object has exactly the serde keys for its selected variant. Arrays
-   are arrays; all UUID fields are canonical UUID strings; revisions are
-   nonnegative safe integers; and `request_schema` values are positive safe
-   integers. Reject duplicate unacknowledged operation IDs.
+   are arrays; all UUID fields are canonical UUID strings; request revisions
+   are signed safe integers so the JavaScript boundary preserves their exact
+   Rust `i64` value; and `request_schema` values are positive safe integers.
+   Reject duplicate unacknowledged operation IDs.
 2. Every pending/completed outer `operation_id` equals its nested request
    operation ID. Every known nested request has `actor_id ===
    'desktop:local'` and `project_id ===` the captured project. Outer request
-   kind and exact request shape must agree. Direct intent is exactly
-   `kind: 'propagation'`; direct patches are exact and have the fields required
-   by the accepted direct core contract. Grid groups and targets are nonempty,
-   ordered, unique, revision-safe, and scoped to the captured project request.
-   Undo has only operation, actor, project, and a distinct original operation
-   ID.
+   kind and exact serde request shape must agree. Direct intent is exactly
+   `kind: 'propagation'`, and direct patches follow the exact serialized
+   schema. Grid groups and targets follow their exact ordered serde shapes.
+   Undo has only operation, actor, project, and original operation ID.
+
+   Do not re-adjudicate request business validity here. The core stages the
+   canonical dispatch before validating it, so empty direct batches, negative
+   direct/grid revisions, empty grids/groups, duplicate grid donors/targets,
+   and an undo naming itself can legitimately be Pending or Completed with a
+   verified `Rejected` outcome. The frontend must resume a known Pending record
+   by exact ID and preserve a Completed rejection; treating such a request as
+   malformed would permanently lock a valid project.
 3. A completed outcome has one exact variant and the same operation ID.
    `conflict.entity_ids` is an array of unique IDs. `rejected` contains only
    string `code` and `message`. Applied direct receipts use the existing exact
    direct validator. Applied grid receipts align one-for-one and in order with
-   flattened request targets; each before revision equals the request revision,
-   each before target is empty, each after status is `draft`, stable snapshot
-   fields agree, and changed/revision semantics are valid. Recovery does not
-   reload a donor target to bless historical receipt text. Applied undo
+   flattened request targets. Only an `Applied` outcome imposes successful
+   business invariants: nonnegative request/snapshot revisions, nonempty and
+   unique grid groups/targets, expected target ordering, each before revision
+   equal to the request revision, each before target empty, each after status
+   `draft`, stable snapshot fields equal, and valid changed/revision semantics.
+   Recovery does not reload a donor target to bless historical receipt text.
+   `Conflict` and core-verified `Rejected` outcomes retain the canonical request
+   even when it violates those successful-operation rules. Applied undo
    receipts require unique, changed-only, structurally valid reversal entries;
    the core has already verified their original journal in the discovery
    transaction.
@@ -238,16 +256,29 @@ rules:
    `acknowledged_at`, repeats the requested operation ID, and supplies a
    nonempty timestamp string. Store only the returned timestamp.
 
-Validation is atomic at the frontend boundary: first validate the full initial
-discovery snapshot. If any `Unsupported` record is present, publish one blocked
-upgrade state and perform zero resume/acknowledgement calls. This avoids
-advancing known records around an operation whose effects this version cannot
-interpret. Corrupt/malformed discovery follows the same zero-mutation rule.
+Validation is atomic for each frontend publication: first validate the full
+initial discovery snapshot. If any `Unsupported` record is present, publish one
+blocked upgrade state and perform zero resume/acknowledgement calls from that
+snapshot. This avoids advancing known records around an operation whose effects
+this version cannot interpret. Corrupt/malformed discovery follows the same
+zero-mutation rule. Discovery, committed-row reads, resume, and acknowledgement
+remain separate core/API transactions; F2 must not describe their sequence as a
+cross-endpoint database snapshot or transaction.
 
 The existing `tests/fixtures/grid-batch-wire.json` is useful for API variant
 forwarding, but its illustrative latest-propagation target/receipt counts are
 not a valid strict store publication fixture. F2 tests need a separate valid
 recovery fixture derived from actual core output.
+
+Add an actor-free canonical comparison for a retained local request. Do not
+compare incidental JavaScript object shape. Normalize direct requests to the
+Rust schema-1 public shape, including `FieldChange::Keep` defaults and the
+serialized `append_note` representation, and then remove only `actor_id` from
+the discovered request. Grid and undo use their exact ordered public
+projections with only `actor_id` removed. A local pending record matches only
+when operation ID, operation kind, and the complete normalized actor-free
+request are equal. The same ID with different canonical content is an
+uncertain mismatch that blocks recovery and is never cleared.
 
 ## Recovery ordering
 
@@ -265,44 +296,86 @@ For one captured project session and accepted owner:
 3. Call `discoverBatchRecovery(projectId)` only after the native host has
    accepted current ownership. Strictly validate the complete response. Abort
    before mutations if it is malformed, corrupt, or contains `Unsupported`.
-4. Visit known unacknowledged records in the returned oldest-first order. For
+4. After the mutation barrier, snapshot each retained local pending direct,
+   grid, and undo record. A candidate must already be in the uncertain state,
+   belong to the captured project, contain the exact dispatched operation ID,
+   and contain its retained canonical request; grid therefore cannot have a
+   null request. If discovery contains that ID, require its kind and actor-free
+   canonical request to match. If discovery omits it, retain it for the ID-only
+   lookup in step 6. A queued/in-flight, foreign, malformed, replaced, or
+   mismatching record is preserved and blocks this recovery attempt; recovery
+   never performs a blanket pending-state reset.
+5. Visit known unacknowledged records in the returned oldest-first order. For
    `Pending`, call `resumeBatchOperation({operation_id, project_id}, binding)`.
    Pass no actor or replacement request. Validate the returned outcome against
    the already validated recovered request. For `Completed`, use its already
    validated stored outcome without calling resume. Keep terminal summaries in
    attempt-local memory; do not paste any receipt snapshot into loaded rows.
-5. After every known record has a validated terminal outcome, perform one
+6. A captured current-project uncertain local record may be absent from both
+   `unacknowledged` and `latest_propagation` because an earlier acknowledgement
+   committed before its response was lost, or because it is older than the
+   reported latest propagation. Absence is not zero-write evidence. Call the F1
+   ID-only `resumeBatchOperation({operation_id, project_id}, binding)` for that
+   known local ID, validate the stored terminal response against the retained
+   canonical request, and include it in reconciliation. A missing, malformed,
+   or mismatching result blocks and preserves the local record.
+7. After every known record has a validated terminal outcome, perform one
    authoritative committed-row refresh for the captured current file/project
    selection while edit/save authority is still closed. Reject rows belonging
    to another project/file. Recovery starts from a clean hydrated editor, so a
    dirty draft or changed selection at this point invalidates the attempt rather
    than being overwritten.
-6. Call discovery again and strictly validate it. This second snapshot is the
-   authority for `latest_propagation` after any newly completed pending
-   operation. Verify that each operation processed in this attempt is now the
-   same completed request/outcome unless it was already acknowledged by a
-   previous uncertain acknowledgement attempt. Any still-pending or changed
-   record blocks recovery.
-7. Publish terminal notices and derive `lastPropagation` only from the second
-   snapshot's `latest_propagation`. Never select an operation merely because it
-   was just visited. `Ready` publishes the recovered undo record above;
-   `Conflicted` publishes no enabled undo and reports exact conflicting entity
-   IDs; `Undone` clears a matching undo record and reports that the prior undo
-   already completed. Historical receipts remain evidence and notice data only;
-   authoritative refreshed rows retain any later commits and revisions.
-8. Explicitly acknowledge each validated, reconciled known terminal dispatch in
-   oldest-first order. Recheck the captured owner before every call. Validate
-   and retain the exact returned acknowledgement timestamp. Discovery itself,
-   row refresh, notice dismissal, and undo publication never imply
-   acknowledgement.
-9. Run a final discovery and strict validation after acknowledgements. It must
-   contain no supported unacknowledged record processed by this attempt and no
-   unsupported record. Reconcile the final `latest_propagation` if it changed
-   due to a concurrent external actor; do not merge historical receipt rows.
-   Only then set the recovery phase to `ready` and let native edit/save
-   authority open.
+8. Clear a retained local pending slot only after its exact captured operation
+   has a verified terminal response and the authoritative row refresh has
+   completed. Re-read the slot and require the same object identity, operation
+   ID, kind, project, uncertain state, and normalized canonical request before
+   clearing it. Apply this independently to direct, grid, and undo. A stale
+   continuation cannot clear a replacement operation, and foreign, malformed,
+   unsupported, queued, or in-flight state remains preserved and blocking.
+9. Call discovery again and strictly validate it. This verification snapshot is
+   the authority for `latest_propagation` after any newly completed pending
+   operation. Verify that each operation processed in this pass is now the same
+   completed request/outcome unless it was already acknowledged by a previous
+   uncertain acknowledgement attempt. Any still-pending or changed processed
+   record blocks the pass.
+10. Compare the verification snapshot's complete `latest_propagation` with the
+    latest snapshot used to choose the preceding row refresh. If it differs,
+    repeat the authoritative committed-row refresh and discovery validation
+    before publishing an undo record. This includes changes from an external
+    actor that turn `Ready` into `Conflicted`, a newly committed propagation, or
+    a newly completed undo. Historical receipts remain evidence only and never
+    overwrite refreshed rows.
+11. Explicitly acknowledge only the known terminal dispatches actually
+    validated and reconciled in this pass, in oldest-first order. Recheck the
+    captured owner before every call. The absent-but-resumed local operation may
+    receive an idempotent acknowledgement, but absence alone never authorizes
+    one. Validate and retain the exact returned acknowledgement timestamp.
+    Discovery itself, row refresh, notice dismissal, and undo publication never
+    imply acknowledgement. A record newly seen in a later discovery is never
+    covered by an earlier acknowledgement loop.
+12. Run a final discovery and strict validation after acknowledgements. `ready`
+    requires **zero unacknowledged records of any kind**, not merely absence of
+    records already processed by this attempt. If a new supported pending or
+    completed record appears, start another complete processing/reconciliation/
+    acknowledgement pass. If `latest_propagation` differs from the snapshot
+    paired with the last committed-row refresh, repeat refresh and validation.
+    If an unsupported record appears, block without resuming or acknowledging
+    any record from that snapshot.
+13. Bound convergence to three complete passes for one recovery epoch. If new
+    unacknowledged work or a changing latest propagation prevents convergence,
+    publish a retryable blocked state and keep edit/save authority closed. Do
+    not acknowledge an undiscovered or unreconciled record. Only a pass whose
+    final discovery has an empty `unacknowledged` array and a latest propagation
+    equal to the one validated after its last row refresh may publish terminal
+    notices, derive `lastPropagation`, set recovery `ready`, and open authority.
 
-Implement step 5 as a recovery-only helper beside
+The convergence checks reduce a race to a visible retry instead of silently
+opening the editor. They do not make the separate endpoints atomic. Existing
+core expected revisions, immutable request identity, dispatch completion CAS,
+and acknowledgement CAS remain the protection when an external adapter writes
+between calls.
+
+Implement step 7 as a recovery-only helper beside
 `reconcileCommittedSegments`, not by pasting receipt snapshots and not by
 blindly calling the current `reconcileProjectSegments`: that public helper
 always loads the whole project even when a file is selected and is deliberately
@@ -401,16 +474,20 @@ so it remains reachable while the document is inert.
   no Undo.
 
 Undo must also remain discoverable after this recovery summary or an ordinary
-propagation toast is dismissed. Add an **Undo last propagation** control to the
-SegmentGrid toolbar whenever the exact current `lastPropagation` is undoable,
-and register the same action in `src/components/workspace/actions.ts` for the
-command palette. Both routes read the store again at invocation, capture that
-exact record, require its project/session/scope and current native authority,
-and call `undoLastPropagation(captured)`. They disable while recovery, another
-aggregate operation, or an exact undo is pending. A stale rendered control may
-not fall through to a newer `lastPropagation`. Successful undo removes the
-record through the existing store path; conflict, rejection, or uncertainty
-keeps the record and presents the established non-destructive result.
+propagation toast is dismissed. The frozen L11-05 **Undo last propagation**
+control and root-owned palette registration provide those routes. F2 makes
+`RecoveredPropagationResult` satisfy that helper's exact candidate contract and
+adds compatibility tests after L11-05 integration. Both routes read the store
+again at invocation, capture that exact record, require its
+project/session/scope and current native authority, and call
+`undoLastPropagation(captured)`. They disable while recovery, another aggregate
+operation, or an undo is queued/in flight. An uncertain `pendingUndoOperation`
+instead exposes **Retry propagation undo** for its exact retained propagation
+and original undo operation ID, including when a newer disjoint propagation is
+now `lastPropagation`. A stale rendered control may not fall through to that
+newer record. Successful undo removes the matching record through the existing
+store path; conflict, rejection, or uncertainty keeps the applicable retained
+record and presents the established non-destructive result.
 
 Retry is disabled while its coalesced attempt is active. A late resolve/reject
 after project replacement, same-project reopen, ownership transfer, component
@@ -424,11 +501,17 @@ the view model even if App uses the same visual container.
 
 - Strict-table tests reject unknown/missing keys, wrong discriminants,
   non-local actors, foreign projects, mismatched operation IDs, unsafe
-  revisions/schema values, duplicate/reordered targets, malformed nested
-  snapshots, partial receipts, invalid latest target/receipt alignment,
+  numeric precision/schema values, malformed nested snapshots, partial applied
+  receipts, reordered applied targets, invalid latest target/receipt alignment,
   `Ready` with a null target file, and malformed acknowledgement responses.
   Each case proves zero resume, acknowledgement, row, notice, and undo
   publication.
+- Real core-derived fixtures cover Pending and Completed `Rejected` direct
+  requests for empty batches and negative revisions, and grid requests for
+  empty grids/groups, duplicate donors/targets, and negative revisions. The
+  store accepts their canonical serde shape, resumes only the exact pending ID,
+  preserves the verified rejection unchanged, reconciles, and acknowledges the
+  terminal dispatch. These cases are not classified as malformed.
 - Pending direct, grid, and undo fixtures call resume with exactly
   `{operation_id, project_id}` and the supplied native binding. No recovered
   actor or canonical request body reaches a mutation call.
@@ -448,11 +531,30 @@ the view model even if App uses the same visual container.
   retry discovers/completes the same ID. Lost acknowledgement response retries
   through discovery and accepts the dispatch's disappearance without inventing
   a timestamp.
+- Same-renderer lost-response fixtures retain each of
+  `pendingPropagationOperation`, `pendingGridPropagationOperation`, and
+  `pendingUndoOperation`. Recovery matches the exact ID and normalized
+  actor-free request, obtains terminal evidence, refreshes authoritative rows,
+  and only then clears that same retained slot. ID/content mismatch, foreign
+  project, malformed state, queued/in-flight state, and a replacement installed
+  during an await remain intact and keep the gate blocked.
+- An already acknowledged older retained local operation absent from both
+  discovery and `latest_propagation` is resumed by exact ID through F1. Its
+  stored terminal response is verified against the retained request and rows
+  are refreshed before the slot clears; absence alone causes no clear and no
+  success claim.
 - Unsupported and corrupt discovery block edit/save and make zero resume/ack
   calls. `settleEditorWrites` refuses handoff while recovery is active or
   blocked.
 - Project replacement, A-to-B-to-A reopen, selection replacement, owner loss,
   and disposal at each await suppress stale publications and later IPC.
+- A deterministic dispatch inserted after acknowledgement but before final
+  discovery starts a second complete pass. New work in all three allowed passes
+  leaves the newest record unacknowledged and recovery blocked. A
+  `latest_propagation` change after row refresh forces another row refresh and
+  verification; continued changes exhaust the bound without publishing older
+  rows or Undo. An external actor that wins a core CAS is reported through the
+  verified conflict/completed result, with no speculative frontend write.
 
 ### Native lifecycle and UI tests
 
@@ -470,9 +572,11 @@ the view model even if App uses the same visual container.
   uncertain wording, unmount/project-reopen suppression, and accessible
   focus/inert behavior.
 - Dismiss the ordinary propagation toast and the recovery summary, then invoke
-  Undo from both the persistent SegmentGrid control and command palette. Each
-  must send an undo for the exact visible original operation, while a stale
-  control captured before a newer propagation performs zero dispatch.
+  Undo through the integrated L11-05 control and root palette action. Each must
+  send an undo for the exact visible original operation, while a stale control
+  captured before a newer propagation performs zero dispatch. An uncertain
+  older undo remains retryable with its retained undo ID even when a newer
+  disjoint propagation exists; queued/in-flight duplicates remain disabled.
 
 ### Integrated native restart acceptance
 
@@ -515,6 +619,10 @@ The coordinator should freeze these points before implementation:
 5. The second discovery selects latest propagation after resume, and the final
    discovery confirms acknowledgement. Per-operation visit order never chooses
    the undo record.
+6. Retained local uncertain direct, grid, and undo records are cleared only by
+   exact ID and canonical-request match after verified terminal evidence and an
+   authoritative row refresh. Discovery absence, acknowledgement, or a blanket
+   hydration reset is insufficient.
 
 Stop and return to L00 if implementation would require a new operation kind,
 schema change, canonical-request reconstruction, actor supplied by the
