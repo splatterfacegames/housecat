@@ -1,4 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { useAppTheme } from './hooks/useAppTheme';
+import { useNativeWorkspace } from './hooks/useNativeWorkspace';
+import { useEditorWorkspaceData } from './hooks/useEditorWorkspaceData';
+import { isSecondaryHostRoute } from './lib/windowHost';
+import { Button } from './components/ui/Button';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
@@ -7,8 +12,7 @@ import { useKeyboardShortcuts } from './hooks';
 
 // Layout components
 import { Sidebar } from './components/layout/Sidebar';
-import { Header } from './components/layout/Header';
-import { StatusBar } from './components/layout/StatusBar';
+import { HousecatWorkspace } from './components/workspace/HousecatWorkspace';
 
 // Main content views
 import { WelcomeView } from './components/views/WelcomeView';
@@ -34,10 +38,10 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
 import { StoreNotifications } from './components/notifications/StoreNotifications';
 
-import { CommandPalette } from './components/command/CommandPalette';
 import { GlobalDialogs } from './components/layout/GlobalDialogs';
 
 function App() {
+  const effectiveTheme = useAppTheme();
   const {
     currentView,
     settingsModalOpen,
@@ -54,6 +58,53 @@ function App() {
   const { loadSettings } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
+
+  // Native multi-window docking. A host session is what owns a project across
+  // windows, so one is needed whenever there is a project to own — or always,
+  // in a secondary window, which has nothing else to connect it to the main one.
+  const nativeWorkspace = useNativeWorkspace(isAuthenticated);
+  const { runtime, state: nativeState, acknowledgeReady } = nativeWorkspace;
+  const nativeNeedsHost = nativeWorkspace.native && (!!currentProject || isSecondaryHostRoute());
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const nativeFrozen = nativeNeedsHost && (!nativeState.ready || nativeState.busy);
+
+  // A native window's host hydrates committed segments and verifies the
+  // selection held while it did, so nothing else may load them from a
+  // selection change.
+  useEditorWorkspaceData(
+    isAuthenticated && (!nativeNeedsHost || nativeState.ready),
+    !nativeWorkspace.native,
+  );
+
+  useEffect(() => {
+    if (runtime && nativeState.host) void acknowledgeReady();
+  }, [runtime, nativeState.host, acknowledgeReady, nativeWorkspace.readinessRevision]);
+
+  useEffect(() => {
+    if (nativeFrozen && nativeState.error) retryButton.current?.focus();
+  }, [nativeFrozen, nativeState.error]);
+
+  useEffect(() => {
+    if (!nativeFrozen) return;
+    // The shared dialogs render through portals, so an `inert` wrapper cannot
+    // reach them; the freeze has to be enforced at the document instead. The
+    // recovery button stays reachable, and Tab is redirected back to it, so a
+    // keyboard user is never stranded in a frozen workspace.
+    const block = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key === 'Tab' && retryButton.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        retryButton.current.focus();
+        return;
+      }
+      if (event.target instanceof Element && event.target.closest('[data-native-recovery]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const events = ['click', 'pointerdown', 'keydown', 'beforeinput', 'submit'] as const;
+    for (const name of events) document.addEventListener(name, block, true);
+    return () => { for (const name of events) document.removeEventListener(name, block, true); };
+  }, [nativeFrozen]);
 
   // Enable global keyboard shortcuts (only when authenticated)
   useKeyboardShortcuts();
@@ -161,23 +212,43 @@ function App() {
 
   return (
     <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
-      {/* Header */}
-      <Header />
+      {nativeState.error && (
+        <div role="alert" className="p-3" style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>
+          {nativeState.error}
+          {!nativeState.ready && (
+            <button type="button" ref={retryButton} data-native-recovery className="atelier-button ml-3"
+              onClick={() => void nativeWorkspace.retry()}>Retry connection</button>
+          )}
+          {nativeState.ready && (
+            <button type="button" className="ml-3 text-sm underline"
+              onClick={() => void nativeWorkspace.clearError()}>Dismiss</button>
+          )}
+        </div>
+      )}
+      {nativeFrozen && nativeState.host && <div role="status" className="px-3 py-1">Synchronizing workspace…</div>}
 
-      {/* Main content area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Sidebar - only show when project is open */}
-        {currentProject && <Sidebar />}
-
-        {/* Main content */}
-        <main className="flex-1 overflow-hidden flex flex-col">
+      {/* The shared workbench: header, menus, status line, docking and the
+          Cmd/Ctrl+K palette. Navigation and the active view stay ours. */}
+      {nativeNeedsHost && !nativeState.host ? (
+        <div role="status" className="p-4">Connecting workspace…</div>
+      ) : (
+        <HousecatWorkspace
+          {...(nativeState.host ? { windowHost: nativeState.host } : {})}
+          onDockLayoutChange={nativeWorkspace.onLayoutChange}
+          frozen={nativeFrozen}
+          headerTools={nativeState.host?.identity.secondary
+            ? <Button type="button" variant="secondary" size="sm" className="whitespace-nowrap"
+                onClick={() => void nativeWorkspace.returnToMain()}>Return to main</Button>
+            : undefined}
+          theme={effectiveTheme}
+          navigation={
+            currentProject ? <Sidebar /> : <p className="p-4">Open or create a project to begin.</p>
+          }
+        >
           {renderMainContent()}
-        </main>
-      </div>
+        </HousecatWorkspace>
+      )}
 
-      {/* Status bar */}
-      <StatusBar />
-      
       {/* Modals */}
       {settingsModalOpen && <SettingsModal />}
       {newProjectModalOpen && <NewProjectModal />}
@@ -194,7 +265,6 @@ function App() {
 
       {/* Dialogs reachable from any view */}
       <GlobalDialogs />
-      <CommandPalette />
 
       {/* File watcher notifications */}
       {currentProject && <NewFilesNotification />}

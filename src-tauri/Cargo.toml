@@ -16,12 +16,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+housecat-core = { path = "../crates/housecat-core" }
 libc = "0.2"
 # Tauri
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
+tools-frontend-host-tauri = { git = "https://github.com/jethac/tools-frontend-stack", rev = "a1c75dcc2127453443f25007a966428fb526f9d0" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -104,9 +106,4 @@ tempfile = "3.14"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
-[profile.release]
-panic = "abort"
-codegen-units = 1
-lto = true
-opt-level = "s"
-strip = true
+# [profile.release] lives at the workspace root; cargo ignores it here.

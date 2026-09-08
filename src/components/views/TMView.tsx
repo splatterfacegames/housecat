@@ -8,14 +8,8 @@ import { useEffect, useState } from 'react';
 import { useTmStore } from '../../stores/tmStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { TranslationMemory } from '../../types';
-import {
-  PlusIcon,
-  TrashIcon,
-  ArrowDownTrayIcon,
-  ArrowUpTrayIcon,
-  MagnifyingGlassIcon,
-} from '@heroicons/react/24/outline';
 import { TMImportModal } from '../tm/TMImportModal';
+import { Download as ArrowDownTrayIcon, Upload as ArrowUpTrayIcon, Search as MagnifyingGlassIcon, Plus as PlusIcon, Trash2 as TrashIcon } from 'lucide-react';
 
 export function TMView() {
   const { tms, loadTms, deleteTm, isLoading } = useTmStore();

@@ -8,11 +8,8 @@ use uuid::Uuid;
 
 use crate::core::segmentation::word_count;
 use crate::core::{TmContext, TmEngine, TmEngineConfig};
-use crate::db::{
-    backup_project as write_project_backup, project_backup::restore_project_to,
-    restore_project as restore_project_backup,
-};
-use crate::db::{Database, ProjectRepository, SegmentRepository};
+use crate::db::{backup_project as write_project_backup, project_backup::restore_project_to, restore_project as restore_project_backup};
+use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::translation_unit::TmMatchType;
 use crate::models::{
@@ -20,9 +17,9 @@ use crate::models::{
 };
 
 /// Application state
-pub struct AppState {
-    pub db: Arc<Database>,
-}
+// Defined in the core crate so the headless binary shares it; re-exported here
+// because every command in this module refers to it by this path.
+pub use housecat_core::state::AppState;
 
 #[tauri::command]
 pub async fn create_project(
@@ -256,7 +253,12 @@ pub async fn calculate_project_stats(
                 | crate::models::MatchType::ContextDouble => {
                     stats.exact_match_words += source_words;
                 }
-                crate::models::MatchType::Fuzzy => {
+                // Counted as fuzzy leverage, not exact. The words matched, but
+                // the voice did not, so the segment needed review and probably
+                // rewriting. Counting it as exact would overstate leverage,
+                // which is a number translators bill against.
+                crate::models::MatchType::ExactOutOfVoice
+                | crate::models::MatchType::Fuzzy => {
                     stats.fuzzy_match_words += source_words;
                 }
                 crate::models::MatchType::MachineTranslation => {
@@ -401,7 +403,10 @@ pub async fn pretranslate_project(
             include_project_tm: true,
             fuzzy_threshold: Some(settings.tm_threshold),
             max_results: Some(1),
-        };
+        // No voice scope resolved here yet; services::tm_match is the
+        // caller that supplies one once a project enables voice.
+        voice: None,
+    };
 
         let matches = engine
             .find_matches(
@@ -427,6 +432,12 @@ pub async fn pretranslate_project(
                     TmMatchType::ContextDouble => MatchType::ContextDouble,
                     TmMatchType::ContextSingle => MatchType::ContextSingle,
                     TmMatchType::Exact => MatchType::Exact,
+                    // Demoted below 100 by the out-of-scope penalty, so
+                    // `is_exact` above is already false and this can never be
+                    // auto-applied as an exact match. Recorded as itself rather
+                    // than flattened to fuzzy: the segment should say why its
+                    // score is what it is.
+                    TmMatchType::ExactOutOfVoice => MatchType::ExactOutOfVoice,
                     TmMatchType::Fuzzy => MatchType::Fuzzy,
                 };
 

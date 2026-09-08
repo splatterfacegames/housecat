@@ -6,9 +6,11 @@
  */
 
 import { create } from 'zustand';
+import { createPendingWrites } from '@jethac/tools-frontend-stack/host';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
-import { segmentApi, qaApi } from '../lib/api';
+import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
+import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
@@ -24,7 +26,31 @@ let nextSelectionOperationToken = 0;
 let nextMutationOperationToken = 0;
 let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
+let committedRefreshRequest = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
+const pendingWrites = createPendingWrites();
+function trackConfirmation(task: () => Promise<void>): Promise<void> {
+  return pendingWrites.track(task());
+}
+
+/** A native handoff must include accepted writes even when the buffer is clean. */
+export async function settleEditorWrites(): Promise<boolean> {
+  const waited = pendingWrites.pendingCount > 0;
+  if (!await pendingWrites.settle()) return false;
+  const state = useEditorStore.getState();
+  return !state.committedConflict && !(waited && state.error);
+}
+// Only acknowledgements from this queue may advance a queued draft's base.
+// Reading the latest server row here would hide concurrent external edits.
+const queuedRevisions = new Map<string, { base: number; revision: number }>();
+function queuedRevision(key: string, base: number): number {
+  const acknowledged = queuedRevisions.get(key);
+  return acknowledged && base >= acknowledged.base && base <= acknowledged.revision
+    ? acknowledged.revision : base;
+}
+function acknowledgeRevision(key: string, base: number, revision: number): void {
+  queuedRevisions.set(key, { base: queuedRevisions.get(key)?.base ?? base, revision });
+}
 // Latest target value promised by a mutation already reserved/queued for a
 // row. Aggregate clears consult this eventual baseline instead of inferring
 // intent from the invocation snapshot or merely from tail presence.
@@ -65,9 +91,11 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   // queueing every later mutation behind it.
   const next = previous ? previous.then(task, task) : task();
   mutationTails.set(key, next);
+  pendingWrites.track(next);
   const cleanup = () => {
     if (mutationTails.get(key) === next) {
       mutationTails.delete(key);
+      queuedRevisions.delete(key);
       queuedTargetBaselines.delete(key);
     }
   };
@@ -101,6 +129,8 @@ const scheduleStatsRefresh = (): void => {
 /** Human-readable text for a thrown value */
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
+
+const CONFLICT_MESSAGE = new SegmentRevisionConflict().message;
 
 /** Match type filter values */
 export type MatchFilter = MatchType | 'all' | 'has_match' | 'no_match';
@@ -169,6 +199,12 @@ interface EditorState {
   isDirty: boolean;
   isLoading: boolean;
   error: string | null;
+  /**
+   * Set when the committed segment moved under the open draft. While it holds
+   * a value the draft is never overwritten and no save is attempted: the only
+   * ways out are discarding the draft or moving off the segment.
+   */
+  committedConflict: string | null;
 
   // Filter state
   filterStatus: SegmentStatusFilter;
@@ -219,6 +255,10 @@ interface EditorState {
   // Editing actions
   setEditingTarget: (target: string) => void;
   saveSegment: () => Promise<boolean>;
+  /** Re-read committed segments without disturbing an open draft. */
+  refreshCommittedSegments: () => Promise<void>;
+  /** Abandon a conflicted draft and take the committed text instead. */
+  discardConflictedDraft: () => Promise<boolean>;
   confirmSegment: () => Promise<void>;
   copySourceToTarget: () => void;
   insertMatch: (target: string) => void;
@@ -268,6 +308,98 @@ interface EditorState {
   clearError: () => void;
 }
 
+/**
+ * Re-read the committed segments and fold them into the list without taking
+ * the draft with them.
+ *
+ * `discard` is the translator answering a conflict: throw my draft away and
+ * give me what is committed. Without it this is a read — it refuses to touch
+ * an open draft, and if the committed row moved under one it records the
+ * conflict rather than resolving it, because only the translator can say
+ * which text is right.
+ */
+async function reconcileCommittedSegments(
+  discard: boolean,
+  set: (state: Partial<EditorState>) => void,
+  get: () => EditorState,
+): Promise<boolean> {
+  const request = ++committedRefreshRequest;
+  const project = useProjectStore.getState();
+  if (!project.currentProject || project.isTransitioning || get().isLoading) return false;
+  if (discard && !get().committedConflict) return false;
+
+  const initial = get();
+  const ownerToken = initial.selectionOwnerToken;
+  const selectionToken = selectionRequestToken;
+  // Discarding is destructive, so it additionally aborts if the translator
+  // touched the draft while the read was in flight — they may have just
+  // rescued the text this call is about to throw away.
+  let draftMoved = false;
+  const unsubscribeDraft = discard
+    ? useEditorStore.subscribe(state => {
+        if (!sameSegment(state.currentSegment, initial.currentSegment) ||
+            state.editingTarget !== initial.editingTarget) draftMoved = true;
+      })
+    : () => {};
+
+  const isCurrent = (): boolean =>
+    request === committedRefreshRequest &&
+    selectionToken === selectionRequestToken &&
+    get().selectionOwnerToken === ownerToken &&
+    !useProjectStore.getState().isTransitioning &&
+    !draftMoved;
+
+  try {
+    const committedSegments = project.currentFile
+      ? await segmentApi.listByFile(project.currentFile.id)
+      : await segmentApi.listByProject(project.currentProject.id);
+    if (!isCurrent()) return false;
+
+    const state = get();
+    const baseline = state.currentSegment;
+    const committed = baseline
+      ? committedSegments.find(segment => sameSegment(segment, baseline)) ?? null
+      : null;
+    // A draft conflicts once the row it was based on has moved or gone. The
+    // revision alone would be enough against a well-behaved backend; the text
+    // is compared too so an unchecked write from elsewhere is still caught.
+    const conflict = discard
+      ? null
+      : state.isDirty && baseline &&
+        (!committed || committed.revision !== baseline.revision || committed.target !== baseline.target)
+        ? CONFLICT_MESSAGE
+        : state.committedConflict;
+
+    const keepDraft = !discard && (state.isDirty || !!conflict);
+    const currentSegment = keepDraft ? baseline : committed;
+    const filteredSegments = applyFilters(committedSegments, state.filterStatus,
+      state.filterMatchType, state.filterQaIssues, state.segmentsWithQaIssues, state.searchQuery);
+    set({
+      segments: committedSegments,
+      filteredSegments,
+      currentSegment,
+      currentSegmentIndex: currentSegment
+        ? filteredSegments.findIndex(segment => sameSegment(segment, currentSegment))
+        : -1,
+      editingTarget: keepDraft ? state.editingTarget : committed?.target ?? '',
+      isDirty: discard ? false : state.isDirty,
+      committedConflict: conflict,
+      error: discard ? null : conflict || state.error,
+      segmentContext: state.segmentContext && currentSegment
+        ? { ...state.segmentContext, current: currentSegment }
+        : state.segmentContext,
+    });
+    return true;
+  } catch (error) {
+    // A conflict already on record outranks a transport failure: it is the
+    // one the translator has to act on.
+    if (isCurrent()) set({ error: get().committedConflict || errorText(error) });
+    return false;
+  } finally {
+    unsubscribeDraft();
+  }
+}
+
 export const useEditorStore = create<EditorState>()(
   devtools(
     (set, get) => ({
@@ -284,6 +416,7 @@ export const useEditorStore = create<EditorState>()(
       isDirty: false,
       isLoading: false,
       error: null,
+      committedConflict: null,
       filterStatus: 'all',
       filterMatchType: 'all',
       filterQaIssues: false,
@@ -589,6 +722,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Select segment by index
       selectSegment: async (index) => {
+        if (!canEditEditor()) return null;
         const { filteredSegments, isDirty, navigationHistory, currentSegment } = get();
         const selectionOwnerBeforeSave = get().selectionOwnerToken;
         const editingTargetBeforeSave = get().editingTarget;
@@ -814,6 +948,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set editing target (called on every keystroke)
       setEditingTarget: (target) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment && !isActiveSegment(currentSegment)) return;
         set({
@@ -824,10 +959,18 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: () => {
+        if (!canSaveEditor()) return Promise.resolve(false);
         const { currentSegment, editingTarget, isDirty, selectionOwnerToken } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
         if (!currentSegment || !isDirty || activeProject?.id !== currentSegment.project_id || (activeFile && (activeFile.project_id !== activeProject.id || activeFile.id !== currentSegment.file_id))) return Promise.resolve(false);
+        // A recorded conflict means the committed text is not what this draft
+        // was based on. Writing now would silently overwrite whatever landed
+        // there, so the translator has to resolve it first.
+        if (get().committedConflict) {
+          set({ error: get().committedConflict });
+          return Promise.resolve(false);
+        }
         const savedSegment = currentSegment;
         const savedTarget = editingTarget;
         const savedOwnerToken = selectionOwnerToken;
@@ -839,11 +982,26 @@ export const useEditorStore = create<EditorState>()(
           try {
           const newStatus: SegmentStatus = 'draft';
 
-          await segmentApi.updateTarget(
+          // The revision this draft was based on. Presenting it is what
+          // makes a concurrent commit a conflict rather than a silent
+          // overwrite of whatever landed in the meantime.
+          const acknowledged = await segmentApi.updateTarget(
             savedSegment.id,
             savedTarget,
-            newStatus
+            newStatus,
+            { notification: 'interactive' },
+            queuedRevision(savedMutationKey, savedSegment.revision),
           );
+          if (acknowledged) acknowledgeRevision(savedMutationKey, savedSegment.revision, acknowledged.revision);
+          // Only the fields this mutation owns. The acknowledged segment
+          // also carries `locked` and `staged`, which belong to the 'locked'
+          // mutation domain — publishing them here would let a save roll back
+          // a lock that landed concurrently.
+          const saved = {
+            target: acknowledged?.target ?? savedTarget,
+            status: acknowledged?.status ?? newStatus,
+            ...(acknowledged ? { revision: acknowledged.revision } : {}),
+          };
 
           // The native update succeeded even when navigation/filtering moved
           // the editor elsewhere. Never restore the old editor snapshot into
@@ -867,13 +1025,13 @@ export const useEditorStore = create<EditorState>()(
           set((state) => ({
             isDirty: sameCurrent ? (ownsEditor ? false : latest.editingTarget !== savedTarget) : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
-              sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
+              sameSegment(s, savedSegment) ? { ...s, ...saved } : s
             ) : state.segments,
             filteredSegments: publishesVersion ? state.filteredSegments.map((s) =>
-              sameSegment(s, savedSegment) ? { ...s, target: savedTarget, status: newStatus } : s
+              sameSegment(s, savedSegment) ? { ...s, ...saved } : s
             ) : state.filteredSegments,
             currentSegment: sameCurrent && state.currentSegment
-              ? { ...state.currentSegment, target: savedTarget, status: newStatus }
+              ? { ...state.currentSegment, ...saved }
               : state.currentSegment,
           }));
 
@@ -891,7 +1049,8 @@ export const useEditorStore = create<EditorState>()(
             latest.editingTarget !== savedTarget
           ) return false;
           set({
-            error: error instanceof Error ? error.message : 'Failed to save segment',
+            error: errorText(error),
+            ...(error instanceof SegmentRevisionConflict ? { committedConflict: CONFLICT_MESSAGE } : {}),
           });
           return false;
           }
@@ -899,8 +1058,16 @@ export const useEditorStore = create<EditorState>()(
         return enqueueMutation(savedMutationKey, runSave);
       },
 
+      // Reconcile committed authority without replacing the editing buffer.
+      refreshCommittedSegments: async () => {
+        await reconcileCommittedSegments(false, set, get);
+      },
+
+      discardConflictedDraft: async () => canEditEditor() && reconcileCommittedSegments(true, set, get),
+
       // Confirm segment (mark as reviewed)
-      confirmSegment: async () => {
+      confirmSegment: () => trackConfirmation(async () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
         const activeProject = useProjectStore.getState().currentProject;
@@ -930,7 +1097,15 @@ export const useEditorStore = create<EditorState>()(
           confirmMutationVersion = reserveMutation(confirmMutationKey);
           queuedTargetBaselines.set(confirmMutationKey, confirmedTarget);
           // Then confirm
-          await enqueueMutation(confirmMutationKey, () => segmentApi.confirm(ownedSegment.id));
+          const revision = get().currentSegment!.revision;
+          const acknowledged = await enqueueMutation(confirmMutationKey, () =>
+            segmentApi.confirm(ownedSegment.id, { notification: 'interactive' },
+              queuedRevision(confirmMutationKey, revision)));
+          if (acknowledged && mutationTails.has(confirmMutationKey)) {
+            acknowledgeRevision(confirmMutationKey, revision, acknowledged.revision);
+          }
+          const confirmed = { status: 'reviewed' as SegmentStatus,
+            ...(acknowledged ? { revision: acknowledged.revision } : {}) };
           const latest = get();
           const publishesVersion = publishMutation(confirmMutationKey, confirmMutationVersion);
           const ownsCurrent = sameSegment(latest.currentSegment, ownedSegment);
@@ -943,16 +1118,16 @@ export const useEditorStore = create<EditorState>()(
               : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
               sameSegment(s, ownedSegment)
-                ? { ...s, status: 'reviewed' as SegmentStatus }
+                ? { ...s, ...confirmed }
                 : s
             ) : state.segments,
             filteredSegments: publishesVersion ? state.filteredSegments.map((s) =>
               sameSegment(s, ownedSegment)
-                ? { ...s, status: 'reviewed' as SegmentStatus }
+                ? { ...s, ...confirmed }
                 : s
             ) : state.filteredSegments,
             currentSegment: publishesVersion && ownsCurrent && state.currentSegment
-              ? { ...state.currentSegment, target: confirmedTarget, status: 'reviewed' as SegmentStatus }
+              ? { ...state.currentSegment, target: confirmedTarget, ...confirmed }
               : state.currentSegment,
           }));
 
@@ -984,12 +1159,14 @@ export const useEditorStore = create<EditorState>()(
             !ownsMutation(confirmMutationKey, confirmMutationVersion)) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to confirm segment',
+            ...(error instanceof SegmentRevisionConflict ? { committedConflict: CONFLICT_MESSAGE } : {}),
           });
         }
-      },
+      }),
 
       // Copy source to target
       copySourceToTarget: () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment && isActiveSegment(currentSegment)) {
           set({
@@ -1001,6 +1178,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert TM match into target
       insertMatch: (target) => {
+        if (!canEditEditor()) return;
         const current = get().currentSegment;
         if (current && !isActiveSegment(current)) return;
         set({
@@ -1011,6 +1189,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Cycle through case transformations: lower -> UPPER -> Title -> Sentence
       cycleCase: () => {
+        if (!canEditEditor()) return;
         const { currentSegment, editingTarget } = get();
         if (!currentSegment || !isActiveSegment(currentSegment) || !editingTarget) return;
         
@@ -1048,6 +1227,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert all missing tags at the end of target
       insertAllMissingTags: () => {
+        if (!canEditEditor()) return;
         const { currentSegment, editingTarget } = get();
         if (!currentSegment || !isActiveSegment(currentSegment)) return;
         
@@ -1065,6 +1245,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Lock/unlock segment
       lockSegment: async (locked) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
         const activeProject = useProjectStore.getState().currentProject;
@@ -1101,6 +1282,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set segment status
       setSegmentStatus: async (segmentId, status, owner) => {
+        if (!canEditEditor()) return;
         const { segments, currentSegment } = get();
         const activeProjectId = useProjectStore.getState().currentProject?.id;
         const activeFileId = useProjectStore.getState().currentFile?.id;
@@ -1985,6 +2167,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last change
       undo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (undoStack.length === 0 || !currentSegment) return;
@@ -2007,6 +2190,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Redo last undone change
       redo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (redoStack.length === 0 || !currentSegment) return;
@@ -2045,6 +2229,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate back in history
       historyBack: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistory.length === 0) return;
@@ -2121,6 +2306,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Navigate forward in history
       historyForward: async () => {
+        if (!canEditEditor()) return;
         const { navigationHistory, navigationHistoryIndex, filteredSegments, isDirty } = get();
         
         if (navigationHistoryIndex === -1 || navigationHistoryIndex >= navigationHistory.length - 1) {

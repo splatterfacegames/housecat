@@ -54,6 +54,7 @@ import type {
   VoiceContext,
   VoiceConsistencyResult,
 } from '../types';
+import type { EditRequest, EditResponse } from '../types/operation';
 import { emptyCardData } from '../types';
 
 import {
@@ -144,6 +145,7 @@ const DIAGNOSTIC_COMMAND_CODES = new Set([
   'backup_project', 'restore_project', 'restore_project_portable', 'list_project_files',
   'get_project_stats', 'calculate_project_stats', 'pretranslate_project', 'get_segment',
   'list_segments_by_file', 'list_segments_by_project', 'update_segment_target',
+  'apply_segment_edit',
   'confirm_segment', 'lock_segment', 'get_segment_with_context', 'add_segment_note',
   'get_segment_notes', 'find_in_project', 'replace_in_project', 'create_tm', 'get_tm',
   'list_tms', 'delete_tm', 'find_tm_matches', 'add_tu_to_tm', 'concordance_search',
@@ -435,7 +437,47 @@ export const projectApi = {
 // Segment Commands
 // =============================================================================
 
+/**
+ * A revision-checked write lost: the committed segment moved on from the
+ * revision the caller presented.
+ *
+ * A distinct type rather than a message because the caller has to treat it
+ * differently from a transport failure — the draft is still wanted, and
+ * retrying would overwrite whatever landed instead.
+ */
+export class SegmentRevisionConflict extends Error {
+  constructor() {
+    super(
+      'Translation conflict: the committed segment changed. Your draft is preserved; ' +
+      'copy it before discarding and reloading.'
+    );
+    this.name = 'SegmentRevisionConflict';
+  }
+}
+
 export const segmentApi = {
+  /**
+   * A revision-checked edit: the caller presents the revision it read, and the
+   * backend refuses the write if the segment has moved on. The outcome says
+   * which happened rather than throwing, so a conflict is a value the editor
+   * can hold a draft against.
+   *
+   * Browser mode has no operation log to check against, so it has no honest
+   * answer here and says so instead of pretending the edit landed.
+   */
+  applyEdit: async (
+    request: EditRequest,
+    options: ApiInvokeOptions = { notification: 'interactive' }
+  ): Promise<EditResponse> => {
+    if (!Number.isSafeInteger(request.expected_revision)) {
+      throw new Error('Edit revision must be a safe integer');
+    }
+    if (!isTauri()) {
+      throw new Error('Revision-checked edits require the desktop application');
+    }
+    return invoke('apply_segment_edit', { request }, options);
+  },
+
   get: async (id: string): Promise<Segment | null> => {
     if (isTauri()) {
       return invoke('get_segment', { id }, { notification: 'interactive' });
@@ -462,23 +504,64 @@ export const segmentApi = {
       : mockSegments;
   },
 
+  /**
+   * Write a segment's target.
+   *
+   * With `expectedRevision` this goes through the revision-checked path and
+   * throws SegmentRevisionConflict if the segment moved — what the editor
+   * wants for the draft a translator is holding. Without one it is the plain
+   * write, which is what a bulk operation over rows nobody is editing wants:
+   * there is no draft to protect and no revision the caller has read.
+   *
+   * Returns the acknowledged segment for a checked write, so the caller can
+   * carry the new revision forward; null when there was nothing to check
+   * against.
+   */
   updateTarget: async (
     id: string,
     target: string,
     status: SegmentStatus,
-    options: ApiInvokeOptions = { notification: 'interactive' }
-  ): Promise<void> => {
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision?: number
+  ): Promise<Segment | null> => {
+    if (isTauri() && expectedRevision !== undefined) {
+      if (!Number.isSafeInteger(expectedRevision)) {
+        throw new Error('Edit revision must be a safe integer');
+      }
+      const response = await invoke<EditResponse>('apply_segment_edit', {
+        request: {
+          operation_id: crypto.randomUUID(),
+          segment_id: id,
+          expected_revision: expectedRevision,
+          patch: { target: { set: target }, status: { set: status } },
+        },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return response.outcome.applied.value.segment as unknown as Segment;
+    }
     if (isTauri()) {
       return invoke('update_segment_target', { id, target, status }, options);
     }
     await delay(50);
     mockState.updateSegment(id, target, status);
+    return null;
   },
 
   confirm: async (
     id: string,
-    options: ApiInvokeOptions = { notification: 'interactive' }
-  ): Promise<void> => {
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision?: number
+  ): Promise<Segment | void> => {
+    if (isTauri() && expectedRevision !== undefined) {
+      const response = await segmentApi.applyEdit({
+        operation_id: crypto.randomUUID(), segment_id: id,
+        expected_revision: expectedRevision, patch: { status: { set: 'reviewed' } },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return response.outcome.applied.value.segment as unknown as Segment;
+    }
     if (isTauri()) {
       return invoke('confirm_segment', { id }, options);
     }
@@ -1977,3 +2060,33 @@ export const api = {
 };
 
 export default api;
+
+export const secretsApi = {
+  set: async (key: string, value: string): Promise<void> => {
+    if (isTauri()) {
+      // `key` names the credential ("deepl_api_key"); the value never reaches
+      // diagnostics, which is the whole point of storing it out of band.
+      return invoke('set_secret', { key, value }, {
+        notification: 'interactive',
+        operation: 'secrets.set',
+        context: { key },
+      });
+    }
+    if (value) {
+      localStorage.setItem(`housecat_secret_${key}`, value);
+    } else {
+      localStorage.removeItem(`housecat_secret_${key}`);
+    }
+  },
+
+  get: async (key: string): Promise<string | null> => {
+    if (isTauri()) {
+      return invoke('get_secret', { key }, {
+        notification: 'interactive',
+        operation: 'secrets.get',
+        context: { key },
+      });
+    }
+    return localStorage.getItem(`housecat_secret_${key}`);
+  },
+};

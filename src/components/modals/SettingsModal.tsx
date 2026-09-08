@@ -7,7 +7,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
+
 import type { AppSettings, Theme } from '../../types';
 import type { OllamaModel } from '../../lib/api';
 import { openLogsDirectory } from '../../lib/tauri';
@@ -18,6 +18,7 @@ import {
   type MtApiConfiguration,
 } from '../../stores/mtConfigStore';
 import { useMtStore } from '../../stores/mtStore';
+import { X as CloseIcon } from 'lucide-react';
 
 export function SettingsModal() {
   const { settings, saveSettings, isLoading } = useSettingsStore();
@@ -117,7 +118,7 @@ export function SettingsModal() {
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 

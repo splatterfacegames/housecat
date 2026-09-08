@@ -10,7 +10,7 @@ const segment = (id: string, source: string): Segment => ({
   id, file_id: 'file-a', project_id: 'project-a', segment_number: Number(id.slice(-1)),
   source, target: '', status: 'draft', locked: false, staged: false, match_info: null,
   metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} },
-  notes: [], created_at: '', modified_at: '', modified_by: null,
+  notes: [], created_at: '', modified_at: '', modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null,
 });
 
 describe('SearchSegmentDialog ownership', () => {

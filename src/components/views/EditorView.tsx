@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -14,17 +14,10 @@ import { useTmStore } from '../../stores/tmStore';
 import { SegmentGrid } from '../editor/SegmentGrid';
 import { SourcePanel } from '../editor/SourcePanel';
 import { TargetEditor } from '../editor/TargetEditor';
-import { TMPanel } from '../tm/TMPanel';
-import { QAPanel } from '../qa/QAPanel';
-import { GlossaryPanel } from '../glossary/GlossaryPanel';
-import { MTPanel } from '../mt/MTPanel';
-import { NotesPanel } from '../notes/NotesPanel';
 
 export function EditorView() {
-  const { currentProject, currentFile } = useProjectStore();
+  const { currentProject } = useProjectStore();
   const {
-    loadSegments,
-    loadProjectSegments,
     currentSegment,
     selectionToken,
     segmentContext,
@@ -32,17 +25,11 @@ export function EditorView() {
     selectionGeneration,
     segments,
   } = useEditorStore();
-  const {
-    rightPanelOpen,
-    rightPanelWidth,
-    activeRightPanel,
-    splitViewHorizontal,
-  } = useUIStore();
+  const { splitViewHorizontal } = useUIStore();
   const { findMatches, clearMatches } = useTmStore();
   const tmIdsKey = (currentProject?.settings.tm_ids || []).join('\u001f');
   const tmIds = useMemo(() => currentProject?.settings.tm_ids || [], [currentProject?.settings.tm_ids]);
   const currentProjectId = currentProject?.id;
-  const currentFileId = currentFile?.id;
   const currentSegmentId = currentSegment?.id;
   const currentSegmentProjectId = currentSegment?.project_id;
   const currentSegmentFileId = currentSegment?.file_id;
@@ -51,16 +38,6 @@ export function EditorView() {
   const currentProjectTargetLang = currentProject?.target_lang;
   const matchThreshold = currentProject?.settings.match_threshold ?? 75;
   const segmentContextStatus = segmentContextRequest?.status;
-
-  // Keyed on ids: the project object is replaced whenever its stats refresh,
-  // and reloading segments here would reset the selection mid-edit.
-  useEffect(() => {
-    if (currentFileId) {
-      loadSegments(currentFileId);
-    } else if (currentProjectId) {
-      loadProjectSegments(currentProjectId);
-    }
-  }, [currentFileId, currentProjectId, loadSegments, loadProjectSegments]);
 
   // Invalidate the prior ready result before the settings-driven lookup can
   // paint. This prevents a same-segment settings change from briefly making
@@ -94,17 +71,6 @@ export function EditorView() {
       clearMatches();
     }
   }, [currentSegmentId, currentSegmentProjectId, currentSegmentFileId, currentSegmentSource, currentProjectId, currentProjectSourceLang, currentProjectTargetLang, matchThreshold, tmIdsKey, tmIds, segmentContext, segmentContextStatus, selectionGeneration, selectionToken, findMatches, clearMatches]);
-
-  const renderRightPanel = () => {
-    switch (activeRightPanel) {
-      case 'tm': return <TMPanel />;
-      case 'qa': return <QAPanel />;
-      case 'glossary': return <GlossaryPanel />;
-      case 'mt': return <MTPanel />;
-      case 'notes': return <NotesPanel />;
-      default: return <TMPanel />;
-    }
-  };
 
   if (segments.length === 0) {
     return (
@@ -152,6 +118,10 @@ export function EditorView() {
           display: 'flex',
           flexDirection: 'column',
           minWidth: 0,
+          // Docked, this view gets less height than it did as a whole window.
+          // When filters, grid and editor cannot all meet their minimums, the
+          // column scrolls rather than crushing whichever is flexible.
+          overflowY: 'auto',
         }}
       >
 
@@ -162,6 +132,9 @@ export function EditorView() {
             overflow: 'hidden',
             position: 'relative',
             zIndex: 0,
+            // The grid is the primary surface; without a floor it was the only
+            // flexible child and collapsed to its header row.
+            minHeight: '180px',
           }}
         >
           <SegmentGrid />
@@ -176,12 +149,17 @@ export function EditorView() {
               zIndex: 10,
               display: 'flex',
               flexDirection: splitViewHorizontal ? 'row' : 'column',
-              margin: '0 16px 16px 16px',
+              margin: '0 var(--hc-space-3) var(--hc-space-3)',
               borderRadius: '12px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              height: '35%',
-              minHeight: '200px',
+              // Sized by its content, not by a share of a height it may not
+              // have. A percentage clipped whichever child lost the argument -
+              // first the translation, then the action row under it - because
+              // the card was asked to fit into less than its parts need. The
+              // column scrolls instead.
+              flex: '0 0 auto',
+              minHeight: 'min-content',
             }}
           >
             <div
@@ -211,25 +189,6 @@ export function EditorView() {
         )}
       </div>
 
-      {/* Right Sidebar (Tools) */}
-      {rightPanelOpen && (
-        <div
-          style={{
-            backgroundColor: 'var(--hc-bg-surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            zIndex: 20,
-            boxShadow: '-4px 0 6px -1px rgba(0, 0, 0, 0.1)',
-            margin: '16px 16px 16px 0',
-            borderRadius: '12px',
-            border: '1px solid var(--hc-border)',
-            overflow: 'hidden',
-            width: rightPanelWidth,
-          }}
-        >
-          {renderRightPanel()}
-        </div>
-      )}
     </div>
   );
 }

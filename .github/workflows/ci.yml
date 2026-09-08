@@ -2,20 +2,27 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: true
 
 jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 22
+          node-version: 24.15.0
           cache: npm
       - run: npm ci
       - run: npm run lint
@@ -33,9 +40,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 22
+          node-version: 24.15.0
           cache: npm
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
@@ -43,7 +56,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          workspaces: src-tauri
+          workspaces: .
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -58,8 +71,10 @@ jobs:
       # The Tauri build script validates frontendDist, so dist must exist.
       - run: npm ci
       - run: npm run build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked -p housecat-headless
+      - run: npm run test:e2e
+      - run: cargo clippy --workspace --locked --all-targets
       # Exercise the same production bundler used by tagged releases.
       - run: npm run tauri:build
 
@@ -68,6 +83,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0
@@ -100,6 +121,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          HOUSECAT_SHARED_STACK_READ_TOKEN: ${{ secrets.HOUSECAT_SHARED_STACK_READ_TOKEN }}
+          HOUSECAT_SHARED_STACK_DEPLOY_KEY: ${{ secrets.HOUSECAT_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.88.0

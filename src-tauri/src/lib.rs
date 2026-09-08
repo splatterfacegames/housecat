@@ -4,27 +4,13 @@
 //! Protects translators' translation memories from extraction while enabling
 //! direct client relationships.
 
-// Data models
-pub mod models;
+// The tauri-free core library. Re-exported at the crate root so the existing
+// `crate::db::...` paths in commands/ keep resolving: this split is a move, not
+// a rewrite of every call site.
+pub use housecat_core::{core, db, git, init, models, mt, parser, resilience};
 
-// Database layer (SQLite with FTS5)
-pub mod db;
-
-// Core business logic (TM engine, fuzzy matching, QA)
-pub mod core;
-
-// File format parsers (XLIFF, TMX, DOCX, etc.)
-pub mod parser;
-
-// Git integration for version control
-pub mod git;
-
-// Machine Translation providers
-pub mod mt;
-
-// File system watcher
+// File system watcher (forwards core events to the webview)
 pub mod watcher;
-pub mod resilience;
 
 // Tauri IPC commands
 pub mod commands;

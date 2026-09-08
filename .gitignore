@@ -8,7 +8,9 @@ dist/
 dist-ssr/
 *.local
 
-# Tauri
+# Tauri / cargo. The workspace builds to a root target/; src-tauri/target/
+# is kept for anyone still holding a pre-restructure checkout.
+target/
 src-tauri/target/
 src-tauri/WixTools/
 
@@ -58,8 +60,13 @@ debug/
 data/
 user-data/
 
-# Test artifacts
+# Test artifacts. artifacts/ holds throwaway acceptance fixtures: a scratch
+# database, a WebView profile and a vendored Python, none of it source.
 test-output/
+artifacts/
 
 # Tauri generated per-platform capability schemas
 src-tauri/gen/schemas/*-schema.json
+
+# Restore reservations and destination locks written by the restore tests
+.housecat-restores/

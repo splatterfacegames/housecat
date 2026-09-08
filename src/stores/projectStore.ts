@@ -44,6 +44,88 @@ const fileDurableCompletionVersions = new Map<string, number>();
 let projectMutationRequestToken = 0;
 let projectDurableCompletionToken = 0;
 
+/** A project is about to be replaced, and by what. */
+export interface ProjectTransition {
+  fromProjectId: string | null;
+  toProjectId: string | null;
+  kind: 'open' | 'create' | 'close' | 'delete';
+}
+
+const beforeProjectTransition = new Set<(transition: ProjectTransition) => Promise<void>>();
+
+/**
+ * Run something after the current project's work is persisted but before it is
+ * replaced — releasing an owned native session, for instance. A hook that
+ * throws aborts the transition, leaving the current project in place, because
+ * a session owner that could not release must not be left pointing at a
+ * project that is no longer open.
+ */
+export function registerBeforeProjectTransition(
+  hook: (transition: ProjectTransition) => Promise<void>,
+): () => void {
+  beforeProjectTransition.add(hook);
+  return () => {
+    beforeProjectTransition.delete(hook);
+  };
+}
+
+/**
+ * Run a transition with the workspace marked busy.
+ *
+ * Deliberately not a queue. Overlapping opens are resolved here by session
+ * token — a late loader recognises it has been superseded and declines to
+ * publish — and serializing transitions would replace that with ordering,
+ * discarding the races this store was hardened against.
+ */
+export async function withProjectTransition<T>(operation: () => Promise<T>): Promise<T> {
+  useProjectStore.setState({ isTransitioning: true });
+  try {
+    return await operation();
+  } finally {
+    useProjectStore.setState({ isTransitioning: false });
+  }
+}
+
+function assertDraftSaved(): void {
+  if (useEditorStore.getState().isDirty) {
+    throw new Error('Save the current draft before changing projects');
+  }
+}
+
+/**
+ * Persist the open draft, then let every hook release what it owns. Checked
+ * again after each hook: a hook that reopened an editor must not smuggle an
+ * unsaved draft past the transition.
+ *
+ * Called *before* `openProject`, `createProject` or `deleteProject`, never
+ * inside them. Those actions establish ownership synchronously - the token
+ * bump has to happen before any await, so that a `closeProject` racing behind
+ * it supersedes correctly - and awaiting hooks inside would break that
+ * boundary. Persisting and releasing first is also the right order regardless:
+ * a draft must reach disk while the project that owns it is still open.
+ */
+export async function prepareProjectTransition(
+  kind: ProjectTransition['kind'],
+  toProjectId: string | null,
+): Promise<void> {
+  // Only a dirty draft needs persisting. Demanding a successful save
+  // unconditionally would abort every transition made with nothing open,
+  // since saveSegment reports false when there is nothing to write.
+  if (useEditorStore.getState().isDirty && !(await useEditorStore.getState().saveSegment())) {
+    throw new Error(useEditorStore.getState().error || 'Failed to save the current draft');
+  }
+  assertDraftSaved();
+  const transition: ProjectTransition = {
+    kind,
+    fromProjectId: useProjectStore.getState().currentProject?.id ?? null,
+    toProjectId,
+  };
+  for (const hook of beforeProjectTransition) {
+    await hook(transition);
+    assertDraftSaved();
+  }
+}
+
 interface FileRefreshResult { files: ProjectFile[]; published: boolean; }
 
 function refreshProjectFilesAfterMutation(projectId: string, projectOwnerToken: number, completionVersion: number): Promise<FileRefreshResult> {
@@ -84,6 +166,8 @@ interface ProjectState {
   currentFile: ProjectFile | null;
   files: ProjectFile[];
   isLoading: boolean;
+  /** A project transition is running; the workspace freezes while it does. */
+  isTransitioning: boolean;
   error: string | null;
 
   // Actions
@@ -107,6 +191,8 @@ interface ProjectState {
   reimportFile: (fileId: string, owner?: { projectId: string; fileId: string }) => Promise<ImportOperationResult>;
   isImportOperationOwned: (operationToken: string, projectId: string, fileId?: string) => boolean;
   getProjectSessionToken: () => number;
+  /** Re-read the file list, for when another window changed it. */
+  refreshFiles: () => Promise<void>;
   selectFile: (file: ProjectFile | null, importOperationToken?: string) => void;
   
   // Utility
@@ -118,6 +204,7 @@ export const useProjectStore = create<ProjectState>()(
     (set, get) => ({
       // Initial state
       projects: [],
+      isTransitioning: false,
       currentProject: null,
       currentFile: null,
       files: [],
@@ -537,6 +624,36 @@ export const useProjectStore = create<ProjectState>()(
           });
           settle();
           throw error;
+        }
+      },
+
+      // Re-read the file list for the open project.
+      //
+      // Guarded by the same session token the import path uses: a refresh that
+      // began under a previous project session must never publish into a newer
+      // one, which is how a file imported in another window used to appear
+      // under the wrong project.
+      refreshFiles: async () => {
+        const project = get().currentProject;
+        if (!project) return;
+        const projectOwnerToken = projectOpenRequestToken;
+        const request = ++projectFileRequestToken;
+        try {
+          const files = await fileApi.list(project.id);
+          if (
+            request !== projectFileRequestToken ||
+            projectOwnerToken !== projectOpenRequestToken ||
+            get().currentProject?.id !== project.id
+          ) {
+            return;
+          }
+          if (files.some(file => file.project_id !== project.id)) {
+            throw new Error('Loaded files belong to another project');
+          }
+          set({ files });
+        } catch (error) {
+          if (request !== projectFileRequestToken || projectOwnerToken !== projectOpenRequestToken) return;
+          set({ error: error instanceof Error ? error.message : 'Failed to refresh files' });
         }
       },
 

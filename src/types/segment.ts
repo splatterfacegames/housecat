@@ -17,7 +17,32 @@ export interface Segment {
   modified_at: string;
   /** Rust model always emits this nullable actor field. */
   modified_by: string | null;
+  /**
+   * Optimistic-concurrency token. A revision-checked write sends back the
+   * value it read; if the stored one has moved, the write is rejected rather
+   * than overwriting somebody else's edit.
+   */
+  revision: number;
+  /**
+   * Speaker tag exactly as the source file carried it. Never normalized and
+   * never alias-resolved; null means the file had no unambiguous marker.
+   */
+  speaker_raw: string | null;
+  /** Character this segment resolved to, once an alias matched. */
+  speaker_id: string | null;
+  /** How `speaker_id` was arrived at. */
+  speaker_source: AttributionSource | null;
+  /** Narrative phase in force for this segment's speaker. */
+  phase_id: string | null;
+  /** How `phase_id` was arrived at. */
+  phase_source: PhaseSource | null;
 }
+
+/** Mirrors the backend `AttributionSource` enum. */
+export type AttributionSource = 'parser' | 'alias' | 'manual';
+
+/** Mirrors the backend `PhaseSource` enum. */
+export type PhaseSource = 'boundary' | 'default' | 'manual';
 
 /** Mirrors the backend `SegmentStatus` enum and the `segments.status` CHECK constraint. */
 export type SegmentStatus =
@@ -46,6 +71,13 @@ export type MatchType =
   | 'exact'          // 100%
   | 'context_101'    // 101% (previous segment matches)
   | 'context_102'    // 102% (prev + next segments match)
+  /**
+   * 100% on the words, but the stored voice conflicts with this segment's
+   * speaker or narrative phase, so the score carries a penalty and the match
+   * must not auto-apply. Reaches the UI on TM match lists; a segment's own
+   * stored match_info records it as `fuzzy`, which is what it has become.
+   */
+  | 'exact_out_of_voice'
   | 'fuzzy'          // 75-99%
   | 'mt'             // Machine translation
   | 'none';

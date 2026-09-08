@@ -1,0 +1,718 @@
+//! Atomic, idempotent segment edits with durable audit snapshots.
+
+use rusqlite::TransactionBehavior;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::db::{
+    Database, DbError, NewOperation, NewOperationChange, OperationRepoError, OperationRepository,
+    RevisionSourceType, StoredOperation,
+};
+use crate::models::{
+    ActorId, ApplyOutcome, EditReceipt, EditSegmentRequest, FieldChange, OperationId,
+    RevisionToken, SegmentNote, SegmentPatch, SegmentSnapshot, VoiceAssignment,
+};
+
+const EDIT_REQUEST_SCHEMA: i64 = 1;
+const EDIT_OPERATION_KIND: &str = "edit_segment";
+const MAX_ID_BYTES: usize = 255;
+
+#[derive(Debug, Error)]
+pub enum EditServiceError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("database operation failed: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Repository(#[from] OperationRepoError),
+    #[error("operation serialization failed: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("revision token overflow for segment {0}")]
+    RevisionOverflow(Uuid),
+}
+
+#[derive(Serialize)]
+struct CanonicalEditRequest<'a> {
+    request_schema: i64,
+    kind: &'static str,
+    actor_id: &'a ActorId,
+    segment_id: Uuid,
+    expected_revision: RevisionToken,
+    patch: &'a SegmentPatch,
+    draft_key: &'a Option<crate::models::DraftKey>,
+}
+
+/// Metadata shared by future service-owned batch operations. The canonical
+/// request excludes the operation ID; identity is the journal row's key.
+#[allow(dead_code)]
+pub(crate) struct OperationEnvelope {
+    pub(crate) operation_id: OperationId,
+    pub(crate) kind: String,
+    pub(crate) actor_id: ActorId,
+    pub(crate) request_schema: i64,
+    pub(crate) request_json: String,
+    pub(crate) request_sha256: String,
+    pub(crate) legacy_source_type: RevisionSourceType,
+}
+
+/// A fully computed segment state guarded by the revision the planner read.
+#[allow(dead_code)]
+pub(crate) struct PlannedSegmentChange {
+    pub(crate) expected_revision: RevisionToken,
+    pub(crate) after: SegmentSnapshot,
+}
+
+pub fn apply_edit(
+    db: &Database,
+    request: &EditSegmentRequest,
+) -> Result<ApplyOutcome<EditReceipt>, EditServiceError> {
+    let request_json = canonical_edit_request_json(request)?;
+    let request_sha256 = sha256(&request_json);
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let repo = OperationRepository::new(&tx);
+
+    if let Some(stored) = repo.find_operation(request.operation_id)? {
+        verify_stored_operation(&stored)?;
+        let outcome = if stored.request_json == request_json {
+            verify_stored_metadata(
+                &stored,
+                EDIT_OPERATION_KIND,
+                EDIT_REQUEST_SCHEMA,
+                &request.actor_id,
+            )?;
+            serde_json::from_str(&stored.outcome_json)?
+        } else {
+            rejected(
+                "operation_id_reused",
+                "operation ID is already bound to a different canonical request",
+            )
+        };
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if let Some((code, message)) = validate_request(request) {
+        let outcome = rejected(code, message);
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    let Some(before) = repo.load_segment_snapshot(request.segment_id)? else {
+        let outcome = rejected("not_found", "segment does not exist");
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    };
+
+    if before.revision != request.expected_revision {
+        let outcome = ApplyOutcome::Conflict {
+            entity_ids: vec![request.segment_id],
+        };
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if before.locked
+        && (!request.patch.target.is_keep()
+            || !request.patch.status.is_keep()
+            || !request.patch.match_info.is_keep())
+    {
+        let outcome = rejected(
+            "segment_locked",
+            "locked segments reject target, status, and match changes",
+        );
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    if let FieldChange::Set(voice) = &request.patch.voice {
+        if let Some(message) = validate_voice_assignment(&tx, voice)? {
+            let outcome = rejected("invalid_voice_assignment", message);
+            insert_outcome(
+                &repo,
+                request.operation_id,
+                &request.actor_id,
+                EDIT_OPERATION_KIND,
+                EDIT_REQUEST_SCHEMA,
+                &request_sha256,
+                &request_json,
+                &outcome,
+            )?;
+            tx.commit()?;
+            return Ok(outcome);
+        }
+    }
+
+    let mut after = apply_patch(&before, &request.patch, &request.actor_id);
+    let changed = !same_editable_state(&before, &after)?;
+    if !changed {
+        let outcome = ApplyOutcome::Applied {
+            operation_id: request.operation_id,
+            value: EditReceipt {
+                changed: false,
+                segment: before.clone(),
+            },
+        };
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        acknowledge_applied_draft(&repo, request, &request_json, &before)?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    let Some(next_revision) = before.revision.0.checked_add(1) else {
+        let outcome = rejected(
+            "revision_overflow",
+            "segment revision cannot be incremented",
+        );
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    };
+    after.revision = RevisionToken(next_revision);
+    after.modified_by = Some(request.actor_id.0.clone());
+
+    if !repo.update_segment_cas(request.expected_revision, &after)? {
+        let outcome = ApplyOutcome::Conflict {
+            entity_ids: vec![request.segment_id],
+        };
+        insert_outcome(
+            &repo,
+            request.operation_id,
+            &request.actor_id,
+            EDIT_OPERATION_KIND,
+            EDIT_REQUEST_SCHEMA,
+            &request_sha256,
+            &request_json,
+            &outcome,
+        )?;
+        tx.commit()?;
+        return Ok(outcome);
+    }
+
+    let outcome = ApplyOutcome::Applied {
+        operation_id: request.operation_id,
+        value: EditReceipt {
+            changed: true,
+            segment: after.clone(),
+        },
+    };
+    insert_outcome(
+        &repo,
+        request.operation_id,
+        &request.actor_id,
+        EDIT_OPERATION_KIND,
+        EDIT_REQUEST_SCHEMA,
+        &request_sha256,
+        &request_json,
+        &outcome,
+    )?;
+    repo.insert_segment_change(&NewOperationChange {
+        operation_id: request.operation_id,
+        ordinal: 0,
+        entity_kind: "segment",
+        entity_id: request.segment_id,
+        before: &before,
+        after: &after,
+    })?;
+    if target_or_match_changed(&before, &after)? {
+        repo.insert_legacy_revision(
+            request.operation_id,
+            &request.actor_id,
+            &after,
+            legacy_source_for_patch(&request.patch),
+        )?;
+    }
+    acknowledge_applied_draft(&repo, request, &request_json, &after)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+pub fn canonical_edit_request_json(
+    request: &EditSegmentRequest,
+) -> Result<String, serde_json::Error> {
+    let canonical = CanonicalEditRequest {
+        request_schema: EDIT_REQUEST_SCHEMA,
+        kind: EDIT_OPERATION_KIND,
+        actor_id: &request.actor_id,
+        segment_id: request.segment_id,
+        expected_revision: request.expected_revision,
+        patch: &request.patch,
+        draft_key: &request.draft_key,
+    };
+    serde_json::to_string(&canonical)
+}
+
+fn validate_request(request: &EditSegmentRequest) -> Option<(&'static str, &'static str)> {
+    if !valid_scoped_id(&request.actor_id.0) {
+        return Some((
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        ));
+    }
+    if request.expected_revision.0 < 0 {
+        return Some(("invalid_revision", "expected revision cannot be negative"));
+    }
+    if request.patch.is_empty() {
+        return Some((
+            "empty_patch",
+            "segment patch must change or explicitly set a field",
+        ));
+    }
+    if let Some(draft) = &request.draft_key {
+        if !valid_id(&draft.client_id) || draft.generation < 0 {
+            return Some((
+                "invalid_draft_key",
+                "draft client ID and generation must be valid",
+            ));
+        }
+    }
+    if let FieldChange::Set(target) = &request.patch.target {
+        if target.contains('\0') {
+            return Some(("invalid_target", "target cannot contain a NUL character"));
+        }
+    }
+    if let FieldChange::Set(notes) = &request.patch.notes {
+        if notes.iter().any(|note| note.content.contains('\0')) {
+            return Some((
+                "invalid_notes",
+                "note content cannot contain a NUL character",
+            ));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if notes.iter().any(|note| !ids.insert(note.id)) {
+            return Some(("invalid_notes", "note identifiers must be unique"));
+        }
+    }
+    if !request.patch.notes.is_keep() && request.patch.append_note.is_some() {
+        return Some((
+            "ambiguous_notes_patch",
+            "notes replacement and note append cannot be requested together",
+        ));
+    }
+    if let Some(note) = &request.patch.append_note {
+        if note.content.trim().is_empty() || note.content.contains('\0') {
+            return Some((
+                "invalid_note",
+                "appended note content must be non-empty and contain no NUL character",
+            ));
+        }
+    }
+    None
+}
+
+fn valid_scoped_id(value: &str) -> bool {
+    if !valid_id(value) {
+        return false;
+    }
+    let Some((scope, identity)) = value.split_once(':') else {
+        return false;
+    };
+    !scope.is_empty() && !identity.is_empty()
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ID_BYTES
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn validate_voice_assignment(
+    conn: &rusqlite::Connection,
+    voice: &VoiceAssignment,
+) -> Result<Option<&'static str>, EditServiceError> {
+    if voice.speaker_id.is_some() != voice.speaker_source.is_some() {
+        return Ok(Some(
+            "speaker identity and provenance must be set or cleared together",
+        ));
+    }
+    if voice.phase_id.is_some() != voice.phase_source.is_some() {
+        return Ok(Some(
+            "phase identity and provenance must be set or cleared together",
+        ));
+    }
+    if voice.phase_id.is_some() && voice.speaker_id.is_none() {
+        return Ok(Some("a phase assignment requires a speaker assignment"));
+    }
+    if voice
+        .speaker_raw
+        .as_ref()
+        .is_some_and(|raw| raw.contains('\0'))
+    {
+        return Ok(Some("raw speaker evidence cannot contain a NUL character"));
+    }
+    if let Some(speaker_id) = voice.speaker_id {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM characters WHERE id = ?)",
+            [speaker_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(Some("speaker does not exist"));
+        }
+    }
+    if let (Some(phase_id), Some(speaker_id)) = (voice.phase_id, voice.speaker_id) {
+        let matches: bool = conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM character_phases WHERE id = ? AND character_id = ?
+             )",
+            [phase_id.to_string(), speaker_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !matches {
+            return Ok(Some("phase does not belong to the assigned speaker"));
+        }
+    }
+    Ok(None)
+}
+
+fn apply_patch(
+    before: &SegmentSnapshot,
+    patch: &SegmentPatch,
+    actor_id: &ActorId,
+) -> SegmentSnapshot {
+    let mut after = before.clone();
+    if let FieldChange::Set(value) = &patch.target {
+        after.target = value.clone();
+    }
+    if let FieldChange::Set(value) = patch.status {
+        after.status = value;
+    }
+    if let FieldChange::Set(value) = &patch.notes {
+        after.notes = value.clone();
+    }
+    if let FieldChange::Set(value) = patch.locked {
+        after.locked = value;
+    }
+    if let FieldChange::Set(value) = &patch.match_info {
+        after.match_info = value.clone();
+    }
+    if let FieldChange::Set(value) = &patch.voice {
+        after.voice = value.clone();
+    }
+    if let Some(intent) = &patch.append_note {
+        let mut note = SegmentNote::new(intent.content.clone(), intent.note_type);
+        note.author = Some(actor_id.0.clone());
+        after.notes.push(note);
+    }
+    after
+}
+
+fn same_editable_state(
+    left: &SegmentSnapshot,
+    right: &SegmentSnapshot,
+) -> Result<bool, serde_json::Error> {
+    Ok(serde_json::to_vec(&(
+        &left.target,
+        left.status,
+        &left.notes,
+        left.locked,
+        left.staged,
+        &left.match_info,
+        &left.voice,
+    ))? == serde_json::to_vec(&(
+        &right.target,
+        right.status,
+        &right.notes,
+        right.locked,
+        right.staged,
+        &right.match_info,
+        &right.voice,
+    ))?)
+}
+
+fn target_or_match_changed(
+    before: &SegmentSnapshot,
+    after: &SegmentSnapshot,
+) -> Result<bool, serde_json::Error> {
+    Ok(before.target != after.target
+        || serde_json::to_vec(&before.match_info)? != serde_json::to_vec(&after.match_info)?)
+}
+
+fn acknowledge_applied_draft(
+    repo: &OperationRepository<'_>,
+    request: &EditSegmentRequest,
+    request_json: &str,
+    applied: &SegmentSnapshot,
+) -> Result<(), EditServiceError> {
+    if let Some(draft) = &request.draft_key {
+        repo.acknowledge_draft(
+            &draft.client_id,
+            request.segment_id,
+            request.operation_id,
+            draft.generation,
+            request_json,
+            applied.revision,
+            &applied.target,
+        )?;
+    }
+    Ok(())
+}
+
+fn rejected<T>(code: impl Into<String>, message: impl Into<String>) -> ApplyOutcome<T> {
+    ApplyOutcome::Rejected {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+fn insert_outcome<T: Serialize>(
+    repo: &OperationRepository<'_>,
+    operation_id: OperationId,
+    actor_id: &ActorId,
+    kind: &str,
+    request_schema: i64,
+    request_sha256: &str,
+    request_json: &str,
+    outcome: &ApplyOutcome<T>,
+) -> Result<(), EditServiceError> {
+    let outcome_json = serde_json::to_string(outcome)?;
+    repo.insert_operation(&NewOperation {
+        id: operation_id,
+        kind,
+        actor_id,
+        request_schema,
+        request_sha256,
+        request_json,
+        outcome_json: &outcome_json,
+    })?;
+    Ok(())
+}
+
+fn sha256(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+fn legacy_source_for_patch(patch: &SegmentPatch) -> RevisionSourceType {
+    match &patch.match_info {
+        FieldChange::Set(Some(info)) => match info.match_type {
+            crate::models::MatchType::MachineTranslation => RevisionSourceType::Mt,
+            _ => RevisionSourceType::Import,
+        },
+        _ => RevisionSourceType::Human,
+    }
+}
+
+fn verify_stored_operation(stored: &StoredOperation) -> Result<(), EditServiceError> {
+    serde_json::from_str::<serde_json::Value>(&stored.request_json).map_err(|error| {
+        OperationRepoError::InvalidStoredData(format!(
+            "stored canonical request JSON is invalid: {error}"
+        ))
+    })?;
+    let actual_hash = sha256(&stored.request_json);
+    if stored.request_sha256 != actual_hash {
+        return Err(OperationRepoError::InvalidStoredData(
+            "stored canonical request hash does not match its bytes".to_string(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn verify_stored_metadata(
+    stored: &StoredOperation,
+    kind: &str,
+    request_schema: i64,
+    actor_id: &ActorId,
+) -> Result<(), EditServiceError> {
+    if stored.kind != kind
+        || stored.request_schema != request_schema
+        || stored.actor_id != actor_id.0
+    {
+        return Err(OperationRepoError::InvalidStoredData(
+            "stored operation columns disagree with its canonical request".to_string(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Apply a service-computed batch without reacquiring a pooled connection.
+/// Future B2/B3/B6 services can compose this with their own writes inside the
+/// caller's immediate transaction.
+#[allow(dead_code)]
+pub(crate) fn apply_planned_changes(
+    tx: &rusqlite::Transaction<'_>,
+    operation: &OperationEnvelope,
+    changes: &[PlannedSegmentChange],
+) -> Result<ApplyOutcome<Vec<SegmentSnapshot>>, EditServiceError> {
+    let repo = OperationRepository::new(tx);
+    if let Some(stored) = repo.find_operation(operation.operation_id)? {
+        verify_stored_operation(&stored)?;
+        if stored.request_json == operation.request_json {
+            verify_stored_metadata(
+                &stored,
+                &operation.kind,
+                operation.request_schema,
+                &operation.actor_id,
+            )?;
+            return Ok(serde_json::from_str(&stored.outcome_json)?);
+        }
+        return Ok(rejected(
+            "operation_id_reused",
+            "operation ID is already bound to a different canonical request",
+        ));
+    }
+
+    let mut loaded = Vec::with_capacity(changes.len());
+    let mut conflicts = Vec::new();
+    for change in changes {
+        let Some(before) = repo.load_segment_snapshot(change.after.segment_id)? else {
+            let outcome = rejected("not_found", "planned segment does not exist");
+            insert_outcome(
+                &repo,
+                operation.operation_id,
+                &operation.actor_id,
+                &operation.kind,
+                operation.request_schema,
+                &operation.request_sha256,
+                &operation.request_json,
+                &outcome,
+            )?;
+            return Ok(outcome);
+        };
+        if before.revision != change.expected_revision {
+            conflicts.push(before.segment_id);
+        }
+        loaded.push((before, change));
+    }
+    if !conflicts.is_empty() {
+        let outcome = ApplyOutcome::Conflict {
+            entity_ids: conflicts,
+        };
+        insert_outcome(
+            &repo,
+            operation.operation_id,
+            &operation.actor_id,
+            &operation.kind,
+            operation.request_schema,
+            &operation.request_sha256,
+            &operation.request_json,
+            &outcome,
+        )?;
+        return Ok(outcome);
+    }
+
+    let mut snapshots = Vec::with_capacity(loaded.len());
+    let mut applied_changes = Vec::new();
+    for (before, change) in loaded {
+        let mut after = change.after.clone();
+        if same_editable_state(&before, &after)? {
+            snapshots.push(before);
+            continue;
+        }
+        after.revision = RevisionToken(
+            before
+                .revision
+                .0
+                .checked_add(1)
+                .ok_or(EditServiceError::RevisionOverflow(before.segment_id))?,
+        );
+        after.modified_by = Some(operation.actor_id.0.clone());
+        if !repo.update_segment_cas(change.expected_revision, &after)? {
+            return Err(EditServiceError::Repository(
+                OperationRepoError::InvalidStoredData(format!(
+                    "CAS changed no row for planned segment {}",
+                    before.segment_id
+                )),
+            ));
+        }
+        snapshots.push(after.clone());
+        applied_changes.push((before, after));
+    }
+
+    let outcome = ApplyOutcome::Applied {
+        operation_id: operation.operation_id,
+        value: snapshots,
+    };
+    insert_outcome(
+        &repo,
+        operation.operation_id,
+        &operation.actor_id,
+        &operation.kind,
+        operation.request_schema,
+        &operation.request_sha256,
+        &operation.request_json,
+        &outcome,
+    )?;
+    for (ordinal, (before, after)) in applied_changes.iter().enumerate() {
+        repo.insert_segment_change(&NewOperationChange {
+            operation_id: operation.operation_id,
+            ordinal: ordinal as i64,
+            entity_kind: "segment",
+            entity_id: after.segment_id,
+            before,
+            after,
+        })?;
+        if target_or_match_changed(before, after)? {
+            repo.insert_legacy_revision(
+                operation.operation_id,
+                &operation.actor_id,
+                after,
+                operation.legacy_source_type,
+            )?;
+        }
+    }
+    Ok(outcome)
+}

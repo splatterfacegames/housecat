@@ -16,12 +16,9 @@ import { Modal } from '../ui/Modal';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
+import { X as CloseOutlinedIcon, ChevronLeft as NavigateBeforeOutlinedIcon, ChevronRight as NavigateNextOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import NavigateNextOutlinedIcon from '@mui/icons-material/NavigateNextOutlined';
-import NavigateBeforeOutlinedIcon from '@mui/icons-material/NavigateBeforeOutlined';
-import CloseOutlinedIcon from '@mui/icons-material/CloseOutlined';
 
 interface SearchSegmentDialogProps {
   isOpen: boolean;
@@ -540,7 +537,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
         {/* Search Input */}
         <div style={inputContainerStyle}>
           <SearchOutlinedIcon
-            sx={{ fontSize: 20 }}
+            size={20}
             style={searchIconStyle}
           />
           <input
@@ -569,7 +566,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <NavigateBeforeOutlinedIcon sx={{ fontSize: 20 }} />
+              <NavigateBeforeOutlinedIcon size={20} />
             </button>
             <button
               type="button"
@@ -586,7 +583,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <NavigateNextOutlinedIcon sx={{ fontSize: 20 }} />
+              <NavigateNextOutlinedIcon size={20} />
             </button>
           </div>
         </div>
@@ -594,7 +591,7 @@ export function SearchSegmentDialog({ isOpen, onClose }: SearchSegmentDialogProp
         {/* Regex Error */}
         {regexError && (
           <p style={errorStyle}>
-            <CloseOutlinedIcon sx={{ fontSize: 16 }} />
+            <CloseOutlinedIcon size={16} />
             Invalid regex: {regexError}
           </p>
         )}

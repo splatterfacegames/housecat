@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateReleaseTag } from './verify-release-version.mjs';
 import { validateMsrvAlignment } from './verify-msrv.mjs';
@@ -12,10 +15,63 @@ const matching = {
   tauri: '1.2.3',
 };
 
+test('CI authentication is required and scoped only to the private shared-stack repository', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'housecat-ci-auth-'));
+  const script = fileURLToPath(new URL('./configure-shared-stack-auth.sh', import.meta.url));
+  const bash = process.platform === 'win32' ? path.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(fixture, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  delete env.HOUSECAT_SHARED_STACK_READ_TOKEN;
+  delete env.HOUSECAT_SHARED_STACK_DEPLOY_KEY;
+  try {
+    const missing = spawnSync(bash, [script], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /HOUSECAT_SHARED_STACK_READ_TOKEN/);
+    env.HOUSECAT_SHARED_STACK_READ_TOKEN = 'fixture-read-token';
+    execFileSync(bash, [script], { cwd: fixture, env, stdio: 'pipe' });
+    for (const suffix of ['', '.git']) {
+      const header = execFileSync('git', ['config', '--get-urlmatch', 'http.extraheader', `https://github.com/jethac/tools-frontend-stack${suffix}`], { cwd: fixture, env, encoding: 'utf8' });
+      assert.equal(header.trim(), `AUTHORIZATION: basic ${Buffer.from('x-access-token:fixture-read-token').toString('base64')}`);
+    }
+    const unrelated = spawnSync('git', ['config', '--get-urlmatch', 'http.extraheader', 'https://github.com/another/repository'], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(unrelated.status, 1);
+    assert.equal(unrelated.stdout, '');
+    delete env.HOUSECAT_SHARED_STACK_READ_TOKEN;
+    env.HOUSECAT_SHARED_STACK_DEPLOY_KEY = 'fixture-private-key';
+    env.RUNNER_TEMP = fixture;
+    env.GITHUB_ENV = path.join(fixture, 'github-env');
+    execFileSync(bash, [script], { cwd: fixture, env, stdio: 'pipe' });
+    const sshConfig = fs.readFileSync(env.GITHUB_ENV, 'utf8');
+    assert.match(sshConfig, /StrictHostKeyChecking=yes/);
+    assert.match(sshConfig, /IdentitiesOnly=yes/);
+    assert.doesNotMatch(sshConfig, /fixture-private-key/);
+    assert.equal(fs.readFileSync(path.join(fixture, 'housecat-shared-stack', 'id_ed25519'), 'utf8'), 'fixture-private-key\n');
+    const rewritten = execFileSync('git', ['config', '--global', '--get', 'url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf'], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(rewritten.trim(), 'https://github.com/jethac/tools-frontend-stack');
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test('writes release checksums from the workspace target or its explicit override', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'housecat-checksums-'));
+  const script = fileURLToPath(new URL('./write-checksums.mjs', import.meta.url));
+  try {
+    for (const target of ['target', 'custom-target']) {
+      const bundle = path.join(fixture, target, 'release', 'bundle', 'msi');
+      fs.mkdirSync(bundle, { recursive: true });
+      fs.writeFileSync(path.join(bundle, 'fixture.msi'), target);
+      const env = { ...process.env };
+      if (target === 'target') delete env.CARGO_TARGET_DIR;
+      else env.CARGO_TARGET_DIR = path.join(fixture, target);
+      execFileSync(process.execPath, [script, 'Windows'], { cwd: fixture, env });
+      const digest = crypto.createHash('sha256').update(target).digest('hex');
+      assert.equal(fs.readFileSync(path.join(fixture, 'checksums-Windows.txt'), 'utf8'), `${digest}  fixture.msi\n`);
+    }
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+});
+
 function msrvInputs() {
   return {
     cargoToml: fs.readFileSync('src-tauri/Cargo.toml', 'utf8'),
-    cargoLock: fs.readFileSync('src-tauri/Cargo.lock', 'utf8'),
+    cargoLock: fs.readFileSync('Cargo.lock', 'utf8'),
     ciWorkflow: fs.readFileSync('.github/workflows/ci.yml', 'utf8'),
     releaseWorkflow: fs.readFileSync('.github/workflows/release.yml', 'utf8'),
     readme: fs.readFileSync('README.md', 'utf8'),
@@ -113,8 +169,8 @@ test('does not treat commented or echoed release checks as validation', () => {
 });
 
 test('keeps unused MT request/settings types private to the implemented API surface', () => {
-  const model = fs.readFileSync('src-tauri/src/models/mt.rs', 'utf8');
-  const exports = fs.readFileSync('src-tauri/src/models/mod.rs', 'utf8');
+  const model = fs.readFileSync('crates/housecat-core/src/models/mt.rs', 'utf8');
+  const exports = fs.readFileSync('crates/housecat-core/src/models/mod.rs', 'utf8');
   for (const typeName of ['DeepLSettings', 'OpenAISettings', 'OllamaSettings', 'MtBatchRequest', 'MtBatchResponse']) {
     assert.doesNotMatch(model, new RegExp(`pub struct ${typeName}\\b`), typeName);
     assert.doesNotMatch(exports, new RegExp(`\\b${typeName}\\b`), typeName);

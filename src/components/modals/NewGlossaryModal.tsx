@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { useGlossaryStore } from '../../stores/glossaryStore';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
+import { X as CloseIcon } from 'lucide-react';
 
 const LANGUAGES = [
   { code: 'en', name: 'English' },
@@ -130,7 +130,7 @@ export function NewGlossaryModal() {
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 

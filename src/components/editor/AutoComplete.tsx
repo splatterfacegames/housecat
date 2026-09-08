@@ -15,12 +15,9 @@ import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
 import type { GlossaryEntry } from '../../types';
+import { History as HistoryOutlinedIcon, CornerDownLeft as KeyboardReturnOutlinedIcon, BookOpen as MenuBookOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
-import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
-import TranslateOutlinedIcon from '@mui/icons-material/TranslateOutlined';
-import KeyboardReturnOutlinedIcon from '@mui/icons-material/KeyboardReturnOutlined';
 
 interface AutoCompleteProps {
   /** Whether the autocomplete popup is visible */
@@ -437,7 +434,7 @@ export const AutoComplete = memo(function AutoComplete({
       <div style={headerStyle}>
         <span>Auto-complete suggestions</span>
         <span style={headerHintStyle}>
-          <KeyboardReturnOutlinedIcon sx={{ fontSize: 12 }} />
+          <KeyboardReturnOutlinedIcon size={12} />
           to select
         </span>
       </div>
@@ -454,9 +451,9 @@ export const AutoComplete = memo(function AutoComplete({
           >
             {/* Icon */}
             <span style={{ marginTop: '2px', color: getIconColor(suggestion.type) }}>
-              {suggestion.type === 'glossary' && <MenuBookOutlinedIcon sx={{ fontSize: 16 }} />}
-              {suggestion.type === 'tm' && <TranslateOutlinedIcon sx={{ fontSize: 16 }} />}
-              {suggestion.type === 'history' && <HistoryOutlinedIcon sx={{ fontSize: 16 }} />}
+              {suggestion.type === 'glossary' && <MenuBookOutlinedIcon size={16} />}
+              {suggestion.type === 'tm' && <TranslateOutlinedIcon size={16} />}
+              {suggestion.type === 'history' && <HistoryOutlinedIcon size={16} />}
             </span>
 
             {/* Content */}

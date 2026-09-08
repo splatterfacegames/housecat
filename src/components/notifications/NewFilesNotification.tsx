@@ -11,12 +11,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import type { UntrackedFile } from '../../types/git';
 import { useProjectStore } from '../../stores/projectStore';
 import { gitApi } from '../../lib/api';
-import {
-  CheckCircleIcon,
-  XCircleIcon,
-  ArchiveBoxIcon,
-} from '@heroicons/react/24/outline';
-
+import { Archive as ArchiveBoxIcon, CircleCheck as CheckCircleIcon, CircleX as XCircleIcon } from 'lucide-react';
 // Poll interval in milliseconds
 const POLL_INTERVAL = 5000; // 5 seconds
 const TOAST_DURATION = 3000; // 3 seconds

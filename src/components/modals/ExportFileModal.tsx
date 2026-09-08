@@ -7,20 +7,11 @@
 
 import { useState, useEffect } from 'react';
 import { useUIStore } from '../../stores/uiStore';
-import CloseIcon from '@mui/icons-material/Close';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
-import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
-import PhoneAndroidOutlinedIcon from '@mui/icons-material/PhoneAndroidOutlined';
-import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined';
-import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
-import SportsEsportsOutlinedIcon from '@mui/icons-material/SportsEsportsOutlined';
-import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
-import TextSnippetOutlinedIcon from '@mui/icons-material/TextSnippetOutlined';
-import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+
 import { saveDialog } from '../../lib/tauri';
 import { fileApi } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
+import { CircleCheck as CheckCircleIcon, X as CloseIcon, Code as CodeOutlinedIcon, FileText as DescriptionOutlinedIcon, Download as FileDownloadOutlinedIcon, Folder as FolderOutlinedIcon, Smartphone as PhoneAndroidOutlinedIcon, Gamepad2 as SportsEsportsOutlinedIcon, Captions as SubtitlesOutlinedIcon, Table as TableChartOutlinedIcon, FileText as TextSnippetOutlinedIcon } from 'lucide-react';
 
 interface ExportFormat {
   id: string;
@@ -29,7 +20,7 @@ interface ExportFormat {
   extension: string;
   /** Source extensions this format is the natural round-trip target for */
   sourceExtensions: string[];
-  Icon: React.ComponentType<{ sx?: object; style?: React.CSSProperties }>;
+  Icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>;
   color: string;
 }
 
@@ -291,7 +282,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                 borderRadius: '3px',
               }}
             >
-              <FileDownloadOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-success)' }} />
+              <FileDownloadOutlinedIcon size={20} style={{ color: 'var(--hc-success)' }} />
             </div>
             <div>
               <h2
@@ -321,7 +312,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
             className="icon-btn"
             style={{ width: '32px', height: '32px' }}
           >
-            <CloseIcon sx={{ fontSize: 20 }} />
+            <CloseIcon size={20} />
           </button>
         </div>
 
@@ -340,7 +331,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
               marginBottom: '24px',
             }}
           >
-            <DescriptionOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+            <DescriptionOutlinedIcon size={20} style={{ color: 'var(--hc-text-subtle)' }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <p
                 style={{
@@ -416,7 +407,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                       backgroundColor: format.color,
                     }}
                   >
-                    <format.Icon sx={{ fontSize: 20 }} style={{ color: 'white' }} />
+                    <format.Icon size={20} style={{ color: 'white' }} />
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <p
@@ -441,7 +432,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                   </div>
                   {selectedFormat.id === format.id && (
                     <CheckCircleIcon
-                      sx={{ fontSize: 20 }}
+                      size={20}
                       style={{ color: 'var(--hc-primary)' }}
                     />
                   )}
@@ -488,7 +479,7 @@ export function ExportFileModal({ fileId, filename, onClose }: ExportFileModalPr
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
             >
-              <FolderOutlinedIcon sx={{ fontSize: 20 }} style={{ color: 'var(--hc-text-subtle)' }} />
+              <FolderOutlinedIcon size={20} style={{ color: 'var(--hc-text-subtle)' }} />
               {outputPath ? (
                 <span
                   style={{

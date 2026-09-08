@@ -10,18 +10,8 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { gitApi } from '../../lib/api';
 import type { CommitGraph, CommitInfo, GraphNode, ExtensionAnalysis } from '../../types';
-import {
-  ArrowPathIcon,
-  ArrowsRightLeftIcon,
-  ArrowUturnLeftIcon,
-  DocumentDuplicateIcon,
-  ExclamationTriangleIcon,
-  CheckIcon,
-  XMarkIcon,
-  ClockIcon,
-  PencilSquareIcon,
-} from '@heroicons/react/24/outline';
 import { ChangesPanel } from '../git/ChangesPanel';
+import { RefreshCw as ArrowPathIcon, Undo2 as ArrowUturnLeftIcon, ArrowLeftRight as ArrowsRightLeftIcon, Check as CheckIcon, Clock as ClockIcon, Copy as DocumentDuplicateIcon, TriangleAlert as ExclamationTriangleIcon, SquarePen as PencilSquareIcon, X as XMarkIcon } from 'lucide-react';
 
 // Row height for graph lines
 const ROW_HEIGHT = 72;

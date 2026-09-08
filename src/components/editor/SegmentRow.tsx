@@ -19,15 +19,9 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useCharacterStore } from '../../stores/characterStore';
 import { isUntranslated } from '../../lib/segmentStatus';
+import { Bookmark as BookmarkBorderIcon, Bookmark as BookmarkIcon, LockOpen as LockOpenOutlinedIcon, Lock as LockOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, Bot as SmartToyOutlinedIcon, StickyNote as StickyNote2OutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined';
-import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
-import BookmarkIcon from '@mui/icons-material/Bookmark';
-import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
-import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
 
 interface SegmentRowProps {
   segment: Segment;
@@ -221,9 +215,9 @@ export const SegmentRow = memo(function SegmentRow({
           title={segmentIsBookmarked ? 'Remove bookmark (Ctrl+B)' : 'Add bookmark (Ctrl+B)'}
         >
           {segmentIsBookmarked ? (
-            <BookmarkIcon sx={{ fontSize: 14 }} />
+            <BookmarkIcon size={14} />
           ) : (
-            <BookmarkBorderIcon sx={{ fontSize: 14 }} />
+            <BookmarkBorderIcon size={14} />
           )}
         </button>
         {/* Lock button - visible on hover or when locked */}
@@ -249,9 +243,9 @@ export const SegmentRow = memo(function SegmentRow({
           title={segment.locked ? 'Unlock segment (Ctrl+L)' : 'Lock segment (Ctrl+L)'}
         >
           {segment.locked ? (
-            <LockOutlinedIcon sx={{ fontSize: 14 }} />
+            <LockOutlinedIcon size={14} />
           ) : (
-            <LockOpenOutlinedIcon sx={{ fontSize: 14 }} />
+            <LockOpenOutlinedIcon size={14} />
           )}
         </button>
       </div>
@@ -283,7 +277,7 @@ export const SegmentRow = memo(function SegmentRow({
             }}
             title="This segment has QA issues"
           >
-            <ReportProblemOutlinedIcon sx={{ fontSize: 12 }} />
+            <ReportProblemOutlinedIcon size={12} />
           </div>
         )}
         {/* Notes indicator */}
@@ -297,7 +291,7 @@ export const SegmentRow = memo(function SegmentRow({
             }}
             title="This segment has notes"
           >
-            <StickyNote2OutlinedIcon sx={{ fontSize: 12 }} />
+            <StickyNote2OutlinedIcon size={12} />
           </div>
         )}
       </div>
@@ -437,7 +431,7 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
           ...getColorStyle(),
         }}
       >
-        <SmartToyOutlinedIcon sx={{ fontSize: 12 }} />
+        <SmartToyOutlinedIcon size={12} />
         MT
       </span>
     );

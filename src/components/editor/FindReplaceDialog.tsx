@@ -15,14 +15,9 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { segmentApi } from '../../lib/api';
 import type { FindReplaceSettings, FindMatch, FindReplaceResult } from '../../types';
+import { CircleCheck as CheckCircleOutlineIcon, Replace as FindReplaceOutlinedIcon, ChevronRight as NavigateNextOutlinedIcon, RefreshCw as RefreshOutlinedIcon, Search as SearchOutlinedIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
 
 // MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import FindReplaceOutlinedIcon from '@mui/icons-material/FindReplaceOutlined';
-import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
-import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
-import NavigateNextOutlinedIcon from '@mui/icons-material/NavigateNextOutlined';
 
 interface FindReplaceDialogProps {
   isOpen: boolean;
@@ -477,7 +472,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
               }
             }}
           >
-            <SearchOutlinedIcon sx={{ fontSize: 18 }} />
+            <SearchOutlinedIcon size={18} />
             Find
           </button>
           <button
@@ -494,7 +489,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
               }
             }}
           >
-            <FindReplaceOutlinedIcon sx={{ fontSize: 18 }} />
+            <FindReplaceOutlinedIcon size={18} />
             Replace
           </button>
         </div>
@@ -502,7 +497,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         {/* Error */}
         {error && (
           <div style={errorContainerStyle}>
-            <WarningAmberOutlinedIcon sx={{ fontSize: 18 }} />
+            <WarningAmberOutlinedIcon size={18} />
             {error}
           </div>
         )}
@@ -596,7 +591,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
               <span style={resultsHeaderTextStyle}>
                 {state === 'done' ? (
                   <span style={successTextStyle}>
-                    <CheckCircleOutlineIcon sx={{ fontSize: 18 }} />
+                    <CheckCircleOutlineIcon size={18} />
                     Replaced {result.replaced_count} matches in {result.segments_affected} segments
                   </span>
                 ) : (
@@ -614,7 +609,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
                     e.currentTarget.style.backgroundColor = 'transparent';
                   }}
                 >
-                  <NavigateNextOutlinedIcon sx={{ fontSize: 16 }} />
+                  <NavigateNextOutlinedIcon size={16} />
                   Next
                 </button>
               )}
@@ -678,7 +673,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         {/* Searching State */}
         {state === 'searching' && (
           <div style={loadingStyle}>
-            <RefreshOutlinedIcon sx={{ fontSize: 24 }} style={spinnerStyle} />
+            <RefreshOutlinedIcon size={24} style={spinnerStyle} />
             Searching...
           </div>
         )}
@@ -686,7 +681,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
         {/* Replacing State */}
         {state === 'replacing' && (
           <div style={loadingStyle}>
-            <RefreshOutlinedIcon sx={{ fontSize: 24 }} style={spinnerStyle} />
+            <RefreshOutlinedIcon size={24} style={spinnerStyle} />
             Replacing...
           </div>
         )}
@@ -721,7 +716,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
                   e.currentTarget.style.backgroundColor = 'var(--hc-bg-secondary)';
                 }}
               >
-                <SearchOutlinedIcon sx={{ fontSize: 18 }} />
+                <SearchOutlinedIcon size={18} />
                 Find
               </button>
 
@@ -739,7 +734,7 @@ export function FindReplaceDialog({ isOpen, onClose }: FindReplaceDialogProps) {
                     e.currentTarget.style.opacity = (isDisabled || state === 'replacing') ? '0.5' : '1';
                   }}
                 >
-                  <FindReplaceOutlinedIcon sx={{ fontSize: 18 }} />
+                  <FindReplaceOutlinedIcon size={18} />
                   Replace All
                 </button>
               )}

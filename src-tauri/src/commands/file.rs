@@ -9,7 +9,7 @@ use crate::db::{ProjectRepository, SegmentRepository};
 use crate::git::GitRepo;
 use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::parser::{
-    detect_format, AndroidXmlParser, BilingualParser, DocxParser, JsonI18nParser, LuaTableParser,
+    detect_format, AndroidXmlParser, BilingualParser, JsonI18nParser, LuaTableParser,
     MarkdownParser, ParsedFile, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
     TmParser, TmxParser, VttParser, XliffParser, XlsxParser, YamlParser,
 };
@@ -154,59 +154,13 @@ pub async fn import_file(
     })
 }
 
+/// Parse an import using the core dispatch table.
+///
+/// The shell used to carry its own copy of this match, which silently drifted:
+/// FileFormat has Csv and Txt variants and core has parsers for both, but
+/// neither had an arm here, so picking such a file reported it unsupported.
 pub(crate) fn parse_file_by_format(path: &Path, format: FileFormat) -> Result<ParsedFile, String> {
-    match format {
-        FileFormat::Xliff | FileFormat::Xliff2 => XliffParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::SdlXliff => SdlXliffParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Docx => DocxParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Json => JsonI18nParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Srt => SrtParser::new().parse_file(path).map_err(|e| e.to_string()),
-        FileFormat::Vtt => VttParser::new().parse_file(path).map_err(|e| e.to_string()),
-        FileFormat::Markdown => MarkdownParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Yaml => YamlParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::AndroidXml => AndroidXmlParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Po => PoParser::new().parse_file(path).map_err(|e| e.to_string()),
-        FileFormat::Resx => ResxParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Properties => PropertiesParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Lua => LuaTableParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Xlsx => XlsxParser::new()
-            .parse_file(path)
-            .map_err(|e| e.to_string()),
-        FileFormat::Xml => {
-            // Check if it's an Android XML by path heuristics
-            if crate::models::FileFormat::from_path(path) == FileFormat::AndroidXml {
-                AndroidXmlParser::new()
-                    .parse_file(path)
-                    .map_err(|e| e.to_string())
-            } else {
-                Err(
-                    "Generic XML format not supported. Use XLIFF or Android strings.xml"
-                        .to_string(),
-                )
-            }
-        }
-        _ => Err(format!("Unsupported file format: {format:?}")),
-    }
+    crate::parser::parse_file_by_format(path, format).map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -443,6 +397,7 @@ fn model_to_parsed_segment(segment: &Segment) -> crate::parser::ParsedSegment {
         notes: segment.notes.iter().map(|n| n.content.clone()).collect(),
         context: segment.metadata.resname.clone(),
         max_length: segment.metadata.max_length,
+        speaker: None,
         properties,
     }
 }
@@ -789,6 +744,7 @@ mod tests {
             notes: vec!["translator note".into()],
             context: Some("menu".into()),
             max_length: Some(42),
+            speaker: None,
             properties,
         };
         let model = parsed_segment_to_model(Uuid::nil(), Uuid::nil(), 0, &parsed);

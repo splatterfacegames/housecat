@@ -17,15 +17,9 @@ import { SegmentRow } from './SegmentRow';
 import type { Segment, GlossaryEntry } from '../../types';
 
 // MUI Icons
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
-import SearchOffOutlinedIcon from '@mui/icons-material/SearchOffOutlined';
-import CallSplitOutlinedIcon from '@mui/icons-material/CallSplitOutlined';
-import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
-import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
-import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
 
 import { toast } from '../ui/Toast';
+import { GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // Estimated row height (for initial render, before measurement)
 const ESTIMATED_ROW_HEIGHT = 80;
@@ -348,30 +342,30 @@ export function SegmentGrid() {
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'var(--hc-bg)',
-        padding: '24px',
+        padding: 'var(--hc-space-3)',
+        minHeight: 0,
       }}
     >
-      {/* Toolbar / Filter Bar */}
+      {/* Toolbar / Filter Bar. No card chrome of its own: it sits inside a
+          panel that already provides a surface and a border. */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '14px 20px',
-          backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '16px',
-          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
-          border: '1px solid var(--hc-border)',
-          marginBottom: '20px',
+          paddingBottom: 'var(--hc-space-2)',
+          marginBottom: 'var(--hc-space-2)',
+          borderBottom: '1px solid var(--hc-border)',
           flexWrap: 'wrap',
-          gap: '12px',
+          gap: 'var(--hc-space-2)',
           minWidth: 0,
+          flexShrink: 0,
         }}
       >
 
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
-          <FilterListOutlinedIcon sx={{ fontSize: 22 }} style={{ color: 'var(--hc-primary)' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+          <FilterListOutlinedIcon size={22} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
@@ -379,9 +373,9 @@ export function SegmentGrid() {
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
-              fontSize: '14px',
-              borderRadius: '9999px',
-              padding: '8px 16px',
+              fontSize: 'var(--hc-text-sm)',
+              borderRadius: 'var(--hc-radius-full)',
+              padding: 'var(--hc-space-1) var(--hc-space-2)',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -399,9 +393,9 @@ export function SegmentGrid() {
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
               color: 'var(--hc-text)',
-              fontSize: '14px',
-              borderRadius: '9999px',
-              padding: '8px 16px',
+              fontSize: 'var(--hc-text-sm)',
+              borderRadius: 'var(--hc-radius-full)',
+              padding: 'var(--hc-space-1) var(--hc-space-2)',
               outline: 'none',
               cursor: 'pointer',
             }}
@@ -429,10 +423,10 @@ export function SegmentGrid() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '8px 12px',
-              fontSize: '14px',
-              borderRadius: '9999px',
+              gap: 'var(--hc-space-1)',
+              padding: 'var(--hc-space-1) var(--hc-space-2)',
+              fontSize: 'var(--hc-text-sm)',
+              borderRadius: 'var(--hc-radius-full)',
               border: filterQaIssues ? '1px solid #f59e0b' : '1px solid var(--hc-border)',
               transition: 'all 0.15s',
               backgroundColor: filterQaIssues ? 'rgba(245, 158, 11, 0.15)' : 'var(--hc-bg-subtle)',
@@ -443,7 +437,7 @@ export function SegmentGrid() {
             }}
             title={filterQaIssues ? 'Show all segments' : 'Show only segments with QA issues'}
           >
-            <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />
+            <ReportProblemOutlinedIcon size={18} />
             {qaLoading ? 'Checking...' : filterQaIssues ? `QA Issues (${segmentsWithQaIssues.size})` : segmentsWithQaIssues.size > 0 ? `QA (${segmentsWithQaIssues.size})` : 'QA'}
           </button>
 
@@ -451,16 +445,17 @@ export function SegmentGrid() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '12px',
-              marginLeft: '8px',
+              gap: 'var(--hc-space-2)',
+              marginLeft: 'var(--hc-space-1)',
               borderLeft: '1px solid var(--hc-border)',
-              paddingLeft: '16px',
+              paddingLeft: 'var(--hc-space-2)',
             }}
           >
             <span
               style={{
-                fontSize: '14px',
+                fontSize: 'var(--hc-text-sm)',
                 color: 'var(--hc-text-subtle)',
+                whiteSpace: 'nowrap',
               }}
             >
               {filteredSegments.length} segments
@@ -472,7 +467,7 @@ export function SegmentGrid() {
                     width: '80px',
                     height: '6px',
                     backgroundColor: 'var(--hc-bg-subtle)',
-                    borderRadius: '9999px',
+                    borderRadius: 'var(--hc-radius-full)',
                     overflow: 'hidden',
                   }}
                 >
@@ -503,10 +498,10 @@ export function SegmentGrid() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '4px',
-              marginLeft: '16px',
+              gap: 'var(--hc-space-1)',
+              marginLeft: 'var(--hc-space-1)',
               borderLeft: '1px solid var(--hc-border)',
-              paddingLeft: '16px',
+              paddingLeft: 'var(--hc-space-2)',
             }}
           >
             <button
@@ -515,21 +510,22 @@ export function SegmentGrid() {
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
+                gap: 'var(--hc-space-1)',
+                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                fontSize: 'var(--hc-text-sm)',
+                whiteSpace: 'nowrap',
                 fontWeight: 500,
                 color: 'var(--hc-primary)',
                 backgroundColor: 'rgba(66, 133, 244, 0.1)',
                 border: 'none',
-                borderRadius: '9999px',
+                borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
                 cursor: isPropagating ? 'not-allowed' : 'pointer',
                 opacity: isPropagating ? 0.5 : 1,
               }}
               title="Propagate all identical segments"
             >
-              <CallSplitOutlinedIcon sx={{ fontSize: 16 }} />
+              <CallSplitOutlinedIcon size={16} />
               {isPropagating ? '...' : 'Propagate'}
             </button>
             <button
@@ -538,21 +534,22 @@ export function SegmentGrid() {
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
+                gap: 'var(--hc-space-1)',
+                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                fontSize: 'var(--hc-text-sm)',
+                whiteSpace: 'nowrap',
                 fontWeight: 500,
                 color: '#16a34a',
                 backgroundColor: 'rgba(22, 163, 74, 0.1)',
                 border: 'none',
-                borderRadius: '9999px',
+                borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
                 cursor: isConfirming ? 'not-allowed' : 'pointer',
                 opacity: isConfirming ? 0.5 : 1,
               }}
               title="Confirm all segments with translations"
             >
-              <CheckCircleOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              <CheckCircleOutlineOutlinedIcon size={16} />
               {isConfirming ? '...' : 'Confirm All'}
             </button>
             <button
@@ -561,21 +558,22 @@ export function SegmentGrid() {
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
-                padding: '6px 10px',
-                fontSize: '12px',
+                gap: 'var(--hc-space-1)',
+                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                fontSize: 'var(--hc-text-sm)',
+                whiteSpace: 'nowrap',
                 fontWeight: 500,
                 color: '#dc2626',
                 backgroundColor: 'rgba(220, 38, 38, 0.1)',
                 border: 'none',
-                borderRadius: '9999px',
+                borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
                 cursor: isClearing ? 'not-allowed' : 'pointer',
                 opacity: isClearing ? 0.5 : 1,
               }}
               title="Clear all translations (cannot be undone)"
             >
-              <DeleteOutlineOutlinedIcon sx={{ fontSize: 16 }} />
+              <DeleteOutlineOutlinedIcon size={16} />
               {isClearing ? '...' : 'Clear All'}
             </button>
           </div>
@@ -584,7 +582,7 @@ export function SegmentGrid() {
         {/* Right: Search */}
         <div style={{ position: 'relative', width: '288px' }}>
           <SearchOutlinedIcon
-            sx={{ fontSize: 20 }}
+            size={20}
             style={{
               position: 'absolute',
               left: '16px',
@@ -604,10 +602,10 @@ export function SegmentGrid() {
               paddingRight: '16px',
               paddingTop: '10px',
               paddingBottom: '10px',
-              fontSize: '14px',
+              fontSize: 'var(--hc-text-sm)',
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
-              borderRadius: '9999px',
+              borderRadius: 'var(--hc-radius-full)',
               color: 'var(--hc-text)',
               outline: 'none',
             }}
@@ -666,7 +664,7 @@ export function SegmentGrid() {
                 padding: '80px 0',
               }}
             >
-              <SearchOffOutlinedIcon sx={{ fontSize: 48, opacity: 0.3 }} style={{ marginBottom: '16px' }} />
+              <SearchOffOutlinedIcon size={48} style={{ opacity: 0.3, marginBottom: '16px' }} />
               <p style={{ fontSize: '16px', fontWeight: 500 }}>No segments match your filter</p>
             </div>
           ) : (

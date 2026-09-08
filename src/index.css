@@ -153,6 +153,17 @@
   --hc-space-8: 32px;
   --hc-space-10: 40px;
 
+  /* Spacing scale.
+     Every view previously invented its own numbers - 24px here, 14px there,
+     20px margins against 12px gaps - which is why the chrome never lined up.
+     These are the only values layout should use. */
+  --hc-space-1: 4px;
+  --hc-space-2: 8px;
+  --hc-space-3: 12px;
+  --hc-space-4: 16px;
+  --hc-space-5: 24px;
+  --hc-space-6: 32px;
+
   /* Border radius */
   --hc-radius-sm: 3px;
   --hc-radius-md: 4px;
