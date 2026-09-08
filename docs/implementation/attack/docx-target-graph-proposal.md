@@ -238,8 +238,8 @@ DocxTargetTextIntervalV1 {
     interval_id,
     source_run_id: exact Run container_id,
     movement_zone_id,
-    left_boundary_id: optional code/anchor/fixed-occurrence ID,
-    right_boundary_id: optional code/anchor/fixed-occurrence ID,
+    left_boundary: optional DocxTargetBoundaryIdV1,
+    right_boundary: optional DocxTargetBoundaryIdV1,
     source_span_ids: [span_id],
 }
 
@@ -281,9 +281,14 @@ DocxTargetMovementZoneV1 {
     movement_zone_id,
     source_parent: Paragraph | FixedSemanticContainer(container_id)
         | Run(container_id),
-    left_boundary_id: optional anchor/code/fixed-occurrence ID,
-    right_boundary_id: optional anchor/code/fixed-occurrence ID,
+    left_boundary: optional DocxTargetBoundaryIdV1,
+    right_boundary: optional DocxTargetBoundaryIdV1,
 }
+
+DocxTargetBoundaryIdV1 =
+    Anchor(anchor_id)
+  | OpaqueCode(code_id)
+  | FixedOccurrence(occurrence_id)
 
 DocxSourceTargetNodeV1 =
     Container(container_id, [DocxSourceTargetNodeV1])
@@ -346,12 +351,16 @@ SHA-256 of exactly:
 ```text
 LP("HOUSECAT-DOCX-TEXT-INTERVAL-ID") || U64(1) ||
 LP(package digest raw 32 bytes) || LP(part URI UTF-8) ||
-LP(Run node path UTF-8) || optional(left code/anchor/fixed occurrence ID) ||
-optional(right code/anchor/fixed occurrence ID)
+LP(Run node path UTF-8) || boundary(left) || boundary(right)
 ```
 
 No source text ordinal participates. Empty intervals on opposite sides of a
 code remain distinct because their boundary identities differ.
+The skeleton's `text_intervals` array catalogs the source arrangement. The
+decoder uses the same function for target arrangements, including a new
+left/right boundary combination created by legal code movement; such a derived
+target interval is placement evidence, not another skeleton entry or target
+authority.
 
 An interval is writable when its enclosing Run has a compatible verified
 `w:t` shell, its two boundaries and movement zone are editable, and the unit
@@ -359,6 +368,19 @@ capability is `Editable`. An interval can have zero source spans: a Run with a
 verified shell elsewhere may accept translated text before or after a code.
 Such empty intervals still count for `OnlyWritableTextInterval`, preventing a
 plain producer from guessing which side of a code receives its text.
+
+`boundary(x)` has its own exact framing and is used identically by text
+interval IDs, movement-zone IDs, and the skeleton transcript:
+
+```text
+None: byte 0
+Some Anchor: byte 1 || byte 1 || LP(anchor_id UTF-8)
+Some OpaqueCode: byte 1 || byte 2 || LP(code_id UTF-8)
+Some FixedOccurrence: byte 1 || byte 3 || LP(occurrence_id UTF-8)
+```
+
+The first byte is presence and the second is the stable boundary kind. No XML
+node path or raw range endpoint substitutes for a boundary ID.
 
 Run and hyperlink start/end spelling, run properties, paragraph properties,
 and other noneditable fixed fragments remain private immutable byte ranges.
@@ -455,11 +477,19 @@ crosses a boundary is `UnsupportedMovement`. Crossing, unmatched, or ambiguous
 source pairs keep absent byte-exact export available but make target editing
 unsupported.
 
-The stable zone ID is `docx-zone:v1:` followed by lowercase hex SHA-256 of
-`LP("HOUSECAT-DOCX-MOVEMENT-ZONE") || U64(1) || LP(package digest raw) ||
-LP(part URI) || LP(paragraph path) || LP(parent node path) || optional(left
-boundary node path) || optional(right boundary node path)`. It is regenerated
-from the source package; neither a target nor a database caller supplies it.
+The stable zone ID is `docx-zone:v1:` followed by lowercase hex SHA-256 of:
+
+```text
+LP("HOUSECAT-DOCX-MOVEMENT-ZONE") || U64(1) ||
+LP(package digest raw 32 bytes) || LP(part URI UTF-8) ||
+LP(paragraph path UTF-8) || LP(parent node path UTF-8) ||
+boundary(left) || boundary(right)
+```
+
+This uses the exact typed boundary framing above. The ID is regenerated from
+the source package; neither a target nor a database caller supplies it. A
+range-backed fixed occurrence contributes its stable occurrence ID; its
+start/end paths never stand in for a single boundary path.
 
 The target skeleton is derived data. It is regenerated from the immutable
 package and is not written to segment properties. Its digest may be cached only
@@ -563,6 +593,7 @@ DocxTargetNodeV1 =
     }
   | Text {
         destination_run_id,
+        destination_text_interval_id,
         text,
     }
   | OpaqueCode {
@@ -578,10 +609,14 @@ DocxTargetNodeV1 =
     }
 ```
 
-`destination_run_id` is filled from the enclosing decoded Run and must equal
-that parent when a draft is validated. It makes placement explicit to callers
-which flatten or transform a typed tree; it is not serialized as another
-attribute.
+`destination_run_id` and `destination_text_interval_id` are filled by the
+decoder. The interval ID is recomputed with the same framed function from the
+enclosing Run plus the nearest code/anchor/fixed-occurrence boundaries on each
+side. A draft must supply both IDs, and validation requires both to match its
+actual parent and neighboring boundaries after the complete tree is assembled.
+They make placement explicit to callers which flatten or transform a typed
+tree; neither is serialized as another attribute. Text on opposite sides of a
+code therefore remains distinguishable outside the nested tree.
 
 Validation is atomic and applies these rules:
 
@@ -703,6 +738,7 @@ DocxTargetDraftNodeV1 =
     }
   | Text {
         destination_run_id,
+        destination_text_interval_id,
         text,
     }
   | OpaqueCode { code_id }
@@ -761,7 +797,8 @@ is no “first Run,” “first gap,” or before/after-code heuristic. A produc
 without enough placement information
 receives `AmbiguousTextPlacement` and performs no edit. Rich editor operations
 may author arbitrary Text nodes within writable Runs, including redistribution
-and reordering which a plain-string producer cannot express.
+and reordering which a plain-string producer cannot express; every draft Text
+carries its destination Run and recomputed interval ID.
 
 The segment mutation request carries segment UUID, expected revision,
 document epoch, source graph digest, operation ID, actor ID, and the canonical
@@ -818,8 +855,8 @@ U64(text_template_count) || for each template in document order:
   LP(shell_payload_sha256 raw 32 bytes) || LP(source UTF-8) ||
 U64(text_interval_count) || for each interval in document order:
   LP(interval_id UTF-8) || LP(source_run_id UTF-8) ||
-  LP(movement_zone_id UTF-8) || optional(left boundary ID UTF-8) ||
-  optional(right boundary ID UTF-8) || U64(source_span_count) ||
+  LP(movement_zone_id UTF-8) || boundary(left) || boundary(right) ||
+  U64(source_span_count) ||
   each LP(source span ID UTF-8) in document order ||
 U64(opaque_count) || for each opaque code in document order:
   LP(code_id UTF-8) || LP(canonical source kind UTF-8) ||
@@ -844,7 +881,7 @@ U64(zone_count) || for each movement zone in document order:
   LP(movement_zone_id UTF-8) ||
   byte(parent: Paragraph=1, FixedSemanticContainer=2, Run=3) ||
   optional(parent ID UTF-8) ||
-  optional(left boundary ID UTF-8) || optional(right boundary ID UTF-8) ||
+  boundary(left) || boundary(right) ||
 U64(source_tree_root_count) || each source_tree root recursively:
   Container: byte 1 || LP(container_id UTF-8) || U64(child_count) || children
   TextTemplate: byte 2 || LP(span_id UTF-8)
