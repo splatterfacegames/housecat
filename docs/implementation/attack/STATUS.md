@@ -4,6 +4,27 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Lossless JSON engine dispatched; recovery adapter source ready
+
+Packet `L08-03A.md` is committed in `c50111b` and dispatched to
+`attack/json-preserved`. It adds a bounded pure JSON string-edit engine with
+immutable bytes, stable pointers, exact untouched lexemes/structure, explicit
+empty replacement, UTF-8/BOM handling and strict syntax/decoded-key checks.
+Root retains module registration and Cargo. Existing public JSON routes remain
+unchanged until later integration and global target-presence semantics are ready.
+
+F1 source `ece745c` is ready on `attack/recovery-adapters` and undergoing
+independent review. It adds native resume/acknowledgement commands and TypeScript
+adapters/tests; no Cargo/npm ran. Root must integrate E first, then this commit,
+register both commands and verify them. Native restart/store reconciliation and
+two-window behavior remain unimplemented or unverified by this slice.
+
+Target-presence proposal `a056569` now has narrow independent docs-only acceptance
+for the five corrected design gaps. Its joint backup contract remains a hard
+prerequisite for a root-frozen implementation packet; no migration or archive
+number has been assigned. E store implementation, independent undo-harness
+reconciliation and global registry byte-variant validation are still active.
+
 ## Corrected grid accepted in source; E caller integration dispatched
 
 Grid correction `b4891f3` is integrated as `2c11254` and independently accepted
