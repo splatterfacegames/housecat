@@ -15,6 +15,7 @@ pub mod settings;
 pub mod watcher;
 pub mod character;
 pub mod edit;
+pub mod batch_edit;
 
 pub use secrets::*;
 pub use project::*;
@@ -29,6 +30,7 @@ pub use settings::*;
 pub use watcher::*;
 pub use character::*;
 pub use edit::*;
+pub use batch_edit::*;
 
 pub mod voice;
 pub use voice::*;
