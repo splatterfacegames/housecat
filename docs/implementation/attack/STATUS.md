@@ -4,6 +4,16 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native theme verified; compact UI defects assigned
+
+Native build at `74cc62a` passed, and screenshots at 1400x900 and 1024x768
+confirm consistent shell/editor theme. The smaller window exposes a clipped
+shared command-palette button and tall wrapped sidebar navigation rows.
+Separate shared-library header and local Sidebar lanes are active. See
+`docs/acceptance/competitive/2026-09-09-native-theme-compact.md` for executable
+identity, geometry, artifacts and the limits of this evidence. Root build
+session 13377 is terminal; no root build/test process remains active.
+
 ## Latest integration: persistent Undo, recovery fixtures, and theme correction
 
 This update supersedes the older pending Undo and unfrozen F2 descriptions below.
