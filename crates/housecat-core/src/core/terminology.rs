@@ -1,0 +1,519 @@
+//! Pure terminology recognition over an immutable glossary snapshot.
+//!
+//! All spans emitted here are half-open UTF-8 byte spans into the original text.
+
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
+
+use icu_casemap::CaseMapper;
+use icu_normalizer::ComposingNormalizer;
+use icu_properties::props::Script;
+use icu_properties::script::ScriptWithExtensions;
+use lindera::dictionary::load_dictionary;
+use lindera::mode::Mode;
+use lindera::segmenter::Segmenter;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use unicode_segmentation::UnicodeSegmentation;
+use uuid::Uuid;
+
+use crate::models::{GlossaryEntry, LanguageCode, TermStatus, TextSpan};
+
+pub const COMPARISON_PROFILE_ID: &str = "nfc-default-full-fold-v1";
+pub const UNIDIC_ARCHIVE_SHA256: &str =
+    "24ac75fe4e44d973b55e65847c35fa4aec2db7a41a07b49ca125146db9fc1189";
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GlossarySnapshotId(String);
+
+impl GlossarySnapshotId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceForm {
+    Canonical,
+    Synonym { index: usize },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetForm {
+    Preferred,
+    AdmittedSynonym { index: usize },
+    Forbidden { index: usize },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SourceTermHit {
+    pub entry_id: Uuid,
+    pub form: SourceForm,
+    pub matched_text: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TargetTermHit {
+    pub entry_id: Uuid,
+    pub form: TargetForm,
+    pub matched_text: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerminologyRecognition {
+    pub comparison_profile_id: String,
+    pub snapshot_id: GlossarySnapshotId,
+    pub source_hits: Vec<SourceTermHit>,
+    pub target_hits: Vec<TargetTermHit>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TermField {
+    SourceTerm,
+    SourceSynonym(usize),
+    TargetTerm,
+    TargetSynonym(usize),
+    ForbiddenTerm(usize),
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum RecognitionError {
+    #[error("snapshot identity is empty")]
+    EmptySnapshotIdentity,
+    #[error("duplicate glossary entry id: {0}")]
+    DuplicateEntry(Uuid),
+    #[error("empty {field:?} in approved glossary entry {entry_id}")]
+    EmptyApprovedTerm { entry_id: Uuid, field: TermField },
+    #[error("invalid {side} locale: {value}")]
+    InvalidLocale { side: &'static str, value: String },
+    #[error("normalization projection cannot represent this input")]
+    InvalidProjection,
+    #[error("Japanese tokenizer could not load: {0}")]
+    JapaneseTokenizerUnavailable(String),
+    #[error("Japanese tokenizer failed: {0}")]
+    JapaneseTokenization(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct GlossarySnapshot {
+    id: GlossarySnapshotId,
+    entries: Arc<[GlossaryEntry]>,
+}
+
+impl GlossarySnapshot {
+    pub fn new(
+        identity: impl Into<String>,
+        entries: Vec<GlossaryEntry>,
+    ) -> Result<Self, RecognitionError> {
+        let identity = identity.into();
+        if identity.trim().is_empty() {
+            return Err(RecognitionError::EmptySnapshotIdentity);
+        }
+        let mut ids = HashSet::new();
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.status == TermStatus::Approved)
+        {
+            if !ids.insert(entry.id) {
+                return Err(RecognitionError::DuplicateEntry(entry.id));
+            }
+            validate_entry(entry)?;
+        }
+        Ok(Self {
+            id: GlossarySnapshotId(identity),
+            entries: entries.into(),
+        })
+    }
+    pub fn id(&self) -> &GlossarySnapshotId {
+        &self.id
+    }
+    pub fn entries(&self) -> &[GlossaryEntry] {
+        &self.entries
+    }
+}
+
+fn validate_entry(entry: &GlossaryEntry) -> Result<(), RecognitionError> {
+    validate_term(entry, TermField::SourceTerm, &entry.source_term)?;
+    validate_term(entry, TermField::TargetTerm, &entry.target_term)?;
+    for (index, term) in entry.source_synonyms.iter().enumerate() {
+        validate_term(entry, TermField::SourceSynonym(index), term)?;
+    }
+    for (index, term) in entry.target_synonyms.iter().enumerate() {
+        validate_term(entry, TermField::TargetSynonym(index), term)?;
+    }
+    for (index, term) in entry.forbidden_terms.iter().enumerate() {
+        validate_term(entry, TermField::ForbiddenTerm(index), term)?;
+    }
+    Ok(())
+}
+
+fn validate_term(
+    entry: &GlossaryEntry,
+    field: TermField,
+    term: &str,
+) -> Result<(), RecognitionError> {
+    if term.is_empty() {
+        Err(RecognitionError::EmptyApprovedTerm {
+            entry_id: entry.id,
+            field,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+pub struct TerminologyRecognitionRequest<'a> {
+    pub source: &'a str,
+    pub target: Option<&'a str>,
+    pub source_locale: &'a str,
+    pub target_locale: &'a str,
+    pub snapshot: &'a GlossarySnapshot,
+}
+
+pub struct TerminologyRecognizer;
+
+impl TerminologyRecognizer {
+    pub fn recognize(
+        request: TerminologyRecognitionRequest<'_>,
+    ) -> Result<TerminologyRecognition, RecognitionError> {
+        let source_locale = parse_locale("source", request.source_locale)?;
+        let target_locale = parse_locale("target", request.target_locale)?;
+        let mut source_hits = Vec::new();
+        let mut active = HashSet::new();
+        for entry in request
+            .snapshot
+            .entries()
+            .iter()
+            .filter(|entry| entry.status == TermStatus::Approved)
+        {
+            let source = ComparisonText::new(request.source, entry.case_sensitive)?;
+            let hits = find_source_hits(entry, &source, &source_locale)?;
+            if !hits.is_empty() {
+                active.insert(entry.id);
+                source_hits.extend(hits);
+            }
+        }
+        let mut target_hits = Vec::new();
+        if let Some(target) = request.target {
+            for entry in request
+                .snapshot
+                .entries()
+                .iter()
+                .filter(|entry| active.contains(&entry.id))
+            {
+                let target = ComparisonText::new(target, entry.case_sensitive)?;
+                target_hits.extend(find_target_hits(entry, &target, &target_locale)?);
+            }
+        }
+        source_hits.sort_by(source_hit_order);
+        target_hits.sort_by(target_hit_order);
+        Ok(TerminologyRecognition {
+            comparison_profile_id: COMPARISON_PROFILE_ID.to_owned(),
+            snapshot_id: request.snapshot.id.clone(),
+            source_hits,
+            target_hits,
+        })
+    }
+}
+
+fn parse_locale(side: &'static str, value: &str) -> Result<LanguageCode, RecognitionError> {
+    LanguageCode::new(value).map_err(|_| RecognitionError::InvalidLocale {
+        side,
+        value: value.to_owned(),
+    })
+}
+
+fn find_source_hits(
+    entry: &GlossaryEntry,
+    input: &ComparisonText,
+    locale: &LanguageCode,
+) -> Result<Vec<SourceTermHit>, RecognitionError> {
+    let mut hits = find_hits(
+        entry,
+        input,
+        locale,
+        &entry.source_term,
+        SourceForm::Canonical,
+    )?;
+    for (index, term) in entry.source_synonyms.iter().enumerate() {
+        hits.extend(find_hits(
+            entry,
+            input,
+            locale,
+            term,
+            SourceForm::Synonym { index },
+        )?);
+    }
+    Ok(hits)
+}
+
+fn find_target_hits(
+    entry: &GlossaryEntry,
+    input: &ComparisonText,
+    locale: &LanguageCode,
+) -> Result<Vec<TargetTermHit>, RecognitionError> {
+    let mut hits = Vec::new();
+    for (term, form) in std::iter::once((&entry.target_term, TargetForm::Preferred))
+        .chain(
+            entry
+                .target_synonyms
+                .iter()
+                .enumerate()
+                .map(|(index, term)| (term, TargetForm::AdmittedSynonym { index })),
+        )
+        .chain(
+            entry
+                .forbidden_terms
+                .iter()
+                .enumerate()
+                .map(|(index, term)| (term, TargetForm::Forbidden { index })),
+        )
+    {
+        for span in find_spans(entry, input, locale, term)? {
+            hits.push(TargetTermHit {
+                entry_id: entry.id,
+                form,
+                matched_text: input.original[span.start..span.end].to_owned(),
+                span,
+            });
+        }
+    }
+    Ok(hits)
+}
+
+fn find_hits(
+    entry: &GlossaryEntry,
+    input: &ComparisonText,
+    locale: &LanguageCode,
+    term: &str,
+    form: SourceForm,
+) -> Result<Vec<SourceTermHit>, RecognitionError> {
+    Ok(find_spans(entry, input, locale, term)?
+        .into_iter()
+        .map(|span| SourceTermHit {
+            entry_id: entry.id,
+            form,
+            matched_text: input.original[span.start..span.end].to_owned(),
+            span,
+        })
+        .collect())
+}
+
+fn find_spans(
+    entry: &GlossaryEntry,
+    input: &ComparisonText,
+    locale: &LanguageCode,
+    term: &str,
+) -> Result<Vec<TextSpan>, RecognitionError> {
+    let needle = ComparisonText::new(term, entry.case_sensitive)?;
+    if needle.comparison.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut spans = Vec::new();
+    for (start, _) in input.comparison.match_indices(&needle.comparison) {
+        let end = start + needle.comparison.len();
+        let Some(span) = input.original_span(start, end) else {
+            continue;
+        }; // atom-split candidates are nonmatches
+        if !entry.exact_match || exact_boundary(input, locale, term, span)? {
+            spans.push(span);
+        }
+    }
+    Ok(spans)
+}
+
+fn exact_boundary(
+    input: &ComparisonText,
+    locale: &LanguageCode,
+    term: &str,
+    span: TextSpan,
+) -> Result<bool, RecognitionError> {
+    let japanese = locale.primary() == "ja";
+    let scripts = identifier_scripts(term);
+    let has_japanese = has_japanese_script(term);
+    if japanese && has_japanese {
+        if !japanese_token_boundaries(input.original, &span)? {
+            return Ok(false);
+        }
+        return Ok(scripts.is_empty() || identifier_boundary(input.original, &span, &scripts));
+    }
+    if japanese && !scripts.is_empty() {
+        return Ok(identifier_boundary(input.original, &span, &scripts));
+    }
+    Ok(generic_boundary(input.original, &span))
+}
+
+fn generic_boundary(text: &str, span: &TextSpan) -> bool {
+    let before = text[..span.start].chars().next_back();
+    let after = text[span.end..].chars().next();
+    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+}
+
+fn is_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+#[derive(Default)]
+struct IdentifierScripts {
+    latin: bool,
+    cyrillic: bool,
+    greek: bool,
+}
+impl IdentifierScripts {
+    fn is_empty(&self) -> bool {
+        !self.latin && !self.cyrillic && !self.greek
+    }
+}
+
+fn identifier_scripts(text: &str) -> IdentifierScripts {
+    let swe = ScriptWithExtensions::new();
+    IdentifierScripts {
+        latin: text.chars().any(|c| swe.has_script(c, Script::Latin)),
+        cyrillic: text.chars().any(|c| swe.has_script(c, Script::Cyrillic)),
+        greek: text.chars().any(|c| swe.has_script(c, Script::Greek)),
+    }
+}
+fn has_japanese_script(text: &str) -> bool {
+    let swe = ScriptWithExtensions::new();
+    text.chars().any(|c| {
+        swe.has_script(c, Script::Han)
+            || swe.has_script(c, Script::Hiragana)
+            || swe.has_script(c, Script::Katakana)
+    })
+}
+fn identifier_boundary(text: &str, span: &TextSpan, scripts: &IdentifierScripts) -> bool {
+    let swe = ScriptWithExtensions::new();
+    let continues = |c: char| {
+        c.is_numeric()
+            || c == '_'
+            || (scripts.latin && swe.has_script(c, Script::Latin))
+            || (scripts.cyrillic && swe.has_script(c, Script::Cyrillic))
+            || (scripts.greek && swe.has_script(c, Script::Greek))
+    };
+    !text[..span.start]
+        .chars()
+        .next_back()
+        .is_some_and(continues)
+        && !text[span.end..].chars().next().is_some_and(continues)
+}
+
+struct JapaneseTokenizer {
+    segmenter: Segmenter,
+}
+static JA_TOKENIZER: OnceLock<Result<Arc<JapaneseTokenizer>, RecognitionError>> = OnceLock::new();
+fn japanese_tokenizer() -> Result<Arc<JapaneseTokenizer>, RecognitionError> {
+    JA_TOKENIZER
+        .get_or_init(|| {
+            load_dictionary("embedded://unidic")
+                .map(|dictionary| {
+                    Arc::new(JapaneseTokenizer {
+                        segmenter: Segmenter::new(Mode::Normal, dictionary, None),
+                    })
+                })
+                .map_err(|error| RecognitionError::JapaneseTokenizerUnavailable(error.to_string()))
+        })
+        .clone()
+}
+fn japanese_token_boundaries(text: &str, span: &TextSpan) -> Result<bool, RecognitionError> {
+    let tokenizer = japanese_tokenizer()?;
+    let tokens = tokenizer
+        .segmenter
+        .segment(Cow::Borrowed(text))
+        .map_err(|error| RecognitionError::JapaneseTokenization(error.to_string()))?;
+    Ok(tokens.iter().any(|token| token.byte_start == span.start)
+        && tokens.iter().any(|token| token.byte_end == span.end))
+}
+
+struct Atom {
+    comparison_start: usize,
+    comparison_end: usize,
+    original: TextSpan,
+}
+struct ComparisonText<'a> {
+    original: &'a str,
+    comparison: String,
+    atoms: Vec<Atom>,
+}
+impl<'a> ComparisonText<'a> {
+    fn new(original: &'a str, case_sensitive: bool) -> Result<Self, RecognitionError> {
+        let transform = |text: &str| {
+            let nfc = ComposingNormalizer::new_nfc().normalize(text).to_string();
+            if case_sensitive {
+                nfc
+            } else {
+                CaseMapper::new().fold_string(&nfc).into_owned()
+            }
+        };
+        let whole = transform(original);
+        let mut comparison = String::new();
+        let mut atoms = Vec::new();
+        for (start, grapheme) in original.grapheme_indices(true) {
+            let comparison_start = comparison.len();
+            comparison.push_str(&transform(grapheme));
+            atoms.push(Atom {
+                comparison_start,
+                comparison_end: comparison.len(),
+                original: TextSpan {
+                    start,
+                    end: start + grapheme.len(),
+                },
+            });
+        }
+        if comparison != whole {
+            return Err(RecognitionError::InvalidProjection);
+        }
+        Ok(Self {
+            original,
+            comparison,
+            atoms,
+        })
+    }
+    fn original_span(&self, start: usize, end: usize) -> Option<TextSpan> {
+        let first = self
+            .atoms
+            .iter()
+            .find(|atom| atom.comparison_start == start)?;
+        let last = self.atoms.iter().find(|atom| atom.comparison_end == end)?;
+        (first.comparison_start <= last.comparison_end).then_some(TextSpan {
+            start: first.original.start,
+            end: last.original.end,
+        })
+    }
+}
+
+fn source_hit_order(a: &SourceTermHit, b: &SourceTermHit) -> Ordering {
+    a.span
+        .start
+        .cmp(&b.span.start)
+        .then_with(|| (b.span.end - b.span.start).cmp(&(a.span.end - a.span.start)))
+        .then_with(|| a.entry_id.cmp(&b.entry_id))
+        .then_with(|| source_form_order(a.form).cmp(&source_form_order(b.form)))
+}
+fn target_hit_order(a: &TargetTermHit, b: &TargetTermHit) -> Ordering {
+    a.span
+        .start
+        .cmp(&b.span.start)
+        .then_with(|| (b.span.end - b.span.start).cmp(&(a.span.end - a.span.start)))
+        .then_with(|| a.entry_id.cmp(&b.entry_id))
+        .then_with(|| target_form_order(a.form).cmp(&target_form_order(b.form)))
+}
+fn source_form_order(form: SourceForm) -> (u8, usize) {
+    match form {
+        SourceForm::Canonical => (0, 0),
+        SourceForm::Synonym { index } => (1, index),
+    }
+}
+fn target_form_order(form: TargetForm) -> (u8, usize) {
+    match form {
+        TargetForm::Preferred => (0, 0),
+        TargetForm::AdmittedSynonym { index } => (1, index),
+        TargetForm::Forbidden { index } => (2, index),
+    }
+}
