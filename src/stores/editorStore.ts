@@ -256,6 +256,8 @@ export interface PropagationResult {
 interface PendingPropagationOperation {
   signature: string;
   request: BatchSegmentEditRequest;
+  sourceSnapshot: Segment;
+  targetSnapshots: Segment[];
   affectedKeys: string[];
   selectionToken: number;
   ownerToken: string;
@@ -1603,9 +1605,20 @@ export const useEditorStore = create<EditorState>()(
         const { segments, currentSegment } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
-        const sourceSegment = currentSegment?.id === fromSegmentId && isActiveSegment(currentSegment)
+        // An uncertain operation is already a fixed request. Reloaded rows are
+        // not its inputs: they may be absent or have changed since dispatch.
+        const retained = get().pendingPropagationOperation;
+        const requestedIds = new Set(toSegmentIds);
+        const retry = retained?.uncertain &&
+          retained.request.project_id === activeProject?.id &&
+          retained.request.intent.scope_file_id === (activeFile?.id ?? null) &&
+          retained.sourceIdentity.segmentId === fromSegmentId &&
+          requestedIds.size === retained.targetIdentities.length &&
+          retained.targetIdentities.every(identity => requestedIds.has(identity.segmentId))
+          ? retained : null;
+        const sourceSegment = retry?.sourceSnapshot ?? (currentSegment?.id === fromSegmentId && isActiveSegment(currentSegment)
           ? currentSegment
-          : segments.find(s => s.id === fromSegmentId && isActiveSegment(s));
+          : segments.find(s => s.id === fromSegmentId && isActiveSegment(s)));
 
         if (!sourceSegment || !sourceSegment.target) {
           throw new Error('Source segment has no translation');
@@ -1627,7 +1640,7 @@ export const useEditorStore = create<EditorState>()(
             (!activeFile || s.file_id === sourceSegment.file_id)
           ))
         );
-        const propagationTargets = Array.from(targetIds)
+        const propagationTargets = retry?.targetSnapshots ?? Array.from(targetIds)
           .map(targetId => segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id)))
           .filter((target): target is Segment => Boolean(target));
         const scopeFileId = activeFile?.id ?? null;
@@ -1668,6 +1681,8 @@ export const useEditorStore = create<EditorState>()(
         const predecessorDonorTarget = queuedTargetBaselines.get(mutationKey(sourceSegment, 'target')) ?? translatedText;
         const pending: PendingPropagationOperation = existingPending ?? {
           signature,
+          sourceSnapshot: sourceSegment,
+          targetSnapshots: propagationTargets,
           request: {
             operation_id: newOperationId(),
             project_id: sourceSegment.project_id,
@@ -2067,7 +2082,7 @@ export const useEditorStore = create<EditorState>()(
               editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
               isDirty: ownsEditor ? false : latest.isDirty,
               ...(get().lastPropagation?.operationId === pending.originalOperationId
-                ? { lastPropagation: null, error: null } : {}),
+                ? { lastPropagation: null, ...(ownsSelection ? { error: null } : {}) } : {}),
             });
             scheduleStatsRefresh();
           } catch (error) {

@@ -119,3 +119,19 @@ it('does not clear a new project error when old undo succeeds', async () => {
   expect(useEditorStore.getState().error).toBe('new project message');
 });
 
+it('replays an uncertain request when neither donor nor target is loaded', async () => {
+  vi.spyOn(batchEditApi, 'applySegmentBatch').mockRejectedValueOnce(new Error('timeout'))
+    .mockImplementation(async request => rejected(request.operation_id));
+  await useEditorStore.getState().propagateTranslation('d', ['t']);
+  const original = structuredClone(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0]);
+  session = 2;
+  useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, editingTarget: '', isDirty: false });
+  await useEditorStore.getState().propagateTranslation('d', ['t']);
+  expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(original);
+  expect(useEditorStore.getState().segments).toEqual([]);
+  expect(useEditorStore.getState().currentSegment).toBeNull();
+  expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+  await expect(settleEditorWrites()).resolves.toBe(true);
+});
+
