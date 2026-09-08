@@ -10,6 +10,8 @@ import { createPendingWrites } from '@jethac/tools-frontend-stack/host';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
+import { batchEditApi, DurableBatchUnavailableError } from '../lib/batchEditApi';
+import type { BatchEditReceipt, BatchSegmentEditRequest, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
@@ -57,6 +59,8 @@ function acknowledgeRevision(key: string, base: number, revision: number): void 
 const queuedTargetBaselines = new Map<string, string>();
 const mutationVersions = new Map<string, number>();
 const completedMutationVersions = new Map<string, number>();
+const UNCERTAIN_MUTATION_MESSAGE = 'A durable propagation result is still uncertain. Retry that operation before editing these segments.';
+const PENDING_BATCH_MUTATION_MESSAGE = 'A durable propagation or undo is already pending for these segments. Finish or retry it before starting another batch operation.';
 
 type MutationDomain = 'target' | 'locked';
 
@@ -87,9 +91,17 @@ function mutationVersionStillLatest(key: string, version: number): boolean {
 
 function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = mutationTails.get(key);
+  const guardedTask = (): Promise<T> => {
+    const state = useEditorStore.getState();
+    const uncertain = (state.pendingPropagationOperation?.uncertain && state.pendingPropagationOperation.affectedKeys.includes(key)) ||
+      (state.pendingUndoOperation?.uncertain && state.pendingUndoOperation.affectedKeys.includes(key));
+    return uncertain
+      ? Promise.reject(new Error(UNCERTAIN_MUTATION_MESSAGE))
+      : task();
+  };
   // Preserve the existing action timing for the first mutation while still
   // queueing every later mutation behind it.
-  const next = previous ? previous.then(task, task) : task();
+  const next = previous ? previous.then(guardedTask, guardedTask) : guardedTask();
   mutationTails.set(key, next);
   pendingWrites.track(next);
   const cleanup = () => {
@@ -101,6 +113,36 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   };
   void next.then(cleanup, cleanup);
   return next;
+}
+
+/** Install one shared barrier on every key before any predecessor is awaited. */
+function enqueueGroupedMutation<T>(keys: string[], task: () => Promise<T>): Promise<T> {
+  const uniqueKeys = Array.from(new Set(keys));
+  const predecessors = Array.from(new Set(
+    uniqueKeys.map(key => mutationTails.get(key)).filter((tail): tail is Promise<unknown> => Boolean(tail)),
+  ));
+  const next = Promise.allSettled(predecessors).then(task);
+  for (const key of uniqueKeys) mutationTails.set(key, next);
+  pendingWrites.track(next);
+  const cleanup = () => {
+    for (const key of uniqueKeys) {
+      if (mutationTails.get(key) !== next) continue;
+      mutationTails.delete(key);
+      queuedRevisions.delete(key);
+      queuedTargetBaselines.delete(key);
+    }
+  };
+  void next.then(cleanup, cleanup);
+  return next;
+}
+
+function overlapsMutationKeys(left: string[], right: string[]): boolean {
+  const leftKeys = new Set(left);
+  return right.some(key => leftKeys.has(key));
+}
+
+function newOperationId(): string {
+  return crypto.randomUUID();
 }
 const allocateSelectionGeneration = (): number => {
   const currentGeneration = useEditorStore.getState().selectionGeneration ?? 0;
@@ -130,6 +172,50 @@ const scheduleStatsRefresh = (): void => {
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
+function mergeBatchSnapshot(segment: Segment, change: SegmentChangeReceipt): Segment {
+  const snapshot = change.after;
+  return {
+    ...segment,
+    target: snapshot.target,
+    status: snapshot.status,
+    notes: snapshot.notes,
+    locked: snapshot.locked,
+    staged: snapshot.staged,
+    match_info: snapshot.match_info,
+    speaker_raw: snapshot.voice.speaker_raw,
+    speaker_id: snapshot.voice.speaker_id,
+    speaker_source: snapshot.voice.speaker_source,
+    phase_id: snapshot.voice.phase_id,
+    phase_source: snapshot.voice.phase_source,
+    revision: snapshot.revision,
+    modified_by: snapshot.modified_by,
+  };
+}
+
+function propagationFailure(
+  source: Segment,
+  targets: Segment[],
+  operationToken: string,
+  selectionOwnerToken: string,
+  projectSessionToken: number,
+  scopeFileId: string | null,
+): PropagationResult {
+  return {
+    projectId: source.project_id,
+    fileId: source.file_id,
+    sourceSegmentId: source.id,
+    targetSegmentIds: [],
+    targetIdentities: [],
+    translatedText: source.target,
+    count: 0,
+    failed: targets.length,
+    operationToken,
+    selectionOwnerToken,
+    projectSessionToken,
+    scopeFileId,
+  };
+}
+
 const CONFLICT_MESSAGE = new SegmentRevisionConflict().message;
 
 /** Match type filter values */
@@ -158,6 +244,32 @@ export interface PropagationResult {
   projectSessionToken?: number;
   /** Null means the propagation was intentionally project-wide. */
   scopeFileId?: string | null;
+  /** Durable operation identity required by exact undo. */
+  operationId?: string;
+  /** Reused while an undo transport result is uncertain. */
+  undoOperationId?: string;
+}
+
+interface PendingPropagationOperation {
+  signature: string;
+  request: BatchSegmentEditRequest;
+  affectedKeys: string[];
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
+  sourceIdentity: SegmentIdentity;
+  targetIdentities: SegmentIdentity[];
+  uncertain: boolean;
+}
+
+interface PendingUndoOperation {
+  request: UndoSegmentBatchRequest;
+  affectedKeys: string[];
+  originalOperationId: string;
+  uncertain: boolean;
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
 }
 
 /** Undo/redo history entry */
@@ -219,6 +331,8 @@ interface EditorState {
   
   // Propagation state
   lastPropagation: PropagationResult | null;
+  pendingPropagationOperation: PendingPropagationOperation | null;
+  pendingUndoOperation: PendingUndoOperation | null;
   
   // Undo/redo state
   undoStack: HistoryEntry[];
@@ -425,6 +539,8 @@ export const useEditorStore = create<EditorState>()(
       segmentsWithQaIssues: new Set<string>(),
       qaLoading: false,
       lastPropagation: null,
+      pendingPropagationOperation: null,
+      pendingUndoOperation: null,
       undoStack: [],
       redoStack: [],
       navigationHistory: [],
@@ -1501,7 +1617,6 @@ export const useEditorStore = create<EditorState>()(
         const propagationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
         const propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
         latestPropagationOperationToken = propagationOperationToken;
-        const targetStatus: SegmentStatus = 'draft'; // Propagated translations start as draft
         const targetIds = new Set(
           toSegmentIds.filter(targetId => segments.some(s =>
             s.id === targetId &&
@@ -1509,122 +1624,252 @@ export const useEditorStore = create<EditorState>()(
             (!activeFile || s.file_id === sourceSegment.file_id)
           ))
         );
-
-        // Update each target segment
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const successfulTargetIds: string[] = [];
-        const successfulTargetKeys = new Set<string>();
-        const targetMutationVersions = new Map<string, number>();
         const propagationTargets = Array.from(targetIds)
           .map(targetId => segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id)))
           .filter((target): target is Segment => Boolean(target));
-        // Reserve every intended target synchronously. Later targets must not
-        // become writable by this aggregate after a newer user mutation wins
-        // while an earlier target is awaiting the backend.
+        const scopeFileId = activeFile?.id ?? null;
+        if (propagationTargets.length === 0) {
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        const sourceIdentity = toIdentity(sourceSegment);
+        const targetIdentities = propagationTargets.map(toIdentity);
+        const affectedKeys = [sourceSegment, ...propagationTargets].flatMap(segment => [
+          mutationKey(segment, 'target'),
+          mutationKey(segment, 'locked'),
+        ]);
+        const pendingUndo = get().pendingUndoOperation;
+        if (pendingUndo && overlapsMutationKeys(affectedKeys, pendingUndo.affectedKeys)) {
+          set({ error: PENDING_BATCH_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        const signature = JSON.stringify({
+          projectId: sourceSegment.project_id,
+          scopeFileId,
+          sourceIdentity,
+          targetIdentities,
+        });
+        const existingPending = get().pendingPropagationOperation;
+        if (existingPending && existingPending.signature !== signature) {
+          set({ error: UNCERTAIN_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+
+        const predecessorDonorTarget = queuedTargetBaselines.get(mutationKey(sourceSegment, 'target')) ?? translatedText;
+        const pending: PendingPropagationOperation = existingPending ?? {
+          signature,
+          request: {
+            operation_id: newOperationId(),
+            project_id: sourceSegment.project_id,
+            intent: {
+              kind: 'propagation',
+              source_segment_id: sourceSegment.id,
+              source_expected_revision: sourceSegment.revision,
+              scope_file_id: scopeFileId,
+            },
+            changes: propagationTargets.map(target => ({
+              segment_id: target.id,
+              expected_revision: target.revision,
+              patch: {
+                target: { set: predecessorDonorTarget },
+                status: { set: 'draft' },
+              },
+            })),
+          },
+          affectedKeys,
+          selectionToken: propagationSelectionToken,
+          ownerToken: propagationOwnerToken,
+          projectSessionToken: propagationProjectSessionToken,
+          sourceIdentity,
+          targetIdentities,
+          uncertain: false,
+        };
+        if (!existingPending) set({ pendingPropagationOperation: pending });
+
+        const targetMutationVersions = new Map<string, number>();
         for (const target of propagationTargets) {
           const targetKey = compositeKey(target);
           const targetMutationKey = mutationKey(target, 'target');
           targetMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, translatedText);
+          queuedTargetBaselines.set(targetMutationKey, predecessorDonorTarget);
         }
-        for (const target of propagationTargets) {
-          const targetId = target.id;
-          const targetKey = compositeKey(target);
-          const targetVersion = targetMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(target, 'target'), targetVersion)) continue;
+
+        return enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
-            await enqueueMutation(mutationKey(target, 'target'), () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
-              notification: 'silent',
-              operation: 'segment-propagation',
-              context: { segmentId: targetId },
-            }));
-            successfulTargetIds.push(targetId);
-            if (publishMutation(mutationKey(target, 'target'), targetVersion)) successfulTargetKeys.add(targetKey);
-          } catch (err) {
-            const message = `Failed to propagate to segment ${targetId}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(target, 'target'), targetVersion)) publisherErrors.push(message);
+            const projectState = useProjectStore.getState();
+            const live = get();
+            const liveSource = live.segments.find(segment =>
+              segment.id === pending.sourceIdentity.segmentId &&
+              segment.project_id === pending.sourceIdentity.projectId &&
+              segment.file_id === pending.sourceIdentity.fileId);
+            const liveTargets = pending.targetIdentities.map(identity => live.segments.find(segment =>
+              segment.id === identity.segmentId && segment.project_id === identity.projectId && segment.file_id === identity.fileId));
+            const stillAttached = existingPending
+              ? projectState.currentProject?.id === pending.request.project_id
+              : pending.selectionToken === selectionRequestToken &&
+                pending.ownerToken === live.selectionOwnerToken &&
+                projectState.currentProject?.id === pending.request.project_id &&
+                projectState.getProjectSessionToken() === pending.projectSessionToken;
+            const donorTarget = existingPending
+              ? (pending.request.changes[0]?.patch.target as { set?: string } | undefined)?.set ?? predecessorDonorTarget
+              : predecessorDonorTarget;
+            const invalidLiveRows = !existingPending && (!liveSource || liveTargets.some(target => !target) ||
+              liveTargets.some(target => target!.locked || target!.source.toLowerCase().trim() !== liveSource.source.toLowerCase().trim()) ||
+              (sameSegment(live.currentSegment, liveSource) && live.editingTarget !== donorTarget));
+            if (!stillAttached || invalidLiveRows) {
+              if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                set({ pendingPropagationOperation: null, error: 'Propagation context changed before the durable operation started.' });
+              }
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            if (!existingPending) {
+              pending.request.intent.source_expected_revision = queuedRevision(
+                mutationKey(liveSource!, 'target'), sourceSegment.revision);
+              pending.request.changes.forEach((change, index) => {
+                const target = propagationTargets[index]!;
+                change.expected_revision = queuedRevision(mutationKey(target, 'target'), target.revision);
+                change.patch = { target: { set: donorTarget }, status: { set: 'draft' } };
+              });
+            }
+
+            let response;
+            try {
+              response = await batchEditApi.applySegmentBatch(pending.request);
+            } catch (error) {
+              if (error instanceof DurableBatchUnavailableError) {
+                if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                  set({ pendingPropagationOperation: null, error: error.message });
+                }
+                return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                  propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+              }
+              const ownsError = pending.selectionToken === selectionRequestToken &&
+                pending.ownerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === pending.projectSessionToken;
+              if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  pendingPropagationOperation: { ...pending, uncertain: true },
+                  ...(ownsError ? { error: `${errorText(error)} The durable result is uncertain; retry the same propagation.` } : {}),
+                });
+              }
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            if (response.operation_id !== pending.request.operation_id ||
+              ('applied' in response.outcome && response.outcome.applied.operation_id !== pending.request.operation_id)) {
+              set({
+                pendingPropagationOperation: { ...pending, uncertain: true },
+                error: 'The propagation response identity was invalid; retry the same durable operation.',
+              });
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+            if ('applied' in response.outcome) {
+              const receiptChanges = response.outcome.applied.value.changes;
+              const receiptIsComplete = receiptChanges.length === pending.request.changes.length &&
+                receiptChanges.every((change, index) => {
+                  const requested = pending.request.changes[index];
+                  return requested?.segment_id === change.segment_id &&
+                    change.before.segment_id === change.segment_id && change.after.segment_id === change.segment_id;
+                });
+              if (!receiptIsComplete) {
+                set({
+                  pendingPropagationOperation: { ...pending, uncertain: true },
+                  error: 'The propagation receipt was incomplete; retry the same durable operation.',
+                });
+                return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                  propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+              }
+            }
+            if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+              set({ pendingPropagationOperation: null });
+            }
+            if ('conflict' in response.outcome || 'rejected' in response.outcome) {
+              const message = 'conflict' in response.outcome
+                ? `Propagation conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
+                : response.outcome.rejected.message;
+              if (stillAttached) set({ error: message });
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            const receipt: BatchEditReceipt = response.outcome.applied.value;
+            const changesById = new Map(receipt.changes.map(change => [change.segment_id, change]));
+            const publishedKeys = new Set<string>();
+            for (const target of propagationTargets) {
+              const change = changesById.get(target.id);
+              const version = targetMutationVersions.get(compositeKey(target));
+              if (!change || version === undefined) continue;
+              acknowledgeRevision(mutationKey(target, 'target'), change.before.revision, change.after.revision);
+              if (publishMutation(mutationKey(target, 'target'), version)) publishedKeys.add(compositeKey(target));
+            }
+            const publicationProject = useProjectStore.getState();
+            const ownsProject = publicationProject.currentProject?.id === pending.request.project_id &&
+              publicationProject.getProjectSessionToken() === pending.projectSessionToken;
+            const latest = get();
+            const updatedSegments = ownsProject ? latest.segments.map(segment => {
+              const change = changesById.get(segment.id);
+              return change && publishedKeys.has(compositeKey(segment)) &&
+                pending.targetIdentities.some(identity => identity.projectId === segment.project_id && identity.fileId === segment.file_id && identity.segmentId === segment.id)
+                ? mergeBatchSnapshot(segment, change) : segment;
+            }) : latest.segments;
+            const ownsSelection = ownsProject && pending.selectionToken === selectionRequestToken &&
+              pending.ownerToken === latest.selectionOwnerToken;
+            const currentChange = latest.currentSegment ? changesById.get(latest.currentSegment.id) : undefined;
+            const currentIdentityOwned = Boolean(latest.currentSegment && currentChange &&
+              publishedKeys.has(compositeKey(latest.currentSegment)) &&
+              pending.targetIdentities.some(identity => identity.projectId === latest.currentSegment!.project_id && identity.fileId === latest.currentSegment!.file_id && identity.segmentId === latest.currentSegment!.id));
+            const currentSegment = ownsSelection && currentIdentityOwned && latest.currentSegment && currentChange
+              ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+            const ownsEditor = Boolean(ownsSelection && currentSegment && currentChange && currentIdentityOwned &&
+              latest.editingTarget === currentChange.before.target);
+            const translated = receipt.changes[0]?.after.target ?? donorTarget;
+            const result: PropagationResult = {
+              projectId: pending.request.project_id,
+              fileId: pending.sourceIdentity.fileId,
+              sourceSegmentId: pending.sourceIdentity.segmentId,
+              targetSegmentIds: pending.targetIdentities.map(identity => identity.segmentId),
+              targetIdentities: pending.targetIdentities,
+              translatedText: translated,
+              count: receipt.changes.filter(change => change.changed).length,
+              failed: 0,
+              operationToken: propagationOperationToken,
+              selectionOwnerToken: pending.ownerToken,
+              projectSessionToken: pending.projectSessionToken,
+              scopeFileId: pending.request.intent.scope_file_id,
+              operationId: pending.request.operation_id,
+            };
+            const canPublishPropagationRecord = ownsSelection &&
+              latestPropagationOperationToken === propagationOperationToken;
+            const filters = get();
+            set({
+              segments: updatedSegments,
+              filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+                filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+              ...(canPublishPropagationRecord ? { lastPropagation: result, error: null } : {}),
+              currentSegment,
+              editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+              isDirty: ownsEditor ? false : latest.isDirty,
+            });
+            scheduleStatsRefresh();
+            return result;
+          } catch (error) {
+            if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+              set({
+                pendingPropagationOperation: { ...pending, uncertain: true },
+                error: `${errorText(error)} The durable result is uncertain; retry the same propagation.`,
+              });
+            }
+            return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+              propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
           }
-        }
-
-        const ownsPropagationPublisher = propagationSelectionToken === selectionRequestToken &&
-          propagationOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
-          (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === sourceSegment.project_id && useProjectStore.getState().currentFile?.id === sourceSegment.file_id));
-        if (publisherErrors.length > 0 && ownsPropagationPublisher) {
-          set({ error: publisherErrors.join('; ') });
-        }
-
-        // Update local state only for targets that were persisted successfully.
-        const latest = get();
-        const currentTargetKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentTargetVersion = currentTargetKey ? targetMutationVersions.get(currentTargetKey) : undefined;
-        const currentWasUpdated = Boolean(currentTargetKey && currentTargetVersion !== undefined &&
-          successfulTargetKeys.has(currentTargetKey) &&
-          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentTargetVersion));
-        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = targetMutationVersions.get(key);
-          if (successfulTargetIds.includes(s.id) && successfulTargetKeys.has(key) &&
-            targetVersion !== undefined && mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, target: translatedText, status: targetStatus };
-          }
-          return s;
         });
-
-        const currentFilters = get();
-        const filtered = applyFilters(updatedSegments, currentFilters.filterStatus, currentFilters.filterMatchType, currentFilters.filterQaIssues, currentFilters.segmentsWithQaIssues, currentFilters.searchQuery);
-        const ownedSuccessfulTargetIds = successfulTargetIds.filter(targetId => {
-          const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id));
-          return Boolean(target && successfulTargetKeys.has(compositeKey(target)));
-        });
-
-        const result: PropagationResult = {
-          projectId: sourceSegment.project_id,
-          fileId: sourceSegment.file_id,
-          sourceSegmentId: fromSegmentId,
-          targetSegmentIds: ownedSuccessfulTargetIds,
-          targetIdentities: ownedSuccessfulTargetIds.map(targetId => {
-            const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id));
-            return target ? toIdentity(target) : null;
-          }).filter((identity): identity is SegmentIdentity => Boolean(identity)),
-          translatedText,
-          count: ownedSuccessfulTargetIds.length,
-          failed: errors.length,
-          operationToken: propagationOperationToken,
-          selectionOwnerToken: propagationOwnerToken,
-          projectSessionToken: propagationProjectSessionToken,
-          scopeFileId: activeFile?.id ?? null,
-        };
-
-        const canPublishPropagationRecord = latestPropagationOperationToken === propagationOperationToken &&
-          propagationSelectionToken === selectionRequestToken &&
-          propagationOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
-          useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken &&
-          (() => {
-            const file = useProjectStore.getState().currentFile;
-            return !file || (file.project_id === sourceSegment.project_id && file.id === sourceSegment.file_id);
-          })();
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          ...(canPublishPropagationRecord ? { lastPropagation: result } : {}),
-          // Update current segment if it was one of the targets
-          isDirty: currentWasUpdated
-            ? (ownsEditor ? false : latest.editingTarget !== translatedText)
-            : latest.isDirty,
-          editingTarget: ownsEditor
-            ? translatedText
-            : latest.editingTarget,
-          currentSegment: currentWasUpdated && latest.currentSegment
-            ? { ...latest.currentSegment, target: translatedText, status: targetStatus }
-            : latest.currentSegment,
-        });
-
-        return result;
       },
 
       // Undo last propagation
@@ -1653,123 +1898,135 @@ export const useEditorStore = create<EditorState>()(
             ? Boolean(activeFile && activeFile.project_id !== lastPropagation.projectId)
             : !(activeFile && activeFile.project_id === lastPropagation.projectId && activeFile.id === propagationScopeFileId))
         ) return;
-        const undoOperationToken = lastPropagation.operationToken;
-
-        // Clear targets on propagated segments, retaining any target whose undo
-        // failed so the local state does not diverge from the backend.
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const successfulUndoIds: string[] = [];
-        const successfulUndoKeys = new Set<string>();
-        const undoMutationVersions = new Map<string, number>();
+        if (!lastPropagation.operationId) {
+          set({ error: 'This propagation has no durable operation ID and cannot be undone safely.' });
+          return;
+        }
         const undoTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
           projectId: lastPropagation.projectId,
           fileId: lastPropagation.fileId,
           segmentId,
         }));
-        // The completion record is authoritative even when a cross-file
-        // target is no longer in the currently loaded segment window. Use its
-        // exact composite identity to issue the clear; loaded rows are only
-        // needed later for local reconciliation.
         const undoTargets = undoTargetIdentities.map(identity =>
           get().segments.find(s => s.id === identity.segmentId && s.project_id === identity.projectId && s.file_id === identity.fileId) ??
           ({ id: identity.segmentId, project_id: identity.projectId, file_id: identity.fileId } as Segment)
         );
-        for (const target of undoTargets) {
-          const targetKey = compositeKey(target);
-          const targetMutationKey = mutationKey(target, 'target');
-          undoMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, '');
+        const affectedKeys = undoTargets.flatMap(target => [mutationKey(target, 'target'), mutationKey(target, 'locked')]);
+        const pendingPropagation = get().pendingPropagationOperation;
+        if (pendingPropagation && overlapsMutationKeys(affectedKeys, pendingPropagation.affectedKeys)) {
+          set({ error: PENDING_BATCH_MUTATION_MESSAGE });
+          return;
         }
+        const existingPending = get().pendingUndoOperation;
+        if (existingPending && existingPending.originalOperationId !== lastPropagation.operationId) {
+          set({ error: UNCERTAIN_MUTATION_MESSAGE });
+          return;
+        }
+        const pending: PendingUndoOperation = existingPending ?? {
+          request: {
+            operation_id: lastPropagation.undoOperationId ?? newOperationId(),
+            project_id: lastPropagation.projectId,
+            original_operation_id: lastPropagation.operationId,
+          },
+          affectedKeys,
+          originalOperationId: lastPropagation.operationId,
+          uncertain: false,
+          selectionToken: selectionRequestToken,
+          ownerToken: get().selectionOwnerToken,
+          projectSessionToken: useProjectStore.getState().getProjectSessionToken(),
+        };
+        if (!existingPending) set({ pendingUndoOperation: pending });
+        const undoMutationVersions = new Map<string, number>();
         for (const target of undoTargets) {
-          const targetId = target.id;
           const targetKey = compositeKey(target);
-          const targetVersion = undoMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(target, 'target'), targetVersion)) continue;
+          undoMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
+        }
+
+        await enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
-            await enqueueMutation(mutationKey(target, 'target'), () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
-              notification: 'silent',
-              operation: 'segment-propagation-undo',
-              context: { segmentId: targetId },
-            }));
-            successfulUndoIds.push(targetId);
-            // `target` is the exact composite row captured before the await;
-            // never re-resolve it through the propagation source file.
-            if (publishMutation(mutationKey(target, 'target'), targetVersion)) successfulUndoKeys.add(targetKey);
-          } catch (err) {
-            const message = `Failed to undo propagation on segment ${targetId}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(target, 'target'), targetVersion)) publisherErrors.push(message);
+            const response = await batchEditApi.undoSegmentBatch(pending.request);
+            if (response.operation_id !== pending.request.operation_id ||
+              ('applied' in response.outcome && response.outcome.applied.operation_id !== pending.request.operation_id)) {
+              throw new Error('The undo response identity was invalid');
+            }
+            if ('applied' in response.outcome) {
+              const expectedIds = new Set(undoTargetIdentities.map(identity => identity.segmentId));
+              const seen = new Set<string>();
+              const receiptIsValid = response.outcome.applied.value.changes.every(change => {
+                if (!expectedIds.has(change.segment_id) || seen.has(change.segment_id) ||
+                  change.before.segment_id !== change.segment_id || change.after.segment_id !== change.segment_id) return false;
+                seen.add(change.segment_id);
+                return true;
+              });
+              if (!receiptIsValid) throw new Error('The undo receipt was invalid');
+            }
+            if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+              set({ pendingUndoOperation: null });
+            }
+            if ('conflict' in response.outcome || 'rejected' in response.outcome) {
+              const message = 'conflict' in response.outcome
+                ? `Undo conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
+                : response.outcome.rejected.message;
+              if (get().lastPropagation?.operationId === pending.originalOperationId) set({ error: message });
+              return;
+            }
+            const changesById = new Map(response.outcome.applied.value.changes.map(change => [change.segment_id, change]));
+            const publishedKeys = new Set<string>();
+            for (const target of undoTargets) {
+              const change = changesById.get(target.id);
+              const version = undoMutationVersions.get(compositeKey(target));
+              if (!change || version === undefined) continue;
+              acknowledgeRevision(mutationKey(target, 'target'), change.before.revision, change.after.revision);
+              if (publishMutation(mutationKey(target, 'target'), version)) publishedKeys.add(compositeKey(target));
+            }
+            const projectState = useProjectStore.getState();
+            const ownsProject = projectState.currentProject?.id === lastPropagation.projectId &&
+              (lastPropagation.projectSessionToken === undefined || projectState.getProjectSessionToken() === lastPropagation.projectSessionToken);
+            const latest = get();
+            const updatedSegments = ownsProject ? latest.segments.map(segment => {
+              const change = changesById.get(segment.id);
+              return change && publishedKeys.has(compositeKey(segment)) && undoTargetIdentities.some(identity =>
+                identity.projectId === segment.project_id && identity.fileId === segment.file_id && identity.segmentId === segment.id)
+                ? mergeBatchSnapshot(segment, change) : segment;
+            }) : latest.segments;
+            const currentChange = latest.currentSegment ? changesById.get(latest.currentSegment.id) : undefined;
+            const ownsSelection = ownsProject && pending.selectionToken === selectionRequestToken &&
+              pending.ownerToken === latest.selectionOwnerToken &&
+              pending.projectSessionToken === projectState.getProjectSessionToken();
+            const currentOwned = Boolean(ownsSelection && latest.currentSegment && currentChange &&
+              publishedKeys.has(compositeKey(latest.currentSegment)) && undoTargetIdentities.some(identity =>
+                identity.projectId === latest.currentSegment!.project_id && identity.fileId === latest.currentSegment!.file_id && identity.segmentId === latest.currentSegment!.id));
+            const currentSegment = currentOwned && latest.currentSegment && currentChange
+              ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+            const ownsEditor = Boolean(currentOwned && currentChange && latest.editingTarget === currentChange.before.target);
+            const filters = get();
+            set({
+              segments: updatedSegments,
+              filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+                filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+              currentSegment,
+              editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+              isDirty: ownsEditor ? false : latest.isDirty,
+              ...(get().lastPropagation?.operationId === pending.originalOperationId
+                ? { lastPropagation: null, error: null } : {}),
+            });
+            scheduleStatsRefresh();
+          } catch (error) {
+            if (error instanceof DurableBatchUnavailableError) {
+              if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+                set({ pendingUndoOperation: null, error: error.message });
+              }
+              return;
+            }
+            if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+              set({
+                pendingUndoOperation: { ...pending, uncertain: true },
+                lastPropagation: get().lastPropagation?.operationId === pending.originalOperationId
+                  ? { ...lastPropagation, undoOperationId: pending.request.operation_id } : get().lastPropagation,
+                error: `${errorText(error)} The durable undo result is uncertain; retry Undo.`,
+              });
+            }
           }
-        }
-
-        const undoProjectState = useProjectStore.getState();
-        const ownsUndoPublisher = undoProjectState.currentProject?.id === lastPropagation.projectId &&
-          (lastPropagation.projectSessionToken === undefined || undoProjectState.getProjectSessionToken() === lastPropagation.projectSessionToken) &&
-          (propagationScopeFileId === null
-            ? (!undoProjectState.currentFile || undoProjectState.currentFile.project_id === lastPropagation.projectId)
-            : Boolean(undoProjectState.currentFile &&
-              undoProjectState.currentFile.project_id === lastPropagation.projectId &&
-              undoProjectState.currentFile.id === propagationScopeFileId)) &&
-          ((!undoOperationToken && get().lastPropagation === lastPropagation) || get().lastPropagation?.operationToken === undoOperationToken);
-        if (publisherErrors.length > 0 && ownsUndoPublisher) {
-          set({ error: publisherErrors.join('; ') });
-        }
-
-        // Update local state
-        const latest = get();
-        const currentUndoKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentUndoVersion = currentUndoKey ? undoMutationVersions.get(currentUndoKey) : undefined;
-        const currentWasUndone = Boolean(currentUndoKey && currentUndoVersion !== undefined &&
-          successfulUndoKeys.has(currentUndoKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentUndoVersion));
-        // A target selected while undo is pending still owns the durable result
-        // once its exact composite mutation completes. Only preserve a draft
-        // when the user changed it after that target became current.
-        const ownsEditor = currentWasUndone && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = undoMutationVersions.get(key);
-          if (successfulUndoKeys.has(key) && targetVersion !== undefined &&
-            mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, target: '', status: EMPTY_TARGET_STATUS };
-          }
-          return s;
-        });
-
-        const currentFilters = get();
-        const filtered = applyFilters(updatedSegments, currentFilters.filterStatus, currentFilters.filterMatchType, currentFilters.filterQaIssues, currentFilters.segmentsWithQaIssues, currentFilters.searchQuery);
-
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          ...(ownsUndoPublisher ? (() => {
-            const allTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
-              projectId: lastPropagation.projectId,
-              fileId: lastPropagation.fileId,
-              segmentId,
-            }));
-            const remainingTargetIdentities = allTargetIdentities.filter(identity =>
-              !successfulUndoKeys.has(`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`));
-            return {
-              lastPropagation: remainingTargetIdentities.length === 0
-                ? null
-                : {
-                  ...lastPropagation,
-                  targetSegmentIds: remainingTargetIdentities.map(identity => identity.segmentId),
-                  targetIdentities: remainingTargetIdentities,
-                  count: remainingTargetIdentities.length,
-                },
-            };
-          })() : {}),
-          isDirty: currentWasUndone
-            ? (ownsEditor ? false : latest.editingTarget !== '')
-            : latest.isDirty,
-          editingTarget: ownsEditor
-            ? ''
-            : latest.editingTarget,
-          currentSegment: currentWasUndone && latest.currentSegment
-            ? { ...latest.currentSegment, target: '', status: EMPTY_TARGET_STATUS }
-            : latest.currentSegment,
         });
       },
 
