@@ -39,12 +39,16 @@ Fixture correction `75ffc7c` is committed, but independent review found
 additional production blockers: v9 startup admission must precede SCHEMA_SQL,
 exact presence declarations must reject added incompatible constraints, and
 backfill must preserve valid pairs in preexisting columns instead of collapsing
-present-empty to absent. All three are under correction; no corrected test run
-is claimed yet. These changes are not integrated or released and remain
+present-empty to absent. Corrections through `20ef156` pass56 root migration tests (session56059
+exit0), including exact predecessor startup and mixed presence backfill cases.
+Desktop batch tests are running in session1156; final independent re-review
+and remaining adapter/core checks are still required. These changes are not integrated or released and remain
 behind the combined archive/service/adapter/frontend cutover gate.
 Archive inventory proposal `46c8cd2` and successor proposal `7536485` are
-integrated as proposals; independent successor review is active. Contract
-freeze and implementation remain open. The reviewed DOCX target contract and
+integrated as proposals; independent successor review is active. Independent review found three freeze blockers: exact draft-generation source
+context, historical source/avatar retention witnesses, and cross-process
+restore publication/admission with cascade-safe rollback. Corrections are
+assigned; contract freeze and implementation remain open. The reviewed DOCX target contract and
 L06-04B packet are integrated through `59f37cd`; pure-engine implementation is
 active, with public parser wiring and product delivery still pending.
 

@@ -36,3 +36,24 @@ recovery Undo observations and the new integration tests retain their scopes.
 
 Critical recovery phases, actual Windows IME, enlarged text/zoom, full panel
 keyboard order, and all competitive metrics still need their declared coverage.
+
+## Native exact Undo after full dismissal
+
+A separate `undo` fixture copied the same untouched42-segment source. After
+native project open, completed recovery and full summary dismissal, selecting
+native-recovery.xlf enabled the exact Undo action. Native toolbar input created
+Undo `a8b71f9b-1efb-4efa-81d7-074409750e10` against original operation
+`a0000000-0000-4000-8000-000000000003`. `undo/undo-oracle.json` compares independent
+SQLite snapshots: exactly one new operation, change and completed dispatch;
+the receipt's before state equals the original applied after state, and its
+after state restores the original target/status at revision9. All41 unrelated
+segments and all prior receipt/journal/dispatch rows remain byte-equivalent,
+including the original acknowledgement timestamp. The window closed normally.
+
+The first oracle incorrectly required the entire dispatch table to remain
+unchanged and failed because Undo correctly creates its own dispatch. The
+corrected oracle requires exactly that one additional matching completed
+dispatch. Its acknowledgement remains null in the final closed fixture; this
+observation proves applied durable Undo, not new Undo acknowledgement. The
+native palette route retains component/helper evidence rather than a new
+native invocation in this case.
