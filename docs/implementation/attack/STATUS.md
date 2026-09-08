@@ -22,8 +22,10 @@ button input opens the status menu. See
 diagnostic corrections and remaining keyboard/badge/QA/zoom acceptance.
 Native102% andMT badges fit their48px columns. Native Tab traversal fails:
 100 actual key pairs alternate between target and Copy source, never reaching
-grid controls. The global Tab interceptor is assigned for correction; completed
-recovery-banner dismissal is also assigned to reclaim persistent wasted space.
+grid controls. The correction is integrated as `3f4a45f` after independent
+source acceptance,23 author tests, typecheck and lint. Native traversal must
+still be repeated on the corrected build. Completed recovery-banner dismissal
+is implemented on an isolated branch and checking before integration.
 No rival parity or adequately dense editor claim is made.
 
 The schema10 presence foundation is committed on its isolated branch:
