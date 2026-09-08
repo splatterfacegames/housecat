@@ -4,6 +4,29 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Full integrated core verification and next slices
+
+Root process 97512 exited 0: all 724 core library tests passed, with none ignored
+or filtered, in 79.15 seconds. Command: `cargo test -p housecat-core --lib --locked
+--offline`; log `B:\housecat\artifacts\attack\integrated-core-ownership-backup-json.log`.
+The run began at `c9b7e69`; subsequent root commits changed documentation and
+frontend acceptance fixtures only, so the tested Rust source remained unchanged.
+This verifies the core suite, not native UI or rival outcome comparisons.
+
+Acceptance correction `8e5ccae` is integrated as `fb80362`. It retains all twelve
+scenarios, supplies live native bindings, strengthens exact-request retry checks,
+and expects the explicit error from a repeated undo after history is cleared.
+The previous failure log remains preserved; a corrected frontend run is pending
+the store owner's retry/undo correction and frontend lease release.
+
+L01-04B (`773b13c`) assigns the eighteen programme metric definitions and a
+lossless crosswalk of all 198 rival metric gates. It must preserve different
+workloads and stronger programme predicates; neither dispatch nor certification
+becomes ready merely from this index. A restart recovery UI proposal is also
+assigned, covering discovery, resume, acknowledgement and retained undo across
+native ownership/session changes. Backup contract corrections remain required
+before the presence/preserved-document persistence contract can be frozen.
+
 ## Native mutation ownership and recovery integration under review
 
 Integrated E ownership/store changes through `22a0ea8`, F1 resume and
