@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { useVoiceStore } from '../../stores/voiceStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { Button, Input } from '../ui';
 
 interface VoiceLibraryViewProps {
@@ -14,6 +15,7 @@ interface VoiceLibraryViewProps {
  * has its own portable key and phase history and never borrows a card id.
  */
 export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
+  const projectSessionToken = useProjectStore((state) => state.getProjectSessionToken());
   const {
     projectId: activeProjectId,
     projectGeneration,
@@ -46,7 +48,7 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
     // native routes are deliberately outside this restoration slice.
     setProjectId(projectId, false);
     void loadNarrativeLibrary();
-  }, [projectId, loadNarrativeLibrary, setProjectId]);
+  }, [projectId, projectSessionToken, loadNarrativeLibrary, setProjectId]);
 
   useEffect(() => {
     if (!selectedCharacterId || characters.some((character) => character.id === selectedCharacterId)) {
@@ -68,7 +70,8 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
 
   const actionIsStillCurrent = (actionProjectId: string, actionProjectGeneration: number) => {
     const state = useVoiceStore.getState();
-    return renderedProjectId.current === actionProjectId
+    return state.observedProjectSessionToken === useProjectStore.getState().getProjectSessionToken()
+      && renderedProjectId.current === actionProjectId
       && state.projectId === actionProjectId
       && state.projectGeneration === actionProjectGeneration;
   };

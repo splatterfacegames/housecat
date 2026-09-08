@@ -47,6 +47,9 @@ function resetStore() {
   useVoiceStore.setState({
     projectId: null,
     projectGeneration: 0,
+    observedProjectSessionToken: null,
+    createdCharactersById: {},
+    createdPhasesByCharacter: {},
     characters: [],
     charactersById: {},
     phasesById: {},
