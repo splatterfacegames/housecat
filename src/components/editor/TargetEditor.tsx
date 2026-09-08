@@ -5,11 +5,12 @@
  * Supports inline tag insertion via F8 key.
  */
 
-import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
+import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
+import { isComposing } from '../../lib/composition';
 import { AutoComplete, useAutoComplete, type SuggestionOwnership } from './AutoComplete';
 import type { Segment } from '../../types';
 import { ArrowDown as ArrowDownIcon, ArrowUp as ArrowUpIcon, Check as CheckIcon, Copy as DocumentDuplicateIcon, Tag as LocalOfferOutlinedIcon, Lock as LockClosedIcon, LockOpen as LockOpenIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
@@ -21,6 +22,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastPushedValueRef = useRef<string | null>(null);
   const [cursorPosition, setCursorPosition] = useState(0);
+  const [compositionActive, setCompositionActive] = useState(false);
   const autoComplete = useAutoComplete();
 
   const {
@@ -79,6 +81,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // Reset last pushed value when segment changes
   useEffect(() => {
     lastPushedValueRef.current = null;
+  }, [segment.id]);
+
+  // A keyed replacement can reuse this component while an IME is active.
+  // Clear that ownership before the new segment receives a keyboard event.
+  useLayoutEffect(() => {
+    setCompositionActive(false);
   }, [segment.id]);
 
   // Push history only when the value differs from last pushed value
@@ -190,6 +198,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // segment navigation, copy source, TM match insertion, ...) must not be
   // repeated here: both handlers would fire and the action would run twice.
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // Candidate navigation/commit belongs to the IME. The local lifecycle
+    // state also covers browser events that report false between start/end.
+    if (compositionActive || isComposing(e)) return;
+
     // F8: Insert next missing tag
     if (e.key === 'F8') {
       e.preventDefault();
@@ -246,7 +258,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [currentOwnedMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
+  }, [compositionActive, currentOwnedMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {
@@ -419,6 +431,8 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             setEditingTarget(e.target.value);
           }}
           onKeyDown={handleKeyDown}
+          onCompositionStart={() => setCompositionActive(true)}
+          onCompositionEnd={() => setCompositionActive(false)}
           disabled={segment.locked}
           placeholder="Enter translation..."
           style={{
@@ -488,6 +502,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         }}
         onClose={autoComplete.close}
         position={autoComplete.position}
+        compositionActive={compositionActive}
       />
 
       {/* Toolbar */}
