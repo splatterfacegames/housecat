@@ -1515,7 +1515,7 @@ fn scan_text_part(
                 "DOCX XML error in {uri} at byte {event_start}: {error}"
             ))
         })?;
-        let namespace = resolved_namespace(resolved, uri)?;
+        let namespace = resolved_namespace(resolved, uri, graph_budget)?;
         let event_end = reader.buffer_position() as usize;
         match event {
             Event::Start(element) => {
@@ -1534,14 +1534,14 @@ fn scan_text_part(
                 }
                 let path = push_frame(
                     &mut stack,
-                    namespace,
+                    namespace.as_deref(),
                     local,
                     &element,
                     &reader,
                     uri,
                     graph_budget,
                 )?;
-                let word = namespace == Some(WORD_NS);
+                let word = namespace.as_deref() == Some(WORD_NS);
                 if word && local == b"p" && special_depth == 0 && field_depth == 0 {
                     if current_paragraph.is_some() {
                         return Err(invalid(format!("nested DOCX paragraph in {uri}")));
@@ -1561,7 +1561,7 @@ fn scan_text_part(
                 };
                 if special_depth == 0 && field_depth == 0 {
                     validate_story_element_v1(
-                        namespace,
+                        namespace.as_deref(),
                         local,
                         &stack,
                         current_paragraph.is_some(),
@@ -1689,8 +1689,8 @@ fn scan_text_part(
                 let local_name = element.local_name();
                 let local = local_name.as_ref();
                 graph_budget.reserve_scanner_bytes(element.len())?;
-                let path = empty_path(&mut stack, namespace, local, graph_budget)?;
-                let word = namespace == Some(WORD_NS);
+                let path = empty_path(&mut stack, namespace.as_deref(), local, graph_budget)?;
+                let word = namespace.as_deref() == Some(WORD_NS);
                 let opaque_kind = if word {
                     opaque_kind_v1(local, &element, &reader, uri)?
                 } else {
@@ -1698,7 +1698,7 @@ fn scan_text_part(
                 };
                 if special_depth == 0 && field_depth == 0 {
                     validate_story_element_v1(
-                        namespace,
+                        namespace.as_deref(),
                         local,
                         &stack,
                         current_paragraph.is_some(),
@@ -1941,7 +1941,7 @@ fn scan_text_part(
             }
             Event::End(element) => {
                 let local = element.local_name();
-                let word = namespace == Some(WORD_NS);
+                let word = namespace.as_deref() == Some(WORD_NS);
                 if word && local.as_ref() == b"t" {
                     let active = capture
                         .take()
@@ -1993,7 +1993,9 @@ fn scan_text_part(
                 let frame = stack
                     .pop()
                     .ok_or_else(|| invalid(format!("unbalanced DOCX XML in {uri}")))?;
-                if frame.namespace.as_deref() != namespace || frame.local != local.as_ref() {
+                if frame.namespace.as_deref() != namespace.as_deref()
+                    || frame.local != local.as_ref()
+                {
                     return Err(invalid(format!("DOCX XML frame mismatch in {uri}")));
                 }
                 if let Some(scope_at_start) = frame.opaque_field_scope {
@@ -2234,10 +2236,18 @@ fn qualified_name(namespace: Option<&[u8]>, local: &[u8]) -> String {
     }
 }
 
-fn resolved_namespace<'a>(result: ResolveResult<'a>, uri: &str) -> ParserResult<Option<&'a [u8]>> {
+fn resolved_namespace(
+    result: ResolveResult<'_>,
+    uri: &str,
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<Option<Vec<u8>>> {
     match result {
         ResolveResult::Unbound => Ok(None),
-        ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
+        ResolveResult::Bound(namespace) => {
+            let namespace = namespace.into_inner();
+            graph_budget.reserve_scanner_bytes(namespace.len())?;
+            Ok(Some(namespace.to_vec()))
+        }
         ResolveResult::Unknown(prefix) => Err(ParserError::Xml(format!(
             "DOCX member {uri} uses undeclared namespace prefix {}",
             String::from_utf8_lossy(&prefix)
@@ -3523,6 +3533,22 @@ mod tests {
                 DocxParagraphItemV1::TextSlot { source, .. }
             ] if source == "tail"
         ));
+    }
+
+    #[test]
+    fn source_graph_admits_sdt_table_cell_and_property_ancestry() {
+        let input = package_with_document_body(
+            r#"<w:sdt><w:sdtPr><w:alias w:val="catalog entry"/></w:sdtPr><w:sdtEndPr><w:rPr><w:b/></w:rPr></w:sdtEndPr><w:sdtContent><w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>structured source</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:sdtContent></w:sdt>"#,
+        );
+        let document = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
+        assert_eq!(document.paragraph_manifests_v1().len(), 1);
+        assert!(matches!(
+            document.paragraph_manifests_v1()[0].items.as_slice(),
+            [DocxParagraphItemV1::TextSlot { source, .. }] if source == "structured source"
+        ));
+        assert!(document.paragraph_manifests_v1()[0]
+            .paragraph_path
+            .contains("}tbl[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tc[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]"));
     }
 
     #[test]
