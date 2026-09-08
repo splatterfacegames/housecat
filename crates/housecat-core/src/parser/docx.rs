@@ -8,6 +8,14 @@ use quick_xml::reader::Reader;
 use zip::ZipArchive;
 
 use crate::models::FileFormat;
+
+#[path = "docx_preserved.rs"]
+mod preserved;
+
+pub use preserved::{
+    DocxArchiveLimits, DocxPackageMember, DocxParagraph, DocxPreservedDocument, DocxSpanEdit,
+    DocxStructureNotice, DocxTextSpan,
+};
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserError, ParserResult};
 
 /// DOCX parser
