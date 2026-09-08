@@ -130,7 +130,8 @@ text and structured code/placement findings. Generic export dispatch selects
 the DOCX verified writer from the typed binding and cannot route a DOCX target
 through the string-only `ParsedFile` writer. TM and MT may store or compare the
 derived plain text, but applying a suggestion is an authoring operation with an
-explicit destination Run; the serialization itself is never translation text.
+explicit destination text interval; the serialization itself is never
+translation text.
 
 The DOCX plain-text projection concatenates decoded `<t>` content in target
 order without trimming or Unicode normalization. Literal `<` and `&`, leading
@@ -142,7 +143,8 @@ read-only and deterministic, so it cannot become a second authority.
 For `Absent`, `DocxInline.nodes` is empty; the editor obtains source codes and
 the authoring skeleton through a separate read-only source projection. For
 `PresentEmpty`, `nodes` is the engine-derived structural-clear graph containing
-all required containers, codes, and anchors with no Text nodes. For
+all required containers, codes, anchors, and fixed occurrences with no Text
+nodes. For
 `PresentGraph`, `nodes` is the decoded stored graph. Thus consumers do not need
 to reinterpret the empty string, and the derived clear graph is never written
 as a second target value.
@@ -157,9 +159,10 @@ because the typed binding, rather than string sniffing, establishes its state.
 Legacy conversion is a separately frozen, file-atomic prerequisite. It must
 acquire immutable original package bytes and establish complete source-unit
 binding without a filename, paragraph ordinal, or first-match fallback. It then
-converts every nonempty target through the authoring API. `OnlyWritableRun` is
-automatic only when exactly one verified destination exists. Every other
-segment requires a reviewed `ExactRun` or rich graph decision. Only after all
+converts every nonempty target through the authoring API.
+`OnlyWritableTextInterval` is automatic only when exactly one verified
+code-free interval exists. Every other segment requires a reviewed
+`ExactTextInterval` or rich graph decision. Only after all
 units and target states validate does one transaction install the preserved
 identity, unit bindings, target graphs, and presence. If the original package,
 source reconciliation, target presence, or placement is missing or ambiguous,
@@ -192,8 +195,10 @@ DocxTargetSkeletonV1 {
     target_skeleton_sha256,
     containers: [DocxTargetContainerV1],
     text_templates: [DocxTargetTextTemplateV1],
+    text_intervals: [DocxTargetTextIntervalV1],
     opaque_codes: [DocxTargetOpaqueV1],
     fixed_anchors: [DocxTargetAnchorV1],
+    fixed_occurrences: [DocxTargetFixedOccurrenceV1],
     movement_zones: [DocxTargetMovementZoneV1],
     source_tree: [DocxSourceTargetNodeV1],
     capability: DocxTargetCapabilityV1,
@@ -201,7 +206,8 @@ DocxTargetSkeletonV1 {
 ```
 
 All arrays use XML document order. One-based positions in the container,
-opaque-code, and anchor catalogs are compact fragment references only. A
+opaque-code, anchor, and fixed-occurrence catalogs are compact fragment
+references only. A
 decoder immediately resolves them to the stable IDs below. Text-template and
 movement-zone positions are not serialized. No ordinal is a mutation identity.
 
@@ -218,6 +224,7 @@ DocxTargetContainerV1 {
     open_payload_sha256,
     close_payload_sha256,
     fixed_prefix_payload_sha256,
+    namespace_dependencies: [DocxNamespaceDependencyV1],
 }
 
 DocxTargetTextTemplateV1 {
@@ -227,13 +234,25 @@ DocxTargetTextTemplateV1 {
     source,
 }
 
+DocxTargetTextIntervalV1 {
+    interval_id,
+    source_run_id: exact Run container_id,
+    movement_zone_id,
+    left_boundary_id: optional code/anchor/fixed-occurrence ID,
+    right_boundary_id: optional code/anchor/fixed-occurrence ID,
+    source_span_ids: [span_id],
+}
+
 DocxTargetOpaqueV1 {
     code_id,
     kind: the accepted closed source enum,
     payload_sha256,
-    placement: RunContent | ParagraphContent | FixedSourcePosition,
+    placement: RunContent | MovablePointCode | ParagraphContent
+        | FixedSourcePosition,
     source_parent_id: optional container_id,
     movement_zone_id: optional stable zone ID,
+    carrier_run_id: optional exact Run container_id,
+    carrier_shell_payload_sha256: optional raw 32-byte digest,
 }
 
 DocxTargetAnchorV1 {
@@ -246,12 +265,24 @@ DocxTargetAnchorV1 {
     placement: FixedSourcePosition,
 }
 
+DocxTargetFixedOccurrenceV1 {
+    occurrence_id,
+    source_parent_id: optional container_id,
+    location: Node { node_path }
+        | Range { start_boundary_path, end_boundary_path },
+    payload_sha256,
+    source_left_neighbor_id: optional container/text-template/code/anchor/
+        fixed-occurrence ID,
+    source_right_neighbor_id: optional container/text-template/code/anchor/
+        fixed-occurrence ID,
+}
+
 DocxTargetMovementZoneV1 {
     movement_zone_id,
     source_parent: Paragraph | FixedSemanticContainer(container_id)
         | Run(container_id),
-    left_boundary_id: optional anchor/code ID,
-    right_boundary_id: optional anchor/code ID,
+    left_boundary_id: optional anchor/code/fixed-occurrence ID,
+    right_boundary_id: optional anchor/code/fixed-occurrence ID,
 }
 
 DocxSourceTargetNodeV1 =
@@ -259,13 +290,27 @@ DocxSourceTargetNodeV1 =
   | TextTemplate(span_id)
   | Opaque(code_id)
   | Anchor(anchor_id)
-  | FixedTemplate(payload_sha256)
+  | FixedOccurrence(occurrence_id)
+
+DocxNamespaceDependencyV1 {
+    prefix: Default | Named(exact prefix),
+    namespace_uri,
+    use_site: ElementName | AttributeName | McIgnorable
+        | QNameAttribute { attribute expanded name },
+}
 
 DocxTargetCapabilityV1 =
     Editable
   | LockedVisibleOpaque { codes: [(code_id, kind)] }
   | InvalidAnchorTopology { canonical_code }
+  | InvalidFixedOccurrenceTopology { canonical_code }
 ```
+
+Namespace dependencies are unique by the complete typed tuple. Catalog order
+is bytewise by prefix kind (`Default` first), named prefix, namespace URI,
+use-site tag, and QName attribute expanded name, with absent fields sorting
+before present fields. This order is the digest order and does not depend on a
+map iterator.
 
 Container and anchor IDs are respectively `docx-container:v1:` and
 `docx-anchor:v1:` followed by lowercase hex SHA-256 of these transcripts:
@@ -281,6 +326,40 @@ LP(part URI UTF-8) || LP(node path UTF-8)
 The framed identity prevents delimiter collisions while retaining package and
 namespace-aware path binding.
 
+Fixed occurrence IDs use prefix `docx-fixed:v1:` plus lowercase hex SHA-256 of:
+
+```text
+LP("HOUSECAT-DOCX-FIXED-OCCURRENCE-ID") || U64(1) ||
+LP(package digest raw 32 bytes) || LP(part URI UTF-8) ||
+LP(paragraph path UTF-8) || LP(parent node path UTF-8) ||
+location:
+  Node: byte 1 || LP(node path UTF-8)
+  Range: byte 2 || LP(start boundary path UTF-8) ||
+        LP(end boundary path UTF-8)
+```
+
+Byte offsets and target order are not identity.
+
+Text interval IDs use prefix `docx-text-interval:v1:` plus lowercase hex
+SHA-256 of exactly:
+
+```text
+LP("HOUSECAT-DOCX-TEXT-INTERVAL-ID") || U64(1) ||
+LP(package digest raw 32 bytes) || LP(part URI UTF-8) ||
+LP(Run node path UTF-8) || optional(left code/anchor/fixed occurrence ID) ||
+optional(right code/anchor/fixed occurrence ID)
+```
+
+No source text ordinal participates. Empty intervals on opposite sides of a
+code remain distinct because their boundary identities differ.
+
+An interval is writable when its enclosing Run has a compatible verified
+`w:t` shell, its two boundaries and movement zone are editable, and the unit
+capability is `Editable`. An interval can have zero source spans: a Run with a
+verified shell elsewhere may accept translated text before or after a code.
+Such empty intervals still count for `OnlyWritableTextInterval`, preventing a
+plain producer from guessing which side of a code receives its text.
+
 Run and hyperlink start/end spelling, run properties, paragraph properties,
 and other noneditable fixed fragments remain private immutable byte ranges.
 The public hashes let a verifier prove it selected the same templates without
@@ -289,7 +368,7 @@ verified `w:t` shells and their source Runs; they are immutable writer
 resources, not exact-once target tokens. Every source graph text slot and
 opaque code occurs exactly once in `source_tree`. Every rendered paragraph
 child is either represented by a container, source text template, opaque code,
-fixed anchor, or a fixed template range. Skeleton construction rejects
+fixed anchor, or a stable fixed occurrence. Skeleton construction rejects
 overlap, gaps in rendered coverage, duplicate XML identities, unmatched
 relationship IDs, and ranges that cannot be classified.
 
@@ -301,8 +380,19 @@ their source parent and boundary position while their admitted child Runs may
 reorder inside them. Empty `proofErr` and the accepted custom-XML range markers
 are fixed anchors, with their exact type/ID topology validated. Any admitted
 source wrapper that the skeleton cannot assign to a typed container, anchor,
-opaque payload, or fixed template makes the unit noneditable; it is never
+opaque payload, or fixed occurrence makes the unit noneditable; it is never
 flattened away.
+
+Every fixed occurrence has an exact source parent and records its source
+neighbors as identity evidence. An occurrence between movable children becomes
+a movement-zone boundary, stays between the resulting left and right zones,
+and is exposed as a required typed `<f>` boundary token. Children may reorder
+inside either zone, so the occurrence need not remain adjacent to the same
+movable child; no Run or code can cross it. Property ranges wholly inside a
+container remain in that container's hashed prefix/suffix template instead of
+becoming interstitial occurrences. If the builder cannot assign a unique
+parent and gap, the unit is noneditable. A raw hash without occurrence and gap
+identity is never sufficient.
 
 A writable `w:t` shell admits its exact namespace-qualified element name and
 the closed attribute set required by the accepted source parser. `xml:space`
@@ -312,6 +402,44 @@ locks that Run. Multiple source text templates in one Run must have compatible
 shells after excluding the derived `xml:space` value. Otherwise that Run is not
 writable until a later target node can select an exact shell. This prevents a
 deterministic-looking “first shell” choice from dropping semantics.
+
+Moved and cloned wrappers cannot assume that their source ancestor namespace
+declarations remain in scope. Skeleton construction inventories every namespace
+dependency in the wrapper, fixed properties, and retained opaque descendants:
+prefixes in element and attribute names; the default element namespace;
+`mc:Ignorable` prefix lists; and each attribute value admitted by a closed rule
+as QName-valued. Unprefixed attributes never inherit the default namespace.
+An unknown namespace-sensitive attribute value locks movement or cloning of
+that wrapper.
+
+Graph validation computes the destination in-scope namespace map before it
+creates a write plan. A dependency already bound to the same URI needs no
+change. An unbound or differently bound prefix may be declared locally on the
+moved/cloned wrapper only when the closed namespace rules prove that shadowing
+preserves every expanded element name, expanded attribute name,
+`mc:Ignorable` token, QName-valued attribute, and opaque descendant. The URI
+and prefix must come from the verified source catalog; targets never supply
+either. Reserved `xml`/`xmlns` misuse, a default-namespace conflict whose local
+shadow cannot be proven safe, an unclassified QName value, or any dependency
+that cannot be closed returns
+`NamespaceClosureConflict` before `VerifiedDocxWritePlanV1` exists.
+If the copied start tag already declares the prefix, that exact local binding
+must satisfy the dependency; injection never creates a duplicate namespace
+attribute or rewrites the local declaration.
+
+Permitted declaration injection is an explicit wrapper mutation. The skeleton
+continues to hash the exact imported open tag. The private write plan records
+`DocxNamespaceClosurePatchV1 { wrapper_source_id, destination_parent:
+Paragraph(paragraph_path) | Container(container_id), ordered_declarations,
+rendered_open_sha256 }`. Declarations sort by prefix
+bytes with the default declaration first and are XML-escaped into the copied
+start tag immediately before its original close delimiter. No existing
+declaration is removed or rewritten. `rendered_open_sha256` is SHA-256 of the
+complete rendered start-tag bytes after those insertions. The independent
+oracle resolves the
+staged source and output trees and proves equality of every cataloged expanded
+name and namespace-sensitive value; checking XML well-formedness alone is not
+sufficient.
 
 `FixedSourcePosition` means the node remains in its original gap between
 movable source nodes. Version 1 never moves bookmark, comment, permission, or
@@ -340,12 +468,11 @@ miss or mismatch regenerates or fails, never substitutes a partial catalog.
 
 ## Canonical target fragment
 
-`DocxTargetFragmentV1` is a UTF-8 XML fragment with four unnamespaced element
+`DocxTargetFragmentV1` is a UTF-8 XML fragment with five unnamespaced element
 forms:
 
 ```xml
-<c id="1"><c id="2"><t>Bonjour </t><x id="3"/><t>monde</t></c></c>
-<a id="1"/>
+<c id="1"><c id="2"><t>Bonjour </t><x id="3"/><t>monde</t></c></c><f id="1"/><a id="1"/>
 ```
 
 In this example catalog entry `c:1` is a Hyperlink and `c:2` is its Run.
@@ -354,12 +481,19 @@ In this example catalog entry `c:1` is a Hyperlink and `c:2` is its Run.
 - `<t>TEXT</t>` is translated text allocated to its enclosing Run.
 - `<x id="N"/>` references one opaque-code entry.
 - `<a id="N"/>` references one fixed-anchor entry.
+- `<f id="N"/>` references one stable fixed-occurrence entry.
 
-The container, opaque-code, and anchor index spaces are separate. `N` is
+The container, opaque-code, anchor, and fixed-occurrence index spaces are
+separate. `N` is
 one-based ASCII decimal without a sign, leading zero, whitespace, or overflow.
-`c`, `x`, and `a` have exactly one double-quoted `id` attribute. `t` has no
+`c`, `x`, `a`, and `f` have exactly one double-quoted `id` attribute. `t` has no
 attributes or children and is legal only directly inside a Run container. A
 Run without at least one verified source text template cannot contain `t`.
+An `x` classified as `RunContent` is legal only inside its source Run. An `x`
+classified as `MovablePointCode` is legal either there or as a child of the
+same anchor-delimited paragraph, Hyperlink, or fixed semantic container zone;
+the latter spelling requests its verified carrier Run. ParagraphContent and
+FixedSourcePosition codes follow their catalog placement exactly.
 There is no namespace, extra attribute, comment, processing instruction,
 CDATA section, or child form beyond the grammar. DOCTYPE and entity
 declarations are forbidden. Only predefined XML entities and valid numeric
@@ -368,7 +502,7 @@ character references are accepted during parsing.
 Canonical serialization adds no whitespace. It escapes text `&`, `<`, `>`, and
 carriage return as `&amp;`, `&lt;`, `&gt;`, and `&#xD;`; every other valid XML
 character is literal UTF-8. `<t>` and `<c>` always use separate start and end
-tags, including when empty. `<x>` and `<a>` always use `/>`. Adjacent `t`
+tags, including when empty. `<x>`, `<a>`, and `<f>` always use `/>`. Adjacent `t`
 nodes in one Run are merged by the canonicalizer. The decoder re-encodes the
 typed graph and requires byte equality, so alternate quotes, entity spellings,
 attribute order, adjacent text spellings, or tag spellings cannot create two
@@ -439,6 +573,9 @@ DocxTargetNodeV1 =
         anchor_id,
         role,
     }
+  | FixedOccurrence {
+        occurrence_id,
+    }
 ```
 
 `destination_run_id` is filled from the enclosing decoded Run and must equal
@@ -448,10 +585,12 @@ attribute.
 
 Validation is atomic and applies these rules:
 
-1. Every skeleton container, opaque code, and exposed anchor occurs exactly
-   once. Unknown, duplicate, missing, cross-kind, and cross-unit references
-   fail. Every source text template remains covered by the immutable skeleton,
-   but target text is not an exact-once source-slot reference.
+1. Every skeleton container, opaque code, exposed anchor, and fixed occurrence
+   occurs exactly once. Unknown, duplicate, missing, cross-kind, and cross-unit
+   references fail. Every source text template remains covered by the immutable
+   skeleton, but target text is not an exact-once source-slot reference.
+   Fixed-occurrence tokens must remain between their cataloged left and right
+   movement zones; their raw bytes never come from the target.
 2. Parentage must match the closed namespace-aware container grammar. Hyperlinks
    never nest. Runs never nest and are the only containers that contain target
    text and RunContent codes. Fixed semantic containers keep their source
@@ -467,16 +606,22 @@ Validation is atomic and applies these rules:
    container, or within a Hyperlink. They may enter or leave a Hyperlink only
    under the same semantic parent, which moves the hyperlink boundary without
    changing or fabricating its relationship ID. A Hyperlink must contain at
-   least one Run in an edited graph; an empty source Hyperlink remains a fixed
-   template instead of an editable container.
-5. `RunContent` opaque codes occur inside a Run. `ParagraphContent` codes occur
-   at paragraph level. `FixedSourcePosition` codes and anchors remain in their
-   recorded source gap. Placement comes from actual source ancestry and cannot
-   be weakened by the opaque kind name alone.
+   least one rendered Run in an edited graph; a verified point-code carrier
+   counts because it renders as a Run. An empty source Hyperlink is cataloged
+   as a stable fixed occurrence instead of an editable container.
+5. `RunContent` opaque codes occur inside their source Run.
+   `MovablePointCode` may remain there or become a sibling carrier atom in the
+   same movement zone. Its carrier uses the cataloged source Run shell and
+   properties, so moving a footnote/comment reference, tab, break, or symbol
+   never silently adopts a sibling style. `ParagraphContent` codes occur at
+   paragraph level. `FixedSourcePosition` codes and anchors remain in their
+   recorded source gap. Placement comes from actual source ancestry and a
+   closed kind-specific rule; a kind name alone cannot weaken it.
 6. A movable node keeps its skeleton `movement_zone_id`. Reordering is legal
    only among nodes in the same zone. Entering or leaving a Hyperlink is legal
    only when source and destination are in the same anchor-delimited paragraph
-   zone; it cannot carry a Run across an anchor or fixed-position opaque code.
+   zone; it cannot carry a Run or point-code carrier across an anchor,
+   fixed occurrence, or fixed-position opaque code.
 7. Paired anchors retain the same start/end identity, occur once each, start
    before end, and remain at their source positions. Reversed, unmatched,
    duplicated, crossing, or ambiguous pairs make target editing unsupported.
@@ -486,6 +631,26 @@ Validation is atomic and applies these rules:
    run properties, drawing data, field instructions, or object bytes.
 9. A graph may reorder all movable nodes subject to these structural rules.
    There is no comparison against source item order and no positional fallback.
+
+`MovablePointCode` is admitted only for the closed point kinds tab, positional
+tab, line/page/column break, carriage return, no-break/soft hyphen, symbol,
+footnote/endnote/comment reference or marker, separators, and rendered page
+break. Its source Run must have a clone-safe wrapper: all Run attributes and
+properties are retained by the catalog, no unique/range identity would be
+duplicated, no fixed occurrence or anchor is crossed, the raw code is complete,
+and namespace closure succeeds. The carrier emits one cloned source Run shell
+containing only that exact raw code. A code failing those proofs remains
+`RunContent`; attempting to detach it is `UnsupportedPointCodeCarrier`, not a
+whole-Run guess. Composite or identity-bearing Run splitting remains a named
+future graph capability and must stay in the full-delivery matrix rather than
+be reported as supported point-code movement.
+
+For example, source `[bold Run A: "Click "][regular Run B: "here" +
+footnoteReference]` can author target `[Run B: translated "here"][Run A:
+translated "Click "][carrier using Run B template: exact footnoteReference]`.
+The footnote code occurs once, after the reordered phrase, while its regular
+Run properties remain exact. The source-normalized graph keeps the reference
+inside Run B, so this edited carrier form is not mistaken for a byte no-op.
 
 These rules permit Japanese, Arabic, and other target-language reordering while
 retaining every imported identity. They do not promise arbitrary Word XML
@@ -542,6 +707,7 @@ DocxTargetDraftNodeV1 =
     }
   | OpaqueCode { code_id }
   | FixedAnchor { anchor_id }
+  | FixedOccurrence { occurrence_id }
 
 DocxTargetAuthoringContextV1 {
     segment_id,
@@ -575,8 +741,8 @@ Plain-string producers use an explicit placement API:
 
 ```text
 DocxPlainTextPlacementV1 =
-    OnlyWritableRun
-  | ExactRun { run_id }
+    OnlyWritableTextInterval
+  | ExactTextInterval { interval_id }
 
 author_docx_plain_target_v1(
     context,
@@ -586,11 +752,13 @@ author_docx_plain_target_v1(
 ) -> Result<CanonicalDocxTargetStateV1, DocxTargetError>
 ```
 
-`OnlyWritableRun` succeeds only when exactly one Run backed by a verified text
-template can accept text. `ExactRun` assigns the complete string to that Run.
-Both operations emit all required containers, codes, and anchors in their
-source structural positions and leave other Runs text-empty. There is no
-“first Run” heuristic. A producer without enough placement information
+`OnlyWritableTextInterval` succeeds only when the unit has exactly one writable
+interval between required code/anchor/fixed-occurrence boundaries.
+`ExactTextInterval` assigns the complete string to that exact interval. Both
+operations emit all required containers, codes, anchors, and fixed gaps in
+their source structural positions and leave other intervals text-empty. There
+is no “first Run,” “first gap,” or before/after-code heuristic. A producer
+without enough placement information
 receives `AmbiguousTextPlacement` and performs no edit. Rich editor operations
 may author arbitrary Text nodes within writable Runs, including redistribution
 and reordering which a plain-string producer cannot express.
@@ -644,19 +812,34 @@ U64(container_count) || for each container in document order:
   LP(open_payload_sha256 raw 32 bytes) ||
   LP(close_payload_sha256 raw 32 bytes) ||
   LP(fixed_prefix_payload_sha256 raw 32 bytes) ||
+  U64(namespace_dependency_count) || each namespace dependency as defined below ||
 U64(text_template_count) || for each template in document order:
   LP(span_id UTF-8) || LP(source_run_id UTF-8) ||
   LP(shell_payload_sha256 raw 32 bytes) || LP(source UTF-8) ||
+U64(text_interval_count) || for each interval in document order:
+  LP(interval_id UTF-8) || LP(source_run_id UTF-8) ||
+  LP(movement_zone_id UTF-8) || optional(left boundary ID UTF-8) ||
+  optional(right boundary ID UTF-8) || U64(source_span_count) ||
+  each LP(source span ID UTF-8) in document order ||
 U64(opaque_count) || for each opaque code in document order:
   LP(code_id UTF-8) || LP(canonical source kind UTF-8) ||
   LP(payload_sha256 raw 32 bytes) ||
-  byte(placement: RunContent=1, ParagraphContent=2, FixedSourcePosition=3) ||
+  byte(placement: RunContent=1, MovablePointCode=2, ParagraphContent=3,
+       FixedSourcePosition=4) ||
   optional(source_parent_id UTF-8) || optional(movement_zone_id UTF-8) ||
+  optional(carrier_run_id UTF-8) ||
+  optional(carrier_shell_payload_sha256 raw 32 bytes) ||
 U64(anchor_count) || for each anchor in document order:
   LP(anchor_id UTF-8) || LP(node_path UTF-8) || LP(canonical kind UTF-8) ||
   byte(role: Singleton=1, Start=2, End=3) || optional(pair_id UTF-8) ||
   optional(source_parent_id UTF-8) ||
   LP(payload_sha256 raw 32 bytes) || byte(FixedSourcePosition=1) ||
+U64(fixed_occurrence_count) || for each occurrence in source order:
+  LP(occurrence_id UTF-8) || optional(source_parent_id UTF-8) ||
+  byte(location: Node=1, Range=2) || LP(first path UTF-8) ||
+  optional(second path UTF-8) || LP(payload_sha256 raw 32 bytes) ||
+  optional(source left neighbor ID UTF-8) ||
+  optional(source right neighbor ID UTF-8) ||
 U64(zone_count) || for each movement zone in document order:
   LP(movement_zone_id UTF-8) ||
   byte(parent: Paragraph=1, FixedSemanticContainer=2, Run=3) ||
@@ -667,12 +850,19 @@ U64(source_tree_root_count) || each source_tree root recursively:
   TextTemplate: byte 2 || LP(span_id UTF-8)
   Opaque: byte 3 || LP(code_id UTF-8)
   Anchor: byte 4 || LP(anchor_id UTF-8)
-  FixedTemplate: byte 5 || LP(payload_sha256 raw 32 bytes) ||
+  FixedOccurrence: byte 5 || LP(occurrence_id UTF-8) ||
 capability:
   Editable: byte 1
   LockedVisibleOpaque: byte 2 || U64(code_count) || for each in document order:
     LP(code_id UTF-8) || LP(kind UTF-8)
   InvalidAnchorTopology: byte 3 || LP(canonical diagnostic code UTF-8)
+  InvalidFixedOccurrenceTopology: byte 4 || LP(canonical diagnostic code UTF-8)
+
+namespace dependency:
+  byte(prefix: Default=1, Named=2) || optional(named prefix UTF-8) ||
+  LP(namespace URI UTF-8) ||
+  byte(use: ElementName=1, AttributeName=2, McIgnorable=3,
+       QNameAttribute=4) || optional(attribute expanded name UTF-8)
 ```
 
 The skeleton packet must freeze the complete canonical strings for source
@@ -767,14 +957,15 @@ length, changed paragraph count, and `changed`.
 ## Writer behavior
 
 For an absent unit the writer copies its complete original paragraph range. For
-present-empty it retains the source container/code/anchor tree and exact raw
+present-empty it retains the source container/code/anchor/fixed-occurrence tree and exact raw
 payloads, emits no target text, and changes only the necessary text-tag
 ranges. For a present graph it renders the verified target tree:
 
-- paragraph properties and fixed template ranges remain exact;
+- paragraph properties and fixed-occurrence ranges remain exact;
 - each container uses the original namespace-aware wrapper, run properties,
   relationship ID, and other immutable template bytes identified by the
-  skeleton;
+  skeleton; its start tag changes only by an already verified namespace-closure
+  declaration patch;
 - text is XML-escaped and allocated to its enclosing Run through a verified
   source `w:t` shell template;
 - every opaque payload and fixed anchor is copied from its exact original byte
@@ -787,7 +978,22 @@ shell when code interleaving requires another target text node. It copies the
 shell's namespace spelling and fixed attributes, changes only its escaped text,
 and derives `xml:space` deterministically from the exact target text. A Run with
 no verified source text shell cannot receive target text. The writer does not
-synthesize arbitrary prefixes, properties, relationships, fields, or objects.
+synthesize arbitrary prefixes or URIs, properties, relationships, fields, or
+objects; it applies only source-cataloged namespace closure declarations from
+the private plan.
+
+A detached `MovablePointCode` renders as one carrier Run cloned from its
+cataloged source Run shell and properties, with the raw point-code payload as
+its sole content. The carrier receives the same prevalidated namespace-closure
+treatment as a moved Run. The original Run container still occurs exactly once
+for its target text and other content; the carrier is a derived wrapper, not a
+second source Run identity. A non-clone-safe carrier never reaches this writer.
+
+Fixed occurrences are inserted once at the position of their verified `<f>`
+tokens after movable children have been arranged within each zone. The
+validator has already proved that each token separates its cataloged zones.
+Their raw bytes never come from the target graph and never follow a Run across
+a boundary.
 
 If every unit is absent, output bytes equal the original package exactly. For
 `Editable` units, the same exact-byte no-op applies when all present states
@@ -801,7 +1007,8 @@ and embedded objects must remain exact.
 
 Equality uses an engine-derived canonical source target graph: within each Run,
 adjacent source text templates are concatenated only when no opaque code or
-anchor separates them; containers, codes, anchors, and movement zones retain
+anchor or fixed occurrence separates them; containers, codes, anchors, fixed
+occurrences, and movement zones retain
 their source identity and order. This is a comparison oracle, not another
 stored target. It lets a canonical target omit source span boundaries while
 still proving that copying the original paragraph bytes is correct.
@@ -837,8 +1044,11 @@ InvalidContainerParent
 UnbalancedContainer
 UnbalancedAnchorPair
 UnsupportedAnchorTopology
+UnsupportedFixedOccurrenceTopology
 UnsupportedMovement
+UnsupportedPointCodeCarrier
 UnsupportedVisibleOpaque
+NamespaceClosureConflict
 AmbiguousTextPlacement
 LegacyOriginalUnavailable
 LegacySourceReconciliationFailed
@@ -870,11 +1080,14 @@ order. Shared choke points and version allocation remain L00-owned.
 
 1. **Skeleton and capability inventory.** Extend only the preserved DOCX engine
    with private byte ranges and public typed catalogs. Freeze the complete
-   skeleton transcript, placement classes, fixed-anchor list, visible-opaque
-   classifier, limits, and independent digest oracle. Do not add a writer.
+   skeleton transcript, text intervals, fixed-occurrence gaps, point-code
+   carrier eligibility, namespace dependencies, placement classes,
+   fixed-anchor list, visible-opaque classifier, limits, and independent digest
+   oracle. Do not add a writer.
 2. **Pure target codec.** Implement the fragment parser, canonical encoder,
-   stable-ID resolution, multiplicity, parentage, pairing, movement validation,
-   typed content projection, target digest, and property-based/fuzz tests. It
+   stable-ID resolution, multiplicity, parentage, pairing, movement and
+   namespace-closure validation, typed content projection, target digest, and
+   property-based/fuzz tests. It
    takes a skeleton value and has no database or filesystem access. Projection
    tests prove dispatch uses a verified format binding rather than target-text
    sniffing.
@@ -895,6 +1108,7 @@ order. Shared choke points and version allocation remain L00-owned.
    legacy targets, and cancellation after the last validation. No target is
    decoded or discarded during conversion.
 6. **Writer engine.** Implement paragraph template rendering, exact no-op,
+   fixed-gap injection, safe point-code carriers, namespace declaration patches,
    staged validation, atomic publication, output receipts, and independent
    OPC/XML oracle fixtures. Keep it callable only with verified coverage and a
    file lease.
@@ -923,6 +1137,20 @@ The skeleton and codec corpus includes independently authored fixtures for:
 - multiple `w:t` slots in one Run, empty slots, whitespace preservation, tabs,
   line/page/column breaks, symbols, note/comment references, fields, drawings,
   embedded objects, and rendered page breaks;
+- a Run with text on both sides of a point code, proving its two stable text
+  interval IDs differ; plain authoring without an interval is ambiguous and
+  each explicit interval places text on the requested side only;
+- `[bold Run A: "Click "][regular Run B: "here" + footnoteReference]`
+  reordered so the reference becomes a verified regular-style carrier after
+  A, plus an unsafe identity-bearing Run whose carrier request fails;
+- fixed raw occurrences before, between, and after sibling Runs; within-zone
+  reorder succeeds, crossing the interstitial occurrence fails, and every raw
+  occurrence remains at its exact parent/gap once;
+- a moved Run whose `w` prefix is declared only on its source ancestor; default
+  element namespace versus unprefixed attribute cases; `mc:Ignorable` with
+  multiple prefix tokens; an admitted QName-valued attribute; destination
+  prefix conflicts that are safe to shadow; and unclassified/conflicting cases
+  that fail before write-plan creation;
 - headers, footers, tables, footnotes, SDTs, paragraph/run properties, paired
   bookmarks/comments/permissions, fixed anchors, and an opaque-only paragraph;
 - Japanese and RTL Run reorder inside fixed-anchor zones, plus attempted Run
@@ -934,7 +1162,8 @@ The skeleton and codec corpus includes independently authored fixtures for:
   subtree with visible text; absence is byte-exact, while clear, identical, and
   edited present states all return `UnsupportedVisibleOpaque`;
 - missing, duplicate, wrong-kind, cross-unit, zero, signed, leading-zero, and
-  overflowing references; missing/extra containers and codes; bad parents;
+  overflowing references; missing/extra containers, codes, anchors, and fixed
+  occurrences; bad parents;
   nested hyperlinks/runs; reversed/crossing pairs; movement across fixed
   anchors; malformed XML, DTD, undefined entities, invalid characters,
   comments, PI, CDATA, and synthetic-root collisions; and
@@ -969,8 +1198,9 @@ Typed consumer tests also prove that:
   grammar, remains exact plain text through close/reopen and backup/restore;
 - a malformed DOCX-bound target fails rather than becoming plain text;
 - absent and present-empty both have empty plain text but distinct presence;
-- TM stores or matches derived plain text and must use an explicit Run placement
-  to apply it, while QA receives both plain text and structural findings; and
+- TM stores or matches derived plain text and must use an explicit text-interval
+  placement to apply it, while QA receives both plain text and structural
+  findings; and
 - no desktop, headless, CLI, MCP, or generic export path sends a DOCX target to
   the string-only `ParsedFile` writer.
 
@@ -981,6 +1211,8 @@ Writer oracles assert:
   edits;
 - exact hashes for every untouched member, paragraph range, code payload,
   relationship part, style, media, embedded object, header/footer, and note;
+- expanded-name and namespace-sensitive-value equality for every moved/cloned
+  wrapper, including deterministic declaration patch hashes;
 - independent XML/OPC rejection of every malformed output mutation; and
 - destination sentinel preservation for every validation and I/O failure.
 
@@ -989,7 +1221,8 @@ Writer oracles assert:
 Before implementation, L00 and independent review must freeze:
 
 - the exact skeleton catalog and byte transcript, including the complete fixed
-  anchor and placement classification;
+  anchor, fixed-occurrence/gap, text-interval, point-carrier, namespace
+  dependency, and placement classification;
 - the canonical fragment grammar and whether each movement class is sufficient
   for the accepted native fixture corpus;
 - the target-presence, operation, revision, draft, export-lease, and preserved
@@ -1009,3 +1242,7 @@ return formats outside ordinary DOCX, PDF layout reconstruction, and
 proprietary client package handback remain separately tracked. This proposal
 establishes a safe target graph and writer path only after its freeze gates and
 implementation slices pass independent review.
+Identity-bearing or composite Runs which cannot satisfy the safe point-code
+carrier proof remain a separate full-delivery graph extension and an explicit
+negative acceptance row; their limitation cannot be generalized into a claim
+that all DOCX point-code movement is complete.
