@@ -1148,27 +1148,27 @@ impl HousecatMcp {
     // -- QA ----------------------------------------------------------------
 
     async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::core::QaEngine;
-        use housecat_core::db::SegmentRepository;
-        use housecat_core::models::QaProfile;
-
-        let repo = SegmentRepository::new(&self.rt.db);
-        let engine = QaEngine::new(QaProfile::default());
+        use housecat_core::services::qa;
 
         if let Some(raw) = opt_str(params, "segment_id") {
             let id = Uuid::parse_str(&raw).map_err(invalid)?;
-            let segment = repo
-                .get_segment(&id)
+            let db = Arc::clone(&self.rt.db);
+            let result = tokio::task::spawn_blocking(move || qa::run_segment_qa(&db, &id, None))
+                .await
                 .map_err(internal)?
-                .ok_or_else(|| invalid("Segment not found"))?;
-            return Self::ok(engine.check_segment(&segment));
+                .map_err(internal)?;
+            return Self::ok(result);
         }
 
         let project_id = self.project_id(params, &["project_id"]).await?;
-        let segments = repo
-            .list_segments_by_project(&project_id)
-            .map_err(internal)?;
-        Self::ok(engine.check_batch(&segments))
+        let db = Arc::clone(&self.rt.db);
+        let result = tokio::task::spawn_blocking(move || {
+            qa::run_project_qa(&db, &project_id, None)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Self::ok(result)
     }
 
     // -- character cards ---------------------------------------------------
@@ -2266,6 +2266,99 @@ mod tests {
         mcp.dispatch("file_import", &import_params(&project_id, &file)).await.unwrap();
         let segment_id = imported_segments(&mcp, &project_id)[0].id;
         (dir, mcp, project_id, segment_id)
+    }
+
+    #[tokio::test]
+    async fn mcp_qa_uses_stored_profile_and_selected_glossary() {
+        use housecat_core::db::{GlossaryRepository, ProjectRepository, SegmentRepository};
+        use housecat_core::models::{
+            FileFormat, FileStats, Glossary, GlossaryEntry, LanguageCode, ProjectFile, QaCategory,
+            QaProfile, QaRule, QaRuleSettings, QaSeverity, Segment,
+        };
+
+        let dir = TempDir::new("qa-contract");
+        let (mcp, project_id) = server_with_project(dir.path());
+        let glossary_id = Uuid::new_v4();
+
+        let project_repo = ProjectRepository::new(&mcp.rt.db);
+        let mut project = project_repo
+            .get_project(&project_id)
+            .expect("read project")
+            .expect("project exists");
+        project.settings.glossary_ids = vec![glossary_id];
+        project.settings.qa_profile = QaProfile {
+            name: "Stored QA".to_owned(),
+            rules: vec![QaRule {
+                id: "missing_terminology".to_owned(),
+                name: "Stored terminology".to_owned(),
+                category: QaCategory::Terminology,
+                severity: QaSeverity::Error,
+                enabled: true,
+                settings: QaRuleSettings::default(),
+            }],
+            auto_check: true,
+            block_on_error: true,
+            block_on_warning: false,
+        };
+        project_repo
+            .update_project(&project)
+            .expect("update project");
+
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "qa.txt".to_owned(),
+            format: FileFormat::Txt,
+            relative_path: PathBuf::from("qa.txt"),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: Default::default(),
+        };
+        project_repo.add_file(&file).expect("project file");
+
+        let mut segment = Segment::new(file.id, project_id, 0, "猫".to_owned());
+        segment.target = "kitten".to_owned();
+        SegmentRepository::new(&mcp.rt.db)
+            .create_segment(&segment)
+            .expect("segment");
+
+        let mut glossary = Glossary::new(
+            "Selected".to_owned(),
+            LanguageCode::new("ja").expect("source locale"),
+            LanguageCode::new("en").expect("target locale"),
+        );
+        glossary.id = glossary_id;
+        let glossary_repo = GlossaryRepository::new(&mcp.rt.db);
+        glossary_repo.create_glossary(&glossary).expect("glossary");
+        glossary_repo
+            .add_entry(&GlossaryEntry::new(
+                glossary_id,
+                "猫".to_owned(),
+                "cat".to_owned(),
+            ))
+            .expect("glossary entry");
+
+        let params = json!({"segment_id": segment.id.to_string()})
+            .as_object()
+            .expect("object")
+            .clone();
+        let response = mcp.dispatch("qa_check", &params).await.expect("MCP QA");
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(result).expect("response JSON");
+        let body: Value = serde_json::from_str(
+            wire["content"][0]["text"]
+                .as_str()
+                .expect("text response"),
+        )
+        .expect("QA JSON");
+
+        assert_eq!(body["issues"][0]["rule_id"], "missing_terminology");
+        assert_eq!(body["issues"][0]["severity"], "error");
+        assert_eq!(body["issues"][0]["suggestion"], "cat");
     }
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {
