@@ -1,0 +1,115 @@
+{
+  "schema": "ledger-contract-v2.1",
+  "rival": "crowdin",
+  "base_commit": "30bca26",
+  "inventory_rows": 424,
+  "original_inventory_ids": [
+    "crowdin-cap-1",
+    "crowdin-cap-10",
+    "crowdin-cap-11",
+    "crowdin-cap-2",
+    "crowdin-cap-3",
+    "crowdin-cap-4",
+    "crowdin-cap-5",
+    "crowdin-cap-6",
+    "crowdin-cap-7",
+    "crowdin-cap-8",
+    "crowdin-cap-9",
+    "crowdin-scenario-1-1",
+    "crowdin-scenario-1-2",
+    "crowdin-scenario-1-3",
+    "crowdin-scenario-1-4",
+    "crowdin-scenario-1-5",
+    "crowdin-scenario-1-6",
+    "crowdin-scenario-1-7",
+    "crowdin-scenario-2-1",
+    "crowdin-scenario-2-2",
+    "crowdin-scenario-2-3",
+    "crowdin-scenario-2-4",
+    "crowdin-scenario-2-5",
+    "crowdin-scenario-3-1",
+    "crowdin-scenario-3-2",
+    "crowdin-scenario-3-3",
+    "crowdin-scenario-3-4",
+    "crowdin-scenario-4-1",
+    "crowdin-scenario-4-2",
+    "crowdin-scenario-4-3",
+    "crowdin-scenario-4-4",
+    "crowdin-scenario-4-5",
+    "crowdin-scenario-5-1",
+    "crowdin-scenario-5-10",
+    "crowdin-scenario-5-11",
+    "crowdin-scenario-5-12",
+    "crowdin-scenario-5-13",
+    "crowdin-scenario-5-14",
+    "crowdin-scenario-5-15",
+    "crowdin-scenario-5-16",
+    "crowdin-scenario-5-17",
+    "crowdin-scenario-5-18",
+    "crowdin-scenario-5-19",
+    "crowdin-scenario-5-2",
+    "crowdin-scenario-5-3",
+    "crowdin-scenario-5-4",
+    "crowdin-scenario-5-5",
+    "crowdin-scenario-5-6",
+    "crowdin-scenario-5-7",
+    "crowdin-scenario-5-8",
+    "crowdin-scenario-5-9"
+  ],
+  "files": {
+    "docs/competitive/crowdin.md": "ec7582f6bbd3e9a6fd41d69b68d8f716d404bed7170d687bd2f6fe43fbb86795",
+    "docs/competitive/requirements.csv": "6b2e5cdf58a1eddc4bdf1c2f04924f7b664878f597c777ebb38c81d6bfbb4984"
+  },
+  "footer_sha256": "2032aac8ec1efba50a5f6cad1972815ef80cc08676e1c40455223c213714cbaa",
+  "footer_ids": [
+    "crowdin-report-footer-1",
+    "crowdin-report-footer-2",
+    "crowdin-report-footer-3"
+  ],
+  "execution_contract": {
+    "routes": [
+      "desktop",
+      "CLI",
+      "MCP"
+    ],
+    "oses": [
+      "Windows",
+      "macOS",
+      "Linux"
+    ],
+    "tm_sizes": [
+      1000,
+      100000,
+      100001,
+      1000000,
+      10000000
+    ],
+    "formats": [
+      "JSON",
+      "YAML",
+      "Android-XML",
+      "PO",
+      "RESX",
+      "properties",
+      "CSV",
+      "generic-script",
+      "SRT",
+      "VTT",
+      "XLIFF-1.2",
+      "generic-XML"
+    ],
+    "team_sizes": [
+      2,
+      3,
+      4,
+      5,
+      25
+    ]
+  },
+  "proposal_only": true,
+  "canonical_git_files": {
+    "docs/competitive/crowdin.md": "2134bdd0b4f8002968223f2739875683ade2194d0a7c9c4115910ea5939c57fd",
+    "docs/competitive/requirements.csv": "f8f70dc52de2120b84c73c68feaac470807c091235c8b82b3c31c816884f04a4"
+  },
+  "line_endings": "Checkout files are CRLF; canonical_git_files hash LF bytes verified against immutable 30bca26 Git blobs. Both whole-file locks are mandatory."
+}
