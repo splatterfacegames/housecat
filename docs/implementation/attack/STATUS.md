@@ -6,6 +6,30 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 
 ## Latest integration: repository QA and report visibility
 
+Full core run86763 at516adb3 exited0: **659 passed, zero failed/ignored/filtered**.
+This includes the integrated DOCX engine, terminology/QA service, SDL projection,
+JSON input guards and large TMX export. Log:
+`B:\housecat\artifacts\attack\core-integrated-516adb3.log`.
+It does not include the still-held schema9/grid branch or prove native workflows.
+
+JSON9e70334 now explicitly rejects root arrays/scalars the current writer would
+silently reshape. Focused32548 passed15 tests; public probe5799 exited0 and all
+four expected-error fixtures reject with no output under
+`B:\housecat\artifacts\attack\json-invalid-inputs`. Full root/array editing remains
+required with preserved identity/target semantics; these guards do not waive it.
+
+Phrase corrective ccd1e5e passed independent semantic re-review and is integrated
+as30e2e10/516adb3. Root71879 exited0:1544 cases and689 rejected mutations, source
+locks retained. Exact competing TM/MT and plural fixtures, within-N retrieval
+queries, query-level uncertainty and post-edit-only ceiling prerequisites are
+accepted for authoring only. Artifact/native acquisition and comparative outcomes
+remain unassessed. Root Cargo/Python sessions in this update are all terminal.
+
+Recovery c250d77 closes historical rejection/project-scope findings, but remains
+held: acknowledged operation actor/kind/schema tampering is filtered before
+canonical validation and can hide owned history. L02 is correcting candidate
+selection and adding the metadata tamper matrix; independent review is pending.
+
 Strict JSON duplicate-key correction843bd6e/4f440d2 is integrated. Terminal root
 37789 passed all14 JSON parser tests, then emitted the nine-case public probe.
 Both invalid UTF-8 and duplicate decoded-key fixtures now reject with explicit

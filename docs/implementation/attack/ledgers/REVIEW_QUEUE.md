@@ -14,7 +14,7 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 | Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Pending |
 | Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Pending |
 | Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Phrase author independently reviewing |
-| Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Crowdin author independently found five blockers; correction queued after Weblate review |
+| Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Corrective ccd1e5e independently accepted; integrated30e2e10/516adb3; root71879 passed689 mutations |
 | Smartcat | f7cdffab15c61a847d9f0440f72d0154f350b03e | Pending |
 | Crowdin | 24b9c2ce313e39e65eb6e2cbf5ca74dd47c0533c | Weblate author independently found four blockers; author correcting these plus AI prerequisite issue |
 
@@ -34,6 +34,10 @@ oracle; plural exclusion uses a nonmatching source, making the check vacuous;
 retrieval corpus/query bindings contradict each other; quality bootstrapping
 reuses latency blocks instead of independent queries; linguistic ceiling accepts
 an AI inference-cost-only win where post-edit effort improvement is required.
+All five are closed in ccd1e5e by concrete competing targets and plural controls,
+coherent within-N queries, paired query-family quality bootstrap, and the exact
+four post-edit-time ceiling cases. Independent re-review by the Trados planner
+verified scope preservation and all152 typed edges; no runtime parity claimed.
 
 Crowdin blockers: team metrics omit promised enterprise permission/stage tuples;
 workflow assignment/starting states are incomplete; length boundaries and actual
