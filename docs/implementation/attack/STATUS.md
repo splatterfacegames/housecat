@@ -4,6 +4,38 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Latest integration: persistent Undo, recovery fixtures, and theme correction
+
+This update supersedes the older pending Undo and unfrozen F2 descriptions below.
+Persistent grid Undo is integrated as `01c094e`; palette/menu registration is
+`0aa9af8`. Root typechecking and 232 focused frontend tests passed, followed by
+13 final action tests and action lint. Native toolbar and palette undo each
+restored the exact propagated recipients; an independent SQLite oracle checked
+both original operation identities, restoration fields and revision increments.
+See `docs/acceptance/competitive/2026-09-08-persistent-undo-native.md` (`b5c93fd`).
+Native uncertainty, stale races and restart recovery remain unverified.
+
+F2 store and native lifecycle packets are frozen at `d491d8b` and are in separate
+implementation lanes. Core fixture emitter `b83cffe` is integrated as `285131b`.
+Its root run passed one emitter test covering ten business-invalid canonical
+requests, recording pending, resumed rejection, completed, acknowledged and
+post-ack recovery states through public core APIs. Artifacts are in
+`B:\housecat\artifacts\attack\recovery-core-fixtures-285131b`; provenance
+confirms exit 0 and an unchanged tested commit/tree. These fixtures support
+store tests; they do not certify desktop or UI recovery.
+
+Native visual inspection exposed mixed light shared chrome and dark editor
+panels. Theme correction `29eadce` is integrated as `b103e1b`: App now uses the
+same resolved theme as the workspace and removes its competing system-theme
+listener. Root typecheck and App lint passed at `285131b`. Native visual
+verification of this correction remains pending.
+
+DOCX source-graph proposal implementation `a1217f8` is held outside integration
+pending corrections for unsupported visible XML, crossing field/opaque ranges,
+and allocation budgeting before constructing expanded paths. No full DOCX
+round-trip or rival parity claim is made. The competitive catalogue still has
+zero successful comparison observations.
+
 ## Programme metrics crosswalk integrated
 
 L01-04B `9e9fe6c` is integrated as `5f33fe9`. The independent reviewer checked
