@@ -1,6 +1,8 @@
 //! Database migrations
 
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{
+    params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, TransactionBehavior,
+};
 use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -115,9 +117,7 @@ pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> Migra
     };
     // Older/newer lineage handling remains unchanged; only a current-version
     // database needs the read-only shape predicate to reveal a repair.
-    if current < SCHEMA_VERSION
-        || (current == SCHEMA_VERSION && requires_compatibility_repair)
-    {
+    if current < SCHEMA_VERSION || (current == SCHEMA_VERSION && requires_compatibility_repair) {
         create_migration_backup(conn, database_path, current)?;
     }
     migrate_transaction(conn)
@@ -127,12 +127,18 @@ pub fn migrate_with_backup(conn: &mut Connection, database_path: &Path) -> Migra
 /// current-version database to the runtime compatibility shape.  Keep this in
 /// one place so startup and explicit migration both snapshot before any DDL.
 pub fn requires_compatibility_mutation(conn: &Connection) -> MigrationResult<bool> {
+    let requires_dispatch_ledger_repair = if get_version(conn)? == 9 {
+        classify_dispatch_ledger_compatibility(conn)?.requires_mutation()
+    } else {
+        false
+    };
     let missing_publish_columns = !table_exists(conn, "restore_journal")?
         || !column_exists(conn, "restore_journal", "publish_path")?
         || !column_exists(conn, "restore_journal", "publish_state")?;
     Ok(requires_legacy_character_card_repair(conn)?
         || missing_publish_columns
-        || requires_parser_metadata_column(conn)?)
+        || requires_parser_metadata_column(conn)?
+        || requires_dispatch_ledger_repair)
 }
 
 fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
@@ -146,10 +152,30 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         return Err(MigrationError::CannotDowngrade(current, SCHEMA_VERSION));
     }
 
+    // Classify a current database before opening the mutation transaction.
+    // In particular, a missing v9 installation marker is ambiguous and must
+    // fail before any compatibility DDL can make the database appear valid.
+    let dispatch_ledger_plan = if current == 9 {
+        Some(classify_dispatch_ledger_compatibility(conn)?)
+    } else {
+        None
+    };
+
     // Keep compatibility repair and every pending migration in one transaction.
     // This prevents a later failure from leaving DDL/data changes behind.
-    let tx = conn.transaction()?;
+    // IMMEDIATE also prevents operation writes from racing migration 9's
+    // legacy snapshot and installation/version publication.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(plan) = dispatch_ledger_plan {
+        repair_current_dispatch_ledger(&tx, plan)?;
+    }
     ensure_restore_publish_columns(&tx)?;
+    // A database stamped at the previous schema ceiling may still come from
+    // the historical repair build that skipped additive columns from older
+    // rungs. Preserve that compatibility repair before migration 9 snapshots
+    // operation provenance. The whole repair remains covered by this same
+    // transaction and by the pre-initialization backup.
+    ensure_ladder_columns(&tx, current)?;
     if current == SCHEMA_VERSION {
         // Recording the current version is not proof that every migration ran
         // — the legacy character-card repair writes a version directly, and a
@@ -157,7 +183,6 @@ fn migrate_transaction(conn: &mut Connection) -> MigrationResult<()> {
         // that claim the top of the ladder without the columns from the rungs
         // it skipped. Every ladder column is guarded, so putting back the
         // missing ones is additive and repairs such a database in place.
-        ensure_ladder_columns(&tx, SCHEMA_VERSION)?;
         tx.commit()?;
         eprintln!("Database is up to date, no migrations needed");
         return Ok(());
@@ -236,7 +261,10 @@ fn ensure_ladder_columns(conn: &Connection, up_to: i32) -> MigrationResult<()> {
 /// export persistence. This is additive and preserves all existing rows.
 pub fn ensure_parser_metadata_column(conn: &Connection) -> MigrationResult<()> {
     if table_exists(conn, "project_files")? && !column_exists(conn, "project_files", "metadata")? {
-        conn.execute("ALTER TABLE project_files ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'", [])?;
+        conn.execute(
+            "ALTER TABLE project_files ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -489,6 +517,379 @@ fn normalize_schema_version(conn: &Connection) -> MigrationResult<()> {
     Ok(())
 }
 
+const OPERATION_DISPATCHES_TABLE: &str = r#"
+CREATE TABLE operation_dispatches (
+    operation_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+    request_sha256 TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'completed')),
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    acknowledged_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    CHECK ((state = 'pending' AND completed_at IS NULL) OR
+           (state = 'completed' AND completed_at IS NOT NULL)),
+    CHECK (acknowledged_at IS NULL OR state = 'completed')
+);
+"#;
+
+const OPERATION_DISPATCH_LEGACY_TABLE: &str = r#"
+CREATE TABLE operation_dispatch_legacy (
+    operation_id TEXT PRIMARY KEY,
+    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+);
+"#;
+
+const OPERATION_DISPATCH_META_TABLE: &str = r#"
+CREATE TABLE operation_dispatch_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
+);
+"#;
+
+const OPERATION_DISPATCH_RECOVERY_INDEX: &str = r#"
+CREATE INDEX idx_operation_dispatches_recovery
+    ON operation_dispatches(project_id, actor_id, acknowledged_at, created_at, operation_id);
+"#;
+
+const KNOWN_BATCH_OPERATION_KINDS: [&str; 3] = [
+    "edit_segment_batch",
+    "edit_segment_grid_batch",
+    "undo_segment_batch",
+];
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DispatchLedgerCompatibilityPlan {
+    create_dispatches: bool,
+    create_legacy: bool,
+    create_recovery_index: bool,
+}
+
+impl DispatchLedgerCompatibilityPlan {
+    fn requires_mutation(self) -> bool {
+        self.create_dispatches || self.create_legacy || self.create_recovery_index
+    }
+}
+
+fn dispatch_migration_error(message: impl Into<String>) -> MigrationError {
+    MigrationError::MigrationFailed(9, message.into())
+}
+
+fn schema_object_exists(conn: &Connection, object_type: &str, name: &str) -> MigrationResult<bool> {
+    let count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2",
+        [object_type, name],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn normalized_create_definition(sql: &str, object_type: &str) -> String {
+    let mut normalized = normalize_schema_token(sql);
+    while normalized.ends_with(';') {
+        normalized.pop();
+    }
+    let optional = format!("create{object_type}ifnotexists");
+    let required = format!("create{object_type}");
+    if let Some(rest) = normalized.strip_prefix(&optional) {
+        format!("{required}{rest}")
+    } else {
+        normalized
+    }
+}
+
+fn exact_schema_object_definition(
+    conn: &Connection,
+    object_type: &str,
+    name: &str,
+    expected: &str,
+) -> MigrationResult<bool> {
+    let actual: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = ?1 AND name = ?2",
+            [object_type, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(actual.is_some_and(|actual| {
+        normalized_create_definition(&actual, object_type)
+            == normalized_create_definition(expected, object_type)
+    }))
+}
+
+fn validate_existing_dispatch_object(
+    conn: &Connection,
+    object_type: &str,
+    name: &str,
+    expected: &str,
+) -> MigrationResult<bool> {
+    let exists = schema_object_exists(conn, object_type, name)?;
+    if exists && !exact_schema_object_definition(conn, object_type, name, expected)? {
+        return Err(dispatch_migration_error(format!(
+            "{name} has an incompatible schema; restore from backup or repair it explicitly"
+        )));
+    }
+    Ok(exists)
+}
+
+fn row_count(conn: &Connection, table: &str) -> MigrationResult<i64> {
+    Ok(conn.query_row(
+        &format!("SELECT COUNT(*) FROM {}", quote_identifier(table)?),
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn validate_dispatch_ledger_data(
+    conn: &Connection,
+    has_dispatches: bool,
+    has_legacy: bool,
+) -> MigrationResult<()> {
+    if !table_exists(conn, "operations")? || !table_exists(conn, "projects")? {
+        return Err(dispatch_migration_error(
+            "schema 9 requires the operations and projects tables",
+        ));
+    }
+
+    if has_dispatches {
+        let contradictory: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM operation_dispatches d
+                LEFT JOIN operations o ON o.id = d.operation_id
+                LEFT JOIN projects p ON p.id = d.project_id
+                WHERE p.id IS NULL
+                   OR d.request_schema <= 0
+                   OR (d.state = 'pending' AND
+                       (d.completed_at IS NOT NULL OR d.acknowledged_at IS NOT NULL OR o.id IS NOT NULL))
+                   OR (d.state = 'completed' AND
+                       (d.completed_at IS NULL OR o.id IS NULL
+                        OR o.kind <> d.kind
+                        OR o.actor_id <> d.actor_id
+                        OR o.request_schema <> d.request_schema
+                        OR o.request_sha256 <> d.request_sha256
+                        OR o.request_json <> d.request_json))
+                   OR d.state NOT IN ('pending', 'completed')
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if contradictory {
+            return Err(dispatch_migration_error(
+                "operation dispatch rows contradict terminal operation or timestamp provenance",
+            ));
+        }
+    }
+
+    if has_legacy {
+        let orphaned: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatch_legacy l
+                LEFT JOIN operations o ON o.id = l.operation_id
+                WHERE o.id IS NULL
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if orphaned {
+            return Err(dispatch_migration_error(
+                "operation_dispatch_legacy contains an unknown operation id",
+            ));
+        }
+    }
+
+    if has_dispatches && has_legacy {
+        let overlap: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatch_legacy l
+                JOIN operation_dispatches d ON d.operation_id = l.operation_id
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if overlap {
+            return Err(dispatch_migration_error(
+                "an operation cannot be both dispatched and pre-v9 legacy",
+            ));
+        }
+    }
+
+    let mut sql =
+        String::from("SELECT EXISTS(SELECT 1 FROM operations o WHERE o.kind IN (?1, ?2, ?3)");
+    if has_dispatches {
+        sql.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM operation_dispatches d WHERE d.operation_id = o.id)",
+        );
+    }
+    if has_legacy {
+        sql.push_str(
+            " AND NOT EXISTS (SELECT 1 FROM operation_dispatch_legacy l WHERE l.operation_id = o.id)",
+        );
+    }
+    sql.push_str(")");
+    let unmarked_known_batch: bool =
+        conn.query_row(&sql, KNOWN_BATCH_OPERATION_KINDS, |row| row.get(0))?;
+    if unmarked_known_batch {
+        return Err(dispatch_migration_error(
+            "a known batch operation has neither a dispatch row nor pre-v9 provenance",
+        ));
+    }
+
+    Ok(())
+}
+
+fn classify_dispatch_ledger_compatibility(
+    conn: &Connection,
+) -> MigrationResult<DispatchLedgerCompatibilityPlan> {
+    let meta_exists = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatch_meta",
+        OPERATION_DISPATCH_META_TABLE,
+    )?;
+    if !meta_exists {
+        return Err(dispatch_migration_error(
+            "schema 9 is missing operation dispatch installation provenance; automatic repair is unsafe",
+        ));
+    }
+    let markers = conn
+        .prepare("SELECT singleton, installed_schema FROM operation_dispatch_meta")?
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if markers.as_slice() != [(1, 9)] {
+        return Err(dispatch_migration_error(
+            "schema 9 has missing, duplicate, or invalid operation dispatch installation provenance",
+        ));
+    }
+
+    let dispatches_exist = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatches",
+        OPERATION_DISPATCHES_TABLE,
+    )?;
+    let legacy_exists = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatch_legacy",
+        OPERATION_DISPATCH_LEGACY_TABLE,
+    )?;
+    let recovery_index_exists = validate_existing_dispatch_object(
+        conn,
+        "index",
+        "idx_operation_dispatches_recovery",
+        OPERATION_DISPATCH_RECOVERY_INDEX,
+    )?;
+    if recovery_index_exists && !dispatches_exist {
+        return Err(dispatch_migration_error(
+            "operation dispatch recovery index exists without its table",
+        ));
+    }
+
+    let operation_count = if table_exists(conn, "operations")? {
+        row_count(conn, "operations")?
+    } else {
+        return Err(dispatch_migration_error(
+            "schema 9 is missing the operations table",
+        ));
+    };
+    if !legacy_exists && operation_count != 0 {
+        return Err(dispatch_migration_error(
+            "operation_dispatch_legacy is missing beside existing operations; provenance cannot be recovered",
+        ));
+    }
+
+    validate_dispatch_ledger_data(conn, dispatches_exist, legacy_exists)?;
+
+    Ok(DispatchLedgerCompatibilityPlan {
+        create_dispatches: !dispatches_exist,
+        create_legacy: !legacy_exists,
+        create_recovery_index: !recovery_index_exists,
+    })
+}
+
+fn repair_current_dispatch_ledger(
+    conn: &Connection,
+    plan: DispatchLedgerCompatibilityPlan,
+) -> MigrationResult<()> {
+    if plan.create_dispatches {
+        conn.execute_batch(OPERATION_DISPATCHES_TABLE)?;
+    }
+    if plan.create_legacy {
+        conn.execute_batch(OPERATION_DISPATCH_LEGACY_TABLE)?;
+    }
+    if plan.create_recovery_index {
+        conn.execute_batch(OPERATION_DISPATCH_RECOVERY_INDEX)?;
+    }
+    validate_dispatch_ledger_data(conn, true, true)
+}
+
+fn install_dispatch_ledger(conn: &Connection) -> MigrationResult<()> {
+    let dispatches_exist = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatches",
+        OPERATION_DISPATCHES_TABLE,
+    )?;
+    let legacy_exists = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatch_legacy",
+        OPERATION_DISPATCH_LEGACY_TABLE,
+    )?;
+    let meta_exists = validate_existing_dispatch_object(
+        conn,
+        "table",
+        "operation_dispatch_meta",
+        OPERATION_DISPATCH_META_TABLE,
+    )?;
+    let recovery_index_exists = validate_existing_dispatch_object(
+        conn,
+        "index",
+        "idx_operation_dispatches_recovery",
+        OPERATION_DISPATCH_RECOVERY_INDEX,
+    )?;
+
+    for (exists, table) in [
+        (dispatches_exist, "operation_dispatches"),
+        (legacy_exists, "operation_dispatch_legacy"),
+        (meta_exists, "operation_dispatch_meta"),
+    ] {
+        if exists && row_count(conn, table)? != 0 {
+            return Err(dispatch_migration_error(format!(
+                "pre-v9 database contains unexpected {table} data"
+            )));
+        }
+    }
+
+    if !dispatches_exist {
+        conn.execute_batch(OPERATION_DISPATCHES_TABLE)?;
+    }
+    if !legacy_exists {
+        conn.execute_batch(OPERATION_DISPATCH_LEGACY_TABLE)?;
+    }
+    if !meta_exists {
+        conn.execute_batch(OPERATION_DISPATCH_META_TABLE)?;
+    }
+    if !recovery_index_exists {
+        conn.execute_batch(OPERATION_DISPATCH_RECOVERY_INDEX)?;
+    }
+
+    conn.execute(
+        "INSERT INTO operation_dispatch_legacy(operation_id) SELECT id FROM operations",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO operation_dispatch_meta(singleton, installed_schema) VALUES (1, 9)",
+        [],
+    )?;
+    validate_dispatch_ledger_data(conn, true, true)
+}
+
 /// Run a specific migration
 fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
     match version {
@@ -587,6 +988,10 @@ fn run_migration(conn: &Connection, version: i32) -> MigrationResult<()> {
             ensure_ladder_columns(conn, 8)?;
         }
 
+        // Version 9: durable dispatch recovery and explicit provenance for
+        // terminal operations that predate the ledger.
+        9 => install_dispatch_ledger(conn)?,
+
         _ => {
             return Err(MigrationError::MigrationFailed(
                 version,
@@ -641,7 +1046,8 @@ fn create_migration_backup(
         .set_len(0)
         .and_then(|_| reservation.sync_all())
         .map_err(MigrationError::Backup)?;
-    let reservation_identity = backup_file_identity(&reservation).map_err(MigrationError::Backup)?;
+    let reservation_identity =
+        backup_file_identity(&reservation).map_err(MigrationError::Backup)?;
     let result = (|| -> MigrationResult<()> {
         if backup_path_identity(&backup_path).map_err(MigrationError::Backup)?
             != reservation_identity
@@ -702,9 +1108,7 @@ fn unique_backup_path(parent: &Path, file_name: &str, version: i32) -> PathBuf {
     let mut attempt = 0u32;
     while path.exists() {
         attempt += 1;
-        path = parent.join(format!(
-            "{file_name}.bak-v{version}-{stamp}-{attempt}"
-        ));
+        path = parent.join(format!("{file_name}.bak-v{version}-{stamp}-{attempt}"));
     }
     path
 }
@@ -1782,9 +2186,7 @@ fn normalize_schema_token(value: &str) -> String {
         // marker rather than being allowed to compare equal to a valid token.
         if character == '-' && characters.get(index + 1) == Some(&'-') {
             index += 2;
-            while index < characters.len()
-                && characters[index] != '\n'
-                && characters[index] != '\r'
+            while index < characters.len() && characters[index] != '\n' && characters[index] != '\r'
             {
                 index += 1;
             }
@@ -1829,9 +2231,7 @@ fn normalize_schema_token(value: &str) -> String {
 
                 // SQL escapes single/double/backtick delimiters by doubling
                 // them.  Bracket-quoted identifiers close at the first ']'.
-                if closing_delimiter != ']'
-                    && characters.get(index) == Some(&closing_delimiter)
-                {
+                if closing_delimiter != ']' && characters.get(index) == Some(&closing_delimiter) {
                     normalized.push(closing_delimiter);
                     index += 1;
                     continue;
@@ -2188,10 +2588,51 @@ pub const MIGRATIONS: &[Migration] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Database;
+    use crate::db::{schema::SCHEMA_SQL, Database};
     use rusqlite::OptionalExtension;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::tempdir;
+
+    fn schema8_connection() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        for version in 2..=8 {
+            run_migration(&conn, version).unwrap();
+        }
+        assert_eq!(get_version(&conn).unwrap(), 8);
+        assert_eq!(row_count(&conn, "operation_dispatch_meta").unwrap(), 0);
+        conn
+    }
+
+    fn insert_dispatch_project(conn: &Connection, project_id: &str) {
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
+             VALUES (?1,'Dispatch fixture','en','ja','fixture','{}')",
+            [project_id],
+        )
+        .unwrap();
+    }
+
+    fn insert_terminal_operation(
+        conn: &Connection,
+        operation_id: &str,
+        kind: &str,
+        project_id: &str,
+    ) {
+        let request_json =
+            format!(r#"{{"operation_id":"{operation_id}","project_id":"{project_id}"}}"#);
+        conn.execute(
+            "INSERT INTO operations(
+                id,kind,actor_id,request_schema,request_sha256,request_json,
+                outcome_json,created_at,committed_at
+             ) VALUES (?1,?2,'desktop:local',1,'fixture-hash',?3,
+                       '{\"rejected\":{\"code\":\"fixture\",\"message\":\"preserved\"}}',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z')",
+            (operation_id, kind, request_json),
+        )
+        .unwrap();
+    }
 
     #[test]
     fn test_get_version() {
@@ -2206,12 +2647,590 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let mut conn = db.get().unwrap();
 
+        assert_eq!(row_count(&conn, "operation_dispatch_meta").unwrap(), 0);
         migrate(&mut conn).unwrap();
 
         assert_eq!(get_version(&conn).unwrap(), SCHEMA_VERSION);
         assert!(column_exists(&conn, "segments", "staged").unwrap());
         assert!(column_exists(&conn, "restore_journal", "publish_path").unwrap());
         assert!(column_exists(&conn, "restore_journal", "publish_state").unwrap());
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert_eq!(
+            conn.query_row(
+                "SELECT singleton,installed_schema FROM operation_dispatch_meta",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (1, 9)
+        );
+        assert!(exact_schema_object_definition(
+            &conn,
+            "table",
+            "operation_dispatches",
+            OPERATION_DISPATCHES_TABLE
+        )
+        .unwrap());
+        assert!(exact_schema_object_definition(
+            &conn,
+            "index",
+            "idx_operation_dispatches_recovery",
+            OPERATION_DISPATCH_RECOVERY_INDEX
+        )
+        .unwrap());
+        assert!(exact_schema_object_definition(
+            &conn,
+            "table",
+            "operation_dispatch_legacy",
+            OPERATION_DISPATCH_LEGACY_TABLE
+        )
+        .unwrap());
+        assert!(exact_schema_object_definition(
+            &conn,
+            "table",
+            "operation_dispatch_meta",
+            OPERATION_DISPATCH_META_TABLE
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn migration_9_preserves_schema8_operation_outcome_and_history_and_marks_it_once() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "11111111-1111-4111-8111-111111111111";
+        insert_dispatch_project(&conn, project_id);
+        insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+        conn.execute(
+            "INSERT INTO operation_changes(
+                operation_id,ordinal,entity_kind,entity_id,before_revision,
+                after_revision,before_json,after_json
+             ) VALUES (?1,0,'segment','segment-a',4,5,'{\"target\":\"old\"}','{\"target\":\"new\"}')",
+            [operation_id],
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let operation: (String, String, String, String) = conn
+            .query_row(
+                "SELECT request_json,outcome_json,created_at,committed_at
+                 FROM operations WHERE id=?1",
+                [operation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            operation,
+            (
+                format!(r#"{{"operation_id":"{operation_id}","project_id":"{project_id}"}}"#),
+                r#"{"rejected":{"code":"fixture","message":"preserved"}}"#.into(),
+                "2026-09-08T00:00:00Z".into(),
+                "2026-09-08T00:00:01Z".into(),
+            )
+        );
+        let history: (i64, i64, String, String) = conn
+            .query_row(
+                "SELECT before_revision,after_revision,before_json,after_json
+                 FROM operation_changes WHERE operation_id=?1 AND ordinal=0",
+                [operation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            history,
+            (
+                4,
+                5,
+                r#"{"target":"old"}"#.into(),
+                r#"{"target":"new"}"#.into()
+            )
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM operation_dispatch_legacy WHERE operation_id=?1",
+                [operation_id],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+
+        insert_terminal_operation(&conn, "unknown-after-v9", "future_operation", project_id);
+        migrate(&mut conn).unwrap();
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 1);
+    }
+
+    #[test]
+    fn schema9_missing_marker_fails_closed_without_relabeling_post9_operations() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        migrate(&mut conn).unwrap();
+        insert_terminal_operation(
+            &conn,
+            "22222222-2222-4222-8222-222222222222",
+            "edit_segment_grid_batch",
+            project_id,
+        );
+        conn.execute("DELETE FROM operation_dispatch_meta", [])
+            .unwrap();
+
+        let error = migrate(&mut conn).unwrap_err().to_string();
+        assert!(error.contains("missing, duplicate, or invalid"), "{error}");
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(row_count(&conn, "operations").unwrap(), 1);
+    }
+
+    #[test]
+    fn schema9_missing_meta_table_is_ambiguous_even_when_ledger_tables_are_empty() {
+        let mut conn = schema8_connection();
+        migrate(&mut conn).unwrap();
+        conn.execute("DROP TABLE operation_dispatch_meta", [])
+            .unwrap();
+
+        let error = requires_compatibility_mutation(&conn)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("automatic repair is unsafe"), "{error}");
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert_eq!(row_count(&conn, "operations").unwrap(), 0);
+    }
+
+    #[test]
+    fn startup_rejects_missing_v9_marker_before_schema_sql_can_recreate_ledger_tables() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("missing-v9-marker.db");
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for version in 2..=8 {
+                run_migration(&conn, version).unwrap();
+            }
+            insert_dispatch_project(&conn, project_id);
+            migrate(&mut conn).unwrap();
+            insert_terminal_operation(
+                &conn,
+                "missing-marker-operation",
+                "edit_segment_batch",
+                project_id,
+            );
+            conn.execute_batch(
+                "DROP INDEX idx_operation_dispatches_recovery;
+                 DROP TABLE operation_dispatches;
+                 DROP TABLE operation_dispatch_legacy;
+                 DROP TABLE operation_dispatch_meta;",
+            )
+            .unwrap();
+        }
+
+        let error = match Database::new(path.clone()) {
+            Ok(_) => panic!("missing v9 provenance was admitted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("automatic repair is unsafe"), "{error}");
+
+        let raw = Connection::open(&path).unwrap();
+        assert!(!table_exists(&raw, "operation_dispatches").unwrap());
+        assert!(!table_exists(&raw, "operation_dispatch_legacy").unwrap());
+        assert!(!table_exists(&raw, "operation_dispatch_meta").unwrap());
+        assert_eq!(row_count(&raw, "operations").unwrap(), 1);
+        assert_eq!(get_version(&raw).unwrap(), 9);
+    }
+
+    #[test]
+    fn schema9_unmarked_known_batch_terminal_is_corruption() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        migrate(&mut conn).unwrap();
+        insert_terminal_operation(
+            &conn,
+            "33333333-3333-4333-8333-333333333333",
+            "undo_segment_batch",
+            project_id,
+        );
+
+        let error = requires_compatibility_mutation(&conn)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("neither a dispatch row nor pre-v9 provenance"),
+            "{error}"
+        );
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+    }
+
+    #[test]
+    fn schema9_recreates_only_missing_additive_ledger_objects() {
+        let mut conn = schema8_connection();
+        migrate(&mut conn).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_operation_dispatches_recovery;
+             DROP TABLE operation_dispatches;
+             DROP TABLE operation_dispatch_legacy;",
+        )
+        .unwrap();
+
+        assert!(requires_compatibility_mutation(&conn).unwrap());
+        migrate(&mut conn).unwrap();
+
+        assert!(table_exists(&conn, "operation_dispatches").unwrap());
+        assert!(table_exists(&conn, "operation_dispatch_legacy").unwrap());
+        assert!(schema_object_exists(&conn, "index", "idx_operation_dispatches_recovery").unwrap());
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+    }
+
+    #[test]
+    fn schema9_refuses_to_invent_a_missing_legacy_table_beside_operations() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        insert_terminal_operation(&conn, "legacy-op", "future_operation", project_id);
+        migrate(&mut conn).unwrap();
+        conn.execute("DROP TABLE operation_dispatch_legacy", [])
+            .unwrap();
+
+        let error = requires_compatibility_mutation(&conn)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("provenance cannot be recovered"), "{error}");
+    }
+
+    #[test]
+    fn schema9_dispatch_constraints_and_project_delete_policy_are_enforced() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        migrate(&mut conn).unwrap();
+
+        let insert = |state: &str, completed_at: Option<&str>, acknowledged_at: Option<&str>| {
+            conn.execute(
+                "INSERT INTO operation_dispatches(
+                    operation_id,project_id,kind,actor_id,request_schema,
+                    request_sha256,request_json,state,created_at,completed_at,acknowledged_at
+                 ) VALUES (
+                    lower(hex(randomblob(16))),?1,'future_operation','desktop:local',1,
+                    'hash','{}',?2,'2026-09-08T00:00:00Z',?3,?4
+                 )",
+                (project_id, state, completed_at, acknowledged_at),
+            )
+        };
+        assert!(insert("pending", Some("done"), None).is_err());
+        assert!(insert("completed", None, None).is_err());
+        assert!(insert("pending", None, Some("ack")).is_err());
+        assert!(insert("completed", Some("done"), Some("ack")).is_ok());
+        assert_eq!(row_count(&conn, "operation_dispatches").unwrap(), 1);
+
+        conn.execute("DELETE FROM projects WHERE id=?1", [project_id])
+            .unwrap();
+        assert_eq!(row_count(&conn, "operation_dispatches").unwrap(), 0);
+    }
+
+    #[test]
+    fn schema9_accepts_a_valid_completed_acknowledgement() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "77777777-7777-4777-8777-777777777777";
+        insert_dispatch_project(&conn, project_id);
+        migrate(&mut conn).unwrap();
+        insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+        let request_json =
+            format!(r#"{{"operation_id":"{operation_id}","project_id":"{project_id}"}}"#);
+        conn.execute(
+            "INSERT INTO operation_dispatches(
+                operation_id,project_id,kind,actor_id,request_schema,
+                request_sha256,request_json,state,created_at,completed_at,acknowledged_at
+             ) VALUES (?1,?2,'edit_segment_batch','desktop:local',1,
+                       'fixture-hash',?3,'completed',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z','2026-09-08T00:00:02Z')",
+            (operation_id, project_id, request_json),
+        )
+        .unwrap();
+
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+    }
+
+    #[test]
+    fn migration9_sql_failure_rolls_back_version_snapshot_and_preserved_history() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "44444444-4444-4444-8444-444444444444";
+        conn.execute("ALTER TABLE segments DROP COLUMN edit_revision", [])
+            .unwrap();
+        assert!(!column_exists(&conn, "segments", "edit_revision").unwrap());
+        insert_dispatch_project(&conn, project_id);
+        insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+        conn.execute(
+            "INSERT INTO operation_changes(
+                operation_id,ordinal,entity_kind,entity_id,before_json,after_json
+             ) VALUES (?1,0,'segment','segment-a','before-original','after-original')",
+            [operation_id],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_dispatch_meta_install
+             BEFORE INSERT ON operation_dispatch_meta
+             BEGIN SELECT RAISE(FAIL, 'injected migration9 failure'); END;",
+        )
+        .unwrap();
+
+        assert!(migrate(&mut conn).is_err());
+        assert_eq!(get_version(&conn).unwrap(), 8);
+        assert!(!column_exists(&conn, "segments", "edit_revision").unwrap());
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert_eq!(row_count(&conn, "operation_dispatch_meta").unwrap(), 0);
+        assert_eq!(
+            conn.query_row(
+                "SELECT before_json || ':' || after_json FROM operation_changes
+                 WHERE operation_id=?1",
+                [operation_id],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "before-original:after-original"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT outcome_json FROM operations WHERE id=?1",
+                [operation_id],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            r#"{"rejected":{"code":"fixture","message":"preserved"}}"#
+        );
+    }
+
+    #[test]
+    fn schema8_dispatch_data_is_rejected_without_advancing_or_relabeling() {
+        let mut conn = schema8_connection();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        conn.execute(
+            "INSERT INTO operation_dispatches(
+                operation_id,project_id,kind,actor_id,request_schema,
+                request_sha256,request_json,state,created_at
+             ) VALUES ('preexisting',?1,'edit_segment_batch','desktop:local',1,
+                       'hash','{}','pending','2026-09-08T00:00:00Z')",
+            [project_id],
+        )
+        .unwrap();
+
+        let error = migrate(&mut conn).unwrap_err().to_string();
+        assert!(
+            error.contains("unexpected operation_dispatches data"),
+            "{error}"
+        );
+        assert_eq!(get_version(&conn).unwrap(), 8);
+        assert_eq!(row_count(&conn, "operation_dispatches").unwrap(), 1);
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 0);
+        assert_eq!(row_count(&conn, "operation_dispatch_meta").unwrap(), 0);
+    }
+
+    #[test]
+    fn migration9_file_backup_contains_original_operation_and_history() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("schema8-operation.db");
+        let mut conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        for version in 2..=8 {
+            run_migration(&conn, version).unwrap();
+        }
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let operation_id = "55555555-5555-4555-8555-555555555555";
+        insert_dispatch_project(&conn, project_id);
+        insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
+        conn.execute(
+            "INSERT INTO operation_changes(
+                operation_id,ordinal,entity_kind,entity_id,before_json,after_json
+             ) VALUES (?1,0,'segment','segment-backup','before-backup','after-backup')",
+            [operation_id],
+        )
+        .unwrap();
+
+        migrate_with_backup(&mut conn, &path).unwrap();
+        assert_eq!(get_version(&conn).unwrap(), 9);
+        assert_eq!(row_count(&conn, "operation_dispatch_legacy").unwrap(), 1);
+        drop(conn);
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("schema8-operation.db.bak-v8-")
+            })
+            .expect("migration 9 backup");
+        let backup_conn = Connection::open(backup).unwrap();
+        assert_eq!(get_version(&backup_conn).unwrap(), 8);
+        assert_eq!(
+            row_count(&backup_conn, "operation_dispatch_meta").unwrap(),
+            0
+        );
+        assert_eq!(
+            row_count(&backup_conn, "operation_dispatch_legacy").unwrap(),
+            0
+        );
+        assert_eq!(
+            backup_conn
+                .query_row(
+                    "SELECT outcome_json FROM operations WHERE id=?1",
+                    [operation_id],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            r#"{"rejected":{"code":"fixture","message":"preserved"}}"#
+        );
+        assert_eq!(
+            backup_conn
+                .query_row(
+                    "SELECT before_json || ':' || after_json FROM operation_changes
+                     WHERE operation_id=?1 AND ordinal=0",
+                    [operation_id],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "before-backup:after-backup"
+        );
+    }
+
+    #[test]
+    fn startup_backs_up_a_missing_recovery_index_before_schema_recreates_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("missing-ledger-index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for version in 2..=8 {
+                run_migration(&conn, version).unwrap();
+            }
+            migrate(&mut conn).unwrap();
+            conn.execute("DROP INDEX idx_operation_dispatches_recovery", [])
+                .unwrap();
+        }
+
+        let db = Database::new(path.clone()).unwrap();
+        let conn = db.get().unwrap();
+        assert!(schema_object_exists(&conn, "index", "idx_operation_dispatches_recovery").unwrap());
+        drop(conn);
+        drop(db);
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("missing-ledger-index.db.bak-v9-")
+            })
+            .expect("pre-initialization backup");
+        let backup_conn = Connection::open(backup).unwrap();
+        assert!(
+            !schema_object_exists(&backup_conn, "index", "idx_operation_dispatches_recovery")
+                .unwrap()
+        );
+        assert_eq!(
+            backup_conn
+                .query_row(
+                    "SELECT installed_schema FROM operation_dispatch_meta WHERE singleton=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            9
+        );
+    }
+
+    #[test]
+    fn schema9_rejects_wrong_index_table_checks_foreign_key_and_meta_rows() {
+        fn valid_schema9() -> Connection {
+            let mut conn = schema8_connection();
+            migrate(&mut conn).unwrap();
+            conn
+        }
+
+        let wrong_index = valid_schema9();
+        wrong_index
+            .execute_batch(
+                "DROP INDEX idx_operation_dispatches_recovery;
+                 CREATE INDEX idx_operation_dispatches_recovery
+                 ON operation_dispatches(project_id, created_at);",
+            )
+            .unwrap();
+        assert!(requires_compatibility_mutation(&wrong_index)
+            .unwrap_err()
+            .to_string()
+            .contains("incompatible schema"));
+
+        let missing_check = valid_schema9();
+        missing_check
+            .execute_batch(
+                "DROP INDEX idx_operation_dispatches_recovery;
+                 DROP TABLE operation_dispatches;
+                 CREATE TABLE operation_dispatches (
+                    operation_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+                    request_sha256 TEXT NOT NULL,
+                    request_json TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('pending', 'completed')),
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    acknowledged_at TEXT,
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    CHECK ((state = 'pending' AND completed_at IS NULL) OR
+                           (state = 'completed' AND completed_at IS NOT NULL))
+                 );",
+            )
+            .unwrap();
+        assert!(requires_compatibility_mutation(&missing_check)
+            .unwrap_err()
+            .to_string()
+            .contains("operation_dispatches has an incompatible schema"));
+
+        let wrong_fk = valid_schema9();
+        wrong_fk
+            .execute_batch(
+                "DROP TABLE operation_dispatch_legacy;
+                 CREATE TABLE operation_dispatch_legacy (
+                    operation_id TEXT PRIMARY KEY,
+                    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE RESTRICT
+                 );",
+            )
+            .unwrap();
+        assert!(requires_compatibility_mutation(&wrong_fk)
+            .unwrap_err()
+            .to_string()
+            .contains("operation_dispatch_legacy has an incompatible schema"));
+
+        let wrong_meta = valid_schema9();
+        wrong_meta
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 UPDATE operation_dispatch_meta SET installed_schema=8;
+                 INSERT INTO operation_dispatch_meta(singleton,installed_schema) VALUES(2,9);
+                 PRAGMA ignore_check_constraints = OFF;",
+            )
+            .unwrap();
+        let error = requires_compatibility_mutation(&wrong_meta)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("missing, duplicate, or invalid"), "{error}");
     }
 
     #[test]
@@ -2313,8 +3332,11 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("DELETE FROM schema_version WHERE version >= 2", [])
-            .unwrap();
+        conn.execute_batch(
+            "DELETE FROM schema_version WHERE version >= 2;
+             DELETE FROM operation_dispatch_meta;",
+        )
+        .unwrap();
         drop(conn);
         drop(db);
 
@@ -2633,7 +3655,9 @@ mod tests {
             conn.execute_batch("ALTER TABLE project_files DROP COLUMN metadata;")
                 .unwrap();
             conn.execute_batch(
-                "DELETE FROM schema_version; INSERT INTO schema_version(version) VALUES (3);",
+                "DELETE FROM schema_version;
+                 INSERT INTO schema_version(version) VALUES (3);
+                 DELETE FROM operation_dispatch_meta;",
             )
             .unwrap();
         }
@@ -3028,30 +4052,31 @@ mod tests {
         assert_ladder_columns_present(&conn);
         // The pre-existing rows survive, with the new columns null.
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM segments WHERE speaker_id IS NULL", [], |r| r
-                .get::<_, i32>(0))
-                .unwrap(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM segments WHERE speaker_id IS NULL",
+                [],
+                |r| r.get::<_, i32>(0)
+            )
+            .unwrap(),
             1
         );
     }
 
     #[test]
-    fn a_version_stamp_past_the_ladder_is_repaired_on_open() {
+    fn a_version8_stamp_past_the_ladder_is_repaired_on_open() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("overstamped.db");
         let raw = Connection::open(&path).unwrap();
-        // What a build whose repair stamped SCHEMA_VERSION left behind: the
-        // current version recorded, none of the ladder's columns added.
+        // A pre-v9 build can have the operation rung recorded while missing
+        // additive columns from older rungs. It remains safely classifiable
+        // because migration 9 has not yet published dispatch provenance.
         raw.execute_batch(
             "PRAGMA foreign_keys=ON;
              CREATE TABLE schema_version(version INTEGER PRIMARY KEY);",
         )
         .unwrap();
-        raw.execute(
-            "INSERT INTO schema_version VALUES (?)",
-            [SCHEMA_VERSION],
-        )
-        .unwrap();
+        raw.execute("INSERT INTO schema_version VALUES (?)", [8])
+            .unwrap();
         write_pre_voice_tables(&raw);
         drop(raw);
 
@@ -3142,9 +4167,11 @@ mod tests {
         assert!(!orphan_owner.is_empty());
         assert_eq!(
             check
-                .query_row("SELECT COUNT(*) FROM projects WHERE id=?1", [&orphan_owner], |r| {
-                    r.get::<_, i32>(0)
-                })
+                .query_row(
+                    "SELECT COUNT(*) FROM projects WHERE id=?1",
+                    [&orphan_owner],
+                    |r| { r.get::<_, i32>(0) }
+                )
                 .unwrap(),
             1
         );
@@ -4124,18 +5151,17 @@ mod tests {
         assert_eq!(normalize_schema_token("'A ''b'' c'"), "'A ''b'' c'");
         assert_eq!(normalize_schema_token("`A b``c`"), "`A b``c`");
         assert_eq!(normalize_schema_token("\"A b\"\"c\""), "\"A b\"\"c\"");
-        assert_ne!(normalize_schema_token("'{ }'"), normalize_schema_token("'{}'"));
+        assert_ne!(
+            normalize_schema_token("'{ }'"),
+            normalize_schema_token("'{}'")
+        );
     }
 
     #[test]
     fn v5_admission_rejects_case_sensitive_strftime_default_without_mutation() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("case-sensitive-strftime-v5.db");
-        create_current_v5_default_fixture(
-            &path,
-            "(strftime('%y-%m-%dT%H:%M:%SZ','now'))",
-            "'{}'",
-        );
+        create_current_v5_default_fixture(&path, "(strftime('%y-%m-%dT%H:%M:%SZ','now'))", "'{}'");
 
         let error = match Database::new(path.clone()) {
             Ok(_) => panic!("case-sensitive strftime default was admitted"),
@@ -4145,9 +5171,11 @@ mod tests {
         let unchanged = Connection::open(path).unwrap();
         assert_eq!(get_version(&unchanged).unwrap(), 5);
         assert!(unchanged
-            .query_row("SELECT sql FROM sqlite_master WHERE name='projects'", [], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='projects'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
             .unwrap()
             .contains("%y-%m-%dT%H:%M:%SZ"));
         assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
@@ -4157,11 +5185,7 @@ mod tests {
     fn v5_admission_rejects_whitespace_bearing_json_default_without_mutation() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("whitespace-json-v5.db");
-        create_current_v5_default_fixture(
-            &path,
-            "(strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
-            "'{ }'",
-        );
+        create_current_v5_default_fixture(&path, "(strftime('%Y-%m-%dT%H:%M:%SZ','now'))", "'{ }'");
 
         let error = match Database::new(path.clone()) {
             Ok(_) => panic!("whitespace-bearing JSON default was admitted"),
@@ -4171,9 +5195,11 @@ mod tests {
         let unchanged = Connection::open(path).unwrap();
         assert_eq!(get_version(&unchanged).unwrap(), 5);
         assert!(unchanged
-            .query_row("SELECT sql FROM sqlite_master WHERE name='projects'", [], |r| {
-                r.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='projects'",
+                [],
+                |r| { r.get::<_, String>(0) }
+            )
             .unwrap()
             .contains("DEFAULT '{ }'"));
         assert!(!table_exists(&unchanged, "character_cards_legacy").unwrap());
