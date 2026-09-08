@@ -1338,6 +1338,7 @@ pub fn discover_batch_recovery(
     let mut conn = db.get()?;
     let tx = conn.transaction()?;
     let repo = OperationRepository::new(&tx);
+    validate_relevant_dispatch_ledger(&tx, &repo, request.project_id, &request.actor_id)?;
     let mut unacknowledged = Vec::new();
     for dispatch in repo.list_unacknowledged_dispatches(request.project_id, &request.actor_id)? {
         verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
@@ -1397,6 +1398,73 @@ pub fn discover_batch_recovery(
         unacknowledged,
         latest_propagation,
     })
+}
+
+fn validate_relevant_dispatch_ledger(
+    tx: &Transaction<'_>,
+    repo: &OperationRepository<'_>,
+    project_id: Uuid,
+    actor_id: &ActorId,
+) -> Result<(), EditServiceError> {
+    for dispatch in repo.list_batch_dispatch_candidates()? {
+        let dispatch_project = parse_stored_uuid(&dispatch.project_id, "dispatch project_id")?;
+        let canonical = match canonical_operation_identity(&dispatch.request_json) {
+            Ok(identity) => identity,
+            Err(_error) if dispatch_project != project_id => continue,
+            Err(error) => return Err(error),
+        };
+        if canonical.project_id != dispatch_project {
+            if canonical.project_id == project_id || dispatch_project == project_id {
+                return Err(invalid_stored(
+                    "dispatch project disagrees with its canonical request",
+                ));
+            }
+            continue;
+        }
+        if canonical.project_id != project_id {
+            continue;
+        }
+        if canonical.actor_id != actor_id.0 && dispatch.actor_id != actor_id.0 {
+            continue;
+        }
+        if canonical.actor_id != dispatch.actor_id
+            || canonical.kind != dispatch.kind
+            || canonical.request_schema != dispatch.request_schema
+        {
+            return Err(invalid_stored(
+                "dispatch columns disagree with its canonical request identity",
+            ));
+        }
+        verify_dispatch_storage(&dispatch, project_id, actor_id)?;
+        let known = decode_dispatch_request(&dispatch)?.ok_or_else(|| {
+            invalid_stored("supported dispatch candidate became structurally unsupported")
+        })?;
+        match dispatch.state.as_str() {
+            "pending" => {
+                if repo.find_operation(dispatch.operation_id)?.is_some()
+                    || repo.is_legacy_operation(dispatch.operation_id)?
+                {
+                    return Err(invalid_stored(
+                        "pending dispatch has terminal or legacy operation state",
+                    ));
+                }
+            }
+            "completed" => {
+                let operation = repo.find_operation(dispatch.operation_id)?.ok_or_else(|| {
+                    invalid_stored("completed dispatch has no terminal operation")
+                })?;
+                if repo.is_legacy_operation(dispatch.operation_id)? {
+                    return Err(invalid_stored(
+                        "completed dispatch is also marked pre-v9 legacy",
+                    ));
+                }
+                verify_operation_matches_dispatch(&operation, &dispatch)?;
+                verify_terminal_operation(tx, dispatch.operation_id, &operation, &known)?;
+            }
+            _ => return Err(invalid_stored("dispatch has an unsupported state")),
+        }
+    }
+    Ok(())
 }
 
 /// Retry only the immutable request already held by a known dispatch.
@@ -1713,18 +1781,30 @@ fn discover_latest_propagation(
             .as_ref()
             .map(|dispatch| parse_stored_uuid(&dispatch.project_id, "dispatch project_id"))
             .transpose()?;
-        let operation_actor_owned = record.operation.actor_id == actor_id.0;
-        let dispatch_actor_owned = dispatch
-            .as_ref()
-            .is_some_and(|dispatch| dispatch.actor_id == actor_id.0);
         let canonical = match canonical_operation_identity(&record.operation.request_json) {
             Ok(identity) => identity,
             Err(_error) if dispatch_project.is_some_and(|project| project != project_id) => {
                 continue;
             }
-            Err(_error) if !operation_actor_owned && !dispatch_actor_owned => continue,
             Err(error) => return Err(error),
         };
+        if dispatch_project.is_some_and(|dispatch_project| {
+            canonical.project_id != dispatch_project
+                && (canonical.project_id == project_id || dispatch_project == project_id)
+        }) {
+            return Err(invalid_stored(
+                "dispatch project disagrees with its canonical request",
+            ));
+        }
+        if canonical.project_id != project_id
+            && dispatch_project.is_none_or(|project| project != project_id)
+        {
+            continue;
+        }
+        let operation_actor_owned = record.operation.actor_id == actor_id.0;
+        let dispatch_actor_owned = dispatch
+            .as_ref()
+            .is_some_and(|dispatch| dispatch.actor_id == actor_id.0);
         if !operation_actor_owned && !dispatch_actor_owned && canonical.actor_id != actor_id.0 {
             continue;
         }
@@ -1747,19 +1827,6 @@ fn discover_latest_propagation(
             return Err(invalid_stored(
                 "operation, dispatch, and canonical request kind or schema disagree",
             ));
-        }
-        if dispatch_project.is_some_and(|dispatch_project| {
-            canonical.project_id != dispatch_project
-                && (canonical.project_id == project_id || dispatch_project == project_id)
-        }) {
-            return Err(invalid_stored(
-                "dispatch project disagrees with its canonical request",
-            ));
-        }
-        if canonical.project_id != project_id
-            && dispatch_project.is_none_or(|project| project != project_id)
-        {
-            continue;
         }
         let request = decode_known_request(&record.operation)?;
         if request.project_id() != project_id || request.actor_id() != actor_id {
@@ -4904,6 +4971,103 @@ mod tests {
                     },
                 )
                 .is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn acknowledged_completed_dispatch_with_missing_terminal_fails_discovery() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id)).unwrap());
+        acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "DELETE FROM operations WHERE id=?",
+                [operation_id.0.to_string()],
+            )
+            .unwrap();
+        assert!(discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn foreign_project_metadata_corruption_does_not_block_scoped_discovery() {
+        for field in [
+            "operation_actor",
+            "operation_kind",
+            "operation_schema",
+            "dispatch_actor",
+            "dispatch_kind",
+            "dispatch_schema",
+        ] {
+            let db = Database::in_memory().unwrap();
+            let local = seed_grid(&db);
+            let local_id = OperationId(Uuid::new_v4());
+            applied(apply_grid_propagation_batch(&db, &grid_request(&local, local_id)).unwrap());
+            let foreign = seed_grid(&db);
+            let foreign_id = OperationId(Uuid::new_v4());
+            applied(
+                apply_grid_propagation_batch(&db, &grid_request(&foreign, foreign_id)).unwrap(),
+            );
+            let conn = db.get().unwrap();
+            match field {
+                "operation_actor" => conn.execute(
+                    "UPDATE operations SET actor_id='desktop:foreign' WHERE id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                "operation_kind" => conn.execute(
+                    "UPDATE operations SET kind='future_batch_kind' WHERE id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                "operation_schema" => conn.execute(
+                    "UPDATE operations SET request_schema=2 WHERE id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                "dispatch_actor" => conn.execute(
+                    "UPDATE operation_dispatches SET actor_id='desktop:foreign' WHERE operation_id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                "dispatch_kind" => conn.execute(
+                    "UPDATE operation_dispatches SET kind='future_batch_kind' WHERE operation_id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                "dispatch_schema" => conn.execute(
+                    "UPDATE operation_dispatches SET request_schema=2 WHERE operation_id=?",
+                    [foreign_id.0.to_string()],
+                ),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            drop(conn);
+            let recovery = discover_batch_recovery(
+                &db,
+                &DiscoverBatchRecoveryRequest {
+                    project_id: local.base.project,
+                    actor_id: actor("desktop:local"),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                recovery.latest_propagation.unwrap().operation_id,
+                local_id,
                 "{field}"
             );
         }

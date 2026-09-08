@@ -343,6 +343,73 @@ impl<'a> OperationRepository<'a> {
         Ok(dispatches)
     }
 
+    pub(crate) fn list_batch_dispatch_candidates(
+        &self,
+    ) -> OperationRepoResult<Vec<StoredOperationDispatch>> {
+        let mut statement = self.conn.prepare(
+            "SELECT operation_id, project_id, kind, actor_id, request_schema,
+                    request_sha256, request_json, state, created_at, completed_at, acknowledged_at
+             FROM operation_dispatches d
+             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)
+                OR CASE WHEN json_valid(d.request_json) AND json_type(d.request_json, '$') = 'object'
+                     THEN (json_extract(d.request_json, '$.kind') = 'edit_segment_batch'
+                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                       OR (json_extract(d.request_json, '$.kind') = 'edit_segment_grid_batch'
+                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                       OR (json_extract(d.request_json, '$.kind') = 'undo_segment_batch'
+                           AND json_extract(d.request_json, '$.request_schema') = 1)
+                     ELSE 0 END
+             ORDER BY created_at, operation_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+            ))
+        })?;
+        let mut dispatches = Vec::new();
+        for row in rows {
+            let (
+                operation_id,
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            ) = row?;
+            dispatches.push(StoredOperationDispatch {
+                operation_id: OperationId(parse_uuid(&operation_id, "dispatch operation_id")?),
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            });
+        }
+        Ok(dispatches)
+    }
+
     pub(crate) fn list_known_batch_operations(
         &self,
     ) -> OperationRepoResult<Vec<StoredOperationRecord>> {
