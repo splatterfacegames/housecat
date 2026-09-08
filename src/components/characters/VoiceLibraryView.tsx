@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { useVoiceStore } from '../../stores/voiceStore';
+import { Button, Input } from '../ui';
 
 interface VoiceLibraryViewProps {
   projectId: string;
@@ -15,6 +16,7 @@ interface VoiceLibraryViewProps {
 export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
   const {
     projectId: activeProjectId,
+    projectGeneration,
     characters,
     phasesByCharacter,
     isLoading,
@@ -34,8 +36,11 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
   const [phaseKey, setPhaseKey] = useState('');
   const [phaseName, setPhaseName] = useState('');
   const [isCreatingPhase, setIsCreatingPhase] = useState(false);
+  const renderedProjectId = useRef(projectId);
+  if (renderedProjectId.current !== projectId) renderedProjectId.current = projectId;
 
   useEffect(() => {
+    setIsCreatingPhase(false);
     setProjectId(projectId);
     void reload();
   }, [projectId, reload, setProjectId]);
@@ -50,14 +55,28 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
   const selectedCharacter = characters.find((character) => character.id === selectedCharacterId) ?? null;
   const phases = selectedCharacter ? phasesByCharacter[selectedCharacter.id] ?? [] : [];
   const isCurrentProject = activeProjectId === projectId;
-  const canCreateCharacter = isCurrentProject && !isCreatingCharacter && characterKey.trim() && characterName.trim();
-  const canCreatePhase = isCurrentProject && !isCreatingPhase && selectedCharacter && phaseKey.trim() && phaseName.trim();
+  const canCreateCharacter = Boolean(
+    isCurrentProject && !isCreatingCharacter && characterKey.trim() && characterName.trim()
+  );
+  const canCreatePhase = Boolean(
+    isCurrentProject && !isCreatingPhase && selectedCharacter && phaseKey.trim() && phaseName.trim()
+  );
+
+  const actionIsStillCurrent = (actionProjectId: string, actionProjectGeneration: number) => {
+    const state = useVoiceStore.getState();
+    return renderedProjectId.current === actionProjectId
+      && state.projectId === actionProjectId
+      && state.projectGeneration === actionProjectGeneration;
+  };
 
   const handleCreateCharacter = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canCreateCharacter) return;
+    const actionProjectId = projectId;
+    const actionProjectGeneration = projectGeneration;
     try {
       const character = await createCharacter(characterKey, characterName);
+      if (!actionIsStillCurrent(actionProjectId, actionProjectGeneration)) return;
       setCharacterKey('');
       setCharacterName('');
       setSelectedCharacterId(character.id);
@@ -69,15 +88,21 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
   const handleCreatePhase = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCharacter || !canCreatePhase) return;
+    const actionProjectId = projectId;
+    const actionProjectGeneration = projectGeneration;
+    const actionCharacterId = selectedCharacter.id;
     setIsCreatingPhase(true);
     try {
-      await createPhase(selectedCharacter.id, phaseKey, phaseName);
+      await createPhase(actionCharacterId, phaseKey, phaseName);
+      if (!actionIsStillCurrent(actionProjectId, actionProjectGeneration)) return;
       setPhaseKey('');
       setPhaseName('');
     } catch {
       // The store retains the native error; do not publish a speculative phase.
     } finally {
-      setIsCreatingPhase(false);
+      if (actionIsStillCurrent(actionProjectId, actionProjectGeneration)) {
+        setIsCreatingPhase(false);
+      }
     }
   };
 
@@ -87,14 +112,14 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
         <div>
           <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>Narrative voices</h3>
           <p style={{ margin: '6px 0 0', color: 'var(--hc-text-subtle)', fontSize: '13px', lineHeight: 1.5 }}>
-            Narrative characters and phases are separate from the project&apos;s SillyTavern payload cards.
+            Keep a character&apos;s voice consistent as the story moves through its phases.
           </p>
         </div>
 
         {error && (
           <div role="alert" style={{ padding: '10px 12px', border: '1px solid var(--hc-red-400)', color: 'var(--hc-red-700)' }}>
             <span>{error}</span>{' '}
-            <button type="button" onClick={clearError} className="btn btn-secondary">Dismiss</button>
+            <Button type="button" onClick={clearError} variant="secondary" size="sm">Dismiss</Button>
           </div>
         )}
 
@@ -103,33 +128,28 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
             <span style={{ fontSize: '13px' }}>
               {failedCharacterLink.character.name} exists in the library but is not linked to this project.
             </span>
-            <button
+            <Button
               type="button"
-              className="btn btn-primary"
+              variant="primary"
+              size="sm"
               disabled={isCreatingCharacter || !isCurrentProject}
               onClick={() => void retryFailedCharacterLink().catch(() => undefined)}
             >
               Retry link
-            </button>
+            </Button>
           </div>
         )}
 
-        <form onSubmit={handleCreateCharacter} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) auto', gap: '8px', alignItems: 'end' }}>
-          <label>
-            <span style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Character key</span>
-            <input aria-label="Character key" value={characterKey} onChange={(event) => setCharacterKey(event.target.value)} placeholder="series/miyako" disabled={!isCurrentProject || isCreatingCharacter} />
-          </label>
-          <label>
-            <span style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Character name</span>
-            <input aria-label="Character name" value={characterName} onChange={(event) => setCharacterName(event.target.value)} placeholder="Miyako" disabled={!isCurrentProject || isCreatingCharacter} />
-          </label>
-          <button type="submit" className="btn btn-primary" disabled={!canCreateCharacter}>
+        <form onSubmit={handleCreateCharacter} style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'end' }}>
+          <Input label="Character key" value={characterKey} onChange={(event) => setCharacterKey(event.target.value)} placeholder="series/miyako" disabled={!isCurrentProject || isCreatingCharacter} fullWidth containerClassName="min-w-0 flex-1 basis-44" />
+          <Input label="Character name" value={characterName} onChange={(event) => setCharacterName(event.target.value)} placeholder="Miyako" disabled={!isCurrentProject || isCreatingCharacter} fullWidth containerClassName="min-w-0 flex-1 basis-44" />
+          <Button type="submit" variant="primary" disabled={!canCreateCharacter} style={{ flex: '1 1 12rem' }}>
             {isCreatingCharacter ? 'Creating…' : 'New narrative character'}
-          </button>
+          </Button>
         </form>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 0.75fr) minmax(0, 1.25fr)', gap: '20px' }}>
-          <div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div style={{ flex: '1 1 220px', minWidth: 0 }}>
             <h4 style={{ margin: '0 0 8px', fontSize: '14px' }}>Linked narrative characters</h4>
             {isLoading ? (
               <p style={{ color: 'var(--hc-text-subtle)' }}>Loading narrative voices…</p>
@@ -140,22 +160,24 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
             ) : (
               <div style={{ display: 'grid', gap: '4px' }}>
                 {characters.map((character) => (
-                  <button
+                  <Button
                     key={character.id}
                     type="button"
+                    variant={selectedCharacterId === character.id ? 'secondary' : 'outline'}
+                    fullWidth
                     onClick={() => setSelectedCharacterId(character.id)}
                     aria-pressed={selectedCharacterId === character.id}
-                    style={{ textAlign: 'left', padding: '9px 10px', cursor: 'pointer', border: '1px solid var(--hc-border)', background: selectedCharacterId === character.id ? 'var(--hc-bg-hover)' : 'transparent' }}
+                    style={{ justifyContent: 'flex-start', textAlign: 'left', height: 'auto', padding: '9px 10px', whiteSpace: 'normal' }}
                   >
                     <span style={{ display: 'block', fontWeight: 600 }}>{character.name}</span>
                     <span style={{ color: 'var(--hc-text-subtle)', fontSize: '12px' }}>{character.key}</span>
-                  </button>
+                  </Button>
                 ))}
               </div>
             )}
           </div>
 
-          <div>
+          <div style={{ flex: '1 1 300px', minWidth: 0 }}>
             <h4 style={{ margin: '0 0 8px', fontSize: '14px' }}>Narrative phases</h4>
             {!selectedCharacter ? (
               <p style={{ color: 'var(--hc-text-subtle)' }}>Select a narrative character to add a phase.</p>
@@ -168,18 +190,12 @@ export function VoiceLibraryView({ projectId }: VoiceLibraryViewProps) {
                     {phases.map((phase) => <li key={phase.id}>{phase.name} <span style={{ color: 'var(--hc-text-subtle)' }}>({phase.key}, phase {phase.phase_index + 1})</span></li>)}
                   </ul>
                 )}
-                <form onSubmit={handleCreatePhase} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) auto', gap: '8px', alignItems: 'end' }}>
-                  <label>
-                    <span style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Phase key</span>
-                    <input aria-label="Phase key" value={phaseKey} onChange={(event) => setPhaseKey(event.target.value)} placeholder="p1-shy" disabled={!selectedCharacter || isCreatingPhase || !isCurrentProject} />
-                  </label>
-                  <label>
-                    <span style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Phase name</span>
-                    <input aria-label="Phase name" value={phaseName} onChange={(event) => setPhaseName(event.target.value)} placeholder="Act 1" disabled={!selectedCharacter || isCreatingPhase || !isCurrentProject} />
-                  </label>
-                  <button type="submit" className="btn btn-primary" disabled={!canCreatePhase}>
+                <form onSubmit={handleCreatePhase} style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'end' }}>
+                  <Input label="Phase key" value={phaseKey} onChange={(event) => setPhaseKey(event.target.value)} placeholder="p1-shy" disabled={!selectedCharacter || isCreatingPhase || !isCurrentProject} fullWidth containerClassName="min-w-0 flex-1 basis-40" />
+                  <Input label="Phase name" value={phaseName} onChange={(event) => setPhaseName(event.target.value)} placeholder="Act 1" disabled={!selectedCharacter || isCreatingPhase || !isCurrentProject} fullWidth containerClassName="min-w-0 flex-1 basis-40" />
+                  <Button type="submit" variant="primary" disabled={!canCreatePhase} style={{ flex: '1 1 9rem' }}>
                     {isCreatingPhase ? 'Creating…' : 'New phase'}
-                  </button>
+                  </Button>
                 </form>
               </>
             )}

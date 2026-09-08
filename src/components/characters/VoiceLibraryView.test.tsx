@@ -91,6 +91,54 @@ describe('VoiceLibraryView', () => {
     await act(async () => { created.resolve(character); });
   });
 
+  it('does not clear character fields or select a result that resolves after A -> B -> A', async () => {
+    const created = deferred<Character>();
+    vi.spyOn(voiceApi, 'createCharacter').mockReturnValue(created.promise);
+    const link = vi.spyOn(voiceApi, 'linkCharacterToProject').mockResolvedValue(undefined);
+    const { rerender } = render(<VoiceLibraryView projectId="project-a" />);
+    fireEvent.change(screen.getByLabelText('Character key'), { target: { value: 'series/miyako' } });
+    fireEvent.change(screen.getByLabelText('Character name'), { target: { value: 'Miyako' } });
+    fireEvent.click(screen.getByRole('button', { name: 'New narrative character' }));
+
+    rerender(<VoiceLibraryView projectId="project-b" />);
+    await waitFor(() => expect(useVoiceStore.getState().projectId).toBe('project-b'));
+    rerender(<VoiceLibraryView projectId="project-a" />);
+    await waitFor(() => expect(useVoiceStore.getState().projectGeneration).toBe(3));
+    await act(async () => { created.resolve(character); });
+
+    await waitFor(() => expect(link).toHaveBeenCalledWith('project-a', 'miyako', null));
+    expect((screen.getByLabelText('Character key') as HTMLInputElement).value).toBe('series/miyako');
+    expect((screen.getByLabelText('Character name') as HTMLInputElement).value).toBe('Miyako');
+    expect(screen.queryByText('series/miyako')).toBeNull();
+  });
+
+  it('does not clear a phase draft when its request resolves after A -> B -> A', async () => {
+    vi.spyOn(voiceApi, 'listCharactersForProject').mockImplementation(async (projectId) =>
+      projectId === 'project-a' ? [character] : []
+    );
+    const created = deferred<CharacterPhase>();
+    vi.spyOn(voiceApi, 'createPhase').mockReturnValue(created.promise);
+    vi.spyOn(voiceApi, 'listPhases').mockResolvedValue([phase]);
+    const { rerender } = render(<VoiceLibraryView projectId="project-a" />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Miyako/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Miyako/ }));
+    fireEvent.change(screen.getByLabelText('Phase key'), { target: { value: 'p1-shy' } });
+    fireEvent.change(screen.getByLabelText('Phase name'), { target: { value: 'Act 1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'New phase' }));
+
+    rerender(<VoiceLibraryView projectId="project-b" />);
+    await waitFor(() => expect(useVoiceStore.getState().projectId).toBe('project-b'));
+    rerender(<VoiceLibraryView projectId="project-a" />);
+    await waitFor(() => expect(useVoiceStore.getState().projectGeneration).toBe(3));
+    await act(async () => { created.resolve(phase); });
+    await waitFor(() => expect(voiceApi.createPhase).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Miyako/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Miyako/ }));
+
+    expect((screen.getByLabelText('Phase key') as HTMLInputElement).value).toBe('p1-shy');
+    expect((screen.getByLabelText('Phase name') as HTMLInputElement).value).toBe('Act 1');
+  });
+
   it('offers a retry after linking succeeds only in the library and never creates another character', async () => {
     const create = vi.spyOn(voiceApi, 'createCharacter').mockResolvedValue(character);
     const link = vi.spyOn(voiceApi, 'linkCharacterToProject')
