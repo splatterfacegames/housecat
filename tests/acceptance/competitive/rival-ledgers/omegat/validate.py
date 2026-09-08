@@ -189,6 +189,21 @@ def check(gates,mapping,cases,profiles,lock):
                     require(d.get('expected_state')==f'human-B at revision2 unchanged; q1 terminal state={state}; zero q1 target commits; replay outcome receipt only',name+' wrong terminal MT state')
                     require('never issue provider retry or accept q1 target' in d.get('repair',''),name+' revives terminal MT request')
                 if d.get('fault')=='disk-full':require('still-pending' in d.get('fault_target',''),name+' no pending write for ENOSPC')
+                delivered=d.get('boundary','').startswith('after ') and 'before' not in d.get('boundary','')
+                mt=src is not None and src['gate_id'] in ['OT-A02','OT-A03']
+                if delivered and (d.get('fault')=='stale-response' or mt and d.get('fault')=='disconnect'):
+                    require(all(d.get(k) for k in ['replay_request_id','replay_original_operation','replay_t0','replay_action','replay_oracle']),name+' missing after-ack read-only replay')
+                    require(d.get('replay_request_id')==f'receipt-replay/{c["source_case_id"]}/{c["os"]}/{d.get("fault")}/{d.get("boundary")}/trial-{{ordinal}}',name+' replay request identity reused or unbound')
+                    require(d.get('replay_t0')=='controller monotonic dispatch of NEW read-only receipt lookup after original acknowledgment',name+' replay clock uses old acknowledgment')
+                    require('never mutation resubmission, provider retry or target acceptance' in d.get('replay_action',''),name+' replay has mutation side effect')
+                    require('zero new target/resource/revision changes, zero provider sends' in d.get('replay_oracle',''),name+' replay oracle permits effects')
+                    if d.get('fault')=='stale-response':
+                        require(d.get('detection_event')=='NEW replay request timeout at replay-t0+5 seconds',name+' timeout has no new pending replay')
+                        require('NEW read-only replay reply at replay-t0+10 seconds' in d.get('repair','') and 'pending NEW read-only receipt-replay reply' in d.get('fault_target',''),name+' holds already delivered receipt')
+                if mt and d.get('fault')=='disconnect':
+                    require('Actual native-client to authoritative local engine/service command-and-receipt bridge' in d.get('transport','') and 'not the selected MT provider connection' in d.get('transport',''),name+' disconnect targets unused provider transport')
+                    require(bool(d.get('pending_local_operation')) and ('NEW read-only receipt lookup/replay' in d['pending_local_operation'] if delivered else 'issued local acceptance/terminal-state command pending commit/result delivery' in d['pending_local_operation']),name+' no pending local delivery operation')
+                    require('traced local command/receipt bridge while named local operation is pending' in d.get('detection_event','') and 'restore the same local command/receipt bridge exactly5 seconds' in d.get('repair',''),name+' local disconnect clock/repair missing')
                 actual_recovery[(c['source_case_id'],c['os'],d.get('fault'),d.get('boundary'))]+=1
             else:
                 require(all(d.get(k) for k in ['job','egress_oracle','capture_start','capture_stop','timing_start','timing_stop']),name+' missing capture/timing endpoint')
@@ -335,5 +350,16 @@ def main():
         reject('ENOSPC retroactively fails committed write',postcommit_diskfull)
         reject('keep-current drops nonexistent inverse receipt',lambda x:g(x,'H04').update(action=g(x,'H04')['action'].replace('overlap-keep-current drops only the durable keep-current decision/cancellation receipt','overlap-keep-current drops inverse commit receipt')))
         reject('keep-current creates inverse commit',lambda x:g(x,'H04').update(observable_oracle=g(x,'H04')['observable_oracle'].replace('creates zero inverse commits before or after retry','creates one inverse commit')))
+        def replay_change(x,field,value,disconnect=False):
+            row=next(c for c in x[2] if c['gate_id']=='OT-M-recovery' and c['source_gate_id']=='OT-A03' and (d:=json.loads(c['variation_setup']))['fault']==('disconnect' if disconnect else 'stale-response') and d['boundary'].startswith('after ') and 'before' not in d['boundary'])
+            data=json.loads(row['variation_setup']);data[field]=value;row['variation_setup']=json.dumps(data)
+        reject('after-ack timeout missing new replay',lambda x:replay_change(x,'replay_request_id',''))
+        reject('after-ack replay reuses original operation ID',lambda x:replay_change(x,'replay_request_id','q1'))
+        reject('after-ack replay clock starts at original acknowledgment',lambda x:replay_change(x,'replay_t0','original acknowledgment time'))
+        reject('after-ack replay holds delivered receipt',lambda x:replay_change(x,'fault_target','already delivered q1 receipt'))
+        reject('after-ack replay changes target',lambda x:replay_change(x,'replay_oracle','new target commit permitted'))
+        reject('MT disconnect targets completed provider request',lambda x:replay_change(x,'transport','selected MT provider connection',True))
+        reject('MT disconnect has no pending local operation',lambda x:replay_change(x,'pending_local_operation','none',True))
+        reject('MT disconnect restores unrelated endpoint',lambda x:replay_change(x,'repair','reconnect provider endpoint',True))
     print(json.dumps(dict(validation='PASS structural proposal only; independent semantic review and runtime evidence pending',original_inventory_rows=424,original_omegat_ids=38,gates_by_kind=dict(Counter(g['gate_kind'] for g in inputs[0])),declared_cases=len(inputs[2]),profiles=len(inputs[3]),source_map_edges=len(inputs[1]),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in inputs[0]),successful_observations=0,rejected_mutation_count=len(rejected),rejected_mutation_families=['source immutability/provenance','original38 IDs and full5 scenarios','concrete format/resource/spelling/RTL/Git/SVN/restore matrices','permission tuple replacement','metric gold/cost controls','typed states/subsets/cycles']),indent=2))
 if __name__=='__main__':main()
