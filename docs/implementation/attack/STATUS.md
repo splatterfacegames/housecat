@@ -12,11 +12,15 @@ exits after release without changing committed records. The same density fixture
 improves complete rows from 0 to 2 at 1024 and 2 to 3 at 1400; observed row
 overlaps are eliminated. Long draft text, focus and caret survive resize.
 See `docs/acceptance/competitive/2026-09-09-native-close-and-density.md` for
-artifact identities, scope and residual gaps. Compact columns `e12c3ab` are integrated as `59a0513`: 53 author tests,
-typecheck/lint and 14 root focused tests pass. Root native build27036 exits0.
-Independent review found a status-button hit-target blocker: decorative QA/note
-markers intercept clicks in the compact column. Correction is assigned and
-native acceptance remains pending. This is not a density or rival parity claim.
+artifact identities, scope and residual gaps. Compact columns are integrated through `9622ce0`; corrected native build74490
+passes. Native header/row edges align exactly and rows do not overlap at1024
+and1400; short text fits better but complete-row counts remain2 and3. A note
+marker and status button abut without overlap in the observed56px row, narrowing
+the source-review hypothesis; pointer pass-through is verified, and native
+button input opens the status menu. See
+`docs/acceptance/competitive/2026-09-09-native-compact-columns.md` for evidence,
+diagnostic corrections and remaining keyboard/badge/QA/zoom acceptance.
+No rival parity or adequately dense editor claim is made.
 
 The schema10 presence foundation is being implemented in isolation under
 L02-05B and remains behind the combined archive/adapter/frontend cutover gate.
