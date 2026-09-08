@@ -1,0 +1,93 @@
+{
+  "base_commit": "30bca26",
+  "inventory_rows": 424,
+  "trados_inventory_ids": [
+    "trados-cap-1",
+    "trados-cap-10",
+    "trados-cap-11",
+    "trados-cap-2",
+    "trados-cap-3",
+    "trados-cap-4",
+    "trados-cap-5",
+    "trados-cap-6",
+    "trados-cap-7",
+    "trados-cap-8",
+    "trados-cap-9",
+    "trados-scenario-1-1",
+    "trados-scenario-1-2",
+    "trados-scenario-1-3",
+    "trados-scenario-1-4",
+    "trados-scenario-2-1",
+    "trados-scenario-2-2",
+    "trados-scenario-2-3",
+    "trados-scenario-2-4",
+    "trados-scenario-2-5",
+    "trados-scenario-3-1",
+    "trados-scenario-3-2",
+    "trados-scenario-3-3",
+    "trados-scenario-3-4",
+    "trados-scenario-3-5",
+    "trados-scenario-4-1",
+    "trados-scenario-4-2",
+    "trados-scenario-4-3",
+    "trados-scenario-4-4",
+    "trados-scenario-5-1",
+    "trados-scenario-5-2",
+    "trados-scenario-5-3",
+    "trados-scenario-5-4"
+  ],
+  "files": {
+    "docs/competitive/trados.md": "e34fbf2dd487679796a5507fa098a99d2ec51cb141fcc374e42a14b32e4a7108",
+    "docs/competitive/requirements.csv": "6b2e5cdf58a1eddc4bdf1c2f04924f7b664878f597c777ebb38c81d6bfbb4984",
+    "ATTACK_PLAN.md": "c79c4a12262c9bb8ca766cbc18b370a102022b5dd2ad5687aa4da628ff26740d",
+    "MATCH_PLAN.md": "e94d509c6247326a9cb19dac368c213c6af24a39373f9766b83979a6a05e00d2"
+  },
+  "schema_version": "accepted-CafeTran-2.1",
+  "execution_contract": {
+    "tm_sizes": [
+      1000,
+      100000,
+      100001,
+      1000000,
+      10000000
+    ],
+    "adapters": [
+      "desktop",
+      "CLI",
+      "MCP"
+    ],
+    "oses": [
+      "Windows",
+      "macOS",
+      "Linux"
+    ],
+    "cost_strata": {
+      "desktop-only": "studio",
+      "GroupShare-team": "groupshare",
+      "local-MT": "local-ai",
+      "consented-cloud-MT": "cloud-mt",
+      "Team-cloud": "cloud-team",
+      "Accelerate-cloud": "cloud-accelerate",
+      "Enterprise-cloud": "cloud-enterprise"
+    }
+  },
+  "metric_protocol_sha256": {
+    "TR-M-task-time": "5a1dd7413a7b7ff1f81fc1dd56170c1e73198032a902394761010aa378abefa3",
+    "TR-M-file-correctness": "ded119099bfb6163f6d922718b898abe0006be020c4699a6ebc7bb911eb44f0b",
+    "TR-M-interoperability": "b92ba0d02e76e31c94e55b0e28cde9592b4c888592bd4dfd4ae249f77ae275d8",
+    "TR-M-resource-fidelity": "eb9f5365ebc433fae27a7423f9d1bd076411ee3ed45e2585245d84b7b2cf85fe",
+    "TR-M-retrieval": "21dee3941e638d72a929c698e099edaf774ef145534fdb8fbe2b4c4af2ea3218",
+    "TR-M-latency": "a253ba88a0db0a22c7797f49a195bc833a9a0050d75b88813a16d599d0284bcc",
+    "TR-M-resources": "b209c36ce6a14845032b318c9b153f6c82fc7ddceb38f38974c16b03bb383a3c",
+    "TR-M-terminology": "5a414a7d653a94af606e7673714e19e7e85f43190a236153784a26e752165be2",
+    "TR-M-qa": "d23097662dec71a6a3a4a9e592394a69f9f1beee8dd83ee311422b99d21aa300",
+    "TR-M-review-time": "230910e01196b68729b98e486779ed0d732d90e016f58ba1ce43ca7ed98b3929",
+    "TR-M-recovery": "49a5fc978a55ddedecd093a7daf3fb3409e11d326d052ead9bf71927f4ebcfb9",
+    "TR-M-team": "d4ab27cbc9f0f5c058b4b9cd35799154a94d4757abca13c29688da8dfff408f6",
+    "TR-M-privacy": "adf93cb4f0cbc681157680c67226b65102bd8edee23204947c57165c191b6123",
+    "TR-M-installation": "67476bc8c387df22fac3442274aaedde9d87b3077eb073b57c35f336ca68a16b",
+    "TR-M-accessibility": "a4c37487de4f3d1a7d2a8b55dfe12631bacb098fbf3749e88e6372b0b682dd8a",
+    "TR-M-linguistic": "9df6c872e87450aff151112b0626d1ad195219206446fd4c4565bcc74a79b437",
+    "TR-M-cost": "a1171d5aef76e78b46981b9d9ae1f3e5d1e0711dc2bf1719b0ec3839ee3e8095"
+  }
+}
