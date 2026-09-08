@@ -33,10 +33,28 @@ type SeverityFilter = 'all' | QaSeverity;
 
 interface FlattenedIssue {
   segmentId: string;
-  projectId: string;
-  fileId: string;
-  segmentNumber: number;
+  projectId: string | null;
+  fileId: string | null;
+  segmentNumber: number | null;
   issue: QaIssue;
+}
+
+interface BatchQaRequestOwner {
+  requestId: number;
+  projectId: string;
+  projectSessionToken: number;
+  fileProjectId: string | null;
+  fileId: string | null;
+}
+
+interface OwnedBatchQaResult {
+  owner: BatchQaRequestOwner;
+  result: BatchQaResult;
+}
+
+interface OwnedBatchQaError {
+  owner: BatchQaRequestOwner;
+  message: string;
 }
 
 const SEVERITY_ORDER: Record<QaSeverity, number> = {
@@ -44,6 +62,22 @@ const SEVERITY_ORDER: Record<QaSeverity, number> = {
   warning: 1,
   note: 2,
 };
+
+function isBatchQaRequestOwnedByCurrentView(owner: BatchQaRequestOwner, activeRequestId: number): boolean {
+  const project = useProjectStore.getState();
+
+  return owner.requestId === activeRequestId &&
+    project.currentProject?.id === owner.projectId &&
+    project.getProjectSessionToken() === owner.projectSessionToken &&
+    (project.currentFile?.project_id ?? null) === owner.fileProjectId &&
+    (project.currentFile?.id ?? null) === owner.fileId;
+}
+
+function batchQaErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message.trim()
+    ? `Batch QA check failed: ${error.message}`
+    : 'Batch QA check failed. Please try again.';
+}
 
 // Styles
 const containerStyle: CSSProperties = {
@@ -260,11 +294,13 @@ const footerStyle: CSSProperties = {
 };
 
 export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
-  const { currentProject, currentFile } = useProjectStore();
+  const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
   const { segments, selectSegmentById } = useEditorStore();
+  const projectSessionToken = getProjectSessionToken();
 
   const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState<BatchQaResult | null>(null);
+  const [resultState, setResultState] = useState<OwnedBatchQaResult | null>(null);
+  const [errorState, setErrorState] = useState<OwnedBatchQaError | null>(null);
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [sortField, setSortField] = useState<SortField>('severity');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
@@ -275,26 +311,50 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   // the next request settles.
   useEffect(() => {
     requestRef.current += 1;
-    setResult(null);
+    setResultState(null);
+    setErrorState(null);
     setIsLoading(false);
-  }, [currentProject?.id, currentFile?.project_id, currentFile?.id]);
+  }, [currentProject?.id, currentFile?.project_id, currentFile?.id, projectSessionToken]);
 
   // Run batch QA check
   const runBatchQa = useCallback(async () => {
-    if (!currentProject) return;
-
-    const projectId = currentProject.id;
+    const project = useProjectStore.getState();
+    const activeProject = project.currentProject;
     const requestId = ++requestRef.current;
+
+    setResultState(null);
+    setErrorState(null);
+
+    if (!activeProject) {
+      setIsLoading(false);
+      return;
+    }
+
+    const owner: BatchQaRequestOwner = {
+      requestId,
+      projectId: activeProject.id,
+      projectSessionToken: project.getProjectSessionToken(),
+      fileProjectId: project.currentFile?.project_id ?? null,
+      fileId: project.currentFile?.id ?? null,
+    };
+
     setIsLoading(true);
     try {
-      const qaResult = await qaApi.runBatch(projectId);
-      if (requestId === requestRef.current && useProjectStore.getState().currentProject?.id === projectId) setResult(qaResult);
+      const qaResult = await qaApi.runBatch(owner.projectId);
+      if (isBatchQaRequestOwnedByCurrentView(owner, requestRef.current)) {
+        setResultState({ owner, result: qaResult });
+        setErrorState(null);
+      }
     } catch (error) {
-      if (requestId === requestRef.current && useProjectStore.getState().currentProject?.id === projectId) console.error('Batch QA check failed:', error);
+      console.error('Batch QA check failed:', error);
+      if (isBatchQaRequestOwnedByCurrentView(owner, requestRef.current)) {
+        setResultState(null);
+        setErrorState({ owner, message: batchQaErrorMessage(error) });
+      }
     } finally {
-      if (requestId === requestRef.current) setIsLoading(false);
+      if (isBatchQaRequestOwnedByCurrentView(owner, requestRef.current)) setIsLoading(false);
     }
-  }, [currentProject]);
+  }, []);
 
   // Run QA check when dialog opens
   useEffect(() => {
@@ -302,6 +362,16 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
       runBatchQa();
     }
   }, [isOpen, currentProject, runBatchQa]);
+
+  const activeResultState = resultState &&
+    isBatchQaRequestOwnedByCurrentView(resultState.owner, requestRef.current)
+    ? resultState
+    : null;
+  const result = activeResultState?.result ?? null;
+  const currentError = errorState &&
+    isBatchQaRequestOwnedByCurrentView(errorState.owner, requestRef.current)
+    ? errorState.message
+    : null;
 
   // Flatten issues for display
   const flattenedIssues = useMemo((): FlattenedIssue[] => {
@@ -312,30 +382,30 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
     result.results.forEach((qaResult: QaResult) => {
       if (!qaResult.issues || qaResult.issues.length === 0) return;
 
-      // Find segment number from segments list
+      // A batch can contain findings from files that are not loaded in the
+      // editor. Metadata enriches navigation when its identity is provable,
+      // but never decides whether a returned finding is displayed.
       const candidates = segments.filter(s =>
         s.id === qaResult.segment_id &&
-        (!currentProject || s.project_id === currentProject.id)
+        s.project_id === activeResultState?.owner.projectId
       );
-      const segment = currentFile
+      const segment = currentFile && currentFile.project_id === activeResultState?.owner.projectId
         ? candidates.find(candidate => candidate.file_id === currentFile.id)
         : candidates.length === 1 ? candidates[0] : undefined;
-      if (!segment) return;
-      const segmentNumber = segment?.segment_number ?? 0;
 
       qaResult.issues.forEach((issue: QaIssue) => {
         issues.push({
           segmentId: qaResult.segment_id,
-          projectId: segment.project_id,
-          fileId: segment.file_id,
-          segmentNumber: segmentNumber + 1,
+          projectId: segment?.project_id ?? null,
+          fileId: segment?.file_id ?? null,
+          segmentNumber: segment ? segment.segment_number + 1 : null,
           issue,
         });
       });
     });
 
     return issues;
-  }, [result, segments, currentFile, currentProject]);
+  }, [result, segments, currentFile, activeResultState?.owner.projectId]);
 
   const severityTotals = useMemo(() => {
     const totals = { error: 0, warning: 0, note: 0 };
@@ -346,8 +416,11 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
   }, [flattenedIssues]);
 
   const segmentsWithIssues = result
-    ? Math.max(result.total_segments - result.segments_passed, 0)
+    ? result.results.filter(qaResult => qaResult.issues.length > 0).length
     : 0;
+  const hasFindings = result
+    ? result.results.some(qaResult => qaResult.issues.length > 0)
+    : false;
 
   // Filter and sort issues
   const displayedIssues = useMemo(() => {
@@ -364,7 +437,8 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
 
       switch (sortField) {
         case 'segment':
-          comparison = a.segmentNumber - b.segmentNumber;
+          comparison = (a.segmentNumber ?? Number.POSITIVE_INFINITY) -
+            (b.segmentNumber ?? Number.POSITIVE_INFINITY);
           break;
         case 'severity':
           comparison = SEVERITY_ORDER[a.issue.severity] - SEVERITY_ORDER[b.issue.severity];
@@ -390,6 +464,21 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
 
   // Jump to segment
   const jumpToSegment = useCallback((issue: FlattenedIssue) => {
+    if (!issue.projectId || !issue.fileId) return;
+
+    const project = useProjectStore.getState();
+    const editor = useEditorStore.getState();
+    const isLoaded = editor.segments.some(segment =>
+      segment.project_id === issue.projectId &&
+      segment.file_id === issue.fileId &&
+      segment.id === issue.segmentId
+    );
+    const ownsCurrentFile = !project.currentFile || (
+      project.currentFile.project_id === issue.projectId &&
+      project.currentFile.id === issue.fileId
+    );
+    if (project.currentProject?.id !== issue.projectId || !isLoaded || !ownsCurrentFile) return;
+
     void selectSegmentById(issue.segmentId, { projectId: issue.projectId, fileId: issue.fileId }).then(selected => {
       if (selected) onClose();
     });
@@ -506,7 +595,16 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             <RefreshOutlinedIcon size={32} style={spinnerStyle} />
             <span style={{ fontSize: '18px' }}>Checking all segments...</span>
           </div>
-        ) : result && flattenedIssues.length === 0 ? (
+        ) : currentError ? (
+          <div role="alert" style={{ ...emptyStyle, flexDirection: 'column', gap: '12px', color: 'var(--hc-error)' }}>
+            <ErrorOutlineIcon size={40} style={{ opacity: 0.7 }} />
+            <span>{currentError}</span>
+            <button onClick={runBatchQa} style={refreshButtonStyle}>
+              <RefreshOutlinedIcon size={18} />
+              Retry batch QA
+            </button>
+          </div>
+        ) : result && !hasFindings ? (
           <div style={successContainerStyle}>
             <CheckCircleOutlineIcon size={64} style={successIconStyle} />
             <span style={{ fontSize: '20px', fontWeight: 500 }}>All checks passed!</span>
@@ -569,16 +667,23 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
                   <button
                     key={`${item.segmentId}-${index}`}
                     onClick={() => jumpToSegment(item)}
-                    style={tableRowStyle}
+                    disabled={!item.projectId || !item.fileId}
+                    title={!item.projectId || !item.fileId ? 'Segment location is unavailable in the loaded file' : 'Jump to segment'}
+                    style={{
+                      ...tableRowStyle,
+                      cursor: item.projectId && item.fileId ? 'pointer' : 'default',
+                    }}
                     onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                      if (item.projectId && item.fileId) {
+                        e.currentTarget.style.backgroundColor = 'var(--hc-bg-hover)';
+                      }
                     }}
                     onMouseLeave={(e) => {
                       e.currentTarget.style.backgroundColor = 'transparent';
                     }}
                   >
                     <div style={segmentCellStyle}>
-                      #{item.segmentNumber}
+                      {item.segmentNumber === null ? 'Unavailable' : `#${item.segmentNumber}`}
                     </div>
                     <div style={severityCellStyle}>
                       <SeverityIcon severity={item.issue.severity} />
@@ -602,7 +707,7 @@ export function BatchQaDialog({ isOpen, onClose }: BatchQaDialogProps) {
             {/* Footer */}
             <div style={footerStyle}>
               Showing {displayedIssues.length} of {flattenedIssues.length} issues -
-              Click a row to jump to the segment
+              Click an available row to jump to the segment
             </div>
           </>
         )}
