@@ -228,11 +228,23 @@ def digest(path: Path) -> str:
 
 def main() -> int:
     cli = argparse.ArgumentParser()
-    cli.add_argument("mode", choices=("fixture", "noop", "single-edit"))
+    cli.add_argument("mode", choices=("fixture", "noop", "single-edit", "reject"))
     cli.add_argument("original", type=Path)
     cli.add_argument("candidate", type=Path, nargs="?")
     cli.add_argument("--expected", type=Path)
     args = cli.parse_args()
+
+    if args.mode == "reject":
+        if args.candidate is not None or args.expected is not None:
+            cli.error("reject mode takes only ORIGINAL")
+        try:
+            ET.parse(args.original, parser=parser())
+        except ET.ParseError:
+            print(f"PASS independent XML parser rejected {args.original.name}")
+            return 0
+        except OSError as error:
+            raise AssertionError(f"cannot read {args.original}: {error}") from error
+        raise AssertionError(f"independent XML parser accepted malformed {args.original}")
 
     original = load(args.original)
     check_fixture_shape(original)

@@ -515,6 +515,98 @@ mod tests {
     }
 
     #[test]
+    fn native_code_payload_is_immutable_but_container_text_is_editable() {
+        let parser = SdlXliffParser::new();
+        let directory = tempfile::tempdir().unwrap();
+        let sentinel_path = output_path(&directory, "native-code.sdlxliff");
+        let sentinel = b"existing-client-artifact";
+        let ph = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="native-code.txt"><body><trans-unit id="u"><source><ph id="p">&lt;br/&gt;</ph></source><target><ph id="p">&lt;br/&gt;</ph></target></trans-unit></body></file></xliff>"#;
+        let paired = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="paired-code.txt"><body><trans-unit id="u"><source><bpt id="b" rid="r">&lt;b&gt;</bpt>source<ept id="e" rid="r">&lt;/b&gt;</ept></source><target><bpt id="b" rid="r">&lt;b&gt;</bpt>target<ept id="e" rid="r">&lt;/b&gt;</ept></target></trans-unit></body></file></xliff>"#;
+        for (input, edit) in [
+            (ph, "<ph id=\"p\">DESTROYED</ph>"),
+            (
+                paired,
+                "<bpt id=\"b\" rid=\"r\">DESTROYED</bpt>target<ept id=\"e\" rid=\"r\"></b></ept>",
+            ),
+            (
+                paired,
+                "<bpt id=\"b\" rid=\"r\"><b></bpt>target<ept id=\"e\" rid=\"r\">DESTROYED</ept>",
+            ),
+        ] {
+            let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+            parsed.segments[0].target = edit.to_string();
+            std::fs::write(&sentinel_path, sentinel).unwrap();
+            let error = parser.write_file(&sentinel_path, &parsed).unwrap_err();
+            assert!(error.to_string().contains("inline code graph"));
+            assert_eq!(std::fs::read(&sentinel_path).unwrap(), sentinel);
+        }
+
+        let container = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="container.txt"><body><trans-unit id="u"><source><g id="g">source text</g></source><target><g id="g">old target</g></target></trans-unit></body></file></xliff>"#;
+        let mut parsed = parser.parse_bytes(container.as_bytes()).unwrap();
+        parsed.segments[0].target = "<g id=\"g\">translated text</g>".to_string();
+        let container_path = output_path(&directory, "container.sdlxliff");
+        parser.write_file(&container_path, &parsed).unwrap();
+        assert_eq!(
+            parser.parse_file(&container_path).unwrap().segments[0].target,
+            parsed.segments[0].target
+        );
+    }
+
+    #[test]
+    fn invalid_xml_character_edit_rejects_before_publish() {
+        let parser = SdlXliffParser::new();
+        let mut parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+        parsed.segments[1].target = "new\0text".to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "nul-target.sdlxliff");
+        let sentinel = b"existing-client-artifact";
+        std::fs::write(&output, sentinel).unwrap();
+        let error = parser.write_file(&output, &parsed).unwrap_err();
+        assert!(error.to_string().contains("invalid XML character U+0000"));
+        assert_eq!(std::fs::read(&output).unwrap(), sentinel);
+    }
+
+    #[test]
+    fn incomplete_extra_root_and_undefined_entity_documents_are_rejected() {
+        let missing_root_close = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body></file>"#;
+        let extra_root = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body></file></xliff><extra/>"#;
+        let undefined_entity = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2"><file original="a"><body><trans-unit id="u"><source>hello</source><target>old</target></trans-unit></body><opaque>&undefined;</opaque></file></xliff>"#;
+        let parser = SdlXliffParser::new();
+        for malformed in [missing_root_close, extra_root, undefined_entity] {
+            assert!(matches!(
+                parser.parse_bytes(malformed.as_bytes()),
+                Err(ParserError::Xml(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn unsupported_segment_metadata_edits_preserve_existing_destination() {
+        let parser = SdlXliffParser::new();
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "metadata.sdlxliff");
+        let sentinel = b"existing-client-artifact";
+
+        for (field, diagnostic) in [
+            ("context", "context"),
+            ("max_length", "maximum length"),
+            ("speaker", "speaker"),
+        ] {
+            let mut parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+            match field {
+                "context" => parsed.segments[1].context = Some("changed".to_string()),
+                "max_length" => parsed.segments[1].max_length = Some(42),
+                "speaker" => parsed.segments[1].speaker = Some("Narrator".to_string()),
+                _ => unreachable!(),
+            }
+            std::fs::write(&output, sentinel).unwrap();
+            let error = parser.write_file(&output, &parsed).unwrap_err();
+            assert!(error.to_string().contains(diagnostic));
+            assert_eq!(std::fs::read(&output).unwrap(), sentinel);
+        }
+    }
+
+    #[test]
     fn unique_legacy_id_upgrades_but_ambiguous_legacy_id_rejects() {
         let parser = SdlXliffParser::new();
         let mut unique = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
