@@ -39,6 +39,26 @@
     ,"latin-identifier-in-japanese-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
     ,"latin-identifier-in-japanese-longer-rejection": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
   },
+  "target_expectations": {
+    "canonical-preferred": [{"entry_id":"border","form":"preferred","text":"境界","utf8":[0,6],"utf16":[0,2]}],
+    "source-synonym-preferred": [{"entry_id":"border","form":"preferred","text":"境界","utf8":[0,6],"utf16":[0,2]}],
+    "irrelevant-source": [],
+    "latin-boundary-rejection": [],
+    "target-synonym-admitted": [{"entry_id":"border","form":"admitted_synonym","text":"ボーダー","utf8":[0,12],"utf16":[0,4]}],
+    "forbidden-and-missing": [{"entry_id":"border","form":"forbidden","text":"境目","utf8":[0,6],"utf16":[0,2]}],
+    "case-sensitive-abbreviation-rejection": [],
+    "case-sensitive-abbreviation-hit": [{"entry_id":"api","form":"preferred","text":"API","utf8":[0,3],"utf16":[0,3]}],
+    "japanese-predicate-boundary-hit": [{"entry_id":"cat-ja","form":"preferred","text":"cat","utf8":[0,3],"utf16":[0,3]}],
+    "japanese-compound-boundary-rejection": [],
+    "combining-mark-normalised-hit": [{"entry_id":"cafe","form":"preferred","text":"カフェ","utf8":[0,9],"utf16":[0,3]}],
+    "full-casefold-sharp-s-expansion-hit": [{"entry_id":"strasse","form":"preferred","text":"street","utf8":[0,6],"utf16":[0,6]}],
+    "default-casefold-dotted-i-rejection": [],
+    "default-casefold-dotted-i-hit": [{"entry_id":"istanbul-dotted-i","form":"preferred","text":"Istanbul","utf8":[0,8],"utf16":[0,8]}],
+    "normalisation-reordered-marks-hit": [{"entry_id":"reordered-mark","form":"preferred","text":"marked-a","utf8":[0,8],"utf16":[0,8]}],
+    "japanese-multi-token-term-hit": [{"entry_id":"dog-copula-ja","form":"preferred","text":"dog","utf8":[0,3],"utf16":[0,3]}],
+    "latin-identifier-in-japanese-hit": [{"entry_id":"api","form":"preferred","text":"API","utf8":[4,7],"utf16":[4,7]}],
+    "latin-identifier-in-japanese-longer-rejection": []
+  },
   "entries": [
     {
       "id": "border",

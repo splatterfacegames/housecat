@@ -1,11 +1,33 @@
 //! Tests registered by L00 after the initial terminology module compile recovers.
 
+use std::collections::HashSet;
+
 use super::terminology::{
     GlossarySnapshot, RecognitionError, SourceForm, TargetForm, TerminologyRecognitionRequest,
     TerminologyRecognizer,
 };
 use crate::models::{GlossaryEntry, TermStatus};
 use uuid::Uuid;
+
+fn utf16_offset(text: &str, utf8_offset: usize) -> usize {
+    assert!(text.is_char_boundary(utf8_offset));
+    text[..utf8_offset].encode_utf16().count()
+}
+
+fn source_form_name(form: SourceForm) -> &'static str {
+    match form {
+        SourceForm::Canonical => "canonical",
+        SourceForm::Synonym { .. } => "source_synonym",
+    }
+}
+
+fn target_form_name(form: TargetForm) -> &'static str {
+    match form {
+        TargetForm::Preferred => "preferred",
+        TargetForm::AdmittedSynonym { .. } => "admitted_synonym",
+        TargetForm::Forbidden { .. } => "forbidden",
+    }
+}
 
 fn entry(id: u128, source: &str, target: &str) -> GlossaryEntry {
     let mut entry = GlossaryEntry::new(Uuid::from_u128(id), source.into(), target.into());
@@ -145,14 +167,20 @@ fn contains_matching_returns_overlapping_original_spans() {
 }
 
 #[test]
-fn fixture_file_executes_all_eighteen_source_expectations() {
+fn fixture_file_executes_all_eighteen_source_and_target_expectations() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/acceptance/competitive/terminology/recognition-v1.json"
     ))
     .unwrap();
     assert_eq!(fixture["fixture_version"], "1.1");
     let mut entries = Vec::new();
+    let mut entry_ids = HashSet::new();
     for (index, value) in fixture["entries"].as_array().unwrap().iter().enumerate() {
+        let fixture_entry_id = value["id"].as_str().unwrap().to_owned();
+        assert!(
+            entry_ids.insert(fixture_entry_id.clone()),
+            "duplicate fixture entry id: {fixture_entry_id}"
+        );
         let mut item = entry(
             (100 + index) as u128,
             value["source_term"].as_str().unwrap(),
@@ -179,19 +207,60 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
         entries.push((
-            value["id"].as_str().unwrap().to_owned(),
+            fixture_entry_id,
             value["source_locale"].as_str().unwrap().to_owned(),
             item,
         ));
     }
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 18);
+    let mut case_ids = HashSet::new();
     for case in cases {
         let case_id = case["id"].as_str().unwrap();
-        let expected = case["expected"]["highlighting"]["source_hits"]
+        assert!(
+            case_ids.insert(case_id.to_owned()),
+            "duplicate fixture case id: {case_id}"
+        );
+    }
+    let case_inputs = fixture["case_inputs"]
+        .as_object()
+        .expect("case_inputs must be an object");
+    assert_eq!(
+        case_inputs.len(),
+        cases.len(),
+        "case_inputs must cover cases once"
+    );
+    for case_id in case_inputs.keys() {
+        assert!(
+            case_ids.contains(case_id),
+            "unknown case_inputs key: {case_id}"
+        );
+    }
+    let target_expectations = fixture["target_expectations"]
+        .as_object()
+        .expect("target_expectations must be an object");
+    assert_eq!(
+        target_expectations.len(),
+        cases.len(),
+        "target_expectations must cover cases once"
+    );
+    for case_id in target_expectations.keys() {
+        assert!(
+            case_ids.contains(case_id),
+            "unknown target_expectations key: {case_id}"
+        );
+    }
+    for case in cases {
+        let case_id = case["id"].as_str().unwrap();
+        let expected_source_hits = case["expected"]["highlighting"]["source_hits"]
             .as_array()
             .unwrap();
-        let config = fixture["case_inputs"]
+        let expected_target_hits = target_expectations
+            .get(case_id)
+            .unwrap_or_else(|| panic!("missing target_expectations for {case_id}"))
+            .as_array()
+            .unwrap_or_else(|| panic!("target_expectations for {case_id} must be an array"));
+        let config = case_inputs
             .get(case_id)
             .unwrap_or_else(|| panic!("missing case_inputs for {case_id}"));
         let locale = config["source_locale"]
@@ -203,12 +272,24 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
         let active = config["active_entry_ids"]
             .as_array()
             .unwrap_or_else(|| panic!("missing active_entry_ids for {case_id}"));
-        assert!(
-            active
-                .iter()
-                .all(|value| entries.iter().any(|(id, _, _)| value.as_str() == Some(id))),
-            "unknown active entry for {case_id}"
-        );
+        let mut active_ids = HashSet::new();
+        for active_id in active {
+            let active_id = active_id
+                .as_str()
+                .unwrap_or_else(|| panic!("non-string active entry id for {case_id}"));
+            assert!(
+                active_ids.insert(active_id),
+                "duplicate active entry id {active_id} for {case_id}"
+            );
+            assert!(
+                entries.iter().any(|(id, _, _)| active_id == id.as_str()),
+                "unknown active entry {active_id} for {case_id}"
+            );
+        }
+        let source = case["source"].as_str().unwrap();
+        let target = case["target"]
+            .as_str()
+            .unwrap_or_else(|| panic!("target is required for target expectations: {case_id}"));
         let snapshot = GlossarySnapshot::new(
             "fixture-v1.1",
             entries
@@ -219,20 +300,29 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
         )
         .unwrap();
         let result = TerminologyRecognizer::recognize(TerminologyRecognitionRequest {
-            source: case["source"].as_str().unwrap(),
-            target: case["target"].as_str(),
+            source,
+            target: Some(target),
             source_locale: locale,
             target_locale,
             snapshot: &snapshot,
         })
         .unwrap();
-        assert_eq!(result.source_hits.len(), expected.len(), "{case_id}");
-        for (hit, expected) in result.source_hits.iter().zip(expected) {
+        assert_eq!(
+            result.source_hits.len(),
+            expected_source_hits.len(),
+            "source hit count for {case_id}"
+        );
+        for (hit, expected) in result.source_hits.iter().zip(expected_source_hits) {
             let (_, _, entry) = entries
                 .iter()
                 .find(|(id, _, _)| id == expected["entry_id"].as_str().unwrap())
                 .unwrap();
             assert_eq!(hit.entry_id, entry.id, "{case_id}");
+            assert_eq!(
+                source_form_name(hit.form),
+                expected["form"].as_str().unwrap(),
+                "source form for {case_id}"
+            );
             assert_eq!(hit.matched_text, expected["text"].as_str().unwrap());
             assert_eq!(
                 [hit.span.start, hit.span.end],
@@ -240,6 +330,54 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
                     expected["utf8"][0].as_u64().unwrap() as usize,
                     expected["utf8"][1].as_u64().unwrap() as usize
                 ]
+            );
+            assert_eq!(
+                [
+                    utf16_offset(source, hit.span.start),
+                    utf16_offset(source, hit.span.end)
+                ],
+                [
+                    expected["utf16"][0].as_u64().unwrap() as usize,
+                    expected["utf16"][1].as_u64().unwrap() as usize
+                ],
+                "source UTF-16 span for {case_id}"
+            );
+        }
+        assert_eq!(
+            result.target_hits.len(),
+            expected_target_hits.len(),
+            "target hit count for {case_id}"
+        );
+        for (hit, expected) in result.target_hits.iter().zip(expected_target_hits) {
+            let (_, _, entry) = entries
+                .iter()
+                .find(|(id, _, _)| id == expected["entry_id"].as_str().unwrap())
+                .unwrap_or_else(|| panic!("unknown target expected entry for {case_id}"));
+            assert_eq!(hit.entry_id, entry.id, "{case_id}");
+            assert_eq!(
+                target_form_name(hit.form),
+                expected["form"].as_str().unwrap(),
+                "target form for {case_id}"
+            );
+            assert_eq!(hit.matched_text, expected["text"].as_str().unwrap());
+            assert_eq!(
+                [hit.span.start, hit.span.end],
+                [
+                    expected["utf8"][0].as_u64().unwrap() as usize,
+                    expected["utf8"][1].as_u64().unwrap() as usize
+                ],
+                "target UTF-8 span for {case_id}"
+            );
+            assert_eq!(
+                [
+                    utf16_offset(target, hit.span.start),
+                    utf16_offset(target, hit.span.end)
+                ],
+                [
+                    expected["utf16"][0].as_u64().unwrap() as usize,
+                    expected["utf16"][1].as_u64().unwrap() as usize
+                ],
+                "target UTF-16 span for {case_id}"
             );
         }
     }
