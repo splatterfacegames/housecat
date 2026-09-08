@@ -33,3 +33,21 @@ with HWND 794299548 and responding. Revalidate its process path before further
 interaction; a recorded PID is not evidence that it remains live. Ownership
 transfer, late-owner rejection, restart recovery UI, native undo, visual layout,
 IME and accessibility interaction remain open.
+
+## Ordinary native detach and return
+
+After revalidating process 17204's exact executable path and responsiveness,
+root clicked **Move Workspace** and **Move to new window** through CDP mouse
+input. A second native WebView target appeared with a distinct host window and
+session in its URL. It rendered all four committed segment translations and
+the selected donor, with the workspace present in that window. Evidence:
+`detached-dom.json`.
+
+Root then clicked the secondary window's **Return to main** control. The main
+window rendered the workspace and all four translations again; the secondary
+target disappeared from the subsequent target list. Evidence:
+`returned-dom.json` and `targets-after-return.json`.
+
+This observes ordinary UI detach/return and state hydration. It does not prove
+late-owner mutation rejection, in-flight transfer races, native undo or crash
+recovery. Those adversarial cases remain required.
