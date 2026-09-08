@@ -1,0 +1,35 @@
+# Native grid probe: ownership acceptance still open
+
+Diagnostic build from `985e1ed`, containing accepted product correction
+`4a8cd5c`. Frontend build and native build process 76275 exited 0. Executable
+SHA-256: `F559C804B74D2DFEFD267EA2594613186FC5FECFA64FF13389212349F66A1C96`.
+Per-window diagnostic configuration enables CDP port 9445 and accessibility;
+this instrumentation is not shipping configuration.
+
+Evidence lives in `B:\housecat\artifacts\attack\native-ownership-4a8cd5c`.
+Its database is a SQLite online backup of a prior synthetic fixture, adjusted
+before launch to contain two donor groups and two blank recipients. It has a
+separate WebView profile. Native startup migrated that explicit database from
+schema 8 to 9. No personal database/profile was opened; this is not import
+workflow evidence. `prepare_fixture.py` and `fixture-manifest.json` retain setup.
+
+Root used native CDP mouse input on observed button coordinates to open the
+project and activate **Propagate all identical segments**. The UI displayed
+both correct translations and **Propagated 2 segments**. Read-only SQLite
+inspection confirms exactly one `edit_segment_grid_batch` operation,
+`2b957c1b-053a-4948-91dc-51bba94ab474`. Both recipients advanced to revision 1;
+both donors remained at revision 0. Request/outcome and row evidence are in
+`grid-database-evidence.json`; UI evidence is in `after-grid-dom.json`.
+
+The Undo toast expired before the follow-up click. Automation found no matching
+button and did not execute undo. Despite its filename, `after-undo-dom.json`
+records the failed attempt with propagated rows still present. Source inspection
+found only toast callbacks exposing `undoLastPropagation`, in SegmentGrid and
+PropagationDialog. A persistent discoverable undo action is required in the
+recovery UI slice. No undo success is claimed here.
+
+Native fixture process 17204 was confirmed running from the isolated executable
+with HWND 794299548 and responding. Revalidate its process path before further
+interaction; a recorded PID is not evidence that it remains live. Ownership
+transfer, late-owner rejection, restart recovery UI, native undo, visual layout,
+IME and accessibility interaction remain open.
