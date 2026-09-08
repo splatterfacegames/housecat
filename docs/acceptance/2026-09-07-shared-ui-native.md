@@ -407,14 +407,9 @@ outside the window bounds and was abandoned immediately: it captured unrelated
 windows belonging to the user, which is not acceptance evidence and was
 deleted along with the helper.
 
-So the position is: the host session now connects and the plugin permission is
-granted, which is strictly further than this branch was before, but the
-detach/return and guarded-logout paths themselves are unexercised here and this
-record does not claim them. They need a human to open the panel menu, or an
-in-app command that performs the detach without the menu.
-
-Native 200% zoom and real IME composition remain unverified for the reasons
-recorded earlier in this document; nothing in this run changed that.
+The earlier statement that detach/return and guarded logout were entirely
+unexercised was superseded by the command-route verification above. It does
+not establish acceptance of the dock's drag or overflow-menu routes.
 
 Upstream at this pin: shared issues 25, 26, 27 and 29 remain open, plus 30 (the
 permanent docking hint bar) and 31 (status slot renders its children with no
