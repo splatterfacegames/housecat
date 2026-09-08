@@ -35,6 +35,7 @@ strsim = "0.11"
 unicode-segmentation = "=1.13.3"
 unicode-normalization = "0.1"
 icu_casemap = "=2.3.0"
+icu_locale_core = { version = "=2.3.0", features = ["alloc"] }
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "=2.3.0", features = ["compiled_data"] }
 lindera = { version = "=6.0.0", default-features = false, features = ["embed-unidic"] }
