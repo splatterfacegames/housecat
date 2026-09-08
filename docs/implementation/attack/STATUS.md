@@ -1,31 +1,43 @@
 # Attack execution status
 
 Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
-Baseline master: `41e233e`. Latest committed production slice before this status update: `10bfbb6`, plus headless MSRV correction c17f530. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
+Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed.
 
 | Lane | Current state | Remaining immediate work |
 |---|---|---|
 | L00 | Active integration and contract review | Approve dependent implementation packets and integrate accepted changes |
-| L01 | Original report inventory retained; proposed atomic overlay402e01 rejected by independent review | Repair fragmented/compound units, evidence misclassification, routes and edition applicability |
+| L01 | Both earlier overlays rejected; Astra CafeTran pilot e2a4e61 is under independent review | Correct pilot execution gaps, then expand to other ten rivals; no certification |
 | L02 | Core, desktop adapter and dialog store integrated; recovery correction da5a667 independently accepted | Grid/restart proposal fd31971 under correction for serialized staging, strict acknowledgement and native recovery authority; migration9 not implemented |
 | L03 | Narrow Unicode QA preview fix integrated; 11 focused tests passed | Terminology and broader QA delivery |
 | L04 | Parser and initial governed TMX service delivery integrated | Concurrent-writer/failure injection, adapter/native and external-consumer gates |
-| L05 | Pure recognizer source and pinned local dependencies registered through3d372e3; not yet validated or connected to product callers | Actual core compile/golden tests on isolated target; then repository snapshot/QA/highlight/suggestion integration |
+| L05 | Pure recognizer compiles offline; six focused tests pass; explicit 18-case source inputs integrated da6deb6 | Source golden rerun, target-form/UTF16 assertions and independent algorithm review; repository/QA/highlight/suggestion callers remain |
 | L06 | DB identity correction10bfbb6/16d3bea independently accepted;28 SDL tests and desktop persisted-edit DB regression1/1 passed in worker | Updated full integration/native and external format gates remain |
-| L07 | DOCX preservation engine L07-02 implementation active | Isolated compile and independent package/edit oracles; adapters/artifact storage/Word gates follow |
+| L07 | DOCX corrections 8a55046 still rejected on independent ZIP alias/data-loss and equivalent XML representations | Correct all reproducers before integration; adapters/artifact storage/Word gates follow |
 | L08 | PO corrections integrated | Rich variants, JSON/ICU and package fidelity remain |
 | L09 | Boundary corrections integrated through99d37a7;12 worker tests and1,232 independent harness cases passed | Full integrated Cargo validation; SRX/import/resegmentation/alignment remain |
 | L10 | Review preparation integrated | Atomic transition/QA/attribution contract and implementation |
 | L11 | IME guards and compact layout corrections integrated; native1024x720 passes narrow row/footer checks in both orientations | Actual Windows IME, font/scaling/docking and broader native matrix |
 | L12 | Six routes compile; 26 focused tests and core ownership test pass; native create/phase/restart observed | Broader voice workflows and layout acceptance |
 | L13 | Repository protocol and local Git fixture integrated | Identity/reconciliation/authority contracts |
-| L14 | Shared palette PR33 merged, adopted and native verified; dictionary build-cache/notices slice active | Supported-platform operational gates |
+| L14 | Shared palette PR33 adopted; dictionary cache/notices integrated and verified; native ownership PR34 under review | Required ownership transition/poison tests, merge/adoption, supported-platform operational gates |
 | L15 | Dialog batch recovery and strict SDL preservation independently accepted within narrow scope | Database/native adapter gates and eventual rival certification |
 
 Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: L09 released its terminal run; L06 explicitly acquired warmed `B:\housecat\target-replay` for database identity correction tests. L05 uses isolated `B:\housecat\artifacts\attack\l05-terms-algorithm\target`; L07 uses isolated `B:\housecat\artifacts\attack\l07-02\target`. Any next warmed-target owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: L00 owns warmed `B:\housecat\target-replay`. Full core session88817 is terminal; terminology rerun session47733 was started after it. L05 is source-only. L07 owns isolated `B:\housecat\artifacts\attack\l07-02\target`, explicitly returned by its independent reviewer. Migration9 uses isolated `B:\housecat\artifacts\attack\migration9\target`. Any next warmed-target owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+
+## Integration and active review at da6deb6
+
+Root ran `cargo test --locked --offline -p housecat-core -- --skip fixture_file_executes_all_eighteen_source_expectations` against a1857f9 production source (only packet documentation changed while running). Session88817 exited0: **592 passed, one explicitly filtered, zero ignored**; doc-tests selected zero. This includes the registered SDL/segmentation/batch/TMX implementations. It does not establish the omitted terminology golden test, desktop adapters, native workflows or rival parity.
+
+Dictionary provisioning 3e0c0e4/03bfd5a now creates fresh cache directories correctly, rejects missing/corrupt archives without overwriting, and verifies the pinned UniDic SHA256. Root used the verified archive to compile dependencies with `--locked --offline`; this is build evidence, not an installer or empty-cache offline claim.
+
+The initial terminology golden run exposed ambiguous dotted-I fixture scope. b1c18c0/da6deb6 select explicit per-case locales and active entries instead of deriving input from expected hits. The rerun is pending; source/target form coverage and independent UTF16 checks remain required. A new L03-02 packet at82fe5ba assigns real context-aware QA issue projection; repository scope and desktop/CLI/MCP wiring follow, and current production callers still lack terminology context.
+
+Schema9 implementation is assigned in L02-04A (a1857f9). A v9 database missing its installation marker must fail closed, not classify existing operations as historical. Native ownership library PR34 atdcab79b has a sound reviewed implementation path but needs actual transition and poisoned-lock tests before merge. HouseCat adoption must use Tauri's injected invoking window, never a renderer-selected window lookup.
+
+DOCX 8a55046 passed 13 worker tests but independent review still demonstrated physical member loss via Unicode Path ZIP aliases, editable expanded field markers, CDATA carriage-return normalization, padded empty-span edit failure and incomplete XML validation. It is not integrated. CafeTran pilot e2a4e61 remains a proposal: 73 gates and 254 case recipes are unassessed, with scale/cost/metric dependency corrections under independent review. Neither counts nor validator success grant competitive acceptance.
 
 Git worktrees share the repository stash namespace. Never use an unqualified stash pop/apply/drop while lanes run: retain and apply the exact stash object ID, or use an explicit per-lane file backup for temporary baseline runs. L09 accidentally applied L06's stash during testing; root preserved the L09 source and conflict evidence under artifacts/attack/l09-stash-recovery, restored only six unrelated parser/adapter paths, and verified only segmentation.rs remained modified. No integration work was lost.
 
