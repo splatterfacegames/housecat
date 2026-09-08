@@ -13,6 +13,7 @@ import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
 import { batchEditApi, DurableBatchUnavailableError } from '../lib/batchEditApi';
 import type {
   BatchEditReceipt,
+  BatchEditResponse,
   BatchSegmentEditRequest,
   GridPropagationRequest,
   NativeWindowHostBinding,
@@ -21,6 +22,7 @@ import type {
 } from '../types/batchOperation';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
+import type { SegmentSnapshot } from '../types/operation';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
@@ -198,6 +200,139 @@ const scheduleStatsRefresh = (): void => {
 /** Human-readable text for a thrown value */
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
+
+type UnknownRecord = Record<string, unknown>;
+const SEGMENT_STATUSES = new Set(['draft', 'translated', 'reviewed', 'approved', 'rejected']);
+const NOTE_TYPES = new Set(['comment', 'instruction', 'warning', 'context']);
+const MATCH_TYPES = new Set(['exact', 'context_101', 'context_102', 'exact_out_of_voice', 'fuzzy', 'mt', 'none']);
+const ATTRIBUTION_SOURCES = new Set(['parser', 'alias', 'manual']);
+const PHASE_SOURCES = new Set(['boundary', 'default', 'manual']);
+
+function exactRecord(value: unknown, keys: readonly string[]): value is UnknownRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const actual = Object.keys(value);
+  return actual.length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function validOperationNote(value: unknown): boolean {
+  return exactRecord(value, ['id', 'content', 'author', 'created_at', 'note_type']) &&
+    typeof value.id === 'string' && typeof value.content === 'string' && nullableString(value.author) &&
+    typeof value.created_at === 'string' && typeof value.note_type === 'string' && NOTE_TYPES.has(value.note_type);
+}
+
+function validMatchInfo(value: unknown): boolean {
+  return value === null || (exactRecord(value,
+    ['match_type', 'match_percentage', 'tu_id', 'tm_id', 'from_client_tm', 'original_source']) &&
+    typeof value.match_type === 'string' && MATCH_TYPES.has(value.match_type) &&
+    Number.isInteger(value.match_percentage) && Number(value.match_percentage) >= 0 && Number(value.match_percentage) <= 255 &&
+    typeof value.tu_id === 'string' && typeof value.tm_id === 'string' &&
+    typeof value.from_client_tm === 'boolean' && nullableString(value.original_source));
+}
+
+function validVoice(value: unknown): boolean {
+  return exactRecord(value, ['speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source']) &&
+    nullableString(value.speaker_raw) && nullableString(value.speaker_id) &&
+    (value.speaker_source === null || (typeof value.speaker_source === 'string' && ATTRIBUTION_SOURCES.has(value.speaker_source))) &&
+    nullableString(value.phase_id) &&
+    (value.phase_source === null || (typeof value.phase_source === 'string' && PHASE_SOURCES.has(value.phase_source)));
+}
+
+function validSegmentSnapshot(value: unknown): value is SegmentSnapshot {
+  return exactRecord(value,
+    ['segment_id', 'revision', 'target', 'status', 'locked', 'staged', 'notes', 'match_info', 'voice', 'modified_by']) &&
+    typeof value.segment_id === 'string' && Number.isSafeInteger(value.revision) && Number(value.revision) >= 0 &&
+    typeof value.target === 'string' && typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
+    typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
+    Array.isArray(value.notes) && value.notes.every(validOperationNote) && validMatchInfo(value.match_info) &&
+    validVoice(value.voice) && nullableString(value.modified_by);
+}
+
+function sameCanonicalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((entry, index) => sameCanonicalValue(entry, right[index]));
+  }
+  if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) return false;
+  const leftRecord = left as UnknownRecord;
+  const rightRecord = right as UnknownRecord;
+  const leftKeys = Object.keys(leftRecord);
+  const rightKeys = Object.keys(rightRecord);
+  return leftKeys.length === rightKeys.length && leftKeys.every(key =>
+    Object.prototype.hasOwnProperty.call(rightRecord, key) && sameCanonicalValue(leftRecord[key], rightRecord[key]));
+}
+
+function validGridChange(
+  value: unknown,
+  target: GridPropagationRequest['groups'][number]['targets'][number],
+  donorTarget: string,
+): value is SegmentChangeReceipt {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
+    value.segment_id !== target.segment_id || typeof value.changed !== 'boolean' ||
+    !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    before.revision !== target.expected_revision || before.target !== '' ||
+    after.target !== donorTarget || after.status !== 'draft' ||
+    after.locked !== before.locked || after.staged !== before.staged ||
+    !sameCanonicalValue(after.notes, before.notes) || !sameCanonicalValue(after.match_info, before.match_info) ||
+    !sameCanonicalValue(after.voice, before.voice)) return false;
+  if (!value.changed) return sameCanonicalValue(before, after);
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validateGridBatchResponse(
+  value: unknown,
+  request: GridPropagationRequest,
+  groups: FrozenGridPropagationGroup[],
+): BatchEditResponse | null {
+  if (!exactRecord(value, ['operation_id', 'outcome']) || value.operation_id !== request.operation_id ||
+    typeof value.outcome !== 'object' || value.outcome === null || Array.isArray(value.outcome)) return null;
+  const outcome = value.outcome as UnknownRecord;
+  const variants = ['applied', 'conflict', 'rejected'].filter(key => Object.prototype.hasOwnProperty.call(outcome, key));
+  if (variants.length !== 1 || Object.keys(outcome).length !== 1) return null;
+  if (variants[0] === 'conflict') {
+    if (!exactRecord(outcome.conflict, ['entity_ids']) || !Array.isArray(outcome.conflict.entity_ids) ||
+      !outcome.conflict.entity_ids.every(entityId => typeof entityId === 'string')) return null;
+    return value as unknown as BatchEditResponse;
+  }
+  if (variants[0] === 'rejected') {
+    if (!exactRecord(outcome.rejected, ['code', 'message']) || typeof outcome.rejected.code !== 'string' ||
+      typeof outcome.rejected.message !== 'string') return null;
+    return value as unknown as BatchEditResponse;
+  }
+  if (!exactRecord(outcome.applied, ['operation_id', 'value']) || outcome.applied.operation_id !== request.operation_id ||
+    !exactRecord(outcome.applied.value, ['changes']) || !Array.isArray(outcome.applied.value.changes)) return null;
+  if (groups.length !== request.groups.length) return null;
+  const expected = request.groups.flatMap((group, groupIndex) =>
+    group.targets.map(target => ({ target, donorTarget: groups[groupIndex]?.donorTarget })));
+  if (outcome.applied.value.changes.length !== expected.length) return null;
+  if (!outcome.applied.value.changes.every((change, index) => {
+    const expectedChange = expected[index];
+    return expectedChange && typeof expectedChange.donorTarget === 'string' &&
+      validGridChange(change, expectedChange.target, expectedChange.donorTarget);
+  })) return null;
+  return value as unknown as BatchEditResponse;
+}
+
+function segmentMatchesSnapshot(segment: Segment, snapshot: SegmentChangeReceipt['before']): boolean {
+  return segment.id === snapshot.segment_id && segment.revision === snapshot.revision &&
+    segment.target === snapshot.target && segment.status === snapshot.status &&
+    segment.locked === snapshot.locked && segment.staged === snapshot.staged &&
+    sameCanonicalValue(segment.notes, snapshot.notes) && sameCanonicalValue(segment.match_info, snapshot.match_info) &&
+    sameCanonicalValue({
+      speaker_raw: segment.speaker_raw,
+      speaker_id: segment.speaker_id,
+      speaker_source: segment.speaker_source,
+      phase_id: segment.phase_id,
+      phase_source: segment.phase_source,
+    }, snapshot.voice) && segment.modified_by === snapshot.modified_by;
+}
 
 function mergeBatchSnapshot(segment: Segment, change: SegmentChangeReceipt): Segment {
   const snapshot = change.after;
@@ -2347,8 +2482,6 @@ export const useEditorStore = create<EditorState>()(
           };
           set({ pendingGridPropagationOperation: pending });
         }
-        if (retry) latestPropagationOperationToken = pending.operationToken;
-
         const targetMutationVersions = new Map<string, number>();
         for (const group of pending.groups) {
           for (const target of group.targets) {
@@ -2490,9 +2623,9 @@ export const useEditorStore = create<EditorState>()(
           }
 
           if (!request || !dispatchBinding) return notDispatched('context_changed', 'Propagation request was not ready.');
-          let response;
+          let responseValue: unknown;
           try {
-            response = await batchEditApi.applyGridPropagation(request, dispatchBinding);
+            responseValue = await batchEditApi.applyGridPropagation(request, dispatchBinding);
           } catch (error) {
             const message = `${errorText(error)} The durable result is uncertain; retry the same propagation.`;
             if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
@@ -2502,17 +2635,10 @@ export const useEditorStore = create<EditorState>()(
             return result({ kind: 'uncertain', message }, request.operation_id, 0, activePending.targetIdentities.length);
           }
 
-          const invalidIdentity = response.operation_id !== request.operation_id ||
-            ('applied' in response.outcome && response.outcome.applied.operation_id !== request.operation_id);
           const flattenedTargets = activePending.groups.flatMap(group => group.targets);
-          const receipt = 'applied' in response.outcome ? response.outcome.applied.value : null;
-          const validReceipt = !receipt || (receipt.changes.length === flattenedTargets.length &&
-            receipt.changes.every((change, index) => change.segment_id === flattenedTargets[index]?.identity.segmentId &&
-              change.before.segment_id === change.segment_id && change.after.segment_id === change.segment_id));
-          if (invalidIdentity || !validReceipt) {
-            const message = invalidIdentity
-              ? 'The propagation response identity was invalid; retry the same durable operation.'
-              : 'The propagation receipt was invalid; retry the same durable operation.';
+          const response = validateGridBatchResponse(responseValue, request, activePending.groups);
+          if (!response) {
+            const message = 'The propagation response was malformed; retry the same durable operation.';
             if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
               set({ pendingGridPropagationOperation: { ...activePending, request, phase: 'uncertain' },
                 ...(ownsOriginalPublisher() ? { error: message } : {}) });
@@ -2535,17 +2661,20 @@ export const useEditorStore = create<EditorState>()(
 
           const changesByComposite = new Map<string, SegmentChangeReceipt>();
           const publishedKeys = new Set<string>();
+          const publicationProject = useProjectStore.getState();
+          const ownsProject = publicationProject.currentProject?.id === request.project_id &&
+            publicationProject.getProjectSessionToken() === activePending.projectSessionToken;
+          const prepublication = get();
           response.outcome.applied.value.changes.forEach((change, index) => {
             const frozenTarget = flattenedTargets[index]!;
             const key = `${frozenTarget.identity.projectId}\u0000${frozenTarget.identity.fileId}\u0000${frozenTarget.identity.segmentId}`;
             changesByComposite.set(key, change);
+            const current = prepublication.segments.find(segment => sameIdentity(segment, frozenTarget.identity));
+            if (!ownsProject || !current || !segmentMatchesSnapshot(current, change.before)) return;
             acknowledgeRevision(mutationKey(frozenTarget.snapshot, 'target'), change.before.revision, change.after.revision);
             const version = targetMutationVersions.get(compositeKey(frozenTarget.snapshot));
             if (version !== undefined && publishMutation(mutationKey(frozenTarget.snapshot, 'target'), version)) publishedKeys.add(key);
           });
-          const publicationProject = useProjectStore.getState();
-          const ownsProject = publicationProject.currentProject?.id === request.project_id &&
-            publicationProject.getProjectSessionToken() === activePending.projectSessionToken;
           const latest = get();
           const updatedSegments = ownsProject ? latest.segments.map(segment => {
             const key = compositeKey(segment);
