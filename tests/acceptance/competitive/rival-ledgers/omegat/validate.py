@@ -54,6 +54,7 @@ def check(gates,mapping,cases,profiles,lock):
         require(all(s in {f'L{i:02}' for i in range(1,16)} for s in g['support_owners'].split(';') if s),gid+' bad support')
         if g['gate_kind']=='metric':
             require(g['primary_owner']=='L01',gid+' metric owner')
+            require(g['action'].startswith(lock.get('original_metric_actions',{}).get(gid,'MISSING ORIGINAL ACTION')),gid+' original workload/control prefix removed')
             require('95%' in g['exceed_criterion'] and bool(re.search(r'\d',g['match_criterion'])),gid+' missing quantitative/statistical predicate')
             require(g['observable_oracle']=='MATCH: '+g['match_criterion']+' EXCEED: '+g['exceed_criterion'],gid+' ambiguous predicates')
             require(g['action']==lock['metric_actions'].get(gid),gid+' lost preregistered workload/adjudication controls')
@@ -110,7 +111,8 @@ def check(gates,mapping,cases,profiles,lock):
             require(original is not None and original['gate_id']==c['source_gate_id'],'invalid source case')
             if original:
                 for key in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','edit_variation']:
-                    require(c[key]==original[key],c['case_id']+' source dimension drift '+key)
+                    expanded_os=key=='os' and c['gate_id'] in ['OT-M-recovery','OT-M-privacy'] and original['os']=='protocol-machine; exact OS/build pending' and c['os'] in OS
+                    require(c[key]==original[key] or expanded_os,c['case_id']+' source dimension drift '+key)
     def cohort(gid):return [c for c in cases if c['gate_id']=='OT-'+gid]
     require(lock['execution_contract']['career_sizes']==[int(n) for n in SIZES],'career sizes changed')
     for gid in ['T03','T05','T06']:
@@ -128,10 +130,17 @@ def check(gates,mapping,cases,profiles,lock):
     require(Counter((c['os'],c['variation_setup']) for c in cohort('R02'))==Counter((o,l+' / '+op) for o,l,op in itertools.product(OS,['en→ar','en→he'],['navigate','select-replace','delete-undo','insert-tag','copy-paste','undo','export-reimport'])),'R02 OS/language/operation matrix')
     require(Counter((c['os'],c['variation_setup']) for c in cohort('R04'))==product(OS,['popup-open','popup-closed']),'R04 native IME matrix')
     require(Counter(c['variation_setup'] for c in cohort('T07'))==Counter(' / '.join(x) for x in itertools.product(['master-restricted','client-restricted','project-allowed'],ROUTES+['shared service'],['absent','existing SENTINEL'])),'T07 authority/resource/route/output matrix')
-    for gid in ['H01','H02','H03','H04','H05']:
+    for gid in ['H01','H02','H03']:
         resources=['project_save.tmx','writable glossary'] if gid in ['H03','H04','H05'] else ['project_save.tmx' if gid=='H01' else 'writable glossary']
         variants=['keep-A','keep-B'] if gid=='H03' else ['online','disconnect-retry']
         require(Counter((c['applicability_id'],c['variation_setup']) for c in cohort(gid))==Counter(('team-'+v,f'{v} / {r} / {t}') for v,r,t in itertools.product(['Git','SVN'],resources,variants)),gid+' Git/SVN/resource/workflow matrix')
+    require(Counter((c['applicability_id'],c['variation_setup'],c['adapter']) for c in cohort('H04'))==Counter(('team-'+v,f'{v} / {r} / {conn} / {branch}','native-client') for v,r,conn,branch in itertools.product(['Git','SVN'],['project_save.tmx','writable glossary'],['online','disconnect-retry'],['nonoverlap','overlap-keep-current','overlap-accept-inverse'])),'H04 exact history/rollback matrix')
+    authority=[]
+    for v,r,conn,actor,op,route in itertools.product(['Git','SVN'],['project_save.tmx','writable glossary'],['online','disconnect-retry'],['A','B','C'],['read','write','export'],['native-client','direct-service']):
+        for dest in (['absent','existing SENTINEL'] if op=='export' else ['none']):authority.append(('team-'+v,f'{v} / {r} / {conn} / actor={actor} / operation={op} / destination={dest}',route))
+    authority.extend(('team-'+v,f'{v} / {r} / {conn} / grant-then-stale-write',route) for v,r,conn,route in itertools.product(['Git','SVN'],['project_save.tmx','writable glossary'],['online','disconnect-retry'],['native-client','direct-service']))
+    require(Counter((c['applicability_id'],c['variation_setup'],c['adapter']) for c in cohort('H05'))==Counter(authority),'H05 actor/read-write-export/route/output/grant matrix')
+    require(Counter((c['variation_setup'],c['adapter'],c['expected_target']) for c in cohort('T02'))==Counter((f'direction={d}; query={q}; hit={hit}; empty-draft insertion',r,t) for d,q,hit,t in [('source','Open valve','A','Ouvrir la vanne'),('target','Fermer la vanne','B','Fermer la vanne')] for r in ROUTES),'T02 query-hit-insert target mismatch')
     require(Counter((c['os'],c['variation_setup']) for c in cohort('O01'))==product(OS,['clean-install','upgrade','interrupted-upgrade','uninstall-preserve-data','rollback']),'O01 OS/install path matrix')
     require(Counter((c['os'],c['variation_setup']) for c in cohort('O02'))==Counter((dst,f'backup-origin={src}; restore-destination={dst}; network blocked') for src,dst in itertools.product(OS,OS)),'O02 cross-platform restore matrix')
     for gid in ['M-retrieval','M-latency']:
@@ -147,8 +156,47 @@ def check(gates,mapping,cases,profiles,lock):
     require(Counter((c['cost_stratum'],c['applicability_id']) for c in cohort('M-cost'))==Counter([('desktop-only','desktop'),('LAN-team','team-Git'),('local-MT','local-MT'),('consented-cloud-MT','cloud-MT')]),'M-cost deployment strata')
     require(Counter((c['applicability_id'],c['variation_setup']) for c in cohort('M-team'))==Counter(('team-'+v,f'{v} / users={u} / {r}') for v,u,r in itertools.product(['Git','SVN'],['2','5','25'],['project_save.tmx','writable glossary'])),'M-team protocol/user/resource matrix')
     require(Counter((c['applicability_id'],c['variation_setup']) for c in cohort('M-linguistic'))==product(['desktop','local-MT','cloud-MT'],['language='+p+'; heldout120' for p in ['en/fr','ja/en']]),'M-linguistic provider/language matrix')
-    require(Counter((c['os'],c['variation_setup']) for c in cohort('M-recovery'))==product(OS,['crash','disk-full','disconnect','stale-response']),'M-recovery OS/fault matrix')
-    require(Counter((c['os'],c['variation_setup']) for c in cohort('M-privacy'))==product(OS,['offline-edit','resource-migration','restore','local-MT','cloud-MT']),'M-privacy OS/job matrix')
+    recovery_boundaries={'S04':['before durable commit','after commit before receipt','after receipt'],'R02':['before durable commit','after commit before receipt','after receipt'],'T05':['before temp flush','after temp flush before atomic replace','after replace before receipt'],'H03':['before merge commit','after commit before client acknowledgment','after acknowledgment'],'O02':['before backup manifest commit','before destination replacement','after replacement before receipt'],'O01':['before migration commit','after commit before receipt','after receipt'],'A03':['before request receipt','before accepted-target commit','after commit before receipt']}
+    expected_recovery=Counter((src['case_id'],o,f,b) for src in cases if src['gate_id'][3:] in recovery_boundaries and (src['gate_id']!='OT-O01' or src['variation_setup']=='interrupted-upgrade') for o in OS if src['os'] not in OS or src['os']==o for f in ['crash','disk-full','disconnect','stale-response'] for b in recovery_boundaries[src['gate_id'][3:]])
+    expected_privacy=Counter((src['case_id'],o) for src in cases if src['gate_id'] in ['OT-O04','OT-O02','OT-T07','OT-A02','OT-A03'] for o in OS if src['os'] not in OS or src['os']==o)
+    actual_recovery=Counter();actual_privacy=Counter()
+    for name in ['M-recovery','M-privacy']:
+        for c in cohort(name):
+            src=bycase.get(c['source_case_id'])
+            require(src is not None,name+' missing exact source fixture')
+            try:d=json.loads(c['variation_setup'])
+            except (ValueError,TypeError):require(False,name+' malformed bound tuple');continue
+            require(isinstance(d,dict),name+' nonobject bound tuple')
+            if not isinstance(d,dict):continue
+            require(all(d.get(k) for k in ['workflow','source_variation','route','resource','provider']),name+' incomplete concrete binding')
+            if src:
+                require(d.get('source_variation')==src['variation_setup'] and d.get('workflow')==src['gate_id'][3:],name+' wrong source operation')
+                expected_route=src['adapter'] or next((r for r in ROUTES+['shared service'] if r in src['variation_setup']),'native-client')
+                require(d.get('route')==expected_route,name+' route mismatch')
+                if src['gate_id'] in ['OT-A02','OT-A03']:
+                    require(d.get('provider') in ['Ollama-loopback','Ollama-controlled-LAN','DeepL-selected-cloud','OpenAI-selected-cloud'] and d['provider'] in src['variation_setup'],name+' missing exact provider')
+            if name=='M-recovery':
+                require(all(d.get(k) for k in ['family','operation','fault','boundary','expected_state','detection_event','repair','stop']),name+' missing fault event/oracle')
+                actual_recovery[(c['source_case_id'],c['os'],d.get('fault'),d.get('boundary'))]+=1
+            else:
+                require(all(d.get(k) for k in ['job','capture_start','capture_stop','timing_start','timing_stop']),name+' missing capture/timing endpoint')
+                actual_privacy[(c['source_case_id'],c['os'])]+=1
+    require(actual_recovery==expected_recovery,'M-recovery exact workflow/OS/fault/boundary matrix')
+    require(actual_privacy==expected_privacy,'M-privacy exact source-workflow/OS matrix')
+    review_tokens={
+      'H04':{'fixture_setup':['commits r2','commits r3','at r4'],'observable_oracle':['K2 always retains r3','keep-current retains r4','accept-inverse restores r1','replay adds no second inverse']},
+      'H05':{'fixture_setup':['A has read/write/export','B read only','C nonmember has none'],'action':['O grants B write','expected r1'],'observable_oracle':['C read/write/export denied','existing SENTINEL hash unchanged','stale r1 write still conflicts','except separate rejected-attempt audit']},
+      'M-team':{'action':['t0 is sender receipt of durable acknowledgment','t1 is first native render','no averaging recipients before quantile','visibility p95<=500ms']},
+      'M-recovery':{'action':['Original1000 cycles per OS retained:250 each','additionally30 reset cycles per explicit tuple','RECOVERY-PROBE target before→after','Fault definitions:'],'exceed_criterion':['unsuccessful rival recovery leaves comparative speed unresolved']},
+      'M-privacy':{'action':['Start capture before launching','each of3 fresh process-attributed captures','PRIVACY-PROBE before→after','Provider-only capture is not evidence']}}
+    for name in ['M-task-time','M-recovery']:
+        review_tokens.setdefault(name,{})['aggregation_rule']=['all36 durations','never the12 operator medians','ceil(0.95*n)','Resample12 paired operator clusters10000','Preserve the original median analysis unchanged']
+    for name in ['M-retrieval','M-latency']:
+        review_tokens.setdefault(name,{})['fixture_setup']=['replace only U00000010..U00000049, do not append TUs','U(i) and U(i+20) both source','competing ID must remain retrievable','cardinality exactlyN']
+    review_tokens['M-latency']['action']=['(100*b+j) modulo m','item appears75 times','item100 times','latency uses paired blocks only']
+    for name,fields in review_tokens.items():
+        for field,tokens in fields.items():
+            for token in tokens:require(token in byid.get('OT-'+name,{}).get(field,''),name+' missing review control '+token)
     require('cannot pass declared preservation until resolved' in byid.get('OT-T05',{}).get('observable_oracle',''),'T05 warning is not preservation guard')
     require('P2=[' in byid.get('OT-S01',{}).get('fixture_setup',''),'S01 full initial/decimal/quote oracle lost')
     require('does not establish SRX interchange' in byid.get('OT-S05',{}).get('fixture_setup',''),'OmegaT SRX caveat erased')
@@ -187,7 +235,7 @@ def check(gates,mapping,cases,profiles,lock):
     typed('M-file-correctness','M-interoperability','exceeded','exceeded')
     typed('M-resource-fidelity','M-task-time','exceeded','exceeded',subset=[c['case_id'] for c in cohort('M-task-time') if c['source_gate_id'] in {'OT-T05','OT-T06','OT-G01','OT-G02','OT-G03','OT-G04'}])
     typed('M-retrieval','M-task-time','exceeded','exceeded','ceiling',subset=[c['case_id'] for c in cohort('M-task-time') if c['source_gate_id'] in {'OT-T03','OT-T08'}])
-    typed('M-resources','M-retrieval');typed('M-resources','M-latency');typed('M-privacy','M-installation',transition='exceeded')
+    typed('M-resources','M-retrieval');typed('M-resources','M-latency');typed('M-latency','M-retrieval');typed('M-privacy','M-installation',transition='exceeded')
     done=set()
     def visit(node,active):
         if node in active:require(False,'typed prerequisite cycle');return
@@ -241,5 +289,24 @@ def main():
         reject('real state cycle',lambda x:change(x,'M-interoperability','M-file-correctness',lambda es,e:e.update(required_state='exceeded')))
         reject('wrong timing evidence subset',lambda x:change(x,'M-resource-fidelity','M-task-time',lambda es,e:e.update(case_ids=[next(c['case_id'] for c in x[2] if c['gate_id']=='OT-M-task-time' and c['source_gate_id']=='OT-R04')])))
         reject('gain in match',lambda x:g(x,'M-interoperability').update(match_criterion='Need20% faster.'))
+        def binding_change(x,name,field,value):
+            row=next(c for c in x[2] if c['gate_id']=='OT-'+name)
+            data=json.loads(row['variation_setup']);data[field]=value;row['variation_setup']=json.dumps(data)
+        for name in ['M-recovery','M-privacy']:
+            reject('missing concrete source '+name,lambda x,name=name:next(c for c in x[2] if c['gate_id']=='OT-'+name).update(source_case_id=''))
+            reject('wrong bound route '+name,lambda x,name=name:binding_change(x,name,'route','invented-route'))
+            reject('missing event endpoint '+name,lambda x,name=name:binding_change(x,name,'stop' if name=='M-recovery' else 'capture_stop',''))
+        reject('wrong recovery boundary',lambda x:binding_change(x,'M-recovery','boundary','invented boundary'))
+        reject('missing recovery fault',lambda x:binding_change(x,'M-recovery','fault',''))
+        def lose_provider(x):
+            row=next(c for c in x[2] if c['gate_id']=='OT-M-privacy' and c['source_gate_id']=='OT-A02');d=json.loads(row['variation_setup']);d['provider']='none';row['variation_setup']=json.dumps(d)
+        reject('provider-free MT privacy claim',lose_provider)
+        reject('target concordance inserts wrong A target',lambda x:next(c for c in x[2] if c['gate_id']=='OT-T02' and 'hit=B' in c['variation_setup']).update(expected_target='Ouvrir la vanne'))
+        for name,field,token in [('H04','fixture_setup','commits r3'),('H04','observable_oracle','K2 always retains r3'),('H04','observable_oracle','keep-current retains r4'),('H05','observable_oracle','C read/write/export denied'),('H05','observable_oracle','stale r1 write still conflicts'),('H05','observable_oracle','existing SENTINEL hash unchanged'),('M-task-time','aggregation_rule','all36 durations'),('M-recovery','aggregation_rule','never the12 operator medians'),('M-team','action','t0 is sender receipt of durable acknowledgment'),('M-team','action','no averaging recipients before quantile'),('M-latency','action','(100*b+j) modulo m'),('M-retrieval','fixture_setup','replace only U00000010..U00000049, do not append TUs')]:
+            def remove_review_control(x,name=name,field=field,token=token):
+                row=g(x,name);row[field]=row[field].replace(token,'REMOVED')
+                if field=='action':x[4]['metric_actions'][row['gate_id']]=row[field]
+            reject('removed review control '+name+' '+token,remove_review_control)
+        reject('latency bypasses retrieval quality',lambda x:change(x,'M-latency','M-retrieval',lambda es,e:es.remove(e)))
     print(json.dumps(dict(validation='PASS structural proposal only; independent semantic review and runtime evidence pending',original_inventory_rows=424,original_omegat_ids=38,gates_by_kind=dict(Counter(g['gate_kind'] for g in inputs[0])),declared_cases=len(inputs[2]),profiles=len(inputs[3]),source_map_edges=len(inputs[1]),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in inputs[0]),successful_observations=0,rejected_mutation_count=len(rejected),rejected_mutation_families=['source immutability/provenance','original38 IDs and full5 scenarios','concrete format/resource/spelling/RTL/Git/SVN/restore matrices','permission tuple replacement','metric gold/cost controls','typed states/subsets/cycles']),indent=2))
 if __name__=='__main__':main()
