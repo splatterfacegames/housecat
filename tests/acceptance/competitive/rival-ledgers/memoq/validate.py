@@ -44,6 +44,8 @@ def check(gs,cs,ms,ps,lock):
     req(set(gd)=={'MQ-'+x for x in EXPECTED_GATES},'memoQ job scope removed/changed')
     req(set(pd)=={'tpro-local','tpro-assigned','tpro-review','pm','tms','connector','local-mt','cloud-mt'}|{'format-'+f for f in ['XLSX','CSV','DOCX','MQXLIFF','bilingual-RTF','bilingual-Word','XLIFF','package']},'edition/format scope changed')
     req(lock.get('execution_contract',{}).get('tm_sizes')==list(map(int,SIZES)),'exact 100001/scale scope changed')
+    prior=lock.get('pre_correction_metric_actions',{})
+    req(hashlib.sha256(json.dumps(prior,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()=='a6ac2afb638f7225451db31533ee11635e0abb6016de0ab5a180638dab33ada4','original metric controls changed during correction')
     for g in gs:
         gid=g['gate_id'];kind=g['gate_kind']
         req(g['current_result']=='unassessed' and g['dispatch_review']=='pending-L00-L15','unsupported success/dispatch: '+gid)
@@ -61,6 +63,7 @@ def check(gs,cs,ms,ps,lock):
         for mid in filter(None,g['metric_gate_ids'].split(';')):req(mid in gd and gd[mid]['gate_kind']=='metric','invalid metric linkage: '+gid)
         if kind=='metric':
             req(g['action']==lock.get('metric_actions',{}).get(gid),'registered metric procedure drift: '+gid)
+            req(bool(prior.get(gid)) and g['action'].startswith(prior.get(gid,'')),'correction removed prior metric action: '+gid)
             req('95%' in g['observable_oracle'] and any(x.isdigit() for x in g['match_criterion']+g['exceed_criterion']),'metric lacks numerical/statistical rule: '+gid)
             for token in ['same recorded','Twelve qualified operators','30 reset repetitions','counterbalanced','10000','80% power','no pooling','Freeze input/gold hashes']:
                 req(token in g['action'],'lost measurement control '+token+': '+gid)
@@ -91,7 +94,10 @@ def check(gs,cs,ms,ps,lock):
         if c['source_case_id']:
             s=cd.get(c['source_case_id']);req(s is not None and s['gate_id']==c['source_gate_id'],'invalid source case')
             if s:
-                for f in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','edit_variation']:req(c[f]==s[f],'inherited dimension drift: '+f)
+                for f in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','edit_variation']:
+                    if f=='adapter' and c['gate_id']=='MQ-M-automation':
+                        req(not s[f] and c[f] in ['desktop','CLI','MCP','server'],'invalid explicit automation adapter binding')
+                    else:req(c[f]==s[f],'inherited dimension drift: '+f)
     def matrix(gid,fields,expected):
         actual=Counter(tuple(c[f] for f in fields) for c in cs if c['gate_id']=='MQ-'+gid)
         req(actual==Counter(expected),'matrix collapsed: '+gid)
@@ -116,10 +122,32 @@ def check(gs,cs,ms,ps,lock):
     matrix('M-resources',['corpus_size','segment_count'],itertools.product(SIZES,['1000','10000','100000']))
     for name,langs in [('terminology',['en-ja','en-fr','en-en']),('qa',['ja','en','RTL'])]:matrix('M-'+name,['variation_setup','measurement'],itertools.product(['locale='+x+'; complete gold corpus' for x in langs],['quality','operator-correction-time']))
     matrix('M-cost',['cost_stratum','applicability_id'],[('desktop-only','tpro-local'),('LAN-team','tms'),('local-MT','local-mt'),('consented-cloud-MT','cloud-mt')])
-    for mid in ['task-time','file-correctness','interoperability','resource-fidelity','review','accessibility','updates','automation']:
+    for mid in ['task-time','file-correctness','interoperability','resource-fidelity','review','accessibility','updates']:
         g=gd.get('MQ-M-'+mid,{})
         deps=g.get('gate_dependencies','').split(';')
         req(Counter(c['source_case_id'] for c in cs if c['gate_id']=='MQ-M-'+mid)==Counter(c['case_id'] for c in cs if c['gate_id'] in deps),'incomplete source-workflow measurements: '+mid)
+    automation_source=[c for c in cs if c['gate_id'] in ['MQ-C01','MQ-C03']]
+    matrix('M-automation',['source_case_id','adapter','measurement'],
+           [(c['case_id'],'desktop','automation-baseline') for c in automation_source]+
+           [(c['case_id'],route,'automation-interruption-'+boundary) for c,route,boundary in itertools.product(automation_source,['desktop','CLI','MCP','server'],['import','export','acknowledgement'])])
+    for c in cs:
+        if c['gate_id']=='MQ-M-automation':
+            expected_profile={'MQ-C01':'connector','MQ-C03':'tpro-local'}.get(c['source_gate_id'])
+            req(c['applicability_id']==expected_profile,'automation collapsed Connector/standalone applicability')
+            boundary='none' if c['measurement']=='automation-baseline' else c['measurement'].removeprefix('automation-interruption-')
+            req('route='+c['adapter'] in c['variation_setup'] and 'boundary='+boundary in c['variation_setup'],'automation tuple not bound in action variation')
+    for gid in ['MQ-M-recovery','MQ-M-team']:
+        action=gd.get(gid,{}).get('action','')
+        for token in ['Tail-statistic override','all30 raw recovery durations','all360 durations','ceil(0.95*360)=342','not the median of operator ratios','draws12 operator IDs with replacement','all30 paired raw trials','Never resample individual trials','ratio must be<=0.75','upper95% CI<1','ceil(0.95*30*n)']:
+            req(token in action,'tail statistic/control missing '+token+': '+gid)
+    for cid,sg,pid,tokens in [
+        ('MQ-P06-case-005','MQ-D01','format-XLSX',['recipe=XLSX-D2-extension','xl/worksheets/sheet1.xml','extLst/ext','cell="D2"','formal-KEEP','before dispatch','destination bytes KEEP']),
+        ('MQ-P06-case-006','MQ-D02','format-DOCX',['recipe=DOCX-A-custom-property','docProps/custom.xml','property[@name="MQ-Voice-A"]','vt:lpwstr','formal-KEEP','before dispatch','destination bytes KEEP']),
+    ]:
+        c=cd.get(cid,{})
+        req(c.get('source_gate_id')==sg and c.get('source_case_id')==sg+'-case-001' and c.get('applicability_id')==pid,'native preflight source binding missing: '+cid)
+        req(c.get('measurement')=='required-native-recipe-acquisition-before-dispatch','native fault recipe acquisition omitted: '+cid)
+        for token in tokens:req(token in c.get('variation_setup',''),'native fault recipe missing '+token+': '+cid)
     for gid,pid in [('D04','pm'),('Q05','pm'),('C01','connector'),('C02','tms'),('G03','tms'),('P05','format-package'),('R01','tpro-review')]:req(gd.get('MQ-'+gid,{}).get('applicability_id')==pid,'edition distinction collapsed: '+gid)
     for gid in ['S01','S02']:req(gd.get('MQ-'+gid,{}).get('gate_kind')=='scope-resolution','unknown scope removed')
     for gid,tokens in {'T01':['Flow-only','ID-only','combined','101%/102%'],'T02':['Exactly N','Unsupported metadata','cannot pass preservation'],'T04':['reject before file creation','existing destination byte-identical'],'Q01':['サーバー','サーバ','inflected'],'Q06':['a+20あ','Disabled'],'R01':['R01/R02','accuracy/major=5','R04'],'R02':['R01=訳一','R02=訳2','R03=正しい訳','R10=局所修正'],'R03':['offline','Both restarts'],'P05':['Native handback accepted','resources quarantined'],'D04':['EN Yes./No.','FR Oui./Non.','PM']}.items():
@@ -177,6 +205,22 @@ def main():
             if c['gate_id'] in ['MQ-E04','MQ-T02','MQ-T03','MQ-T04','MQ-G03','MQ-Q01','MQ-D01','MQ-D02','MQ-D03','MQ-P01','MQ-P02','MQ-P03','MQ-P04','MQ-M-cost']:
                 cid=c['case_id'];reject('missing tuple '+cid,lambda x,cid=cid:x[1].__setitem__(slice(None),[c for c in x[1] if c['case_id']!=cid]))
         reject('same-count duplicate permission tuple',lambda x:next(c for c in x[1] if c['gate_id']=='MQ-T04').update(variation_setup=next(c for c in x[1] if c['gate_id']=='MQ-T04' and 'existing' in c['variation_setup'])['variation_setup']))
+        for c in data[1]:
+            if c['gate_id']=='MQ-M-automation':
+                cid=c['case_id']
+                reject('missing automation route/boundary '+cid,lambda x,cid=cid:x[1].__setitem__(slice(None),[c for c in x[1] if c['case_id']!=cid]))
+        reject('same-count duplicate automation boundary',lambda x:next(c for c in x[1] if c['gate_id']=='MQ-M-automation' and c['measurement']=='automation-interruption-import').update(measurement='automation-interruption-export'))
+        reject('automation blank adapter',lambda x:next(c for c in x[1] if c['gate_id']=='MQ-M-automation').update(adapter=''))
+        reject('standalone automation relabeled Connector',lambda x:next(c for c in x[1] if c['gate_id']=='MQ-M-automation' and c['source_gate_id']=='MQ-C03').update(applicability_id='connector'))
+        for cid in ['MQ-P06-case-005','MQ-P06-case-006']:
+            reject('native fault replaced by bilingual '+cid,lambda x,cid=cid:next(c for c in x[1] if c['case_id']==cid).update(variation_setup='unit A/mq-test:keep; broken paired g1'))
+            reject('native fault detached from source '+cid,lambda x,cid=cid:next(c for c in x[1] if c['case_id']==cid).update(source_gate_id='MQ-P01',source_case_id='MQ-P01-case-001'))
+        for gid in ['M-recovery','M-team']:
+            # Update the action lock too: independent numeric tail controls must
+            # reject the regression, rather than merely detecting unequal text.
+            def median_regression(x,gid=gid):
+                row=g(x,gid);row['action']=row['action'].replace('ceil(0.95*360)=342','median of12 operator medians');x[4]['metric_actions'][row['gate_id']]=row['action']
+            reject('tail collapsed into medians '+gid,median_regression)
         for gid in ['T01','G01','Q06','Q07','R02','R03','P05','D04']:
             cid=next(c['case_id'] for c in data[1] if c['gate_id']=='MQ-'+gid)
             reject('missing semantic variant '+gid,lambda x,cid=cid:x[1].__setitem__(slice(None),[c for c in x[1] if c['case_id']!=cid]))
