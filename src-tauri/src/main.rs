@@ -85,6 +85,12 @@ fn main() {
             // Character card commands
             housecat_lib::commands::list_character_cards,
             housecat_lib::commands::get_character_card,
+            housecat_lib::commands::list_characters,
+            housecat_lib::commands::list_characters_for_project,
+            housecat_lib::commands::list_character_phases,
+            housecat_lib::commands::create_character,
+            housecat_lib::commands::link_character_to_project,
+            housecat_lib::commands::create_character_phase,
             housecat_lib::commands::create_character_card,
             housecat_lib::commands::save_character_card,
             housecat_lib::commands::unlink_character_card,

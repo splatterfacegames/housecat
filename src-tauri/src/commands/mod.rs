@@ -29,3 +29,6 @@ pub use settings::*;
 pub use watcher::*;
 pub use character::*;
 pub use edit::*;
+
+pub mod voice;
+pub use voice::*;
