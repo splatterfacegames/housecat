@@ -510,9 +510,24 @@ struct ElementFrame {
     child_counts: HashMap<String, usize>,
     relationship_id: Option<String>,
     special: bool,
-    opaque_field_depth: Option<usize>,
+    opaque_field_scope: Option<FieldScope>,
     field_end: bool,
     opaque_capture: Option<OpaqueCapture>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FieldScope {
+    depth: usize,
+    active_id: Option<u64>,
+}
+
+impl FieldScope {
+    fn current(field_stack: &[u64]) -> Self {
+        Self {
+            depth: field_stack.len(),
+            active_id: field_stack.last().copied(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1213,9 +1228,93 @@ fn is_word_property_context(stack: &[ElementFrame]) -> bool {
         frame.namespace.as_deref() == Some(WORD_NS)
             && matches!(
                 frame.local.as_slice(),
-                b"pPr" | b"rPr" | b"sdtPr" | b"customXmlPr"
+                b"pPr"
+                    | b"rPr"
+                    | b"sdtPr"
+                    | b"sdtEndPr"
+                    | b"customXmlPr"
+                    | b"tblPr"
+                    | b"tblPrEx"
+                    | b"trPr"
+                    | b"tcPr"
+                    | b"sectPr"
             )
     })
+}
+
+fn is_admitted_word_story_element(local: &[u8], stack: &[ElementFrame]) -> bool {
+    is_word_property_context(stack)
+        || matches!(
+            local,
+            b"document"
+                | b"body"
+                | b"hdr"
+                | b"ftr"
+                | b"footnotes"
+                | b"footnote"
+                | b"endnotes"
+                | b"endnote"
+                | b"background"
+                | b"tbl"
+                | b"tblPr"
+                | b"tblPrEx"
+                | b"tblGrid"
+                | b"gridCol"
+                | b"tr"
+                | b"trPr"
+                | b"tc"
+                | b"tcPr"
+                | b"p"
+                | b"sdt"
+                | b"sdtPr"
+                | b"sdtEndPr"
+                | b"sdtContent"
+                | b"customXml"
+                | b"customXmlPr"
+                | b"sectPr"
+                | b"proofErr"
+                | b"bookmarkStart"
+                | b"bookmarkEnd"
+                | b"commentRangeStart"
+                | b"commentRangeEnd"
+                | b"moveFromRangeStart"
+                | b"moveFromRangeEnd"
+                | b"moveToRangeStart"
+                | b"moveToRangeEnd"
+                | b"customXmlInsRangeStart"
+                | b"customXmlInsRangeEnd"
+                | b"customXmlDelRangeStart"
+                | b"customXmlDelRangeEnd"
+                | b"customXmlMoveFromRangeStart"
+                | b"customXmlMoveFromRangeEnd"
+                | b"customXmlMoveToRangeStart"
+                | b"customXmlMoveToRangeEnd"
+                | b"permStart"
+                | b"permEnd"
+        )
+}
+
+fn validate_story_element_v1(
+    namespace: Option<&[u8]>,
+    local: &[u8],
+    stack: &[ElementFrame],
+    inside_paragraph: bool,
+    opaque_kind: Option<DocxOpaqueKindV1>,
+    uri: &str,
+) -> ParserResult<()> {
+    if inside_paragraph {
+        return validate_paragraph_element_v1(namespace, local, stack, opaque_kind, uri);
+    }
+    if namespace == Some(WORD_NS) && is_admitted_word_story_element(local, stack) {
+        return Ok(());
+    }
+    Err(ParserError::Unsupported(format!(
+        "unsupported DOCX story element {{{}}}{} in {uri}",
+        namespace
+            .map(String::from_utf8_lossy)
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed("")),
+        String::from_utf8_lossy(local)
+    )))
 }
 
 fn is_admitted_word_paragraph_element(local: &[u8], stack: &[ElementFrame]) -> bool {
@@ -1232,6 +1331,7 @@ fn is_admitted_word_paragraph_element(local: &[u8], stack: &[ElementFrame]) -> b
                 | b"customXmlPr"
                 | b"sdt"
                 | b"sdtPr"
+                | b"sdtEndPr"
                 | b"sdtContent"
                 | b"dir"
                 | b"bdo"
@@ -1332,14 +1432,7 @@ fn retain_text_slot(
     paragraph: &mut ParagraphBuild,
     spans: &mut Vec<DocxTextSpan>,
     span: DocxTextSpan,
-    graph_budget: &mut SourceGraphBudget,
-) -> ParserResult<()> {
-    let retained_bytes = span.span_id.len()
-        + span.node_path.len()
-        + span.run_path.as_ref().map_or(0, String::len)
-        + span.relationship_id.as_ref().map_or(0, String::len)
-        + span.source.len();
-    graph_budget.retain_item(retained_bytes)?;
+) {
     let item = DocxParagraphItemV1::TextSlot {
         span_id: span.span_id.clone(),
         node_path: span.node_path.clone(),
@@ -1350,7 +1443,38 @@ fn retain_text_slot(
     paragraph.items.push(item);
     paragraph.span_ids.push(span.span_id.clone());
     spans.push(span);
-    Ok(())
+}
+
+fn reserve_text_slot(
+    graph_budget: &mut SourceGraphBudget,
+    uri: &str,
+    package_sha256: &str,
+    node_path: &str,
+    paragraph_path: &str,
+    run_path: Option<&str>,
+    relationship_id: Option<&str>,
+    source_len: usize,
+    original_content_len: usize,
+    end_tag_len: usize,
+) -> ParserResult<()> {
+    let span_id_len = "docx:v1:"
+        .len()
+        .checked_add(package_sha256.len())
+        .and_then(|value| value.checked_add(1 + uri.len()))
+        .and_then(|value| value.checked_add(1 + node_path.len()))
+        .ok_or_else(|| invalid("DOCX span identity byte count overflow"))?;
+    let retained_bytes = span_id_len
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(node_path.len().checked_mul(2)?))
+        .and_then(|value| value.checked_add(run_path.map_or(0, str::len).checked_mul(2)?))
+        .and_then(|value| value.checked_add(relationship_id.map_or(0, str::len).checked_mul(2)?))
+        .and_then(|value| value.checked_add(source_len.checked_mul(2)?))
+        .and_then(|value| value.checked_add(uri.len()))
+        .and_then(|value| value.checked_add(paragraph_path.len()))
+        .and_then(|value| value.checked_add(original_content_len))
+        .and_then(|value| value.checked_add(end_tag_len))
+        .ok_or_else(|| invalid("DOCX retained text slot byte count overflow"))?;
+    graph_budget.retain_item(retained_bytes)
 }
 
 fn scan_text_part(
@@ -1380,6 +1504,8 @@ fn scan_text_part(
     let mut capture: Option<TextCapture> = None;
     let mut special_depth = 0usize;
     let mut field_depth = 0usize;
+    let mut field_stack = Vec::new();
+    let mut next_field_id = 0u64;
     let mut field_capture: Option<ComplexFieldCapture> = None;
 
     loop {
@@ -1433,8 +1559,15 @@ fn scan_text_part(
                 } else {
                     None
                 };
-                if current_paragraph.is_some() && special_depth == 0 && field_depth == 0 {
-                    validate_paragraph_element_v1(namespace, local, &stack, opaque_kind, uri)?;
+                if special_depth == 0 && field_depth == 0 {
+                    validate_story_element_v1(
+                        namespace,
+                        local,
+                        &stack,
+                        current_paragraph.is_some(),
+                        opaque_kind,
+                        uri,
+                    )?;
                 }
                 if word && (opaque_kind.is_some() || local == b"fldChar") {
                     retain_structure_notice(&mut structures, uri, &path, local, graph_budget)?;
@@ -1470,6 +1603,10 @@ fn scan_text_part(
                                     limits.max_xml_nesting_depth as u64,
                                 ));
                             }
+                            next_field_id = next_field_id
+                                .checked_add(1)
+                                .ok_or_else(|| invalid("DOCX field identity overflow"))?;
+                            field_stack.push(next_field_id);
                             field_depth = next_field_depth;
                         }
                         FieldCharacter::Separate if field_depth == 0 => {
@@ -1487,7 +1624,8 @@ fn scan_text_part(
 
                 if let Some(kind) = opaque_kind {
                     let outermost = special_depth == 0 && field_depth == 0;
-                    stack.last_mut().unwrap().opaque_field_depth = Some(field_depth);
+                    stack.last_mut().unwrap().opaque_field_scope =
+                        Some(FieldScope::current(&field_stack));
                     if outermost {
                         if current_paragraph.is_some() {
                             graph_budget.reserve_scanner_bytes(path.len())?;
@@ -1558,8 +1696,15 @@ fn scan_text_part(
                 } else {
                     None
                 };
-                if current_paragraph.is_some() && special_depth == 0 && field_depth == 0 {
-                    validate_paragraph_element_v1(namespace, local, &stack, opaque_kind, uri)?;
+                if special_depth == 0 && field_depth == 0 {
+                    validate_story_element_v1(
+                        namespace,
+                        local,
+                        &stack,
+                        current_paragraph.is_some(),
+                        opaque_kind,
+                        uri,
+                    )?;
                 }
                 if word && (opaque_kind.is_some() || local == b"fldChar") {
                     retain_structure_notice(&mut structures, uri, &path, local, graph_budget)?;
@@ -1594,6 +1739,10 @@ fn scan_text_part(
                                     limits.max_xml_nesting_depth as u64,
                                 ));
                             }
+                            next_field_id = next_field_id
+                                .checked_add(1)
+                                .ok_or_else(|| invalid("DOCX field identity overflow"))?;
+                            field_stack.push(next_field_id);
                             field_depth = next_field_depth;
                         }
                         FieldCharacter::Separate if field_depth == 0 => {
@@ -1607,6 +1756,9 @@ fn scan_text_part(
                         }
                         FieldCharacter::End => {
                             field_depth -= 1;
+                            field_stack.pop().ok_or_else(|| {
+                                invalid(format!("DOCX field stack end without begin in {uri}"))
+                            })?;
                             if field_depth == 0 {
                                 if let Some(field) = field_capture.take() {
                                     let paragraph =
@@ -1650,11 +1802,10 @@ fn scan_text_part(
                 } else if word && local == b"t" {
                     let paragraph_path = current_paragraph
                         .as_ref()
-                        .map(|paragraph| paragraph.path.clone());
+                        .map(|paragraph| paragraph.path.as_str());
                     if let Some(paragraph_path) =
                         paragraph_path.filter(|_| special_depth == 0 && field_depth == 0)
                     {
-                        let span_id = span_id(package_sha256, uri, &path);
                         let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
                         let xml_space_preserve =
                             attribute_value(&element, b"xml:space")?.as_deref() == Some("preserve");
@@ -1679,11 +1830,24 @@ fn scan_text_part(
                             .and_then(|value| value.checked_add(element.name().as_ref().len() + 3))
                             .ok_or_else(|| invalid("DOCX empty text capture byte overflow"))?;
                         graph_budget.reserve_scanner_bytes(clone_bytes)?;
+                        reserve_text_slot(
+                            graph_budget,
+                            uri,
+                            package_sha256,
+                            &path,
+                            paragraph_path,
+                            run_path,
+                            relationship_id,
+                            0,
+                            0,
+                            element.name().as_ref().len() + 3,
+                        )?;
+                        let span_id = span_id(package_sha256, uri, &path);
                         let span = DocxTextSpan {
                             span_id,
                             part_uri: uri.to_string(),
                             node_path: path,
-                            paragraph_path,
+                            paragraph_path: paragraph_path.to_string(),
                             run_path: run_path.map(str::to_string),
                             relationship_id: relationship_id.map(str::to_string),
                             source: String::new(),
@@ -1699,12 +1863,7 @@ fn scan_text_part(
                             has_xml_space,
                             xml_space_preserve,
                         };
-                        retain_text_slot(
-                            current_paragraph.as_mut().unwrap(),
-                            &mut spans,
-                            span,
-                            graph_budget,
-                        )?;
+                        retain_text_slot(current_paragraph.as_mut().unwrap(), &mut spans, span);
                     }
                 }
             }
@@ -1732,8 +1891,7 @@ fn scan_text_part(
                             Some(_) => TextContentKind::Mixed,
                         });
                     }
-                } else if current_paragraph.is_some()
-                    && special_depth == 0
+                } else if special_depth == 0
                     && field_depth == 0
                     && value
                         .as_ref()
@@ -1741,7 +1899,7 @@ fn scan_text_part(
                         .any(|byte| !byte.is_ascii_whitespace())
                 {
                     return Err(ParserError::Unsupported(format!(
-                        "unsupported direct text in DOCX paragraph in {uri}"
+                        "unsupported direct text in DOCX story in {uri}"
                     )));
                 }
             }
@@ -1764,8 +1922,7 @@ fn scan_text_part(
                             Some(_) => TextContentKind::Mixed,
                         });
                     }
-                } else if current_paragraph.is_some()
-                    && special_depth == 0
+                } else if special_depth == 0
                     && field_depth == 0
                     && value
                         .as_ref()
@@ -1773,7 +1930,7 @@ fn scan_text_part(
                         .any(|byte| !byte.is_ascii_whitespace())
                 {
                     return Err(ParserError::Unsupported(format!(
-                        "unsupported direct CDATA in DOCX paragraph in {uri}"
+                        "unsupported direct CDATA in DOCX story in {uri}"
                     )));
                 }
             }
@@ -1793,7 +1950,18 @@ fn scan_text_part(
                         let original_content_length = event_start
                             .checked_sub(active.content_start)
                             .ok_or_else(|| invalid("DOCX text content range underflow"))?;
-                        graph_budget.retain_bytes(original_content_length)?;
+                        reserve_text_slot(
+                            graph_budget,
+                            uri,
+                            package_sha256,
+                            &active.node_path,
+                            &active.paragraph_path,
+                            active.run_path.as_deref(),
+                            active.relationship_id.as_deref(),
+                            active.decoded.len(),
+                            original_content_length,
+                            active.end_tag.len(),
+                        )?;
                         let span_id = span_id(package_sha256, uri, &active.node_path);
                         let span = DocxTextSpan {
                             span_id,
@@ -1819,8 +1987,7 @@ fn scan_text_part(
                             })?,
                             &mut spans,
                             span,
-                            graph_budget,
-                        )?;
+                        );
                     }
                 }
                 let frame = stack
@@ -1829,8 +1996,8 @@ fn scan_text_part(
                 if frame.namespace.as_deref() != namespace || frame.local != local.as_ref() {
                     return Err(invalid(format!("DOCX XML frame mismatch in {uri}")));
                 }
-                if let Some(depth_at_start) = frame.opaque_field_depth {
-                    if field_depth != depth_at_start {
+                if let Some(scope_at_start) = frame.opaque_field_scope {
+                    if FieldScope::current(&field_stack) != scope_at_start {
                         return Err(ParserError::Unsupported(format!(
                             "DOCX field and opaque ranges overlap without nesting in {uri}"
                         )));
@@ -1859,6 +2026,9 @@ fn scan_text_part(
                     field_depth = field_depth
                         .checked_sub(1)
                         .ok_or_else(|| invalid(format!("DOCX field end without begin in {uri}")))?;
+                    field_stack.pop().ok_or_else(|| {
+                        invalid(format!("DOCX field stack end without begin in {uri}"))
+                    })?;
                     if field_depth == 0 {
                         if let Some(field) = field_capture.take() {
                             let paragraph = current_paragraph.as_mut().ok_or_else(|| {
@@ -1923,6 +2093,7 @@ fn scan_text_part(
         || current_paragraph.is_some()
         || !stack.is_empty()
         || field_depth != 0
+        || !field_stack.is_empty()
         || field_capture.is_some()
     {
         return Err(invalid(format!("unclosed DOCX text structure in {uri}")));
@@ -1993,7 +2164,7 @@ fn push_frame(
         child_counts: HashMap::new(),
         relationship_id,
         special: false,
-        opaque_field_depth: None,
+        opaque_field_scope: None,
         field_end: false,
         opaque_capture: None,
     });
@@ -3320,6 +3491,22 @@ mod tests {
             assert!(error.to_string().contains(expected_name), "{error}");
         }
 
+        for (expected_name, body) in [
+            (
+                "AlternateContent",
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w"><w:p><w:r><w:t>choice</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>fallback</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>"#,
+            ),
+            ("altChunk", r#"<w:altChunk w:id="rIdChunk"/>"#),
+        ] {
+            let error = DocxPreservedDocument::parse(
+                &package_with_document_body(body),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains(expected_name), "{error}");
+        }
+
         let nested_extension = package_with_document_body(
             r#"<w:p><w:r><w:drawing><a:unknown xmlns:a="urn:opaque"><a:text>retained only inside drawing</a:text></a:unknown></w:drawing></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
         );
@@ -3386,6 +3573,7 @@ mod tests {
         let crossing = [
             r#"<w:p><w:ins><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:ins><w:r><w:instrText>DATE</w:instrText></w:r><w:r><w:t>field result</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>tail</w:t></w:r></w:p>"#,
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins><w:r><w:fldChar w:fldCharType="end"/><w:t>inside tail</w:t></w:r></w:ins><w:r><w:t>tail</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins><w:r><w:fldChar w:fldCharType="end"/><w:fldChar w:fldCharType="begin"/></w:r></w:ins><w:r><w:t>lost second field result</w:t><w:fldChar w:fldCharType="end"/><w:t>tail</w:t></w:r></w:p>"#,
         ];
         for body in crossing {
             let error = DocxPreservedDocument::parse(
