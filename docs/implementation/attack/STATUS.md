@@ -4,6 +4,28 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Shared header merged and native compact fixes verified
+
+Upstream PR #35 is merged as `9b0014c`; Housecat pins both frontend and Rust host
+at that revision in `8c5d8f3`. Independent shared source review, 43 focused tests,
+typechecking and all CI jobs passed. Root dependency install/build passed.
+Native small-large-small resize, Help popup, palette opening, and sidebar
+single-line rows are verified in
+`docs/acceptance/competitive/2026-09-09-compact-header-sidebar-native.md`.
+This supersedes earlier pending shared-header/sidebar acceptance descriptions.
+
+DOCX source graph is integrated through `b86a8af`. Root's final focused run
+passed all 23 parser::docx tests (session78638 exit0), with the independent
+nine-unit literal oracle also passed. Earlier compile/count/order failures are
+resolved. Manifest role ordering and legacy API entry ordering remain separate.
+Source-only scope is accepted; target movement, persistence and native DOCX
+export remain required.
+
+F2S/F2N remain outside integration during corrections for retained notices,
+strict IPC validation, pending-slot replacement guards and hydration/selection
+lifecycle behavior. A native restart fixture generator is ready as `7158bf3`
+but is not yet integrated or executed. No native restart recovery is claimed.
+
 ## Latest lane handoffs and integration
 
 Compact Sidebar correction `64372d3` is integrated as `e50d9f4`, with bounded
