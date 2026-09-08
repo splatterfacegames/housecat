@@ -655,4 +655,49 @@ mod tests {
         assert_eq!(template, "persisted import\n");
         assert!(recovered.is_none());
     }
+
+    #[test]
+    fn sdlxliff_database_projection_preserves_noop_and_exact_target_edit() {
+        const SOURCE: &str = include_str!("../../../tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff");
+        const EDITED: &str = include_str!("../../../tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.single-edit.sdlxliff");
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("fixture.sdlxliff");
+        std::fs::write(&source_path, SOURCE).unwrap();
+        let parsed = parse_file_by_format(&source_path, FileFormat::SdlXliff).unwrap();
+        let db = crate::db::Database::in_memory().unwrap();
+        let project = crate::models::Project::new(
+            "SDL database roundtrip".into(),
+            crate::models::LanguageCode::new_unchecked("en-US"),
+            crate::models::LanguageCode::new_unchecked("ja-JP"),
+            dir.path().to_path_buf(),
+        );
+        let projects = ProjectRepository::new(&db);
+        projects.create_project(&project).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(), project_id: project.id,
+            filename: "fixture.sdlxliff".into(), format: FileFormat::SdlXliff,
+            relative_path: "fixture.sdlxliff".into(),
+            imported_at: chrono::Utc::now(), modified_at: chrono::Utc::now(),
+            stats: FileStats::default(), metadata: parsed.metadata.properties.clone(),
+        };
+        projects.add_file(&file).unwrap();
+        let rows: Vec<_> = parsed.segments.iter().enumerate()
+            .map(|(i, segment)| parsed_segment_to_model(file.id, project.id, i as u32, segment)).collect();
+        let segments = SegmentRepository::new(&db);
+        segments.bulk_insert_segments(&rows).unwrap();
+        // The imported template, not the current source on disk, is authoritative.
+        std::fs::write(&source_path, "changed after import").unwrap();
+        let loaded_file = projects.get_file(&file.id).unwrap().unwrap();
+        let loaded_rows = segments.list_segments_by_file(&file.id).unwrap();
+        let mut output = parsed_file_from_database(&loaded_file, &loaded_rows);
+        let out = dir.path().join("result.sdlxliff");
+        write_parsed_file(&out, "sdlxliff", &output).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), SOURCE);
+        let expected = SdlXliffParser::new().parse_bytes(EDITED.as_bytes()).unwrap();
+        let edited_index = parsed.segments.iter().zip(&expected.segments)
+            .position(|(before, after)| before.target != after.target).unwrap();
+        output.segments[edited_index].target = expected.segments[edited_index].target.clone();
+        write_parsed_file(&out, "sdlxliff", &output).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), EDITED);
+    }
 }

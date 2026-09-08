@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use super::{source_metadata, BilingualParser, ParsedFile, ParserError, ParserResult};
+#[cfg(test)]
 use crate::models::FileFormat;
 
 #[path = "sdlxliff_preserved.rs"]
