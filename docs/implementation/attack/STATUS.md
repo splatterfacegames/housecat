@@ -4,6 +4,32 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native mutation ownership and recovery integration under review
+
+Integrated E ownership/store changes through `22a0ea8`, F1 resume and
+acknowledgement adapters through `6051967`, and independent undo acceptance
+reconciliation `9b65fec`. Native commands are registered in `main.rs` by
+`e38c949`. Root validation at that revision: TypeScript passed, four focused
+frontend suites passed 224 tests, desktop batch tests passed 11 tests, and the
+locked offline workspace check passed with two existing headless warnings.
+Logs: `ownership-recovery-{typecheck,tests,desktop,workspace}.log` under
+`B:\housecat\artifacts\attack`. Processes 97110 and 80467 are terminal.
+
+This is not final acceptance: independent review found that undo must reject a
+no-op receipt for an originally changed target, and concurrent uncertain retries
+need a synchronous dispatch claim. The store owner is correcting both. Separate
+competitive acceptance produced six passes and six failures; its independent
+owner identified missing live binding setup and a repeated-undo expectation for
+reconciliation without removing the underlying assertions. Actual multi-window
+transfer and restart discovery/resume/ack UI remain open.
+
+Backup ADS preflight `69dc6b2` initially passed 43 of 44 module tests. The failing
+test incorrectly expected the startup-created recovery control directory to be
+absent. Correction `e2390ac` asserts unchanged directory contents as well as no
+portable destination, database rows, or sentinel changes. Full module rerun is
+in process 92120, log `backup-path-corrected-tests.log`; no passing result is
+claimed yet.
+
 ## Corrected JSON engine verified with independent output oracle
 
 JSON correction `aa3bc9b` is integrated as `f8bf59d` and independently accepted
