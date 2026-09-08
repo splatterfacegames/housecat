@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::RevisionSourceType;
 use crate::models::{
     ActorId, AttributionSource, MatchInfo, OperationId, PhaseSource, RevisionToken, SegmentNote,
-    SegmentSnapshot, SegmentStatus, VoiceAssignment,
+    SegmentSnapshot, SegmentSnapshotV2, SegmentStatus, TargetState, VoiceAssignment,
 };
 
 #[derive(Debug, Error)]
@@ -51,6 +51,15 @@ pub(crate) struct NewOperationChange<'a> {
     pub entity_id: Uuid,
     pub before: &'a SegmentSnapshot,
     pub after: &'a SegmentSnapshot,
+}
+
+pub(crate) struct NewOperationChangeV2<'a> {
+    pub operation_id: OperationId,
+    pub ordinal: i64,
+    pub entity_kind: &'a str,
+    pub entity_id: Uuid,
+    pub before: &'a SegmentSnapshotV2,
+    pub after: &'a SegmentSnapshotV2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,12 +520,69 @@ impl<'a> OperationRepository<'a> {
         Ok(())
     }
 
+    #[allow(dead_code)] // schema-2 service wiring follows this storage-only staging slice
+    pub(crate) fn insert_segment_change_v2(
+        &self,
+        change: &NewOperationChangeV2<'_>,
+    ) -> OperationRepoResult<()> {
+        change
+            .before
+            .validate()
+            .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        change
+            .after
+            .validate()
+            .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        let before_json = serde_json::to_string(change.before)?;
+        let after_json = serde_json::to_string(change.after)?;
+        self.conn.execute(
+            "INSERT INTO operation_changes
+             (operation_id, ordinal, entity_kind, entity_id, before_revision,
+              after_revision, before_json, after_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                change.operation_id.0.to_string(),
+                change.ordinal,
+                change.entity_kind,
+                change.entity_id.to_string(),
+                change.before.revision.0,
+                change.after.revision.0,
+                before_json,
+                after_json,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn load_segment_snapshot(
         &self,
         segment_id: Uuid,
     ) -> OperationRepoResult<Option<SegmentSnapshot>> {
+        self.load_segment_snapshot_v1(segment_id)
+    }
+
+    pub(crate) fn load_segment_snapshot_v1(
+        &self,
+        segment_id: Uuid,
+    ) -> OperationRepoResult<Option<SegmentSnapshot>> {
+        self.load_segment_snapshot_v2(segment_id)?
+            .map(|snapshot| {
+                snapshot.project_legacy().map_err(|error| {
+                    OperationRepoError::InvalidStoredData(format!(
+                        "legacy_state_unrepresentable: segment {segment_id}: {error}"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) fn load_segment_snapshot_v2(
+        &self,
+        segment_id: Uuid,
+    ) -> OperationRepoResult<Option<SegmentSnapshotV2>> {
         type RawSnapshot = (
             String,
+            i64,
             i64,
             String,
             Option<String>,
@@ -534,7 +600,7 @@ impl<'a> OperationRepository<'a> {
         let raw: Option<RawSnapshot> = self
             .conn
             .query_row(
-                "SELECT target, edit_revision, status, notes, locked, staged, match_info,
+                "SELECT target, target_present, edit_revision, status, notes, locked, staged, match_info,
                         speaker_raw, speaker_id, speaker_source, phase_id, phase_source,
                         modified_by
                  FROM segments WHERE id = ?",
@@ -554,6 +620,7 @@ impl<'a> OperationRepository<'a> {
                         row.get(10)?,
                         row.get(11)?,
                         row.get(12)?,
+                        row.get(13)?,
                     ))
                 },
             )
@@ -561,6 +628,7 @@ impl<'a> OperationRepository<'a> {
 
         let Some((
             target,
+            target_present,
             revision,
             status,
             notes,
@@ -596,17 +664,19 @@ impl<'a> OperationRepository<'a> {
         let phase_id = parse_optional_uuid(phase_id, "phase_id")?;
         let speaker_source = parse_attribution_source(speaker_source)?;
         let phase_source = parse_phase_source(phase_source)?;
+        let target_present = parse_boolean(target_present, "target_present")?;
 
-        Ok(Some(SegmentSnapshot {
+        let snapshot = SegmentSnapshotV2::try_new(
             segment_id,
-            revision: RevisionToken(revision),
+            RevisionToken(revision),
             target,
-            status: parse_status(&status)?,
+            target_present,
+            parse_status(&status)?,
             notes,
-            locked: parse_boolean(locked, "locked")?,
-            staged: parse_boolean(staged, "staged")?,
+            parse_boolean(locked, "locked")?,
+            parse_boolean(staged, "staged")?,
             match_info,
-            voice: VoiceAssignment {
+            VoiceAssignment {
                 speaker_raw,
                 speaker_id,
                 speaker_source,
@@ -614,7 +684,9 @@ impl<'a> OperationRepository<'a> {
                 phase_source,
             },
             modified_by,
-        }))
+        )
+        .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        Ok(Some(snapshot))
     }
 
     pub(crate) fn update_segment_cas(
@@ -622,17 +694,67 @@ impl<'a> OperationRepository<'a> {
         expected_revision: RevisionToken,
         after: &SegmentSnapshot,
     ) -> OperationRepoResult<bool> {
+        self.update_segment_cas_v1(expected_revision, after)
+    }
+
+    pub(crate) fn update_segment_cas_v1(
+        &self,
+        expected_revision: RevisionToken,
+        after: &SegmentSnapshot,
+    ) -> OperationRepoResult<bool> {
+        let target_state = TargetState::from_legacy(after.target.clone());
         let notes_json = serde_json::to_string(&after.notes)?;
         let match_info_json = serialize_optional(&after.match_info)?;
         let changed = self.conn.execute(
             "UPDATE segments
-             SET target = ?, status = ?, notes = ?, locked = ?, staged = ?, match_info = ?,
+             SET target = ?, target_present = ?, status = ?, notes = ?, locked = ?, staged = ?, match_info = ?,
+                 speaker_raw = ?, speaker_id = ?, speaker_source = ?, phase_id = ?,
+                 phase_source = ?, modified_at = ?, modified_by = ?,
+                 edit_revision = edit_revision + 1
+             WHERE id = ? AND edit_revision = ?",
+            params![
+                target_state.target(),
+                target_state.is_present(),
+                status_to_db(after.status),
+                notes_json,
+                after.locked,
+                after.staged,
+                match_info_json,
+                after.voice.speaker_raw,
+                after.voice.speaker_id.map(|id| id.to_string()),
+                after.voice.speaker_source.map(|source| source.as_str()),
+                after.voice.phase_id.map(|id| id.to_string()),
+                after.voice.phase_source.map(|source| source.as_str()),
+                Utc::now().to_rfc3339(),
+                after.modified_by,
+                after.segment_id.to_string(),
+                expected_revision.0,
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    #[allow(dead_code)] // schema-2 service wiring follows this storage-only staging slice
+    pub(crate) fn update_segment_cas_v2(
+        &self,
+        expected_revision: RevisionToken,
+        after: &SegmentSnapshotV2,
+    ) -> OperationRepoResult<bool> {
+        after
+            .validate()
+            .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        let notes_json = serde_json::to_string(&after.notes)?;
+        let match_info_json = serialize_optional(&after.match_info)?;
+        let changed = self.conn.execute(
+            "UPDATE segments
+             SET target = ?, target_present = ?, status = ?, notes = ?, locked = ?, staged = ?, match_info = ?,
                  speaker_raw = ?, speaker_id = ?, speaker_source = ?, phase_id = ?,
                  phase_source = ?, modified_at = ?, modified_by = ?,
                  edit_revision = edit_revision + 1
              WHERE id = ? AND edit_revision = ?",
             params![
                 after.target,
+                after.target_present,
                 status_to_db(after.status),
                 notes_json,
                 after.locked,
@@ -659,39 +781,80 @@ impl<'a> OperationRepository<'a> {
         after: &SegmentSnapshot,
         source_type: RevisionSourceType,
     ) -> OperationRepoResult<()> {
+        self.insert_revision_target_state(
+            operation_id,
+            actor_id,
+            after.segment_id,
+            after.revision,
+            &TargetState::from_legacy(after.target.clone()),
+            source_type,
+        )
+    }
+
+    #[allow(dead_code)] // schema-2 service wiring follows this storage-only staging slice
+    pub(crate) fn insert_revision_v2(
+        &self,
+        operation_id: OperationId,
+        actor_id: &ActorId,
+        after: &SegmentSnapshotV2,
+        source_type: RevisionSourceType,
+    ) -> OperationRepoResult<()> {
+        let state = after
+            .target_state()
+            .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        self.insert_revision_target_state(
+            operation_id,
+            actor_id,
+            after.segment_id,
+            after.revision,
+            &state,
+            source_type,
+        )
+    }
+
+    fn insert_revision_target_state(
+        &self,
+        operation_id: OperationId,
+        actor_id: &ActorId,
+        segment_id: Uuid,
+        edit_revision: RevisionToken,
+        target_state: &TargetState,
+        source_type: RevisionSourceType,
+    ) -> OperationRepoResult<()> {
         let current_max: Option<i64> = self.conn.query_row(
             "SELECT MAX(version) FROM segment_revisions WHERE segment_id = ?",
-            [after.segment_id.to_string()],
+            [segment_id.to_string()],
             |row| row.get(0),
         )?;
         let current_max = current_max.unwrap_or(0);
         if current_max < 0 {
             return Err(OperationRepoError::InvalidStoredData(format!(
                 "negative legacy revision version {current_max} for segment {}",
-                after.segment_id
+                segment_id
             )));
         }
         let version = current_max.checked_add(1).ok_or_else(|| {
             OperationRepoError::InvalidStoredData(format!(
                 "revision version overflow for segment {}",
-                after.segment_id
+                segment_id
             ))
         })?;
         self.conn.execute(
             "INSERT INTO segment_revisions
-             (id, segment_id, version, target_text, source_type, created_at, created_by,
+             (id, segment_id, version, target_text, target_present, source_type, created_at, created_by,
               operation_id, edit_revision)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 Uuid::new_v4().to_string(),
-                after.segment_id.to_string(),
+                segment_id.to_string(),
                 version,
-                after.target,
+                target_state.target(),
+                target_state.is_present(),
                 source_type.as_str(),
                 Utc::now().to_rfc3339(),
                 actor_id.0,
                 operation_id.0.to_string(),
-                after.revision.0,
+                edit_revision.0,
             ],
         )?;
         Ok(())
@@ -709,10 +872,87 @@ impl<'a> OperationRepository<'a> {
         revision: RevisionToken,
         applied_target: &str,
     ) -> OperationRepoResult<()> {
-        let stored: Option<(i64, String, Option<String>, Option<i64>, Option<String>)> = self
+        self.acknowledge_draft_v1(
+            client_id,
+            segment_id,
+            operation_id,
+            generation,
+            request_json,
+            revision,
+            applied_target,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acknowledge_draft_v1(
+        &self,
+        client_id: &str,
+        segment_id: Uuid,
+        operation_id: OperationId,
+        generation: i64,
+        request_json: &str,
+        revision: RevisionToken,
+        applied_target: &str,
+    ) -> OperationRepoResult<()> {
+        self.acknowledge_draft_state(
+            client_id,
+            segment_id,
+            operation_id,
+            generation,
+            request_json,
+            revision,
+            &TargetState::from_legacy(applied_target.to_owned()),
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)] // schema-2 draft production follows this storage-only staging slice
+    pub(crate) fn acknowledge_draft_v2(
+        &self,
+        client_id: &str,
+        segment_id: Uuid,
+        operation_id: OperationId,
+        generation: i64,
+        request_json: &str,
+        revision: RevisionToken,
+        applied_target: &TargetState,
+    ) -> OperationRepoResult<()> {
+        self.acknowledge_draft_state(
+            client_id,
+            segment_id,
+            operation_id,
+            generation,
+            request_json,
+            revision,
+            applied_target,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn acknowledge_draft_state(
+        &self,
+        client_id: &str,
+        segment_id: Uuid,
+        operation_id: OperationId,
+        generation: i64,
+        request_json: &str,
+        revision: RevisionToken,
+        applied_target: &TargetState,
+        require_legacy_state: bool,
+    ) -> OperationRepoResult<()> {
+        let stored: Option<(
+            i64,
+            String,
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+        )> = self
             .conn
             .query_row(
-                "SELECT generation, latest_target, pending_operation_id,
+                "SELECT generation, latest_target, latest_target_present, pending_operation_id,
                         pending_generation, pending_request_json
                  FROM edit_drafts WHERE client_id = ? AND segment_id = ?",
                 params![client_id, segment_id.to_string()],
@@ -723,6 +963,7 @@ impl<'a> OperationRepository<'a> {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
@@ -730,6 +971,7 @@ impl<'a> OperationRepository<'a> {
         let Some((
             stored_generation,
             latest_target,
+            latest_target_present,
             pending_operation_id,
             pending_generation,
             pending_request_json,
@@ -745,7 +987,18 @@ impl<'a> OperationRepository<'a> {
             return Ok(());
         }
 
-        if stored_generation == generation && latest_target == applied_target {
+        let latest_state = TargetState::try_new(
+            latest_target,
+            parse_boolean(latest_target_present, "latest_target_present")?,
+        )
+        .map_err(|error| OperationRepoError::InvalidStoredData(error.to_string()))?;
+        if require_legacy_state && latest_state.clone().try_into_legacy().is_err() {
+            return Err(OperationRepoError::InvalidStoredData(
+                "legacy_state_unrepresentable: edit draft contains a present empty target".into(),
+            ));
+        }
+
+        if stored_generation == generation && latest_state == *applied_target {
             self.conn.execute(
                 "DELETE FROM edit_drafts
                  WHERE client_id = ? AND segment_id = ? AND generation = ?
@@ -873,4 +1126,290 @@ fn parse_phase_source(value: Option<String>) -> OperationRepoResult<Option<Phase
             })
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod target_presence_tests {
+    use super::*;
+    use crate::db::Database;
+
+    struct Fixture {
+        db: Database,
+        segment_id: Uuid,
+    }
+
+    fn fixture(target: &str, target_present: bool) -> Fixture {
+        let db = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        let segment_id = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Presence fixture','en','fr','.','{}')",
+            [project_id.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path)
+             VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+            params![file_id.to_string(), project_id.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,target_present,status,notes,metadata)
+             VALUES (?,?,?,0,'Source',?,?,'draft','[]','{}')",
+            params![
+                segment_id.to_string(),
+                file_id.to_string(),
+                project_id.to_string(),
+                target,
+                target_present,
+            ],
+        )
+        .unwrap();
+        drop(conn);
+        Fixture { db, segment_id }
+    }
+
+    #[test]
+    fn v2_snapshot_cas_and_revision_preserve_present_empty_while_v1_fails_closed() {
+        let fixture = fixture("legacy target", true);
+        let conn = fixture.db.get().unwrap();
+        let repo = OperationRepository::new(&conn);
+        let before = repo
+            .load_segment_snapshot_v2(fixture.segment_id)
+            .unwrap()
+            .unwrap();
+        let mut present_empty = before.clone();
+        present_empty.target.clear();
+        present_empty.target_present = true;
+        present_empty.revision = RevisionToken(1);
+
+        let operation_id = OperationId(Uuid::new_v4());
+        let actor_id = ActorId("desktop:local".into());
+        repo.insert_operation(&NewOperation {
+            id: operation_id,
+            kind: "edit_segment_batch",
+            actor_id: &actor_id,
+            request_schema: 2,
+            request_sha256: "v2-hash",
+            request_json: "{\"request_schema\":2}",
+            outcome_json: "{\"rejected\":{\"code\":\"fixture\",\"message\":\"v2\"}}",
+        })
+        .unwrap();
+        repo.insert_segment_change_v2(&NewOperationChangeV2 {
+            operation_id,
+            ordinal: 0,
+            entity_kind: "segment",
+            entity_id: fixture.segment_id,
+            before: &before,
+            after: &present_empty,
+        })
+        .unwrap();
+        let v2_history: String = conn
+            .query_row(
+                "SELECT after_json FROM operation_changes WHERE operation_id=?",
+                [operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(v2_history, serde_json::to_string(&present_empty).unwrap());
+        assert!(v2_history.contains("\"target_present\":true"));
+
+        assert!(repo
+            .update_segment_cas_v2(RevisionToken(0), &present_empty)
+            .unwrap());
+        let exact = repo
+            .load_segment_snapshot_v2(fixture.segment_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.target, "");
+        assert!(exact.target_present);
+        let legacy_error = repo
+            .load_segment_snapshot_v1(fixture.segment_id)
+            .unwrap_err()
+            .to_string();
+        assert!(legacy_error.contains("legacy_state_unrepresentable"));
+
+        repo.insert_revision_v2(
+            operation_id,
+            &ActorId("desktop:local".into()),
+            &exact,
+            RevisionSourceType::Human,
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT target_text,target_present FROM segment_revisions WHERE operation_id=?",
+                [operation_id.0.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap(),
+            (String::new(), 1)
+        );
+
+        assert_eq!(
+            exact.project_legacy().unwrap_err(),
+            crate::models::TargetStateError::PresentEmptyCannotProjectToLegacy
+        );
+        let legacy_snapshot = SegmentSnapshot {
+            segment_id: fixture.segment_id,
+            revision: RevisionToken(2),
+            target: String::new(),
+            status: SegmentStatus::Draft,
+            notes: Vec::new(),
+            locked: false,
+            staged: false,
+            match_info: None,
+            voice: VoiceAssignment::default(),
+            modified_by: None,
+        };
+        assert!(repo
+            .update_segment_cas_v1(RevisionToken(1), &legacy_snapshot)
+            .unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT target,target_present,edit_revision FROM segments WHERE id=?",
+                [fixture.segment_id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap(),
+            (String::new(), 0, 2)
+        );
+    }
+
+    #[test]
+    fn v1_operation_change_json_remains_byte_identical_and_presence_free() {
+        let fixture = fixture("before", true);
+        let conn = fixture.db.get().unwrap();
+        let repo = OperationRepository::new(&conn);
+        let before = repo
+            .load_segment_snapshot_v1(fixture.segment_id)
+            .unwrap()
+            .unwrap();
+        let mut after = before.clone();
+        after.target = "after".into();
+        after.revision = RevisionToken(1);
+        let operation_id = OperationId(Uuid::new_v4());
+        let actor_id = ActorId("desktop:local".into());
+        repo.insert_operation(&NewOperation {
+            id: operation_id,
+            kind: "edit_segment_batch",
+            actor_id: &actor_id,
+            request_schema: 1,
+            request_sha256: "immutable-hash",
+            request_json: "{\"immutable\":true}",
+            outcome_json: "{\"rejected\":{\"code\":\"fixture\",\"message\":\"unchanged\"}}",
+        })
+        .unwrap();
+        repo.insert_segment_change(&NewOperationChange {
+            operation_id,
+            ordinal: 0,
+            entity_kind: "segment",
+            entity_id: fixture.segment_id,
+            before: &before,
+            after: &after,
+        })
+        .unwrap();
+
+        let stored = conn
+            .query_row(
+                "SELECT before_json,after_json FROM operation_changes WHERE operation_id=?",
+                [operation_id.0.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored.0, serde_json::to_string(&before).unwrap());
+        assert_eq!(stored.1, serde_json::to_string(&after).unwrap());
+        assert!(!stored.0.contains("target_present"));
+        assert!(!stored.1.contains("target_present"));
+    }
+
+    #[test]
+    fn draft_acknowledgement_is_versioned_and_keeps_identity_guards() {
+        let fixture = fixture("", false);
+        let conn = fixture.db.get().unwrap();
+        let repo = OperationRepository::new(&conn);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request_json = "{\"request_schema\":2}";
+        conn.execute(
+            "INSERT INTO edit_drafts
+             (client_id,project_id,segment_id,base_revision,generation,latest_target,
+              latest_target_present,pending_operation_id,pending_generation,pending_request_json,
+              state,updated_at)
+             SELECT 'client',project_id,id,0,3,'',1,?,3,?,'pending','2026-09-09T00:00:00Z'
+             FROM segments WHERE id=?",
+            params![
+                operation_id.0.to_string(),
+                request_json,
+                fixture.segment_id.to_string(),
+            ],
+        )
+        .unwrap();
+
+        let legacy_error = repo
+            .acknowledge_draft_v1(
+                "client",
+                fixture.segment_id,
+                operation_id,
+                3,
+                request_json,
+                RevisionToken(1),
+                "",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(legacy_error.contains("legacy_state_unrepresentable"));
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM edit_drafts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1
+        );
+
+        repo.acknowledge_draft_v2(
+            "client",
+            fixture.segment_id,
+            operation_id,
+            3,
+            request_json,
+            RevisionToken(1),
+            &TargetState::present(String::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM edit_drafts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn malformed_persisted_target_pair_is_rejected_by_snapshot_loader() {
+        let fixture = fixture("", false);
+        let conn = fixture.db.get().unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints=ON")
+            .unwrap();
+        conn.execute(
+            "UPDATE segments SET target='corrupt',target_present=0 WHERE id=?",
+            [fixture.segment_id.to_string()],
+        )
+        .unwrap();
+        let error = OperationRepository::new(&conn)
+            .load_segment_snapshot_v2(fixture.segment_id)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("absent target must have empty text"));
+    }
 }
