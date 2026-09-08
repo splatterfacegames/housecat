@@ -118,9 +118,9 @@ export function EditorView() {
           display: 'flex',
           flexDirection: 'column',
           minWidth: 0,
-          // Docked, this view gets less height than it did as a whole window.
-          // When filters, grid and editor cannot all meet their minimums, the
-          // column scrolls rather than crushing whichever is flexible.
+          minHeight: 0,
+          // A genuinely small dock still has a reachable scroll route, while
+          // the normal docked size divides space between the grid and editor.
           overflowY: 'auto',
         }}
       >
@@ -128,7 +128,7 @@ export function EditorView() {
         {/* Top: Segment Grid (Main Focus) */}
         <div
           style={{
-            flex: 1,
+            flex: '1 1 0',
             overflow: 'hidden',
             position: 'relative',
             zIndex: 0,
@@ -153,19 +153,18 @@ export function EditorView() {
               borderRadius: '12px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              // Sized by its content, not by a share of a height it may not
-              // have. A percentage clipped whichever child lost the argument -
-              // first the translation, then the action row under it - because
-              // the card was asked to fit into less than its parts need. The
-              // column scrolls instead.
-              flex: '0 0 auto',
-              minHeight: 'min-content',
+              // Keep a usable editor allocation in the docked viewport. At a
+              // genuinely small dock the surrounding column scrolls to this
+              // complete card; its own panel bodies handle long text.
+              flex: '0 0 344px',
+              minHeight: 0,
             }}
           >
             <div
               style={{
-                flex: 1,
+                flex: '1 1 44%',
                 overflow: 'hidden',
+                minWidth: 0,
                 minHeight: 0,
                 width: splitViewHorizontal ? '50%' : undefined,
                 borderRight: splitViewHorizontal ? '1px solid var(--hc-border)' : undefined,
@@ -177,8 +176,11 @@ export function EditorView() {
 
             <div
               style={{
-                flex: 1,
+                // The target needs room for its header, editable body and
+                // confirmation footer; do not let source content starve it.
+                flex: '1 1 56%',
                 overflow: 'hidden',
+                minWidth: 0,
                 minHeight: 0,
                 width: splitViewHorizontal ? '50%' : undefined,
               }}

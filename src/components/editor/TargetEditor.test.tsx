@@ -137,3 +137,15 @@ it('resets active composition ownership when the same segment receives a new sel
 
   expect(state.editor.lockSegment).toHaveBeenCalledTimes(1);
 });
+
+it('keeps icon-only segment navigation discoverable and connected to its actions', () => {
+  const view = render(<TargetEditor segment={segment} />);
+  const previous = view.getByRole('button', { name: 'Previous segment' });
+  const next = view.getByRole('button', { name: 'Next segment' });
+
+  fireEvent.click(previous);
+  fireEvent.click(next);
+
+  expect(state.editor.previousSegment).toHaveBeenCalledTimes(1);
+  expect(state.editor.nextSegment).toHaveBeenCalledTimes(1);
+});

@@ -85,6 +85,8 @@ export function SourcePanel({ segment }: SourcePanelProps) {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
+        minHeight: 0,
+        minWidth: 0,
         overflow: 'hidden',
       }}
     >
@@ -92,7 +94,7 @@ export function SourcePanel({ segment }: SourcePanelProps) {
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '6px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
           display: 'flex',
@@ -123,8 +125,11 @@ export function SourcePanel({ segment }: SourcePanelProps) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
             onClick={handleCopySource}
+            aria-label="Copy source to target"
             style={{
-              padding: '6px',
+              width: '32px',
+              height: '32px',
+              padding: '8px',
               borderRadius: '9999px',
               border: 'none',
               backgroundColor: 'transparent',

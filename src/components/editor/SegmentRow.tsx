@@ -166,7 +166,7 @@ export const SegmentRow = memo(function SegmentRow({
       style={{
         display: 'flex',
         alignItems: 'stretch',
-        minHeight: '64px',
+        minHeight: '56px',
         fontSize: '14px',
         cursor: 'pointer',
         transition: 'all 0.15s',
@@ -178,7 +178,7 @@ export const SegmentRow = memo(function SegmentRow({
       {/* 1. ID Column with Lock and Bookmark Buttons */}
       <div
         style={{
-          width: '120px',
+          width: '112px',
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
@@ -190,7 +190,7 @@ export const SegmentRow = memo(function SegmentRow({
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
-          padding: '0 8px 0 20px',
+          padding: '0 32px',
         }}
         title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}
       >
@@ -198,12 +198,15 @@ export const SegmentRow = memo(function SegmentRow({
         {/* Bookmark button - visible on hover or when bookmarked */}
         <button
           onClick={handleToggleBookmark}
+          aria-label={segmentIsBookmarked ? 'Remove bookmark' : 'Add bookmark'}
           style={{
             position: 'absolute',
             left: 0,
             top: '50%',
             transform: 'translateY(-50%)',
-            padding: '4px',
+            width: '32px',
+            height: '32px',
+            padding: '9px',
             borderRadius: '9999px',
             border: 'none',
             backgroundColor: 'transparent',
@@ -226,12 +229,15 @@ export const SegmentRow = memo(function SegmentRow({
             e.stopPropagation();
             handleToggleLock();
           }}
+          aria-label={segment.locked ? 'Unlock segment' : 'Lock segment'}
           style={{
             position: 'absolute',
             right: 0,
             top: '50%',
             transform: 'translateY(-50%)',
-            padding: '4px',
+            width: '32px',
+            height: '32px',
+            padding: '9px',
             borderRadius: '9999px',
             border: 'none',
             backgroundColor: 'transparent',
@@ -301,7 +307,7 @@ export const SegmentRow = memo(function SegmentRow({
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: '10px 16px',
           position: 'relative',
           overflow: 'hidden',
         }}
@@ -335,7 +341,7 @@ export const SegmentRow = memo(function SegmentRow({
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: '10px 16px',
           position: 'relative',
           overflow: 'hidden',
         }}

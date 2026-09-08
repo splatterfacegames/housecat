@@ -22,9 +22,9 @@ import { toast } from '../ui/Toast';
 import { GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // Estimated row height (for initial render, before measurement)
-const ESTIMATED_ROW_HEIGHT = 80;
+const ESTIMATED_ROW_HEIGHT = 72;
 // Minimum row height
-const MIN_ROW_HEIGHT = 64;
+const MIN_ROW_HEIGHT = 56;
 
 // Row height cache for measured heights
 const rowHeightCache = new Map<string, number>();
@@ -75,6 +75,8 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
 }
 
 export function SegmentGrid() {
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const {
     segments,
     filteredSegments,
@@ -96,6 +98,18 @@ export function SegmentGrid() {
     clearAllTargets,
     selectionOwnerToken,
   } = useEditorStore();
+
+  useEffect(() => {
+    const element = gridRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setAvailableWidth(element.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const compactToolbar = availableWidth > 0 && availableWidth < 900;
 
   // Calculate segment stats
   const stats = {
@@ -337,6 +351,7 @@ export function SegmentGrid() {
 
   return (
     <div
+      ref={gridRef}
       style={{
         height: '100%',
         display: 'flex',
@@ -364,8 +379,8 @@ export function SegmentGrid() {
       >
 
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
-          <FilterListOutlinedIcon size={22} style={{ color: 'var(--hc-primary)' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: '1 1 0' }}>
+          <FilterListOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
@@ -460,7 +475,19 @@ export function SegmentGrid() {
             >
               {filteredSegments.length} segments
             </span>
-            {stats.total > 0 && (
+            {stats.total > 0 && (compactToolbar ? (
+              <span
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtle)',
+                  fontWeight: 500,
+                  whiteSpace: 'nowrap',
+                }}
+                title={`${progressPercent}% translated`}
+              >
+                {stats.translated}/{stats.total}
+              </span>
+            ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <div
                   style={{
@@ -490,7 +517,7 @@ export function SegmentGrid() {
                   {progressPercent}%
                 </span>
               </div>
-            )}
+            ))}
           </div>
 
           {/* Batch Actions */}
@@ -507,11 +534,12 @@ export function SegmentGrid() {
             <button
               onClick={handleBatchPropagate}
               disabled={isPropagating}
+              aria-label="Propagate all identical segments"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -526,16 +554,17 @@ export function SegmentGrid() {
               title="Propagate all identical segments"
             >
               <CallSplitOutlinedIcon size={16} />
-              {isPropagating ? '...' : 'Propagate'}
+              {!compactToolbar && (isPropagating ? '...' : 'Propagate')}
             </button>
             <button
               onClick={handleConfirmAll}
               disabled={isConfirming}
+              aria-label="Confirm all segments with translations"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -550,16 +579,17 @@ export function SegmentGrid() {
               title="Confirm all segments with translations"
             >
               <CheckCircleOutlineOutlinedIcon size={16} />
-              {isConfirming ? '...' : 'Confirm All'}
+              {!compactToolbar && (isConfirming ? '...' : 'Confirm All')}
             </button>
             <button
               onClick={handleClearAll}
               disabled={isClearing}
+              aria-label="Clear all translations"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -574,13 +604,13 @@ export function SegmentGrid() {
               title="Clear all translations (cannot be undone)"
             >
               <DeleteOutlineOutlinedIcon size={16} />
-              {isClearing ? '...' : 'Clear All'}
+              {!compactToolbar && (isClearing ? '...' : 'Clear All')}
             </button>
           </div>
         </div>
 
         {/* Right: Search */}
-        <div style={{ position: 'relative', width: '288px' }}>
+        <div style={{ position: 'relative', flex: '1 1 200px', minWidth: '180px', maxWidth: '288px' }}>
           <SearchOutlinedIcon
             size={20}
             style={{
@@ -600,8 +630,8 @@ export function SegmentGrid() {
               width: '100%',
               paddingLeft: '44px',
               paddingRight: '16px',
-              paddingTop: '10px',
-              paddingBottom: '10px',
+              paddingTop: '8px',
+              paddingBottom: '8px',
               fontSize: 'var(--hc-text-sm)',
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
@@ -617,8 +647,9 @@ export function SegmentGrid() {
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '24px',
+          borderRadius: '12px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           overflow: 'hidden',
@@ -631,7 +662,7 @@ export function SegmentGrid() {
           style={{
             display: 'flex',
             alignItems: 'center',
-            padding: '14px 24px',
+            padding: '8px 16px',
             backgroundColor: 'var(--hc-bg-subtle)',
             borderBottom: '1px solid var(--hc-border)',
             fontSize: '11px',
@@ -643,15 +674,15 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left' }}>ID</div>
+          <div style={{ width: '112px', flexShrink: 0, textAlign: 'left' }}>ID</div>
           <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Source</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Target</div>
+          <div style={{ flex: 1, padding: '0 16px' }}>Source</div>
+          <div style={{ flex: 1, padding: '0 16px' }}>Target</div>
           <div style={{ width: '80px', textAlign: 'center', flexShrink: 0 }}>Match</div>
         </div>
 
         {/* Virtualized Segment List */}
-        <div style={{ flex: 1 }}>
+        <div style={{ flex: 1, minHeight: 0 }}>
           {filteredSegments.length === 0 ? (
             <div
               style={{
