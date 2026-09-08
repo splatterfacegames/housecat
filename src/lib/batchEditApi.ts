@@ -1,6 +1,9 @@
 import type {
   BatchEditResponse,
+  BatchRecoveryState,
   BatchSegmentEditRequest,
+  GridPropagationRequest,
+  NativeWindowHostBinding,
   UndoSegmentBatchRequest,
 } from '../types/batchOperation';
 import { invoke } from './api';
@@ -25,6 +28,18 @@ function requireSafeRevision(value: number): void {
   }
 }
 
+function requireGridBinding(request: GridPropagationRequest, binding: NativeWindowHostBinding): void {
+  if (binding.app_id !== 'housecat') {
+    throw new Error('Grid propagation requires a HouseCat native host binding');
+  }
+  if (binding.project_id !== request.project_id) {
+    throw new Error('Grid propagation binding project must match the request project');
+  }
+  if (!Number.isInteger(binding.generation) || binding.generation < 0 || binding.generation > 0xffff_ffff) {
+    throw new Error('Native host binding generation must be an unsigned 32-bit integer');
+  }
+}
+
 export const batchEditApi = {
   applySegmentBatch: async (request: BatchSegmentEditRequest): Promise<BatchEditResponse> => {
     requireSafeRevision(request.intent.source_expected_revision);
@@ -43,6 +58,32 @@ export const batchEditApi = {
       notification: 'silent',
       operation: 'segment-propagation-undo',
       context: { projectId: request.project_id },
+    });
+  },
+
+  applyGridPropagation: async (
+    request: GridPropagationRequest,
+    binding: NativeWindowHostBinding
+  ): Promise<BatchEditResponse> => {
+    for (const group of request.groups) {
+      requireSafeRevision(group.donor_expected_revision);
+      for (const target of group.targets) requireSafeRevision(target.expected_revision);
+    }
+    requireGridBinding(request, binding);
+    requireDesktop();
+    return invoke('apply_grid_propagation_batch', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  discoverBatchRecovery: async (projectId: string): Promise<BatchRecoveryState> => {
+    requireDesktop();
+    return invoke('discover_batch_recovery', { projectId }, {
+      notification: 'silent',
+      operation: 'segment-propagation',
+      context: { projectId },
     });
   },
 };
