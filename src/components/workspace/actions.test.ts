@@ -10,6 +10,45 @@ import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useEditorStore } from '../../stores/editorStore';
 import type { Project } from '../../types';
+import * as propagationUndo from '../../lib/propagationUndo';
+
+describe('persistent propagation undo action', () => {
+  it('passes the presentation candidate unchanged and reports an uncertain result honestly', async () => {
+    const candidate = { label: 'Retry propagation undo', operationId: 'original' } as propagationUndo.PropagationUndoCandidate;
+    const candidateSpy = vi.spyOn(propagationUndo, 'getPropagationUndoCandidate').mockReturnValue(candidate);
+    const invoke = vi.spyOn(propagationUndo, 'invokePropagationUndo').mockResolvedValue({
+      kind: 'uncertain', message: 'Retry the same undo operation.',
+    });
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => undefined as never);
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => undefined as never);
+    try {
+      useProjectStore.setState({ currentProject: { id: 'project' } as Project });
+      const action = createHousecatActions().find(value => value.id === 'undo-propagation')!;
+      expect(action.label).toBe('Retry propagation undo');
+      candidateSpy.mockReturnValue({ ...candidate, operationId: 'newer' });
+      await action.onInvoke();
+      expect(invoke).toHaveBeenCalledWith(candidate);
+      expect(warning).toHaveBeenCalledWith('Retry the same undo operation.', { dedupeKey: 'persistent-propagation-undo' });
+      expect(success).not.toHaveBeenCalled();
+    } finally { candidateSpy.mockRestore(); invoke.mockRestore(); warning.mockRestore(); success.mockRestore(); }
+  });
+
+  it('emits no feedback for a stale candidate', async () => {
+    const candidateSpy = vi.spyOn(propagationUndo, 'getPropagationUndoCandidate').mockReturnValue({
+      label: 'Undo propagation',
+    } as propagationUndo.PropagationUndoCandidate);
+    const invoke = vi.spyOn(propagationUndo, 'invokePropagationUndo').mockResolvedValue({ kind: 'stale' });
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => undefined as never);
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => undefined as never);
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+    try {
+      await createHousecatActions().find(value => value.id === 'undo-propagation')!.onInvoke();
+      expect(warning).not.toHaveBeenCalled();
+      expect(success).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally { candidateSpy.mockRestore(); invoke.mockRestore(); warning.mockRestore(); success.mockRestore(); error.mockRestore(); }
+  });
+});
 
 describe('HouseCat action catalog', () => {
   beforeEach(() => {

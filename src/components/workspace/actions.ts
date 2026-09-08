@@ -8,6 +8,7 @@ import { windowCommands } from '../../lib/windowCommands';
 import { editorToolPanelId } from './editorToolPanels';
 import type { EditorIntent } from '../../lib/editorSession';
 import { toast } from '../ui/Toast';
+import { getPropagationUndoCandidate, invokePropagationUndo } from '../../lib/propagationUndo';
 
 const reportActionError = (error: unknown) => toast.error(error instanceof Error ? error.message : 'The command could not be completed.');
 
@@ -32,6 +33,7 @@ const views = [
 // Read authority again at invocation: a menu may outlive its project context.
 export function createHousecatActions({ currentProject, currentFile } = useProjectStore.getState()): ActionPresentation[] {
   const ui = useUIStore.getState();
+  const propagationUndo = getPropagationUndoCandidate();
   const needsProject = currentProject ? undefined : 'Open a project first';
   const availability = (reason: string | undefined) => reason ? { disabled: true, disabledReason: reason } : {};
   const editorCommands: { id: string; label: string; intent: EditorIntent }[] = [
@@ -125,6 +127,18 @@ export function createHousecatActions({ currentProject, currentFile } = useProje
       if (state.currentProject && state.currentFile) ui.openExportFileModal(state.currentFile.id, state.currentFile.filename);
     } },
     ...editorCommands.map(({ id, label, intent }): ActionPresentation => ({ id, label, group: 'Editor', ...availability(needsProject), onInvoke: () => runEditorIntent(intent) })),
+    { id: 'undo-propagation', label: propagationUndo?.label ?? 'Undo propagation',
+      aliases: ['undo last propagation', 'restore repetitions', 'retry undo'], group: 'Editor',
+      ...availability(needsProject ?? (propagationUndo ? undefined : 'No propagation is available to undo in this editor')),
+      onInvoke: async () => {
+        if (!propagationUndo) return;
+        const attempt = await invokePropagationUndo(propagationUndo);
+        if (attempt.kind === 'stale') return;
+        const options = { dedupeKey: 'persistent-propagation-undo' };
+        if (attempt.kind === 'applied') toast.success(attempt.message, options);
+        else if (attempt.kind === 'rejected' || attempt.kind === 'not_applied') toast.error(attempt.message, options);
+        else toast.warning(attempt.message, options);
+      } },
     ...(['tm', 'qa', 'glossary', 'mt', 'notes', 'chat'] as const).map(panel => ({
       id: `panel-${panel}`, label: `Show ${panel === 'tm' ? 'translation memory' : panel === 'mt' ? 'machine translation' : panel === 'qa' ? 'quality checks' : panel} panel`,
       group: 'Panels', ...availability(needsProject), onInvoke: () => { if (useProjectStore.getState().currentProject) useUIStore.getState().setActiveRightPanel(panel); },
@@ -171,7 +185,7 @@ export const housecatMenus: readonly MenuDefinition[] = [
   { id: 'navigate', label: 'Navigate', items: items(...views.map(([id]) => id),
       'jump-to-segment', 'next-untranslated', 'next-bookmark') },
   { id: 'editor', label: 'Editor', items: items('copy-source', 'confirm', 'previous-segment', 'next-segment',
-      'segment-save', 'segment-insert-tags', 'segment-bookmark', 'segment-lock', 'segment-glossary-term') },
+      'segment-save', 'segment-insert-tags', 'segment-bookmark', 'segment-lock', 'segment-glossary-term', 'undo-propagation') },
   { id: 'tools', label: 'Tools', items: items('search-segments', 'find-replace', 'concordance',
       'pretranslate', 'batch-qa', 'propagation') },
   { id: 'view', label: 'View', items: items('toggle-sidebar', 'toggle-right-panel', 'split-orientation') },
