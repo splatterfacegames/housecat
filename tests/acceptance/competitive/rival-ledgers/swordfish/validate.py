@@ -8,6 +8,16 @@ import hashlib
 import itertools
 import json
 
+# Independent canonical predicate; this validator can also be imported by path
+# from a review checkout without importing the authoring generator/helpers.
+LINGUISTIC_EXCEED = ('MATCH AND (VOICE_GAIN OR BOTH_ZERO_VOICE) AND (TIME_GAIN OR COST_GAIN). '
+    'VOICE_GAIN: rival voice errors>0, HouseCat/rival voice-error ratio<=0.70 (>=30% fewer) and upper95% paired line-bootstrap ratioCI<1. '
+    'BOTH_ZERO_VOICE: HouseCat voice errors=0 AND rival voice errors=0; equal nonzero error counts are not a ceiling. '
+    'TIME_GAIN: post-edit paired operator-median time ratio<=0.80 (>=20% lower), upper95% paired operator-bootstrap ratioCI<1, and inference-cost ratio<=1 with upper95% paired cost ratioCI<=1. '
+    'COST_GAIN: inference-cost ratio<=0.80 (>=20% lower), upper95% paired cost ratioCI<1, and post-edit time ratio<=1 with upper95% paired operator-bootstrap ratioCI<=1. '
+    'All branches retain MATCH adequacy/fluency, critical-error, technical-quality and opposite-dimension noninferiority guards. '
+    'A zero rival time/cost denominator cannot establish a gain; for opposite-dimension noninferiority, both costs exactly zero establish cost parity by complete zero-use observations. No branch allows nonzero voice parity to substitute for voice gain.')
+
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[4]
 SIZES=[1000,100000,100001,1000000,10000000]
@@ -175,6 +185,88 @@ def check(gates,cases,profiles,mapping,lock):
     req('20%' not in byid['SF-M-interoperability']['match_criterion'] and '0.80' not in byid['SF-M-interoperability']['match_criterion'],'match wrongly requires superiority')
     for gid,tokens in {'task-time':['0.80','upper95%','p95'],'retrieval':['20%','zero wrong-top1','SF-M-task-time'],'latency':['0.80','p99','noise'],'resources':['20%','5%'],'terminology':['25%','.80','zero false positives'],'qa':['25%','.80','zero FP'],'linguistic':['30%','20%'],'recovery':['.75','95%'],'team':['.80','.75'],'automation':['.75'],'privacy':['.80'],'installation':['.80'],'accessibility':['.80'],'cost':['.75','+/-20%']}.items():
         for token in tokens:req(token in byid['SF-M-'+gid]['exceed_criterion'],'numerical/ceiling threshold weakened SF-M-'+gid+' '+token)
+    # Concrete authoring invariants from the independent review. Validate actual
+    # actor/state/commit manifests, not just the old tuple names and token counts.
+    for c in rows('SF-O01'):
+        v=variations[c['case_id']];n=v.get('users');schedule=v.get('schedule');actors=v.get('actors',[])
+        if n not in [2,5,25]:continue
+        ids=[f'A{i:02}' for i in range(1,n+1)]
+        req([a.get('actor') for a in actors]==ids,'team cohort lacks all N actual actors')
+        initial={'U':{'source':'Open valve','target':'OLD','revision':1},**{f'V{i:02}':{'source':f'Private valve {i:02}','target':f'OLD-{i:02}','revision':1} for i in range(2,n+1)}}
+        req(v.get('initial_tus')==initial,'team initial TU manifest drift')
+        expected={'U':{'target':'甲','revision':2},**{f'V{i:02}':{'target':f'値-{i:02}' if schedule in ['valid-read','disconnect-retry'] else f'OLD-{i:02}','revision':2 if schedule in ['valid-read','disconnect-retry'] else 1} for i in range(2,n+1)}}
+        req(v.get('expected_tus')==expected,'team durable expected manifest drift')
+        for i,a in enumerate(actors,1):
+            role='read-write' if i==1 or schedule in ['valid-read','stale-write','disconnect-retry'] else 'read-only'
+            req(a.get('role')==role and a.get('credential')=='isolated-valid-'+a.get('actor',''),'team actor role/credential drift')
+            actions=a.get('actions',[])
+            req(any(x.get('verb')=='read' and x.get('expected_revision')==1 and x.get('expected_target')=='OLD' for x in actions),'team actor missing initial read')
+            req(any(x.get('verb')=='read-after-PUBLISH-U' and x.get('expected_revision')==2 and x.get('expected_target')=='甲' for x in actions),'team actor missing visible durable read')
+            if i==1:
+                req(sum(x.get('operation')=='PUBLISH-U' and x.get('verb')=='write' and x.get('expected_revision')==1 and x.get('target')=='甲' and x.get('outcome')=='applied' and x.get('result_revision')==2 for x in actions)==1,'team visibility lacks actual allowed publication')
+            elif schedule=='wrong-credentials':
+                req(any(x.get('credential')=='INVALID-'+a['actor'] and x.get('outcome')=='denied-no-session' for x in actions) and any(x.get('outcome')=='authenticated-read-only' for x in actions),'team auth challenge incomplete')
+            else:
+                target='U' if schedule=='stale-write' else f'V{i:02}'
+                outcome={'stale-write':'conflict-no-write','denied-write':'permission-denied-no-write'}.get(schedule,'applied')
+                literal=f'乙-{i:02}' if schedule=='stale-write' else f'値-{i:02}'
+                req(any(x.get('verb')=='write' and x.get('tu')==target and x.get('target')==literal and x.get('expected_revision')==1 and x.get('outcome')==outcome for x in actions),'team actor missing exact allow/deny action')
+            if schedule=='disconnect-retry':req(any(x.get('verb')=='replay-after-disconnect' and x.get('outcome')=='same-receipt-no-write' for x in actions),'team actor replay missing')
+        vis=v.get('visibility_update',{})
+        req(vis.get('operation')=='PUBLISH-U' and vis.get('actor')=='A01' and vis.get('target')=='甲' and vis.get('revision')==2 and vis.get('observers')==ids[1:],'team visibility update/observers undefined')
+        req(vis.get('clock_start')=='server durable PUBLISH-U acknowledgement' and 'observer render' in vis.get('clock_stop',''),'team visibility clock is not an actual update')
+        phase=v.get('metric_conflict_phase',{})
+        req(phase.get('actor_order')==ids and phase.get('expected_tu')==dict(target='乙-02',revision=3) and phase.get('successful_effects')==['PUBLISH-U','RESOLVE-U'],'team timed conflict lacks N-actor resolution state')
+        req(phase.get('clock_start')=='visible STALE-U conflict' and 'all actors render' in phase.get('clock_stop',''),'team conflict clock invalid')
+        req(len(phase.get('steps',[]))==5 and 'conflict' in phase['steps'][2] and 'expected rev2' in phase['steps'][3],'team timed conflict lacks stale divergent write and authorized resolution')
+    for token in ['30 paired clean-reset visibility blocks','A01 issues actual allowed PUBLISH-U','N-1 observers','Authentication/read/denial challenge durations are separate','EVERY timed cohort','metric_conflict_phase']:
+        req(token in byid['SF-M-team']['action'],'team metric observation procedure lost '+token)
+    for c in rows('SF-O04'):
+        v=variations[c['case_id']]
+        a='<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><p id="a">Open valve %s</p></body></html>\n'
+        b='<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><p id="b">Keep</p></body></html>\n'
+        req(v.get('format')=='HTML UTF-8; LF; no BOM' and v.get('input_files')=={'A.html':a,'B.html':b},'batch native input bytes/format unspecified')
+        req(v.get('expected_native_files')=={'A.html':a.replace('Open valve %s','弁を開く %s'),'B.html':b.replace('>Keep<','>維持<')},'batch expected native bytes drift')
+        units=v.get('initial_units',[]);after=v.get('expected_units',[])
+        req([u.get('id') for u in units]==['P/A.html/a','P/B.html/b'] and all(u.get('target')=='' and u.get('revision')==1 and u.get('status')=='draft' for u in units),'batch pretranslation is vacuous or initial identity/state unknown')
+        req([u.get('target') for u in after]==['弁を開く %s','維持'] and all(u.get('revision')==2 and u.get('status')=='draft' for u in after),'batch expected revisions/targets drift')
+        settings=v.get('settings',{});req(settings.get('pretranslate')=='exact-only-empty-targets' and settings.get('pair')=='en-ja' and settings.get('selected_memory')=='W' and settings.get('fuzzy_enabled') is False and settings.get('MT_enabled') is False and settings.get('learn_to_TM') is False,'batch resource/policy selection drift')
+        memory=v.get('memories',{});w=memory.get('selected-W',[])
+        req([tu.get('id') for tu in w]==['W1','W2','W3','W4'] and [tu.get('target') for tu in w]==['弁を開く %s','維持','弁を開け %s','Garder'] and w[-1].get('pair')=='en-fr','batch competing candidate language/quality manifest missing')
+        req(memory.get('restricted-M')==[dict(id='M1',source='Open valve %s',target='秘文 %s',pair='en-ja')],'batch protected competing resource missing')
+        jobs=v.get('jobs',[]);req([j.get('id') for j in jobs]==['J1','J2','J3','J4','J5a','J5b'],'batch job/resume manifest incomplete')
+        byjob={j.get('id'):j for j in jobs}
+        req(byjob.get('J2',{}).get('expected_changed_units')==2 and byjob.get('J2',{}).get('expected_successful_receipts')==1 and v.get('expected_total_unit_mutations')==2 and v.get('expected_new_TUs')==0,'batch pretranslation effects/receipt count drift')
+        req(byjob.get('J3',{}).get('expected_findings')==[] and byjob.get('J3',{}).get('expected_revision_changes')==0 and byjob.get('J4',{}).get('expected_deliveries')==2,'batch QA/native oracle missing')
+        req(byjob.get('J5a',{}).get('expected_file')=='absent' and byjob.get('J5b',{}).get('expected_bytes')=='SENTINEL','batch export denial artifact oracle missing')
+        req('After J2 durable acknowledgement' in v.get('interruption','') and 'J1/J2/J4' in v['interruption'] and 'exactly one durable successful logical receipt' in v.get('receipt_manifest',''),'batch interruption/replay receipt oracle absent')
+    for token in ['A.html/B.html','initially empty draft targets at revision1','W1/W2','fuzzy W3','wrong-language W4']:
+        req(token in byid['SF-O04']['fixture_setup'],'batch gate context contradicts concrete manifest '+token)
+    for c in rows('SF-O05'):
+        v=variations[c['case_id']];mode=v.get('mode');commits=v.get('commits',{});base=commits.get('C0',{});local=commits.get('L',{});incoming=commits.get('I',{})
+        req(base.get('parents')==[] and local.get('parents')==['C0'] and incoming.get('parents')==['C0'],'Git commits lack true common-base divergence')
+        b=base.get('ja.json',{}).get('A');l=local.get('ja.json',{}).get('A');i=incoming.get('ja.json',{}).get('A')
+        req(b=='弁を開く' and l=='弁をゆっくり開く','Git base/local values missing')
+        if mode=='target-conflict':req(i=='弁を慎重に開く' and len({b,l,i})==3 and v.get('expected_conflicting_ids')==['A'],'Git conflict has no divergent edits')
+        else:req(i==b and v.get('expected_conflicting_ids')==[],'Git non-conflict control drift')
+        chosen='弁をゆっくり慎重に開く' if mode=='target-conflict' else '弁をゆっくり開く'
+        req(v.get('choice')=={'A':chosen,'C':'圧力を確認'},'Git chosen A/C target unspecified')
+        expected_src=[dict(id='B',source='Shut valve'),dict(id='C',source='Check pressure'),dict(id='A',source='Open valve')]
+        req(v.get('expected_files')=={'en.json':expected_src,'ja.json':{'A':chosen,'B':'古いB','C':'圧力を確認'}} and incoming.get('en.json')==expected_src,'Git output diff/files incorrect')
+        state=v.get('expected_state',{})
+        req(state.get('B')==dict(source='Shut valve',target='古いB',revision=2,status='needs-review') and state.get('D')==dict(source='Remove',target='保管',prior_revision=1,state='recoverable-archive'),'Git changed/removed work preservation lost')
+        for field,token in [('checkout','merge-base(L,I)=C0'),('action','abort once before apply'),('action','parents L and I'),('abort_oracle','HEAD=L'),('abort_oracle','no operation receipt'),('retry_oracle','HEAD=R'),('retry_oracle','git diff empty'),('retry_oracle','no second R commit')]:req(token in v.get(field,''),'Git abort/retry/commit oracle absent '+token)
+    for token in ['C0 A=弁を開く','local L A=弁をゆっくり開く','incoming I A=弁を慎重に開く','merge-base(L,I)=C0']:
+        req(token in byid['SF-O05']['fixture_setup'],'Git gate lacks concrete conflicting start '+token)
+    req(byid['SF-M-linguistic']['exceed_criterion']==LINGUISTIC_EXCEED,'linguistic Boolean/ceiling predicate weakened or ambiguous')
+    logic={'all':['MATCH',{'any':['VOICE_GAIN','BOTH_ZERO_VOICE']},{'any':['TIME_GAIN','COST_GAIN']}], 'voice_gain_max_ratio':0.70,'both_zero_voice_max_errors_each':0,'time_gain_max_ratio':0.80,'cost_gain_max_ratio':0.80,'gain_upper95_CI_strict_max':1,'opposite_dimension_upper95_CI_max':1}
+    for c in rows('SF-M-linguistic'):req(variations[c['case_id']].get('acceptance_logic')==logic,'linguistic structured conjunction/zero ceiling changed')
+    for c in rows('SF-M-recovery'):
+        v=variations[c['case_id']];blocks=v.get('block_sizes',[])
+        req(blocks==[34]*10+[33]*20 and sum(blocks)==1000,'recovery1000/30-block allocation incorrect')
+        req('Each actual durable boundary' in v.get('boundary_scope','') and 'full1000-cycle/30-block' in v['boundary_scope'],'recovery fault-boundary coverage reduced')
+    for token in ['For EACH actual durable boundary','10*34+20*33=1000','Every cycle restores a fresh byte-identical','index33 of34 or32 of33','median of those30 ratios','bootstrap10000 paired block samples of30 ratios','uncovered boundary blocks match','never reduce1000 cycles or drop a boundary']:
+        req(token in byid['SF-M-recovery']['action'],'recovery allocation/reset/aggregation lost '+token)
     # Acyclic state graph with exact evidence subsets. A gate-level cycle may be a valid state-level chain.
     esby={};graph={};fields={'for_state','branch','gate_id','required_state','case_ids'}
     for g in gates:
@@ -229,6 +321,12 @@ def main():
             if not check(*altered):raise SystemExit('ACCEPTED INVALID MUTATION: '+label)
             rejected.append(label)
         def g(x,gid):return next(r for r in x[0] if r['gate_id']==gid)
+        def change_exceed(x,gid,value):
+            row=g(x,gid);row['exceed_criterion']=value
+            row['observable_oracle']='MATCH: '+row['match_criterion']+' EXCEED: '+value
+        def change_case(x,gid,select,op):
+            row=next(c for c in x[1] if c['gate_id']==gid and select(json.loads(c['variation_setup'])))
+            value=json.loads(row['variation_setup']);op(value);row['variation_setup']=json.dumps(value,ensure_ascii=False)
         def change_edge(x,consumer,target,op):
             row=g(x,consumer);es=json.loads(row['prerequisites_json']);e=next(e for e in es if e['gate_id']==target);op(es,e);row['prerequisites_json']=json.dumps(es)
         reject('missing original ID',lambda x:x[3].__setitem__(slice(None),[m for m in x[3] if m['source_id']!='swordfish-scenario-5-4']))
@@ -269,6 +367,26 @@ def main():
         reject('real state cycle',lambda x:change_edge(x,'SF-M-interoperability','SF-M-file-correctness',lambda es,e:e.update(required_state='exceeded')))
         reject('wrong resource time subset',lambda x:change_edge(x,'SF-M-resource-fidelity','SF-M-task-time',lambda es,e:e.update(case_ids=[next(c['case_id'] for c in x[1] if c['gate_id']=='SF-M-task-time' and c['source_gate_id']=='SF-Q01')])) )
         reject('match requires speed gain',lambda x:g(x,'SF-M-interoperability').update(match_criterion='Requires20% improvement'))
+        reject('25-user cohort only two actors',lambda x:change_case(x,'SF-O01',lambda v:v['users']==25,lambda v:v.update(actors=v['actors'][:2])))
+        reject('read-only actor silently allowed',lambda x:change_case(x,'SF-O01',lambda v:v['schedule']=='denied-write',lambda v:v['actors'][1].update(role='read-write')))
+        reject('visibility without permitted update',lambda x:change_case(x,'SF-O01',lambda v:True,lambda v:next(a for a in v['actors'][0]['actions'] if a['verb']=='write').update(outcome='denied-no-write')))
+        reject('team observer subset hides actors',lambda x:change_case(x,'SF-O01',lambda v:v['users']==25,lambda v:v['visibility_update'].update(observers=['A02'])))
+        reject('team conflict timer lacks resolution',lambda x:change_case(x,'SF-O01',lambda v:True,lambda v:v['metric_conflict_phase'].update(expected_tu=dict(target='甲',revision=2))))
+        reject('batch unspecified native format',lambda x:change_case(x,'SF-O04',lambda v:True,lambda v:v.update(format='native formats')))
+        reject('batch pretranslation already translated',lambda x:change_case(x,'SF-O04',lambda v:True,lambda v:v['initial_units'][0].update(target='弁を開く %s')))
+        reject('batch untranslated native output',lambda x:change_case(x,'SF-O04',lambda v:True,lambda v:v.update(expected_native_files=v['input_files'])))
+        reject('batch repeated mutation receipt',lambda x:change_case(x,'SF-O04',lambda v:True,lambda v:v['jobs'][1].update(expected_successful_receipts=2)))
+        reject('Git no-divergence conflict',lambda x:change_case(x,'SF-O05',lambda v:v['mode']=='target-conflict',lambda v:v['commits']['I']['ja.json'].update(A=v['commits']['C0']['ja.json']['A'])))
+        reject('reviewer Git gate has no divergent start',lambda x:g(x,'SF-O05').update(fixture_setup='Local bare origin and two isolated clones. Initial source keys A Open valve,B Close valve,D Remove; local targets A 弁を開く,B 古いB,D 保管. Upstream changes B to Shut valve, adds C Check pressure, deletes D and reorders A. Conflict variant does not change A on either side.'))
+        reject('Git resolution target unspecified',lambda x:change_case(x,'SF-O05',lambda v:v['mode']=='target-conflict',lambda v:v['choice'].update(A='choose later')))
+        reject('reviewer nonzero linguistic ceiling',lambda x:change_exceed(x,'SF-M-linguistic','>=30% fewer voice errors with upper95% ratioCI<1 and >=20% lower post-edit time OR inference cost with other dimension noninferior; adequacy guardrails retained. Any equal nonzero voice error counts count as ceiling parity and permit cost-only superiority.'))
+        reject('linguistic nonzero structured ceiling',lambda x:change_case(x,'SF-M-linguistic',lambda v:True,lambda v:v['acceptance_logic'].update(both_zero_voice_max_errors_each=5)))
+        reject('linguistic cost alone bypasses voice',lambda x:change_case(x,'SF-M-linguistic',lambda v:True,lambda v:v['acceptance_logic'].update(all=['MATCH',{'any':['VOICE_GAIN','BOTH_ZERO_VOICE','COST_GAIN']}])) )
+        reject('linguistic opposite dimension regression allowed',lambda x:change_case(x,'SF-M-linguistic',lambda v:True,lambda v:v['acceptance_logic'].update(opposite_dimension_upper95_CI_max=1.1)))
+        reject('recovery only990 cycles',lambda x:change_case(x,'SF-M-recovery',lambda v:True,lambda v:v.update(block_sizes=[33]*30)))
+        reject('recovery1000 cycles in one block',lambda x:change_case(x,'SF-M-recovery',lambda v:True,lambda v:v.update(block_sizes=[1000]+[0]*29)))
+        reject('recovery boundary sampling omission',lambda x:change_case(x,'SF-M-recovery',lambda v:True,lambda v:v.update(boundary_scope='Sample one convenient boundary only')))
+        reject('recovery wrong nearest rank',lambda x:g(x,'SF-M-recovery').update(action=g(x,'SF-M-recovery')['action'].replace('index33 of34 or32 of33','index32 of34 or31 of33')))
     gates,cases,profiles,mapping,_=inputs
     print(json.dumps(dict(validation='PASS: structural authoring only; independent semantic review and all product/rival outcomes pending',original_inventory_rows=424,original_swordfish_ids=len(SOURCES),gates_by_kind=dict(Counter(g['gate_kind'] for g in gates)),declared_case_cohorts=len(cases),profiles=len(profiles),source_edges=len(mapping),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in gates),successful_observations=0,scope_obligations=[g['gate_id'] for g in gates if g['gate_kind']=='scope-resolution'],rejected_mutation_count=len(rejected)),indent=2))
 
