@@ -27,10 +27,11 @@ impl Drop for FixtureDir {
 }
 
 struct Fixture {
-    dir: FixtureDir,
-    db_path: PathBuf,
+    // Close SQLite before the temporary directory is removed on Windows.
     db: Database,
+    db_path: PathBuf,
     project: Project,
+    dir: FixtureDir,
 }
 
 impl Fixture {
