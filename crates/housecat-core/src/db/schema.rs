@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS segments (
     idx INTEGER NOT NULL,
     source TEXT NOT NULL,
     target TEXT NOT NULL DEFAULT '',
+    target_present INTEGER NOT NULL DEFAULT 0 CHECK (target_present IN (0, 1)),
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'translated', 'reviewed', 'approved', 'rejected')),
     locked INTEGER NOT NULL DEFAULT 0,
     staged INTEGER NOT NULL DEFAULT 0,
@@ -201,6 +202,7 @@ CREATE TABLE IF NOT EXISTS segments (
     -- Optimistic-concurrency token (v8): every revision-checked write presents
     -- the value it read and fails if it has moved.
     edit_revision INTEGER NOT NULL DEFAULT 0 CHECK (edit_revision >= 0),
+    CHECK (typeof(target) = 'text' AND (target_present = 1 OR target = '')),
     FOREIGN KEY (file_id) REFERENCES project_files(id) ON DELETE CASCADE,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
@@ -535,6 +537,7 @@ CREATE TABLE IF NOT EXISTS segment_revisions (
     segment_id TEXT NOT NULL,
     version INTEGER NOT NULL,
     target_text TEXT NOT NULL,
+    target_present INTEGER NOT NULL DEFAULT 0 CHECK (target_present IN (0, 1)),
     source_type TEXT NOT NULL CHECK (source_type IN ('human', 'mt', 'refinement', 'import')),
     character_card_id TEXT,
     prompt_id TEXT,
@@ -543,6 +546,7 @@ CREATE TABLE IF NOT EXISTS segment_revisions (
     created_by TEXT,
     operation_id TEXT,
     edit_revision INTEGER,
+    CHECK (typeof(target_text) = 'text' AND (target_present = 1 OR target_text = '')),
     FOREIGN KEY (segment_id) REFERENCES segments(id) ON DELETE CASCADE,
     FOREIGN KEY (character_card_id) REFERENCES character_cards(id) ON DELETE SET NULL,
     FOREIGN KEY (prompt_id) REFERENCES translation_prompts(id) ON DELETE SET NULL
@@ -590,6 +594,7 @@ CREATE TABLE IF NOT EXISTS edit_drafts (
     base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
     generation INTEGER NOT NULL CHECK (generation >= 0),
     latest_target TEXT NOT NULL,
+    latest_target_present INTEGER NOT NULL DEFAULT 0 CHECK (latest_target_present IN (0, 1)),
     pending_operation_id TEXT,
     pending_generation INTEGER CHECK (
         pending_generation IS NULL OR pending_generation >= 0
@@ -600,6 +605,7 @@ CREATE TABLE IF NOT EXISTS edit_drafts (
     ),
     error_code TEXT,
     updated_at TEXT NOT NULL,
+    CHECK (typeof(latest_target) = 'text' AND (latest_target_present = 1 OR latest_target = '')),
     PRIMARY KEY (client_id, segment_id)
 );
 
@@ -644,4 +650,4 @@ CREATE TABLE IF NOT EXISTS operation_dispatch_meta (
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 9;
+pub const SCHEMA_VERSION: i32 = 10;

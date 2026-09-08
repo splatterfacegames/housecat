@@ -67,7 +67,8 @@ impl Database {
                             super::schema::SCHEMA_VERSION
                         )));
                     }
-                    let requires_compatibility_repair = if version == super::schema::SCHEMA_VERSION {
+                    let requires_compatibility_repair = if version == super::schema::SCHEMA_VERSION
+                    {
                         super::migrations::requires_compatibility_mutation(&conn)
                             .map_err(|e| DbError::Migration(e.to_string()))?
                     } else {
@@ -152,8 +153,7 @@ impl Database {
         // databases were snapshotted in `new` before schema initialization;
         // the in-memory path has no external mutation boundary.
         if self.path.as_os_str() != ":memory:" {
-            super::migrations::migrate(&mut conn)
-                .map_err(|e| DbError::Migration(e.to_string()))?;
+            super::migrations::migrate(&mut conn).map_err(|e| DbError::Migration(e.to_string()))?;
         }
         Ok(())
     }
@@ -259,6 +259,59 @@ mod tests {
     }
 
     #[test]
+    fn in_memory_schema_enforces_target_presence_without_migration_triggers() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.get().unwrap();
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let file_id = uuid::Uuid::new_v4().to_string();
+        let segment_id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO projects(id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Presence fixture','en','fr','.','{}')",
+            [&project_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files(id,project_id,filename,format,relative_path)
+             VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+            [&file_id, &project_id],
+        )
+        .unwrap();
+
+        assert!(conn
+            .execute(
+                "INSERT INTO segments(id,file_id,project_id,idx,source,target)
+                 VALUES (?,?,?,0,'Source','ambiguous')",
+                [&segment_id, &file_id, &project_id],
+            )
+            .is_err());
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,target_present)
+             VALUES (?,?,?,0,'Source','',1)",
+            [&segment_id, &file_id, &project_id],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO segment_revisions
+                 (id,segment_id,version,target_text,target_present,source_type)
+                 VALUES ('bad-revision',?,1,CAST(X'' AS BLOB),1,'human')",
+                [&segment_id],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO edit_drafts
+                 (client_id,project_id,segment_id,base_revision,generation,
+                  latest_target,latest_target_present,state,updated_at)
+                 VALUES ('client',?,?,0,0,'nonempty',0,'dirty','2026-09-09T00:00:00Z')",
+                [&project_id, &segment_id],
+            )
+            .is_err());
+    }
+
+    #[test]
     fn test_transaction() {
         let db = Database::in_memory().unwrap();
 
@@ -308,9 +361,7 @@ mod tests {
         let db = Database::new(path.clone()).unwrap();
         let conn = db.get().unwrap();
         let columns = {
-            let mut stmt = conn
-                .prepare("PRAGMA table_info(restore_journal)")
-                .unwrap();
+            let mut stmt = conn.prepare("PRAGMA table_info(restore_journal)").unwrap();
             stmt.query_map([], |row| row.get::<_, String>(1))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
