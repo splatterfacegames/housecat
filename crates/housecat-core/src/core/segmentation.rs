@@ -12,9 +12,9 @@ pub struct SegmentationConfig {
     pub segment_at_sentences: bool,
     /// Custom abbreviations that should not end sentences
     pub abbreviations: Vec<String>,
-    /// Minimum segment length (characters)
+    /// Advisory minimum size; the legacy API never drops source text to meet it.
     pub min_segment_length: usize,
-    /// Maximum segment length (characters)
+    /// Advisory maximum size; the legacy API never chops text arbitrarily to meet it.
     pub max_segment_length: usize,
 }
 
@@ -38,9 +38,9 @@ pub struct Segmenter {
 
 impl Segmenter {
     pub fn new(config: SegmentationConfig) -> Self {
-        
         let abbreviation_pattern = if !config.abbreviations.is_empty() {
-            let pattern = config.abbreviations
+            let pattern = config
+                .abbreviations
                 .iter()
                 .map(|a| regex::escape(a))
                 .collect::<Vec<_>>()
@@ -57,128 +57,118 @@ impl Segmenter {
         }
     }
 
-    /// Segment text into translation units
+    /// Segment text into translation units.
+    ///
+    /// Boundary whitespace is trimmed for compatibility. Every non-whitespace
+    /// Unicode scalar survives in source order; size preferences are advisory.
     pub fn segment(&self, text: &str) -> Vec<String> {
         if !self.config.segment_at_sentences {
             return vec![text.to_string()];
         }
 
-        let mut segments = Vec::new();
-        let _current_segment = String::new();
-        
-        // First, split by paragraph (double newlines)
-        let paragraphs: Vec<&str> = text.split("\n\n").collect();
-        
-        for paragraph in paragraphs {
-            if paragraph.trim().is_empty() {
-                continue;
-            }
-
-            // Check if this is a CJK text (different segmentation rules)
-            if self.is_cjk_text(paragraph) {
-                segments.extend(self.segment_cjk(paragraph));
-            } else {
-                segments.extend(self.segment_western(paragraph));
-            }
-        }
-
-        // Filter by length constraints
-        segments
-            .into_iter()
-            .filter(|s| {
-                let len = s.chars().count();
-                len >= self.config.min_segment_length && len <= self.config.max_segment_length
-            })
+        paragraph_separator()
+            .split(text)
+            .filter(|paragraph| !paragraph.trim().is_empty())
+            .flat_map(|paragraph| self.segment_paragraph(paragraph))
             .collect()
     }
 
-    /// Segment Western text (sentence-based)
-    fn segment_western(&self, text: &str) -> Vec<String> {
+    fn segment_paragraph(&self, text: &str) -> Vec<String> {
         let mut segments = Vec::new();
         let mut current = String::new();
-        let mut chars = text.chars().peekable();
-        
-        while let Some(c) = chars.next() {
-            current.push(c);
-            
-            // Check for sentence-ending punctuation
-            if matches!(c, '.' | '!' | '?') {
-                // Look ahead for whitespace or end
-                let next = chars.peek();
-                let is_end = next.is_none() || next.map(|c| c.is_whitespace()).unwrap_or(false);
-                
-                if is_end {
-                    // Check if this is an abbreviation
-                    let is_abbrev = self.abbreviation_pattern
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            let character = chars[index];
+            current.push(character);
+            if is_terminal(character) {
+                let mut has_cjk_terminal = is_cjk_terminal(character);
+                let mut cluster = String::from(character);
+                while index + 1 < chars.len() && is_terminal(chars[index + 1]) {
+                    index += 1;
+                    let next = chars[index];
+                    has_cjk_terminal |= is_cjk_terminal(next);
+                    cluster.push(next);
+                    current.push(next);
+                }
+                while index + 1 < chars.len() && is_closer(chars[index + 1]) {
+                    index += 1;
+                    current.push(chars[index]);
+                }
+                let following = chars.get(index + 1).copied();
+                let ascii_boundary = following.is_none()
+                    || following.map(char::is_whitespace).unwrap_or(false)
+                    || (is_cjk_language(&self.config.language)
+                        && following.map(is_cjk_char).unwrap_or(false));
+                let abbreviated = cluster == "."
+                    && !has_cjk_terminal
+                    && self
+                        .abbreviation_pattern
                         .as_ref()
-                        .map(|re| re.is_match(&current))
+                        .map(|pattern| pattern.is_match(&current.trim_end_matches(is_closer)))
                         .unwrap_or(false);
-                    
-                    if !is_abbrev {
-                        // This is a sentence boundary
-                        let segment = current.trim().to_string();
-                        if !segment.is_empty() {
-                            segments.push(segment);
-                        }
-                        current.clear();
-                        
-                        // Skip whitespace
-                        while chars.peek().map(|c| c.is_whitespace()).unwrap_or(false) {
-                            chars.next();
-                        }
+                if (has_cjk_terminal || ascii_boundary) && !abbreviated {
+                    push_trimmed(&mut segments, &mut current);
+                    while index + 1 < chars.len() && chars[index + 1].is_whitespace() {
+                        index += 1;
                     }
                 }
             }
+            index += 1;
         }
-        
-        // Add remaining text
-        let segment = current.trim().to_string();
-        if !segment.is_empty() {
-            segments.push(segment);
-        }
-        
+        push_trimmed(&mut segments, &mut current);
         segments
     }
+}
 
-    /// Segment CJK text
-    fn segment_cjk(&self, text: &str) -> Vec<String> {
-        let mut segments = Vec::new();
-        let mut current = String::new();
-        
-        for c in text.chars() {
-            current.push(c);
-            
-            // CJK sentence-ending punctuation
-            if matches!(c, '。' | '！' | '？' | '．') {
-                let segment = current.trim().to_string();
-                if !segment.is_empty() {
-                    segments.push(segment);
-                }
-                current.clear();
-            }
-        }
-        
-        // Add remaining text
-        let segment = current.trim().to_string();
-        if !segment.is_empty() {
-            segments.push(segment);
-        }
-        
-        segments
-    }
+fn paragraph_separator() -> Regex {
+    Regex::new(r"\r?\n[\t ]*\r?\n").expect("literal paragraph separator regex is valid")
+}
 
-    /// Check if text is primarily CJK
-    fn is_cjk_text(&self, text: &str) -> bool {
-        let cjk_count = text.chars().filter(|c| is_cjk_char(*c)).count();
-        let total = text.chars().count();
-        
-        if total == 0 {
-            return false;
-        }
-        
-        // If more than 30% CJK characters, treat as CJK text
-        (cjk_count as f64 / total as f64) > 0.3
+fn push_trimmed(segments: &mut Vec<String>, current: &mut String) {
+    let segment = current.trim().to_string();
+    if !segment.is_empty() {
+        segments.push(segment);
     }
+    current.clear();
+}
+
+fn is_terminal(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '．')
+}
+fn is_cjk_terminal(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '．')
+}
+fn is_closer(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '”'
+            | '’'
+            | '»'
+            | ')'
+            | ']'
+            | '}'
+            | '）'
+            | '］'
+            | '｝'
+            | '」'
+            | '』'
+            | '】'
+            | '》'
+            | '〉'
+    )
+}
+fn is_cjk_language(language: &str) -> bool {
+    matches!(
+        language
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "ja" | "zh" | "ko"
+    )
 }
 
 /// Check if character is CJK
@@ -196,16 +186,16 @@ fn is_cjk_char(c: char) -> bool {
 fn default_abbreviations() -> Vec<String> {
     vec![
         // Titles
-        "Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr",
-        // Common abbreviations
-        "etc", "vs", "e.g", "i.e", "cf", "al", "et",
-        // Months
+        "Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", // Common abbreviations
+        "etc", "vs", "e.g", "i.e", "cf", "al", "et", // Months
         "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         // Others
-        "Inc", "Ltd", "Corp", "Co", "No", "Vol", "pp", "ed", "eds",
-        "Fig", "fig", "Eq", "eq", "Ch", "ch", "Sec", "sec",
-        "St", "Ave", "Blvd", "Rd",
-    ].into_iter().map(|s| s.to_string()).collect()
+        "Inc", "Ltd", "Corp", "Co", "No", "Vol", "pp", "ed", "eds", "Fig", "fig", "Eq", "eq", "Ch",
+        "ch", "Sec", "sec", "St", "Ave", "Blvd", "Rd",
+    ]
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// Count words in text
@@ -216,14 +206,17 @@ pub fn word_count(text: &str) -> usize {
 
     // Check for CJK
     let has_cjk = text.chars().any(is_cjk_char);
-    
+
     if has_cjk {
         // For CJK, count non-whitespace, non-punctuation characters
         text.chars()
             .filter(|c| {
                 !c.is_whitespace()
                     && !c.is_ascii_punctuation()
-                    && !matches!(c, '。' | '、' | '！' | '？' | '：' | '；' | '「' | '」' | '『' | '』')
+                    && !matches!(
+                        c,
+                        '。' | '、' | '！' | '？' | '：' | '；' | '「' | '」' | '『' | '』'
+                    )
             })
             .count()
     } else {
@@ -240,13 +233,150 @@ pub fn char_count(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    fn segment(language: &str, text: &str) -> Vec<String> {
+        Segmenter::new(SegmentationConfig {
+            language: language.into(),
+            ..Default::default()
+        })
+        .segment(text)
+    }
+
+    fn non_whitespace(text: &str) -> String {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn competitive_bilingual_corpus_matches_independent_expectations() {
+        let corpus: Value = serde_json::from_str(include_str!(
+            "../../../../tests/acceptance/competitive/segmentation/corpus.json"
+        ))
+        .unwrap();
+        for case in corpus["cases"].as_array().unwrap() {
+            for side in ["source", "target"] {
+                let fixture = &case[side];
+                let expected = fixture["expected"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_str().unwrap().to_string())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    segment(
+                        fixture["locale"].as_str().unwrap(),
+                        fixture["text"].as_str().unwrap()
+                    ),
+                    expected,
+                    "{} {side}",
+                    case["id"].as_str().unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retains_quotes_brackets_clusters_and_sparse_cjk_boundaries() {
+        assert_eq!(
+            segment("en", "\"Ready?!\" [Yes.] (Done.)"),
+            ["\"Ready?!\"", "[Yes.]", "(Done.)"]
+        );
+        assert_eq!(
+            segment("ja", "「準備はいい？」「はい！」【終わり。】"),
+            ["「準備はいい？」", "「はい！」", "【終わり。】"]
+        );
+        assert_eq!(
+            segment("ja", "Latin introduction. 次です。"),
+            ["Latin introduction.", "次です。"]
+        );
+    }
+
+    #[test]
+    fn preserves_decimals_configured_abbreviations_crlf_and_advisory_sizes() {
+        assert_eq!(
+            segment("en", "Version 3.14 is stable. Price is 2.50."),
+            ["Version 3.14 is stable.", "Price is 2.50."]
+        );
+        let configured = Segmenter::new(SegmentationConfig {
+            abbreviations: vec!["Acme".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            configured.segment("Acme. ships today. Next."),
+            ["Acme. ships today.", "Next."]
+        );
+        assert_eq!(
+            segment("en", "One.\r\n\r\nTwo.\n\nThree."),
+            ["One.", "Two.", "Three."]
+        );
+        let constrained = Segmenter::new(SegmentationConfig {
+            min_segment_length: 20,
+            max_segment_length: 3,
+            ..Default::default()
+        });
+        assert_eq!(
+            constrained.segment("Tiny. This unit is deliberately long."),
+            ["Tiny.", "This unit is deliberately long."]
+        );
+    }
+
+    #[test]
+    fn disabled_empty_and_unicode_inputs_are_safe() {
+        assert!(segment("en", "\r\n \t").is_empty());
+        let disabled = Segmenter::new(SegmentationConfig {
+            segment_at_sentences: false,
+            ..Default::default()
+        });
+        assert_eq!(
+            disabled.segment("  One.\r\n\r\nTwo.  "),
+            ["  One.\r\n\r\nTwo.  "]
+        );
+        assert_eq!(
+            segment("en", "😀. e\u{301} is composed."),
+            ["😀.", "e\u{301} is composed."]
+        );
+    }
+
+    #[test]
+    fn conserves_non_whitespace_scalars_over_a_deterministic_corpus() {
+        let atoms = [
+            "Alpha.",
+            "3.14",
+            "「日本語。」",
+            "😀!",
+            "e\u{301}?",
+            "<ph id=\"1\"/>",
+        ];
+        for number in 0..64 {
+            let mut input = String::new();
+            for offset in 0..8 {
+                if offset > 0 {
+                    input.push_str(if (number + offset) % 3 == 0 {
+                        "\r\n\r\n"
+                    } else {
+                        " "
+                    });
+                }
+                input.push_str(atoms[(number + offset) % atoms.len()]);
+            }
+            assert_eq!(
+                non_whitespace(
+                    &segment(if number % 2 == 0 { "en" } else { "ja" }, &input).join("")
+                ),
+                non_whitespace(&input),
+                "generated input {number}: {input:?}"
+            );
+        }
+    }
 
     #[test]
     fn test_basic_segmentation() {
         let segmenter = Segmenter::new(SegmentationConfig::default());
         let text = "Hello world. This is a test. Another sentence.";
         let segments = segmenter.segment(text);
-        
+
         assert_eq!(segments.len(), 3);
         assert_eq!(segments[0], "Hello world.");
         assert_eq!(segments[1], "This is a test.");
@@ -258,7 +388,7 @@ mod tests {
         let segmenter = Segmenter::new(SegmentationConfig::default());
         let text = "Dr. Smith went home. He was tired.";
         let segments = segmenter.segment(text);
-        
+
         assert_eq!(segments.len(), 2);
         assert!(segments[0].starts_with("Dr."));
     }
@@ -268,7 +398,7 @@ mod tests {
         let segmenter = Segmenter::new(SegmentationConfig::default());
         let text = "これは日本語です。もう一つの文章。";
         let segments = segmenter.segment(text);
-        
+
         assert_eq!(segments.len(), 2);
     }
 

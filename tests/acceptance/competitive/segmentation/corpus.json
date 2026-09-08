@@ -8,6 +8,26 @@
     "pinned_source": "e661f82e9ada9f43cbd478e4f362dfc41131b91d:crates/housecat-core/src/core/segmentation.rs"
   },
   "boundary_unit": "Each array member is the exact text, including punctuation and inline-code markup, assigned to one segment. Paragraph separators are structural boundaries and are not retained in a segment.",
+  "observations": [
+    {
+      "id": "l09-02-baseline-decimal",
+      "kind": "real-housecat-core-test-before-boundary-repair",
+      "command": "cargo test --locked -p housecat-core l09_baseline_decimal_observation -- --nocapture",
+      "result": {
+        "case": "decimal-en-ja",
+        "side": "source",
+        "actual": ["Version 3.14 is stable.", "Price is 2.50."]
+      },
+      "note": "This corrects the L09-01 source-derived array, which incorrectly reported a split after 3.14. The period is followed by 1, so the baseline Western loop does not break there."
+    },
+    {
+      "id": "l09-02-boundary-repair",
+      "kind": "real-housecat-core-test-after-boundary-repair",
+      "command": "cargo test --locked -p housecat-core core::segmentation -- --nocapture",
+      "result": "All source and target arrays in cases matched their independently specified expected arrays; exact arrays remain the expected values above.",
+      "tests_passed": 11
+    }
+  ],
   "cases": [
     {
       "id": "abbreviation-en-ja",

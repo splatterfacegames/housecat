@@ -117,3 +117,11 @@ L00 needs to decide:
 5. Retention/lifecycle rules for inactive predecessor segments and `SegmentLineageEdge`, including export’s treatment of a non-bijective mapping.
 
 No alignment or reference-document implementation is present in this slice. External/native product behavior, rival behavior, and SRX runtime results remain open gates.
+
+## L09-02 observed core-boundary repair
+
+The L09-01 decimal entry was a source-derived mistake, not a baseline defect. A real untouched-core observation ran 'cargo test --locked -p housecat-core l09_baseline_decimal_observation -- --nocapture' and passed 1 test: 'Version 3.14 is stable. Price is 2.50.' produced 'Version 3.14 is stable.' and 'Price is 2.50.'. The existing Western loop does not split the decimal because the dot is followed by '1'. The historical 'current_core_source_derived' field remains in the corpus for provenance; 'observations.l09-02-baseline-decimal' records the correction.
+
+L09-02 replaces the CJK-percentage branch with a scalar-safe unified boundary loop. It preserves terminal punctuation clusters and attached straight/curly/Japanese quotes or closing brackets with their preceding unit; recognizes CJK terminal punctuation in mixed text; treats an ASCII stop before CJK text as a boundary when the configured locale is Japanese, Chinese, or Korean; accepts LF and CRLF blank paragraphs; and leaves 'min_segment_length'/'max_segment_length' advisory so neither can silently discard a nonempty unit. Literal markup remains opaque string text; this implementation does not claim an inline-code graph or generic tag safety.
+
+Observed after repair: 'cargo test --locked -p housecat-core core::segmentation -- --nocapture' passed 11 tests, including the bilingual JSON corpus, quote/bracket and repeated-punctuation cases, configured abbreviations, decimals, sparse Japanese, CRLF paragraphs, disabled/empty/astral/combining input, advisory size limits, deterministic scalar conservation, and the unchanged word/character count tests. 'git diff --check' passed. Cargo used the assigned warmed 'B:\housecat\target-replay' target and was released immediately after the terminal run.
