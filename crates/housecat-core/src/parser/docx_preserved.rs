@@ -85,6 +85,7 @@ pub struct DocxTextSpan {
     pub source: String,
     content_range: Range<usize>,
     start_tag_range: Range<usize>,
+    original_content: Vec<u8>,
     content_kind: TextContentKind,
     self_closing: bool,
     end_tag: String,
@@ -419,8 +420,14 @@ enum TextContentKind {
 }
 
 fn read_package(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<Package> {
-    verify_physical_central_directory(bytes, limits)?;
+    let physical_member_count = verify_physical_central_directory(bytes, limits)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    if archive.len() != physical_member_count {
+        return Err(invalid(format!(
+            "DOCX ZIP decoder exposed {} members from {physical_member_count} physical central-directory records",
+            archive.len()
+        )));
+    }
     if archive.len() > limits.max_members {
         return Err(limit_error(
             "package member count",
@@ -491,7 +498,10 @@ fn read_package(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<Package
 /// `by_index()` can see it. Inspect the bounded, classic central-directory
 /// records before constructing that view. ZIP64 is explicitly unsupported by
 /// this engine's finite DOCX profile rather than being partially interpreted.
-fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) -> ParserResult<()> {
+fn verify_physical_central_directory(
+    bytes: &[u8],
+    limits: DocxArchiveLimits,
+) -> ParserResult<usize> {
     const EOCD: &[u8; 4] = b"PK\x05\x06";
     const CENTRAL: &[u8; 4] = b"PK\x01\x02";
     let search_start = bytes.len().saturating_sub(65_557);
@@ -527,7 +537,7 @@ fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) ->
         .filter(|end| *end == eocd && *end <= bytes.len())
         .ok_or_else(|| invalid("DOCX ZIP central directory is out of bounds"))?;
     let mut offset = directory_start;
-    let mut names = HashSet::with_capacity(entries as usize);
+    let mut raw_names = HashSet::with_capacity(entries as usize);
     for _ in 0..entries {
         if bytes.get(offset..offset + 4) != Some(CENTRAL) {
             return Err(invalid("DOCX ZIP central directory entry is malformed"));
@@ -550,14 +560,12 @@ fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) ->
             .checked_add(extra_length)
             .filter(|end| *end <= directory_end)
             .ok_or_else(|| invalid("DOCX ZIP member extra data exceeds central directory"))?;
-        let name = effective_central_directory_name(
-            &bytes[name_start..name_end],
-            &bytes[name_end..extra_end],
-        )?;
-        validate_member_uri(&name)?;
-        if !names.insert(name.clone()) {
-            return Err(invalid(format!("duplicate DOCX package member {name}")));
+        let raw_name = &bytes[name_start..name_end];
+        validate_raw_member_uri(raw_name)?;
+        if !raw_names.insert(raw_name.to_vec()) {
+            return Err(invalid("duplicate raw DOCX package member name"));
         }
+        validate_local_member_name(bytes, offset, raw_name)?;
         offset = extra_end
             .checked_add(comment_length)
             .filter(|end| *end <= directory_end)
@@ -568,60 +576,61 @@ fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) ->
             "DOCX ZIP central directory has trailing or missing records",
         ));
     }
+    Ok(entries as usize)
+}
+
+fn validate_raw_member_uri(raw_name: &[u8]) -> ParserResult<()> {
+    if raw_name.is_empty()
+        || raw_name.starts_with(b"/")
+        || raw_name.contains(&b'\\')
+        || raw_name.get(1) == Some(&b':')
+        || raw_name
+            .split(|byte| *byte == b'/')
+            .any(|part| part.is_empty() || part == b"." || part == b"..")
+    {
+        return Err(invalid("unsafe raw DOCX package member path"));
+    }
     Ok(())
 }
 
-/// Match zip 2.4's Info-ZIP Unicode Path (0x7075) handling before it puts
-/// effective names into its lossy `IndexMap`. A unique raw central name may
-/// therefore still collide with another package member after alias expansion.
-fn effective_central_directory_name(raw_name: &[u8], extra: &[u8]) -> ParserResult<String> {
-    let mut offset = 0usize;
-    let mut unicode_name = None;
-    while offset < extra.len() {
-        let field_id = read_u16(extra, offset)
-            .ok_or_else(|| invalid("truncated DOCX ZIP extra-field identifier"))?;
-        let field_length = read_u16(extra, offset + 2)
-            .ok_or_else(|| invalid("truncated DOCX ZIP extra-field length"))?
-            as usize;
-        let value_start = offset + 4;
-        let value_end = value_start
-            .checked_add(field_length)
-            .filter(|end| *end <= extra.len())
-            .ok_or_else(|| invalid("DOCX ZIP extra field exceeds central-directory entry"))?;
-        if field_id == 0x7075 {
-            if unicode_name.is_some() {
-                return Err(invalid("duplicate DOCX ZIP Unicode Path extra field"));
-            }
-            let value = &extra[value_start..value_end];
-            if value.len() < 5 || value[0] != 1 {
-                return Err(invalid("invalid DOCX ZIP Unicode Path extra field"));
-            }
-            let expected_crc = read_u32(value, 1)
-                .ok_or_else(|| invalid("truncated DOCX ZIP Unicode Path CRC32"))?;
-            if expected_crc != crc32_ieee(raw_name) {
-                return Err(invalid("DOCX ZIP Unicode Path extra field CRC32 mismatch"));
-            }
-            unicode_name = Some(
-                std::str::from_utf8(&value[5..])
-                    .map_err(|error| {
-                        ParserError::Encoding(format!(
-                            "DOCX ZIP Unicode Path extra field is not UTF-8: {error}"
-                        ))
-                    })?
-                    .to_owned(),
-            );
-        }
-        offset = value_end;
+/// The maintained ZIP reader treats central metadata as authoritative. We
+/// reject a differing local filename or UTF-8 flag first, because copying such
+/// a member would preserve an archive other consumers may resolve differently.
+fn validate_local_member_name(
+    bytes: &[u8],
+    central_offset: usize,
+    central_name: &[u8],
+) -> ParserResult<()> {
+    const LOCAL: &[u8; 4] = b"PK\x03\x04";
+    let central_flags = read_u16(bytes, central_offset + 8)
+        .ok_or_else(|| invalid("truncated DOCX ZIP central-directory flags"))?;
+    let local_offset = read_u32(bytes, central_offset + 42)
+        .ok_or_else(|| invalid("truncated DOCX ZIP local-header offset"))?
+        as usize;
+    if bytes.get(local_offset..local_offset + 4) != Some(LOCAL) {
+        return Err(invalid("DOCX ZIP member has no matching local-file header"));
     }
-    unicode_name
-        .or_else(|| std::str::from_utf8(raw_name).ok().map(str::to_owned))
-        .ok_or_else(|| {
-            ParserError::Encoding(
-                "DOCX ZIP member name is not UTF-8 and lacks Unicode Path metadata".into(),
-            )
-        })
+    let local_flags = read_u16(bytes, local_offset + 6)
+        .ok_or_else(|| invalid("truncated DOCX ZIP local-file flags"))?;
+    let local_name_length = read_u16(bytes, local_offset + 26)
+        .ok_or_else(|| invalid("truncated DOCX ZIP local-file name length"))?
+        as usize;
+    let local_name_start = local_offset + 30;
+    let local_name_end = local_name_start
+        .checked_add(local_name_length)
+        .filter(|end| *end <= bytes.len())
+        .ok_or_else(|| invalid("DOCX ZIP local-file name exceeds package"))?;
+    if (central_flags & 0x0800) != (local_flags & 0x0800)
+        || &bytes[local_name_start..local_name_end] != central_name
+    {
+        return Err(invalid(
+            "DOCX ZIP central and local member filename metadata differ",
+        ));
+    }
+    Ok(())
 }
 
+#[cfg(test)]
 fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for byte in bytes {
@@ -990,6 +999,7 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             source: String::new(),
                             content_range: event_end..event_end,
                             start_tag_range: event_start..event_end,
+                            original_content: Vec::new(),
                             content_kind: TextContentKind::Empty,
                             self_closing: true,
                             end_tag: format!(
@@ -1004,7 +1014,11 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
             }
             Event::Text(value) => {
                 if let Some(active) = capture.as_mut() {
-                    let decoded = value.unescape().map_err(|error| {
+                    let raw = std::str::from_utf8(value.as_ref()).map_err(|error| {
+                        ParserError::Encoding(format!("DOCX text is not UTF-8 in {uri}: {error}"))
+                    })?;
+                    let normalized = normalize_xml_line_endings(raw);
+                    let decoded = quick_xml::escape::unescape(&normalized).map_err(|error| {
                         ParserError::Xml(format!("DOCX text decode error in {uri}: {error}"))
                     })?;
                     active.decoded.push_str(&decoded);
@@ -1019,11 +1033,18 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     let decoded = std::str::from_utf8(value.as_ref()).map_err(|error| {
                         ParserError::Encoding(format!("DOCX CDATA is not UTF-8 in {uri}: {error}"))
                     })?;
-                    active.decoded.push_str(decoded);
+                    active
+                        .decoded
+                        .push_str(&normalize_xml_line_endings(decoded));
                     active.content_kind = Some(match active.content_kind {
-                        None | Some(TextContentKind::CData) => TextContentKind::CData,
+                        None => TextContentKind::CData,
                         Some(_) => TextContentKind::Mixed,
                     });
+                }
+            }
+            Event::Comment(_) => {
+                if let Some(active) = capture.as_mut() {
+                    active.content_kind = Some(TextContentKind::Mixed);
                 }
             }
             Event::End(element) => {
@@ -1048,6 +1069,8 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             source: active.decoded,
                             content_range: active.content_start..event_start,
                             start_tag_range: active.start_tag_range,
+                            original_content: text.as_bytes()[active.content_start..event_start]
+                                .to_vec(),
                             content_kind: active.content_kind.unwrap_or(TextContentKind::Empty),
                             self_closing: false,
                             end_tag: active.end_tag,
@@ -1292,14 +1315,7 @@ fn apply_span_replacement(
     span: &DocxTextSpan,
     replacement: &str,
 ) -> ParserResult<()> {
-    let current = std::str::from_utf8(&part[span.content_range.clone()]).map_err(|error| {
-        ParserError::Encoding(format!(
-            "DOCX span {} has non-UTF-8 source range: {error}",
-            span.span_id
-        ))
-    })?;
-    let decoded = decode_span_source(current, span)?;
-    if decoded != span.source {
+    if &part[span.content_range.clone()] != span.original_content.as_slice() {
         return Err(invalid(format!(
             "DOCX span {} source bytes changed before write",
             span.span_id
@@ -1338,44 +1354,6 @@ fn apply_span_replacement(
         }
     }
     Ok(())
-}
-
-fn decode_span_source<'a>(
-    current: &'a str,
-    span: &DocxTextSpan,
-) -> ParserResult<std::borrow::Cow<'a, str>> {
-    match span.content_kind {
-        TextContentKind::Escaped => quick_xml::escape::unescape(current).map_err(|error| {
-            ParserError::Xml(format!(
-                "DOCX span {} source entity decode failed: {error}",
-                span.span_id
-            ))
-        }),
-        TextContentKind::CData => current
-            .strip_prefix("<![CDATA[")
-            .and_then(|value| value.strip_suffix("]]>"))
-            .map(std::borrow::Cow::Borrowed)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "DOCX span {} CDATA source bytes changed before write",
-                    span.span_id
-                ))
-            }),
-        TextContentKind::Empty => {
-            if current.is_empty() {
-                Ok(std::borrow::Cow::Borrowed(""))
-            } else {
-                Err(invalid(format!(
-                    "DOCX span {} empty source bytes changed before write",
-                    span.span_id
-                )))
-            }
-        }
-        TextContentKind::Mixed => Err(ParserError::Unsupported(format!(
-            "DOCX span {} has mixed text and CDATA content and cannot be safely rewritten",
-            span.span_id
-        ))),
-    }
 }
 
 fn replacement_xml(span: &DocxTextSpan, replacement: &str) -> ParserResult<String> {
@@ -1482,6 +1460,10 @@ fn open_self_closing_tag(tag: &str) -> ParserResult<String> {
 fn needs_xml_space_preserve(value: &str) -> bool {
     value.chars().next().is_some_and(char::is_whitespace)
         || value.chars().next_back().is_some_and(char::is_whitespace)
+}
+
+fn normalize_xml_line_endings(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 fn is_valid_xml_text(value: &str) -> bool {
@@ -1665,6 +1647,60 @@ mod tests {
             read_u32(&archive, new_eocd + 12).unwrap() + (archive.len() - source.len()) as u32;
         archive[new_eocd + 12..new_eocd + 16].copy_from_slice(&size.to_le_bytes());
         archive
+    }
+
+    fn zip_with_mismatched_local_member_name(source: &[u8]) -> Vec<u8> {
+        let mut archive = source.to_vec();
+        let local_name = b"docProps/core.xml";
+        let replacement = b"docProps/fake.xml";
+        assert_eq!(local_name.len(), replacement.len());
+        let position = archive
+            .windows(local_name.len())
+            .position(|window| window == local_name)
+            .expect("fixture local docProps member name");
+        archive[position..position + local_name.len()].copy_from_slice(replacement);
+        archive
+    }
+
+    fn zip_with_decoder_alias_duplicate(source: &[u8]) -> Vec<u8> {
+        let mut input = ZipArchive::new(Cursor::new(source)).unwrap();
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..input.len() {
+            writer
+                .raw_copy_file(input.by_index(index).unwrap())
+                .unwrap();
+        }
+        writer
+            .start_file("custom/├⌐.bin", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"first").unwrap();
+        writer
+            .start_file("custom/é.bin", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"second").unwrap();
+        let mut archive = writer.finish().unwrap().into_inner();
+        let eocd = archive
+            .windows(4)
+            .rposition(|window| window == b"PK\x05\x06")
+            .unwrap();
+        let mut entry = read_u32(&archive, eocd + 16).unwrap() as usize;
+        let entries = read_u16(&archive, eocd + 10).unwrap();
+        let target = "custom/é.bin".as_bytes();
+        for _ in 0..entries {
+            let name_length = read_u16(&archive, entry + 28).unwrap() as usize;
+            let extra_length = read_u16(&archive, entry + 30).unwrap() as usize;
+            let comment_length = read_u16(&archive, entry + 32).unwrap() as usize;
+            if &archive[entry + 46..entry + 46 + name_length] == target {
+                let flags = read_u16(&archive, entry + 8).unwrap() & !0x0800;
+                archive[entry + 8..entry + 10].copy_from_slice(&flags.to_le_bytes());
+                let local = read_u32(&archive, entry + 42).unwrap() as usize;
+                let local_flags = read_u16(&archive, local + 6).unwrap() & !0x0800;
+                archive[local + 6..local + 8].copy_from_slice(&local_flags.to_le_bytes());
+                return archive;
+            }
+            entry += 46 + name_length + extra_length + comment_length;
+        }
+        panic!("UTF-8 decoder-alias central record");
     }
 
     fn package_with_document_body(body: &str) -> Vec<u8> {
@@ -1940,6 +1976,16 @@ mod tests {
                 "A < B & C",
                 r#"<w:p><w:r><w:t><![CDATA[CDATA]]></w:t></w:r></w:p>"#,
             ),
+            (
+                "Hello",
+                "Changed",
+                r#"<w:p><w:r><w:t><![CDATA[Hel]]><![CDATA[lo]]></w:t></w:r></w:p>"#,
+            ),
+            (
+                "Hello",
+                "Changed",
+                r#"<w:p><w:r><w:t>Hel<!--preserved only on no-op-->lo</w:t></w:r></w:p>"#,
+            ),
             ("", " padded ", r#"<w:p><w:r><w:t/></w:r></w:p>"#),
         ] {
             let input = package_with_document_body(body);
@@ -1960,6 +2006,22 @@ mod tests {
             )
             .unwrap();
             assert!(after.spans().iter().any(|span| span.source == expected));
+        }
+    }
+
+    #[test]
+    fn imported_xml_line_endings_follow_xml_processing_rules() {
+        for body in [
+            "<w:p><w:r><w:t>A\rB</w:t></w:r></w:p>",
+            "<w:p><w:r><w:t>A\r\nB</w:t></w:r></w:p>",
+            "<w:p><w:r><w:t><![CDATA[A\rB]]></w:t></w:r></w:p>",
+        ] {
+            let document = DocxPreservedDocument::parse(
+                &package_with_document_body(body),
+                DocxArchiveLimits::default(),
+            )
+            .unwrap();
+            assert!(document.spans().iter().any(|span| span.source == "A\nB"));
         }
     }
 
@@ -2078,6 +2140,24 @@ mod tests {
         let unicode_alias = zip_with_unicode_alias_duplicate(FIXTURE);
         assert!(
             DocxPreservedDocument::parse(&unicode_alias, DocxArchiveLimits::default()).is_err()
+        );
+        let decoder_alias = zip_with_decoder_alias_duplicate(FIXTURE);
+        assert_eq!(
+            verify_physical_central_directory(&decoder_alias, DocxArchiveLimits::default())
+                .unwrap(),
+            11
+        );
+        assert_eq!(
+            ZipArchive::new(Cursor::new(&decoder_alias)).unwrap().len(),
+            10
+        );
+        assert!(
+            DocxPreservedDocument::parse(&decoder_alias, DocxArchiveLimits::default()).is_err()
+        );
+        let local_name_mismatch = zip_with_mismatched_local_member_name(FIXTURE);
+        assert!(
+            DocxPreservedDocument::parse(&local_name_mismatch, DocxArchiveLimits::default())
+                .is_err()
         );
         let reserved_pi =
             package_with_document_body(r#"<?XML invalid?><w:p><w:r><w:t>Hello</w:t></w:r></w:p>"#);
