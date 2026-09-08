@@ -25,7 +25,7 @@ The PO parser's existing `template_export_uses_edited_target_for_plural_zero` te
 
 ## Proposed shared representation
 
-L00 approved the naming direction in consultation with L06: a HouseCat `unit_id` is persistent, external structure has a typed `DocumentUnitKey`/`format_identity`, and each editable form has a persistent `variant_id` plus a separate selector. This remains a contract proposal until L00 assigns the schema and service integration.
+L00 directed the naming alignment with L06: a HouseCat `unit_id` is persistent, external structure has a typed `DocumentUnitKey`/`format_identity`, and each editable form has a persistent `variant_id` plus a separate selector. Full schema approval remains pending L00 review.
 
 ```text
 DocumentUnit {
@@ -34,7 +34,7 @@ DocumentUnit {
   format_identity: DocumentUnitKey,      // reconciliation evidence, never a write key
   source: String,
   common_metadata: DocumentMetadata,     // context, flags, refs, notes, header/template refs
-  document_epoch: RevisionToken,
+  source_epoch: RevisionToken,           // source/template/structure changes only
 }
 
 DocumentVariant {
@@ -42,8 +42,18 @@ DocumentVariant {
   unit_id: Uuid,
   selector: VariantSelector,
   display_order: u32,
-  target: String,
+  content: VariantContent,
   revision: RevisionToken,
+}
+
+VariantContent {
+  text: String,
+  inline_codes: Option<InlineCodeGraph>,
+}
+
+FileSnapshot {
+  file_id: Uuid,
+  snapshot_revision: RevisionToken,      // aggregate observation, not a target-write guard
 }
 
 VariantSelector =
@@ -57,7 +67,7 @@ VariantSelector =
 
 PO `msgstr[N]` maps one-to-one to `PoPluralIndex { index: N }`; the parser must preserve absence separately from an empty translation. It must not synthesize index 0 for a sparse PO entry, or use index order as the identity. ICU branch selectors are reserved for an adapter that parses and validates ICU. Until then a raw ICU message is one string target (as in `icu-message.input.json`), not guessed branches. L03 owns ICU syntax diagnostics and must not be bypassed by this document model.
 
-For compatibility, `Segment.target` remains a derived projection, not a second authority: it represents `Singular`, or `PoPluralIndex { index: 0 }` for legacy callers. Only the canonical variant service may write either backing state. A UI that stores plural form one only in `SegmentMetadata.properties` is invalid because it has no mutation identity, selection, receipt, conflict behavior, or history.
+For inline formats, L06's projection uses `VariantContent { text, inline_codes }`; PO and JSON carry plain text with no inline-code graph, so their adapters remain compatible with a plain-string view. For compatibility, `Segment.target` remains a derived projection, not a second authority: it represents `Singular`, or `PoPluralIndex { index: 0 }` for legacy callers. Only the canonical variant service may write either backing state. A UI that stores plural form one only in `SegmentMetadata.properties` is invalid because it has no mutation identity, selection, receipt, conflict behavior, or history.
 
 ## Mutation and revision contract
 
@@ -68,9 +78,9 @@ EditDocumentVariantRequest {
   file_id: Uuid,
   unit_id: Uuid,
   variant_id: Uuid,
-  target: String,
+  content: VariantContent,
   expected_variant_revision: RevisionToken,
-  expected_document_epoch: RevisionToken,
+  expected_source_epoch: RevisionToken,
   draft_key: Option<DraftKey>,
 }
 
@@ -80,26 +90,27 @@ EditDocumentVariantReceipt {
   variant_id: Uuid,
   changed: bool,
   variant_revision: RevisionToken,
-  document_epoch: RevisionToken,
+  source_epoch: RevisionToken,
+  file_snapshot_revision: RevisionToken,
 }
 ```
 
-Canonical request identity includes `file_id`, `unit_id`, `variant_id`, both expected tokens, target, actor, draft key, and operation ID. It follows the existing operation receipt/idempotency model rather than adding an editor-only save path. A successful variant edit atomically changes only that target, its variant revision, its history snapshot, and the document epoch; it must not mutate a sibling target or silently rebase a stale request. The durable receipt is the only acknowledgement that may advance a queued successor's expected revision.
+The canonical request fingerprint includes actor, kind, schema, `file_id`, `unit_id`, `variant_id`, both expected tokens, content, and draft key. It deliberately excludes `operation_id`: that is the durable idempotency lookup key, which rejects reuse when its stored fingerprint differs. This follows the existing operation receipt/idempotency model rather than adding an editor-only save path. A successful variant edit atomically changes only that variant's content, revision, history snapshot, and the aggregate file snapshot revision; it must not mutate a sibling target, increment `source_epoch`, or silently rebase a stale request. The durable receipt is the only acknowledgement that may advance a queued successor's expected variant revision.
 
 The service must reject without mutation:
 
 - `not_found` when the file or unit does not exist;
 - `unknown_variant` and `variant_not_in_unit` when identity/scope does not match;
-- `stale_variant_revision` or `stale_document_epoch` for CAS failure;
+- `stale_variant_revision` or `stale_source_epoch` for CAS failure;
 - `segment_locked`/`unit_locked` under the existing lock policy;
-- `invalid_target` for NUL text; and
+- `invalid_content` for NUL text or an inline-code graph invalid for the selected adapter; and
 - `operation_id_reused` when an operation ID is bound to different canonical bytes.
 
-The document epoch guards source/template/reconciliation changes. Per-variant revisions allow concurrent form-zero and form-one edits without a false conflict, while the epoch rejects a write made against a different source document. L00/L02 must decide exact database transaction placement, receipt tables, history serialization, and undo behavior before fields are added.
+`source_epoch` guards only source/template/reconciliation structure changes. Per-variant revisions allow concurrent form-zero and form-one edits without a false conflict: both requests may observe the same source epoch and independently advance only their own revisions. `file_snapshot_revision` changes after any committed file mutation so readers can observe a coherent aggregate, but it is not an expected-revision target-write guard. L00/L02 must decide exact database transaction placement, receipt tables, history serialization, and undo behavior before fields are added.
 
 ## Required implementation sequence
 
-1. L00/L06 freeze `DocumentUnitKey`, `DocumentVariant`, selector encoding, document epoch, and migration ownership. L00 owns model/schema/parser-dispatch registration; L02 owns integration with the existing operation/draft/revision machinery.
+1. L00/L06 freeze `DocumentUnitKey`, `DocumentVariant`, selector encoding, source epoch versus file snapshot revision, and migration ownership. L00 owns model/schema/parser-dispatch registration; L02 owns integration with the existing operation/draft/revision machinery.
 2. PO import persists header language/template and common entry fields; it creates explicit variants for every parsed `msgstr[N]`, including translated form zero. The import fails explicitly if a supported PO construct cannot be represented; it may not hide a form as metadata.
 3. The canonical variant service implements atomic edit, operation receipt, CAS, snapshot/history, and legacy `Segment.target` projection. A reimport maps existing units by typed PO identity and variants by selector; ambiguity is reported for reconciliation rather than matched by row position.
 4. L08 may add a lane-local selector control only after that service exists. The control lists every actual selector and calls the variant request; L11 integrates the main editor surface.
@@ -113,7 +124,7 @@ Fixtures live in `tests/acceptance/competitive/variants/`; their provenance and 
 | Case | Required product result | Current pinned result |
 | --- | --- | --- |
 | PO no-op | Output equals `po-all-forms.noop.expected.po`: header language, comment, context, references, fuzzy flag, sources, and both translations remain unchanged. | Fails by source inspection: form zero is imported as an empty `Segment.target` and written empty; form one remains hidden metadata. |
-| PO edit `PoPluralIndex { index: 1 }` | With matching variant revision/epoch, output equals `po-all-forms.edit-variant-1.expected.po`; only index 1 changes. Receipt names the same persistent `variant_id`. | Unreachable: no form-one selector or variant mutation API exists. Editing the one target would affect form zero. |
+| PO edit `PoPluralIndex { index: 1 }` | With matching variant revision and source epoch, output equals `po-all-forms.edit-variant-1.expected.po`; only index 1 changes. Receipt names the same persistent `variant_id`. | Unreachable: no form-one selector or variant mutation API exists. Editing the one target would affect form zero. |
 | JSON typed no-op | Output equals `json-typed.noop.expected.json`, retaining numeric, boolean, null, array, literal-dot key, and Chrome sibling types/shape. | Fails by source inspection: all non-strings become strings, dot keys nest, and Chrome description is dropped. |
 | JSON `/title` edit | Output equals `json-typed.edit-title.expected.json`; only `/title` changes. | Unreachable safely: writer reconstructs every leaf and cannot preserve typed nodes. |
 | Raw ICU string edit | Output equals `icu-message.edit.expected.json`; preserve the complete raw message as one string leaf. | No ICU model/parser or validation path exists; behavior is unverified and must not be advertised as ICU support. |
@@ -131,7 +142,7 @@ It compares fixture semantics and explicit changed fields; it does not invoke Ho
 
 ## Decisions and external gates
 
-- **Approved direction:** persistent HouseCat unit/variant IDs, typed external identity, selector separate from identity, expected variant revision plus document epoch, and one canonical write authority. L06 has aligned its preserved-document contract with this vocabulary.
+- **Directed, schema still pending:** persistent HouseCat unit/variant IDs, typed external identity, selector separate from identity, expected variant revision plus source epoch, aggregate file snapshot revision, and one canonical write authority. L06 has aligned its preserved-document contract with this vocabulary.
 - **Still owned by L00/L02:** migration shape, foreign keys/indexes, operation/history receipt storage, variant-level CAS implementation, legacy projection compatibility, and exact undo/reimport transaction boundaries.
 - **Still owned by L03:** ICU grammar, locales, selector rules, parser choice, and actionable errors. No external rival behavior has been inferred here.
 - **Still owned by JSON adapter owner/L00:** which JSON profiles are supported, whether Chrome `message` is a leaf or a structured adapter, and whether string array items are allowed. Until defined, arrays are preserved opaque and non-editable.
