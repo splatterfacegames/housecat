@@ -217,6 +217,12 @@ it('does not run global commands on the native recovery surface while preserving
   const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
   recovery.dispatchEvent(copy);
   expect(copy.defaultPrevented).toBe(false);
+
+  for (const shiftKey of [false, true]) {
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+    recovery.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+  }
 });
 
 it('does not insert a result after the live selection changes synchronously', () => {
@@ -312,10 +318,63 @@ it('defers global confirm and tab ownership while a modal is mounted', () => {
   const dialog = screen.getByRole('dialog');
 
   fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true });
-  fireEvent.keyDown(dialog, { key: 'Tab' });
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  dialog.dispatchEvent(tab);
   fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
 
+  expect(tab.defaultPrevented).toBe(false);
   expect(editorState.confirmSegment).not.toHaveBeenCalled();
+});
+
+it.each([
+  { shiftKey: false, direction: 'forward' },
+  { shiftKey: true, direction: 'backward' },
+])('leaves ordinary $direction Tab traversal to the browser throughout the workspace', ({ shiftKey }) => {
+  render(<><Harness /><button type="button">Grid action</button><div data-source-text tabIndex={0}>Source</div></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  const target = screen.getByRole('textbox', { name: 'target' });
+  gridAction.focus();
+
+  const fromAction = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+  gridAction.dispatchEvent(fromAction);
+
+  expect(fromAction.defaultPrevented).toBe(false);
+  // Synthetic keyboard events do not run jsdom's browser focus algorithm. A
+  // global focus toggle would still be observable here and must not run.
+  expect(document.activeElement).toBe(gridAction);
+
+  target.focus();
+  const fromEditor = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+  target.dispatchEvent(fromEditor);
+  expect(fromEditor.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(target);
+});
+
+it('retains the explicit modified editor focus command', () => {
+  render(<><Harness /><button type="button">Grid action</button></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  const target = screen.getByRole('textbox', { name: 'target' });
+  gridAction.focus();
+
+  const event = new KeyboardEvent('keydown', {
+    key: 'e', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+  });
+  gridAction.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(target);
+});
+
+it('leaves Enter with a focused workspace control instead of redirecting to the editor', () => {
+  render(<><Harness /><button type="button">Grid action</button></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  gridAction.focus();
+
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  gridAction.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(gridAction);
 });
 
 it('dispatches specific modifier chords before generic shortcuts', () => {
@@ -360,6 +419,20 @@ it('leaves a legacy 229 event to the IME', () => {
 
   expect(event.defaultPrevented).toBe(false);
   expect(mocks.confirmSegment).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('leaves composing Tab traversal to the IME and browser (shift=%s)', (shiftKey) => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  const event = new KeyboardEvent('keydown', {
+    key: 'Tab', shiftKey, bubbles: true, cancelable: true,
+  });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
 });
 
 it('keeps false-flag keys with their composing target and restores one normal shortcut after compositionend', () => {
