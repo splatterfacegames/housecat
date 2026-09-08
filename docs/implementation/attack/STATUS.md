@@ -12,10 +12,10 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 | L03 | Narrow Unicode QA preview fix integrated; 11 focused tests passed | Terminology and broader QA delivery |
 | L04 | Parser and initial governed TMX service delivery integrated | Concurrent-writer/failure injection, adapter/native and external-consumer gates |
 | L05 | Pure recognizer source and pinned local dependencies registered through3d372e3; not yet validated or connected to product callers | Actual core compile/golden tests on isolated target; then repository snapshot/QA/highlight/suggestion integration |
-| L06 | Strict SDL preservation and DB identity correction integrated10bfbb6 after narrow independent review | Desktop persisted-edit regression rerun on warmed target; native/external format gates remain |
+| L06 | DB identity correction10bfbb6/16d3bea independently accepted;28 SDL tests and desktop persisted-edit DB regression1/1 passed in worker | Updated full integration/native and external format gates remain |
 | L07 | DOCX preservation engine L07-02 implementation active | Isolated compile and independent package/edit oracles; adapters/artifact storage/Word gates follow |
 | L08 | PO corrections integrated | Rich variants, JSON/ICU and package fidelity remain |
-| L09 | Boundary engine L09-02 implementation passed11 focused tests in worker | Immutable delivery and independent review; SRX/import/resegmentation/alignment remain |
+| L09 | Boundary corrections integrated through99d37a7;12 worker tests and1,232 independent harness cases passed | Full integrated Cargo validation; SRX/import/resegmentation/alignment remain |
 | L10 | Review preparation integrated | Atomic transition/QA/attribution contract and implementation |
 | L11 | IME guards and compact layout corrections integrated; native1024x720 passes narrow row/footer checks in both orientations | Actual Windows IME, font/scaling/docking and broader native matrix |
 | L12 | Six routes compile; 26 focused tests and core ownership test pass; native create/phase/restart observed | Broader voice workflows and layout acceptance |
@@ -28,6 +28,16 @@ Recent integration validation: eight TMX service tests passed, including 100,001
 Build lease: L09 released its terminal run; L06 explicitly acquired warmed `B:\housecat\target-replay` for database identity correction tests. L05 uses isolated `B:\housecat\artifacts\attack\l05-terms-algorithm\target`; L07 uses isolated `B:\housecat\artifacts\attack\l07-02\target`. Any next warmed-target owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
 
 Git worktrees share the repository stash namespace. Never use an unqualified stash pop/apply/drop while lanes run: retain and apply the exact stash object ID, or use an explicit per-lane file backup for temporary baseline runs. L09 accidentally applied L06's stash during testing; root preserved the L09 source and conflict evidence under artifacts/attack/l09-stash-recovery, restored only six unrelated parser/adapter paths, and verified only segmentation.rs remained modified. No integration work was lost.
+
+## Current gate updates after99d37a7
+
+SDL worker validation is now terminal:28 core tests and one named desktop library DB regression passed. The latter persists the target edit, reloads segments, and exports exact fixture bytes. Independent source/runtime probes accepted the typed language/original identity and strict legacy fallback. The cfg(test) helper import correction16d3bea is integrated. Native Trados and updated whole-integration validation remain open.
+
+Segmentation first review found four quote/bracket gaps; the correction exposed three remaining abbreviation opener variants. Root99d37a7 uses maintained Unicode opening/initial punctuation classes. Worker12 named tests passed on the same corrected module; independent1,232-case harness accepted the immutable integration source. The engine no longer drops nonempty units merely for min/max lengths. This core delivery does not activate SRX or import/resegmentation workflows.
+
+Terminology source/dependencies and test module are integrated but not accepted. Root's recovered compiler run53065 exited1 on a moved TextSpan; b68034b fixes ownership and overlapping-match iteration. Test registrationc646536 is present, but the eighteen-case recognizer oracle remains unfinished (a fixture-count assertion was explicitly rejected). Three accidental duplicate worker Cargo checks were identified and stopped; the original was allowed to finish, and root reran only after authoritative process checks found it terminal. Future workers must retain actual session IDs and never restart merely because output observation expired.
+
+The second L01 normalization proposal b0aa99a was independently rejected as generic fixtures/actions/oracles with wrong ownership and incomplete scope/edition mapping; evidence7b89d71 is integrated. Both proposals remain unaccepted, original source inventory unchanged. An Astra specialist is creating a concrete CafeTran pilot and reusable ledger contract before cheaper execution resumes. L14 provisioning script also needs a fresh-directory correction: New-Item has no LiteralPath parameter; no script acceptance is claimed yet. L07 DOCX engine and L05 recognizer validations remain active on their isolated targets.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 
