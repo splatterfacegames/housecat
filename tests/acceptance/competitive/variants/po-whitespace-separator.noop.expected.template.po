@@ -2,7 +2,7 @@
 # Provenance: hand-authored GNU gettext PO syntax; no rival or customer content.
 msgid ""
 msgstr "Language: fr\n"
- 
+@@SPACE_ONLY_SEPARATOR@@
 msgid "One"
 msgid_plural "Ones"
 msgstr[0] "UN"

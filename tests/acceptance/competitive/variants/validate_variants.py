@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
+SPACE_ONLY_SEPARATOR = b"@@SPACE_ONLY_SEPARATOR@@\n"
 
 
 def fail(message: str) -> None:
@@ -21,6 +22,11 @@ def fail(message: str) -> None:
 
 def po_entries(path: Path) -> list[dict[str, object]]:
     """Parse the deliberate one-line PO fixture subset without gettext libs."""
+    return po_entries_from_bytes(path.read_bytes(), path.name)
+
+
+def po_entries_from_bytes(data: bytes, name: str) -> list[dict[str, object]]:
+    """Parse PO fixture bytes so encoded whitespace fixtures need no temp file."""
     entries: list[dict[str, object]] = []
     current: dict[str, object] = {"comments": [], "references": [], "flags": []}
     continuation: tuple[str, int | None] | None = None
@@ -32,7 +38,7 @@ def po_entries(path: Path) -> list[dict[str, object]]:
         current = {"comments": [], "references": [], "flags": []}
         continuation = None
 
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in data.decode("utf-8").splitlines():
         line = raw.strip()
         if not line:
             flush()
@@ -65,7 +71,7 @@ def po_entries(path: Path) -> list[dict[str, object]]:
             continuation = ("msgstr", None)
         elif line.startswith('"'):
             if continuation is None:
-                fail(f"PO continuation has no field in {path.name}")
+                fail(f"PO continuation has no field in {name}")
             field, index = continuation
             value = json.loads(line)
             if field == "msgstr_plural":
@@ -73,13 +79,17 @@ def po_entries(path: Path) -> list[dict[str, object]]:
             else:
                 current[field] += value
         else:
-            fail(f"unrecognized PO line in {path.name}: {raw}")
+            fail(f"unrecognized PO line in {name}: {raw}")
     flush()
     return entries
 
 
 def json_tree(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def materialized_po_fixture(path: Path) -> bytes:
+    return path.read_bytes().replace(SPACE_ONLY_SEPARATOR, b" \n")
 
 
 def assert_po_noop(actual: Path) -> None:
@@ -134,11 +144,15 @@ def assert_po_noop_sparse(actual: Path) -> None:
 
 
 def assert_po_noop_whitespace_separator(actual: Path) -> None:
-    source = ROOT / "po-whitespace-separator.input.po"
-    expected = ROOT / "po-whitespace-separator.noop.expected.po"
-    if source.read_bytes() != expected.read_bytes() or actual.read_bytes() != expected.read_bytes():
+    source = ROOT / "po-whitespace-separator.input.template.po"
+    expected = ROOT / "po-whitespace-separator.noop.expected.template.po"
+    expected_bytes = materialized_po_fixture(expected)
+    actual_bytes = materialized_po_fixture(actual) if actual == expected else actual.read_bytes()
+    if materialized_po_fixture(source) != expected_bytes or actual_bytes != expected_bytes:
         fail("whitespace-separated PO no-op differs byte-for-byte from expected")
-    entries = po_entries(actual)
+    if actual == expected:
+        actual = source
+    entries = po_entries_from_bytes(actual_bytes, actual.name)
     if len(entries) != 3:
         fail("whitespace separator did not retain header plus two entries")
     if entries[1].get("msgstr_plural") != {0: "UN", 1: "UNS"}:
@@ -198,7 +212,7 @@ def main(argv: list[str]) -> None:
         "po-noop": (assert_po_noop, ROOT / "po-all-forms.noop.expected.po"),
         "po-edit-variant-1": (assert_po_edit_variant_1, ROOT / "po-all-forms.edit-variant-1.expected.po"),
         "po-noop-sparse": (assert_po_noop_sparse, ROOT / "po-sparse-empty.noop.expected.po"),
-        "po-noop-whitespace-separator": (assert_po_noop_whitespace_separator, ROOT / "po-whitespace-separator.noop.expected.po"),
+        "po-noop-whitespace-separator": (assert_po_noop_whitespace_separator, ROOT / "po-whitespace-separator.noop.expected.template.po"),
         "po-noop-leading-newline": (assert_po_noop_leading_newline, ROOT / "po-leading-newline.noop.expected.po"),
         "json-noop": (assert_json_noop, ROOT / "json-typed.noop.expected.json"),
         "json-edit-title": (assert_json_edit_title, ROOT / "json-typed.edit-title.expected.json"),

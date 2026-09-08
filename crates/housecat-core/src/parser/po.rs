@@ -1190,7 +1190,11 @@ msgstr "old"
         let parser = PoParser::new();
         let temp = tempfile::tempdir().unwrap();
 
-        let whitespace = std::fs::read(fixture_path("po-whitespace-separator.input.po")).unwrap();
+        let whitespace =
+            std::fs::read_to_string(fixture_path("po-whitespace-separator.input.template.po"))
+                .unwrap()
+                .replace("@@SPACE_ONLY_SEPARATOR@@", " ")
+                .into_bytes();
         let whitespace_parsed = parser.parse_bytes(&whitespace).unwrap();
         assert_eq!(whitespace_parsed.segments.len(), 2);
         let whitespace_output = temp.path().join("whitespace.po");
