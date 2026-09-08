@@ -1,26 +1,26 @@
 # Attack execution status
 
 Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
-Baseline master: `41e233e`. Latest integrated production slice before this status update: `9b8f668`.
+Baseline master: `41e233e`. Latest committed production slice before this status update: `5189518`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed.
 
 | Lane | Current state | Remaining immediate work |
 |---|---|---|
 | L00 | Active integration and contract review | Approve dependent implementation packets and integrate accepted changes |
 | L01 | Lossless report inventory integrated | Route ownership, expand compound assertions and resolve edition-specific ledger rows |
-| L02 | Core batch/undo reviewed and integrated9059adc | L02-03 desktop adapter/store implementation active; restart discovery and reconciliation follow |
+| L02 | Core, desktop adapter and dialog store integrated; recovery correction da5a667 independently accepted | Atomic multi-donor grid propagation and durable restart discovery contract underway |
 | L03 | Narrow Unicode QA preview fix integrated; 11 focused tests passed | Terminology and broader QA delivery |
 | L04 | Parser and initial governed TMX service delivery integrated | Concurrent-writer/failure injection, adapter/native and external-consumer gates |
-| L05-L10 | Preparation integrated; PO corrections integrated and 14 tests pass; SDL independent review found 3 blockers, correction active | Further document/QA/variant integration and native gates |
-| L11 | IME guards integrated; native layout defects reproduced; L11-04 correction active | Compact editor allocation and exact-build native IME/scaling |
+| L05-L10 | PO corrections integrated; SDL strict preservation series integrated through5189518 after independent review; UniDic trial recorded | New DB round-trip regression exposes missing language projection; correction active. Terminology implementation and broader document/QA gates remain |
+| L11 | IME guards and compact layout corrections integrated; native1024x720 passes narrow row/footer checks in both orientations | Actual Windows IME, font/scaling/docking and broader native matrix |
 | L12 | Six routes compile; 26 focused tests and core ownership test pass; native create/phase/restart observed | Broader voice workflows and layout acceptance |
 | L13 | Repository protocol and local Git fixture integrated | Identity/reconciliation/authority contracts |
-| L14 | Operations audit returned | Clean consumer validation and supported-platform operational gates |
-| L15 | Baseline/core/voice reviews integrated; specialist SDL review rejected 3 data-preservation defects | Editor store review and eventual rival certification |
+| L14 | Shared palette PR33 merged; consumer adoption under verification | Supported-platform operational gates |
+| L15 | Dialog batch recovery and strict SDL preservation independently accepted within narrow scope | Database/native adapter gates and eventual rival certification |
 
 Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: root compact native build is terminal; warmed `B:\housecat\target-replay` is released. Any next Cargo owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: root owns warmed `B:\housecat\target-replay` for consumer integration and database regression verification. Any next Cargo owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 
@@ -62,3 +62,15 @@ Root theme and Tailwind fixes are verified in the native diagnostic app in Light
 Store8904871 remains unmerged: L15 independently observed111 existing tests pass but5 adversarial tests fail (native authority bypass, queued undo after detach, uncertain handoff, duplicate queued retry session bypass, stale error publication). Evidence/reproducers70797fd integratedf4fd442; L02 correcting. Adapter/API and central registrations remain integrated and validated independently.
 
 SDL correctionc319737 fixes original blockers, but independent review still rejects malformed XML and a synthetic root-wrapper collision. L06 now evaluating a maintained strict XML parser before dependency approval rather than extending ad-hoc quick-xml lexical checks. No SDL production merged. L05 ICU decision record integrated9c74c65; on-device morphological tokenizer evaluation active. Full competitive objective remains open.
+
+## Integration update 2026-09-08: recovery, narrow layout and shared palette
+
+The preceding pending/rejected descriptions are historical. Dialog propagation store and recovery fixes through da5a667 passed independent review: 118 focused tests plus eight adversarial recovery tests, with typecheck. Grid batchPropagate still uses per-target writes; atomic multi-donor grid propagation and full application restart discovery remain mandatory and are being specified by L02.
+
+Strict SDL preservation integrated through5189518 after 23 focused parser tests and independent rejection of15 adversarial XML/payload cases without changing destination bytes. Root added database projection regression07b3534: after fixing test compilation, the real DB reload/no-op export fails because the projection loses source language. This is an open product defect, not an accepted database round-trip. L06 is correcting preserved language/original-file identity across desktop and headless projection; strict validation and byte-exact fixture oracles remain required.
+
+Narrow toolbar8b14f91 passed native1024x720 checks in both source/target orientations: two toolbar rows, one complete multiline fixture row, full Confirm control visible and hit-testable. Evidence and executable hash are in native-progress. This does not establish Windows IME, large-project performance, enlarged-font or full docking acceptance.
+
+Shared-library PR33 merged as2f7f0aedc6bde6215c0f6db99921a2f8357572f0 after all CI checks passed. HouseCat adopted that exact JavaScript and Rust pin in ba860a9. Full frontend suite:58 files/541 tests passed. Production frontend build and locked workspace check passed; existing Vite mixed-import/chunk-size and two headless dead-code warnings remain. Updated instrumented native build is underway to verify retained palette selection after a delayed Enter. Root holds the Cargo lease.
+
+UniDic trial report b88868d is evidence only; no production dictionary dependency or shared recognizer has been adopted. L05 is completing normalization/span-mapping and offline dependency design before the implementation contract is frozen. No full rival match/exceed certification or master merge is claimed.
