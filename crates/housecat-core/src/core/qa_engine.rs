@@ -1164,7 +1164,7 @@ mod tests {
         }
     }
 
-    fn inconsistency_issue<'a>(result: &'a QaResult) -> &'a QaIssue {
+    fn inconsistency_issue(result: &QaResult) -> &QaIssue {
         result
             .issues
             .iter()
@@ -1281,6 +1281,7 @@ mod tests {
     fn check_batch_inconsistency_preview_limits_ascii_and_supplementary_scalars() {
         let engine = QaEngine::new(inconsistency_profile(true));
         let ascii = "a".repeat(31);
+        let exact = "あ".repeat(30);
         let supplementary = "😀".repeat(31);
 
         let ascii_batch = engine.check_batch(&[
@@ -1290,6 +1291,14 @@ mod tests {
         let ascii_message = inconsistency_issue(&ascii_batch.results[0]).message.as_str();
         assert!(ascii_message.contains(&format!("\"{}...\"", "a".repeat(30))));
         assert!(!ascii_message.contains(&format!("\"{}\"", ascii)));
+
+        let exact_batch = engine.check_batch(&[
+            make_segment_with_target("Exact source", &exact),
+            make_segment_with_target("Exact source", "other"),
+        ]);
+        let exact_message = inconsistency_issue(&exact_batch.results[0]).message.as_str();
+        assert!(exact_message.contains(&format!("\"{exact}\"")));
+        assert!(!exact_message.contains("..."));
 
         let supplementary_batch = engine.check_batch(&[
             make_segment_with_target("Emoji source", &supplementary),
