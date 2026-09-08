@@ -11,7 +11,7 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 | Trados | 7a1f17baa80790d03c2559798e85de6b9de72a9d | Corrective c227cf7 independently accepted; integrated1c3b102/6fd6ce8; root42290 passed392 mutations |
 | OmegaT | 6f50691f1068417f2296417219b612bb66e4cee9 | Six independent findings; author correcting workflow/tails/authority/rollback/query/context bindings |
 | Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | Corrective17e95f4 independently accepted; integrated7e9c761/e1905e4; root33072 passed306 mutations |
-| Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Six independent findings; author correcting recovery/tails/quality/corpora/input/reference prerequisites |
+| Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Corrective0eaf06e independently accepted; integrated573a96a/a3ba65d; root28835 passed412 mutations |
 | Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Five independent findings; author correcting team/native/Git/linguistic/recovery protocols |
 | Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Corrective a253544 independently accepted; integrated47451b8/676ccda/1532b1a; root35785 passed549 mutations/17 policy checks |
 | Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Corrective ccd1e5e independently accepted; integrated30e2e10/516adb3; root71879 passed689 mutations |
@@ -52,3 +52,14 @@ is accepted; native fixtures and comparative observations remain outstanding.
 Corrections must preserve all original scope and source locks, add executable
 protocol details and rejection mutations, and return a new immutable commit for
 independent re-review. Do not silently mark unmaterialized fixtures executable.
+
+Transit corrective0eaf06e closed the six original findings. Independent review
+verified explicit original source workflow/fault/boundary coordinates, separate
+36-trial human p95 rank35 and operator resampling, paired gold-unit quality
+uncertainty, durable corrected output/error guards, complete concept/XML recipes,
+exact native Unicode vectors and corrected-reference prerequisites. Original
+source mappings, applicability and all30 IDs remain. Root integrated573a96a and
+a3ba65d; self-test28835 completed successfully:1423 cohorts/412 rejected mutations,
+145 typed edges, zero comparative successes. Retained root log:
+B:\housecat\artifacts\attack\transit-integrated-validation.json. This accepts
+protocol authoring only; fixture acquisition and native comparisons remain open.
