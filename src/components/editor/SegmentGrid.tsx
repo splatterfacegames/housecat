@@ -7,27 +7,26 @@
  * Uses react-window for efficient rendering of large lists.
  */
 
-import { useRef, useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { VariableSizeList as List, type ListChildComponentProps } from 'react-window';
 import AutoSizer from './AutoSizer';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
+import { COMPACT_SEGMENT_GRID_WIDTH, SEGMENT_GRID_COLUMNS } from './segmentGridLayout';
 import type { Segment, GlossaryEntry } from '../../types';
+import { getPropagationUndoCandidate, invokePropagationUndo } from '../../lib/propagationUndo';
 
 // MUI Icons
 
 import { toast } from '../ui/Toast';
-import { GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
+import { Undo2, GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // Estimated row height (for initial render, before measurement)
-const ESTIMATED_ROW_HEIGHT = 80;
+const ESTIMATED_ROW_HEIGHT = 72;
 // Minimum row height
-const MIN_ROW_HEIGHT = 64;
-
-// Row height cache for measured heights
-const rowHeightCache = new Map<string, number>();
+const MIN_ROW_HEIGHT = 56;
 
 interface RowData {
   segments: Segment[];
@@ -35,26 +34,37 @@ interface RowData {
   selectSegment: (index: number) => void;
   measureRow: (index: number, height: number) => void;
   glossaryTerms: GlossaryEntry[];
+  compactColumns: boolean;
 }
 
 /**
  * Virtual row renderer for react-window
  */
 function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
-  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms } = data;
+  const { segments, currentSegmentIndex, selectSegment, measureRow, glossaryTerms, compactColumns } = data;
   const segment = segments[index];
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = index === currentSegmentIndex;
 
-  // Measure row after render
-  useEffect(() => {
-    if (rowRef.current && segment) {
-      const height = rowRef.current.getBoundingClientRect().height;
+  // Observe the natural content box, not react-window's allocated wrapper.
+  // Wrapping, fonts, and glossary decoration can change height without a new
+  // segment object. Disconnect callbacks also cannot measure a replaced row.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row || !segment) return;
+    let observing = true;
+    const measure = () => {
+      if (!observing) return;
+      const height = row.getBoundingClientRect().height;
       if (height > 0) {
         measureRow(index, height);
       }
-    }
-  }, [index, measureRow, segment?.source, segment?.target, segment]);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(row);
+    return () => { observing = false; observer?.disconnect(); };
+  }, [index, measureRow, segment, isSelected, glossaryTerms, compactColumns]);
 
   if (!segment) return null;
 
@@ -68,6 +78,7 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
           isSelected={isSelected}
           onSelect={() => selectSegment(index)}
           glossaryTerms={isSelected ? glossaryTerms : undefined}
+          compactColumns={compactColumns}
         />
       </div>
     </div>
@@ -75,6 +86,8 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
 }
 
 export function SegmentGrid() {
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
   const {
     segments,
     filteredSegments,
@@ -92,10 +105,40 @@ export function SegmentGrid() {
     searchQuery,
     setSearchQuery,
     batchPropagate,
+    undoLastPropagation,
     confirmAllSegments,
     clearAllTargets,
     selectionOwnerToken,
+    pendingUndoOperation,
   } = useEditorStore();
+
+  useEffect(() => {
+    const element = gridRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setAvailableWidth(element.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const compactToolbar = availableWidth > 0 && availableWidth < 900;
+  const narrowToolbar = availableWidth > 0 && availableWidth < 700;
+  const compactColumns = availableWidth > 0 && availableWidth < COMPACT_SEGMENT_GRID_WIDTH;
+  const columns = SEGMENT_GRID_COLUMNS[compactColumns ? 'compact' : 'wide'];
+  const [listOuter, setListOuter] = useState<HTMLDivElement | null>(null);
+  const [listScrollbarWidth, setListScrollbarWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!listOuter) { setListScrollbarWidth(0); return; }
+    let observing = true;
+    const measure = () => {
+      if (observing) setListScrollbarWidth(Math.max(0, listOuter.offsetWidth - listOuter.clientWidth));
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(listOuter);
+    return () => { observing = false; observer?.disconnect(); };
+  }, [listOuter]);
 
   // Calculate segment stats
   const stats = {
@@ -108,13 +151,27 @@ export function SegmentGrid() {
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [isUndoing, setIsUndoing] = useState(false);
+  const undoInFlightRef = useRef(false);
+  const confirmInFlightRef = useRef(false);
+  const clearInFlightRef = useRef(false);
+  const undoOperationRef = useRef(0);
   const batchOperationRef = useRef(0);
+  const batchInFlightRef = useRef(false);
   const confirmOperationRef = useRef(0);
   const clearOperationRef = useRef(0);
   // All aggregate actions mutate the same target domain; any new one
   // supersedes older aggregate UI publications.
   const aggregateConflictRef = useRef(0);
+  useEffect(() => () => {
+    batchOperationRef.current++;
+    undoOperationRef.current++;
+    aggregateConflictRef.current++;
+  }, []);
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
+  const undoCandidate = getPropagationUndoCandidate();
+  const undoDisabled = !undoCandidate || isUndoing || isPropagating || isConfirming || isClearing;
+  const aggregatesBlockedByUndo = isUndoing || Boolean(pendingUndoOperation);
 
   const beginAggregate = (operationRef: { current: number }) => {
     const operationToken = ++operationRef.current;
@@ -142,42 +199,103 @@ export function SegmentGrid() {
 
   // Handle batch propagation
   const handleBatchPropagate = async () => {
+    if (batchInFlightRef.current || undoInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
+    batchInFlightRef.current = true;
     const owner = beginAggregate(batchOperationRef);
     setIsPropagating(true);
     try {
       const result = await batchPropagate();
       if (!ownsAggregate(owner, batchOperationRef)) return;
-      if (result.failed > 0 && result.propagated > 0) {
-        toast.warning(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}; ${result.failed} failed`, {
-          title: 'Batch Propagation Partially Completed',
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else if (result.failed > 0) {
-        toast.error(`Batch propagation failed for ${result.failed} segment${result.failed !== 1 ? 's' : ''}`, {
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else if (result.propagated > 0) {
-        toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
-          title: 'Batch Propagation Complete',
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else {
-        toast.info('No segments to propagate', {
-          title: 'Batch Propagation',
-          dedupeKey: 'segment-batch-propagation',
-        });
+      const options = { dedupeKey: 'segment-batch-propagation' };
+      switch (result.outcome.kind) {
+        case 'applied':
+          toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
+            ...options,
+            title: 'Batch Propagation Complete',
+            duration: 8000,
+            ...(result.propagated > 0 && result.operationId ? { action: {
+              label: 'Undo',
+              onClick: () => {
+                if (!ownsAggregate(owner, batchOperationRef) ||
+                  useEditorStore.getState().lastPropagation?.operationId !== result.operationId) return;
+                void undoLastPropagation(result).catch(error => {
+                  console.error('Grid propagation undo failed:', error);
+                  if (ownsAggregate(owner, batchOperationRef) &&
+                    useEditorStore.getState().lastPropagation?.operationId === result.operationId) {
+                    toast.error('The undo result could not be confirmed. Review the editor before retrying.', {
+                      dedupeKey: 'segment-batch-propagation-undo',
+                    });
+                  }
+                });
+              },
+            } } : {}),
+          });
+          break;
+        case 'conflict':
+          toast.warning('Segments changed before propagation. No targets were changed by this operation.', {
+            ...options, title: 'Batch Propagation Conflict',
+          });
+          break;
+        case 'rejected':
+          toast.error(result.outcome.message, { ...options, title: 'Batch Propagation Rejected' });
+          break;
+        case 'uncertain':
+          toast.warning('The result could not be confirmed. Retry to recover the same operation.', {
+            ...options,
+            title: 'Propagation Result Unconfirmed',
+            duration: 0,
+            action: {
+              label: 'Retry',
+              onClick: () => {
+                if (!ownsAggregate(owner, batchOperationRef) ||
+                  useEditorStore.getState().pendingGridPropagationOperation?.request?.operation_id !== result.operationId) return;
+                void handleBatchPropagate();
+              },
+            },
+          });
+          break;
+        case 'not_dispatched':
+          toast.warning(result.outcome.message, { ...options, title: 'Propagation Not Started' });
+          break;
+        case 'no_targets':
+          toast.info('No segments to propagate', { ...options, title: 'Batch Propagation' });
+          break;
       }
     } catch (err) {
-      console.error('Batch propagation failed:', err);
+      console.error('Batch propagation result unavailable:', err);
       if (!ownsAggregate(owner, batchOperationRef)) return;
-      toast.error('Batch propagation failed', { dedupeKey: 'segment-batch-propagation' });
+      toast.error('Could not confirm the propagation result. Review the editor before retrying.', {
+        dedupeKey: 'segment-batch-propagation',
+      });
     } finally {
-      setIsPropagating(false);
+      batchInFlightRef.current = false;
+      if (owner.operationToken === batchOperationRef.current) setIsPropagating(false);
+    }
+  };
+
+  const handlePropagationUndo = async () => {
+    if (!undoCandidate || undoInFlightRef.current || batchInFlightRef.current ||
+      confirmInFlightRef.current || clearInFlightRef.current) return;
+    const owner = beginAggregate(undoOperationRef);
+    undoInFlightRef.current = true;
+    setIsUndoing(true);
+    try {
+      const result = await invokePropagationUndo(undoCandidate);
+      if (!ownsAggregate(owner, undoOperationRef) || result.kind === 'stale') return;
+      const options = { dedupeKey: 'segment-persistent-propagation-undo' };
+      if (result.kind === 'applied') toast.success(result.message, options);
+      else if (result.kind === 'not_applied' || result.kind === 'rejected') toast.error(result.message, options);
+      else toast.warning(result.message, options);
+    } finally {
+      undoInFlightRef.current = false;
+      if (owner.operationToken === undoOperationRef.current) setIsUndoing(false);
     }
   };
 
   // Handle confirm all
   const handleConfirmAll = async () => {
+    if (undoInFlightRef.current || confirmInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
+    confirmInFlightRef.current = true;
     const owner = beginAggregate(confirmOperationRef);
     setIsConfirming(true);
     try {
@@ -208,16 +326,19 @@ export function SegmentGrid() {
       if (!ownsAggregate(owner, confirmOperationRef)) return;
       toast.error('Batch confirm failed', { dedupeKey: 'segment-batch-confirm' });
     } finally {
+      confirmInFlightRef.current = false;
       setIsConfirming(false);
     }
   };
 
   // Handle clear all targets
   const handleClearAll = async () => {
+    if (undoInFlightRef.current || clearInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
     if (!window.confirm('Are you sure you want to clear ALL translations? This cannot be undone.')) {
       return;
     }
 
+    clearInFlightRef.current = true;
     const owner = beginAggregate(clearOperationRef);
     setIsClearing(true);
     try {
@@ -248,6 +369,7 @@ export function SegmentGrid() {
       if (!ownsAggregate(owner, clearOperationRef)) return;
       toast.error('Clear all failed', { dedupeKey: 'segment-batch-clear' });
     } finally {
+      clearInFlightRef.current = false;
       setIsClearing(false);
     }
   };
@@ -263,6 +385,20 @@ export function SegmentGrid() {
   );
 
   const listRef = useRef<List<RowData>>(null);
+  const attachList = useCallback((list: List<RowData> | null) => {
+    listRef.current = list;
+    // AutoSizer can mount the list later, without rerendering this component.
+    // Child layout measurements precede ref attachment in that commit.
+    list?.resetAfterIndex(0);
+  }, []);
+  // A new width or ordered segment set starts a new, instance-local cache
+  // before children measure. Clearing it in a parent effect discarded the
+  // measurements that child effects had just recorded.
+  const rowHeightCache = useMemo(() => ({
+    segments: filteredSegments,
+    width: availableWidth,
+    heights: new Map<string, number>(),
+  }), [filteredSegments, availableWidth]).heights;
 
   // Get row height from cache or use estimate
   const getRowHeight = useCallback((index: number): number => {
@@ -280,7 +416,7 @@ export function SegmentGrid() {
     // Rough estimate: ~50 chars per line, ~24px per line
     const estimatedLines = Math.ceil(maxLength / 50);
     return Math.max(MIN_ROW_HEIGHT, 40 + estimatedLines * 24);
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Measure and cache row height
   const measureRow = useCallback((index: number, height: number) => {
@@ -293,7 +429,7 @@ export function SegmentGrid() {
       // Reset list cache to re-render with new heights
       listRef.current?.resetAfterIndex(index);
     }
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Scroll to selected segment when it changes
   useEffect(() => {
@@ -302,11 +438,11 @@ export function SegmentGrid() {
     }
   }, [currentSegmentIndex]);
 
-  // Reset height cache when segments change
-  useEffect(() => {
-    rowHeightCache.clear();
+  // Reset react-window's offsets after children populate the new cache; do
+  // not erase those measurements. Unmounted rows retain estimates until seen.
+  useLayoutEffect(() => {
     listRef.current?.resetAfterIndex(0);
-  }, [filteredSegments]);
+  }, [rowHeightCache]);
 
   const statuses = [
     { value: 'all', label: 'All Segments' },
@@ -333,10 +469,12 @@ export function SegmentGrid() {
     selectSegment,
     measureRow,
     glossaryTerms,
+    compactColumns,
   };
 
   return (
     <div
+      ref={gridRef}
       style={{
         height: '100%',
         display: 'flex',
@@ -351,8 +489,9 @@ export function SegmentGrid() {
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
+          alignItems: narrowToolbar ? 'stretch' : 'center',
           justifyContent: 'space-between',
+          flexDirection: narrowToolbar ? 'column' : undefined,
           paddingBottom: 'var(--hc-space-2)',
           marginBottom: 'var(--hc-space-2)',
           borderBottom: '1px solid var(--hc-border)',
@@ -364,8 +503,8 @@ export function SegmentGrid() {
       >
 
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
-          <FilterListOutlinedIcon size={22} style={{ color: 'var(--hc-primary)' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: narrowToolbar ? '0 0 auto' : '1 1 0', width: narrowToolbar ? '100%' : undefined }}>
+          <FilterListOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}
@@ -460,7 +599,19 @@ export function SegmentGrid() {
             >
               {filteredSegments.length} segments
             </span>
-            {stats.total > 0 && (
+            {stats.total > 0 && (compactToolbar ? (
+              <span
+                style={{
+                  fontSize: '12px',
+                  color: 'var(--hc-text-subtle)',
+                  fontWeight: 500,
+                  whiteSpace: 'nowrap',
+                }}
+                title={`${progressPercent}% translated`}
+              >
+                {stats.translated}/{stats.total}
+              </span>
+            ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <div
                   style={{
@@ -490,15 +641,21 @@ export function SegmentGrid() {
                   {progressPercent}%
                 </span>
               </div>
-            )}
+            ))}
           </div>
 
+        </div>
+
+        {/* Search and batch actions share their own row when the dock is narrow. */}
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: narrowToolbar ? 'wrap' : undefined, gap: 'var(--hc-space-2)', minWidth: 0, flex: narrowToolbar ? '1 1 auto' : '0 1 auto', width: narrowToolbar ? '100%' : undefined }}>
           {/* Batch Actions */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 'var(--hc-space-1)',
+              order: 1,
+              flexShrink: 0,
               marginLeft: 'var(--hc-space-1)',
               borderLeft: '1px solid var(--hc-border)',
               paddingLeft: 'var(--hc-space-2)',
@@ -506,12 +663,13 @@ export function SegmentGrid() {
           >
             <button
               onClick={handleBatchPropagate}
-              disabled={isPropagating}
+              disabled={isPropagating || aggregatesBlockedByUndo}
+              aria-label="Propagate all identical segments"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -520,22 +678,40 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isPropagating ? 'not-allowed' : 'pointer',
-                opacity: isPropagating ? 0.5 : 1,
+                cursor: isPropagating || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isPropagating || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Propagate all identical segments"
             >
               <CallSplitOutlinedIcon size={16} />
-              {isPropagating ? '...' : 'Propagate'}
+              {!compactToolbar && (isPropagating ? '...' : 'Propagate')}
+            </button>
+            <button
+              onClick={() => void handlePropagationUndo()}
+              disabled={undoDisabled}
+              aria-label={undoCandidate?.label ?? 'Undo propagation'}
+              title={undoCandidate?.label ?? 'No propagation is available to undo'}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 'var(--hc-space-1)',
+                padding: 'var(--hc-space-1) var(--hc-space-2)', minHeight: compactToolbar ? '32px' : undefined,
+                fontSize: 'var(--hc-text-sm)', whiteSpace: 'nowrap', fontWeight: 500,
+                color: 'var(--hc-primary)', backgroundColor: 'rgba(66, 133, 244, 0.1)',
+                border: 'none', borderRadius: 'var(--hc-radius-full)',
+                cursor: undoDisabled ? 'not-allowed' : 'pointer', opacity: undoDisabled ? 0.5 : 1,
+              }}
+            >
+              <Undo2 size={16} aria-hidden="true" />
+              {isUndoing ? 'Undoing…' : undoCandidate?.kind === 'retry' ? 'Retry Undo' : 'Undo'}
             </button>
             <button
               onClick={handleConfirmAll}
-              disabled={isConfirming}
+              disabled={isConfirming || aggregatesBlockedByUndo}
+              aria-label="Confirm all segments with translations"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -544,22 +720,23 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isConfirming ? 'not-allowed' : 'pointer',
-                opacity: isConfirming ? 0.5 : 1,
+                cursor: isConfirming || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isConfirming || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Confirm all segments with translations"
             >
               <CheckCircleOutlineOutlinedIcon size={16} />
-              {isConfirming ? '...' : 'Confirm All'}
+              {!compactToolbar && (isConfirming ? '...' : 'Confirm All')}
             </button>
             <button
               onClick={handleClearAll}
-              disabled={isClearing}
+              disabled={isClearing || aggregatesBlockedByUndo}
+              aria-label="Clear all translations"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 'var(--hc-space-1)',
-                padding: 'var(--hc-space-1) var(--hc-space-2)',
+                ...(compactToolbar ? { width: '32px', height: '32px', justifyContent: 'center', padding: '8px' } : { padding: 'var(--hc-space-1) var(--hc-space-2)' }),
                 fontSize: 'var(--hc-text-sm)',
                 whiteSpace: 'nowrap',
                 fontWeight: 500,
@@ -568,19 +745,18 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isClearing ? 'not-allowed' : 'pointer',
-                opacity: isClearing ? 0.5 : 1,
+                cursor: isClearing || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isClearing || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Clear all translations (cannot be undone)"
             >
               <DeleteOutlineOutlinedIcon size={16} />
-              {isClearing ? '...' : 'Clear All'}
+              {!compactToolbar && (isClearing ? '...' : 'Clear All')}
             </button>
           </div>
-        </div>
 
         {/* Right: Search */}
-        <div style={{ position: 'relative', width: '288px' }}>
+        <div style={{ position: 'relative', order: 0, flex: '1 1 200px', minWidth: '180px', maxWidth: narrowToolbar ? undefined : '288px' }}>
           <SearchOutlinedIcon
             size={20}
             style={{
@@ -600,8 +776,8 @@ export function SegmentGrid() {
               width: '100%',
               paddingLeft: '44px',
               paddingRight: '16px',
-              paddingTop: '10px',
-              paddingBottom: '10px',
+              paddingTop: '8px',
+              paddingBottom: '8px',
               fontSize: 'var(--hc-text-sm)',
               backgroundColor: 'var(--hc-bg-subtle)',
               border: '1px solid var(--hc-border)',
@@ -611,14 +787,16 @@ export function SegmentGrid() {
             }}
           />
         </div>
+        </div>
       </div>
 
       {/* Segment Table */}
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           backgroundColor: 'var(--hc-bg-surface)',
-          borderRadius: '24px',
+          borderRadius: '12px',
           boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
           border: '1px solid var(--hc-border)',
           overflow: 'hidden',
@@ -628,10 +806,12 @@ export function SegmentGrid() {
       >
         {/* Grid Header */}
         <div
+          data-segment-grid-header
           style={{
             display: 'flex',
             alignItems: 'center',
-            padding: '14px 24px',
+            padding: `8px ${listScrollbarWidth}px 8px 0`,
+            borderLeft: '4px solid transparent',
             backgroundColor: 'var(--hc-bg-subtle)',
             borderBottom: '1px solid var(--hc-border)',
             fontSize: '11px',
@@ -643,15 +823,17 @@ export function SegmentGrid() {
             userSelect: 'none',
           }}
         >
-          <div style={{ width: '120px', flexShrink: 0, textAlign: 'left' }}>ID</div>
-          <div style={{ width: '48px', textAlign: 'center', flexShrink: 0 }}>Status</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Source</div>
-          <div style={{ flex: 1, padding: '0 24px' }}>Target</div>
-          <div style={{ width: '80px', textAlign: 'center', flexShrink: 0 }}>Match</div>
+          <div data-segment-column="id" style={{ width: columns.id, flexShrink: 0, textAlign: 'center' }}>ID</div>
+          <div data-segment-column="status" style={{ width: columns.status, textAlign: 'center', flexShrink: 0 }}>
+            {compactColumns ? <abbr title="Status" style={{ textDecoration: 'none' }}>St.</abbr> : 'Status'}
+          </div>
+          <div data-segment-column="source" style={{ flex: 1, minWidth: 0, padding: `0 ${columns.textPadding}px` }}>Source</div>
+          <div data-segment-column="target" style={{ flex: 1, minWidth: 0, padding: `0 ${columns.textPadding}px` }}>Target</div>
+          <div data-segment-column="match" style={{ width: columns.match, textAlign: 'center', flexShrink: 0 }}>Match</div>
         </div>
 
         {/* Virtualized Segment List */}
-        <div style={{ flex: 1 }}>
+        <div style={{ flex: 1, minHeight: 0 }}>
           {filteredSegments.length === 0 ? (
             <div
               style={{
@@ -671,7 +853,8 @@ export function SegmentGrid() {
             <AutoSizer>
               {({ height, width }) => (
                 <List
-                  ref={listRef}
+                  ref={attachList}
+                  outerRef={setListOuter}
                   height={height}
                   width={width}
                   itemCount={filteredSegments.length}

@@ -1,0 +1,20 @@
+{
+  "operation_id": "10000000-0000-4000-8000-000000000001",
+  "project_id": "20000000-0000-4000-8000-000000000002",
+  "intent": {
+    "kind": "propagation",
+    "source_segment_id": "30000000-0000-4000-8000-000000000003",
+    "source_expected_revision": 4,
+    "scope_file_id": null
+  },
+  "changes": [
+    {
+      "segment_id": "40000000-0000-4000-8000-000000000004",
+      "expected_revision": 7,
+      "patch": {
+        "target": { "set": "Shared translation" },
+        "status": { "set": "draft" }
+      }
+    }
+  ]
+}

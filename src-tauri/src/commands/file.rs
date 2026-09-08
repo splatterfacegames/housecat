@@ -11,7 +11,7 @@ use crate::models::{FileFormat, FileStats, ProjectFile, Segment};
 use crate::parser::{
     detect_format, AndroidXmlParser, BilingualParser, JsonI18nParser, LuaTableParser,
     MarkdownParser, ParsedFile, PoParser, PropertiesParser, ResxParser, SdlXliffParser, SrtParser,
-    TmParser, TmxParser, VttParser, XliffParser, XlsxParser, YamlParser,
+    VttParser, XliffParser, XlsxParser, YamlParser,
 };
 
 use super::AppState;
@@ -258,7 +258,8 @@ pub async fn export_file(
         .ok_or("File not found")?;
 
     // Convert to ParsedFile
-    let mut parsed = parsed_file_from_database(&file_info, &segments);
+    let mut parsed =
+        parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
     // Formats that rewrite strings in place need the imported file as a template,
     // so untranslated lines and non-translatable fields survive the export.
     if format_needs_source_template(&format) {
@@ -350,70 +351,20 @@ fn format_needs_source_template(format: &str) -> bool {
     )
 }
 
-fn parsed_segment_to_model(
-    file_id: Uuid,
-    project_id: Uuid,
-    index: u32,
-    parsed: &crate::parser::ParsedSegment,
-) -> Segment {
-    let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
-    segment.target = parsed.target.clone();
-    if !parsed.target.is_empty() {
-        segment.status = crate::models::SegmentStatus::Translated;
-    }
-    if let Some(state) = &parsed.state {
-        segment.metadata.state_qualifier = Some(state.clone());
-        segment
-            .metadata
-            .properties
-            .insert("state".to_string(), state.clone());
-    }
-    if let Some(ctx) = &parsed.context {
-        segment.metadata.resname = Some(ctx.clone());
-    }
-    segment.metadata.original_id = parsed.id.clone();
-    segment.metadata.max_length = parsed.max_length;
-    segment
-        .metadata
-        .properties
-        .extend(parsed.properties.clone());
-    segment.notes = parsed
-        .notes
-        .iter()
-        .map(|note| crate::models::SegmentNote::new(note.clone(), crate::models::NoteType::Comment))
-        .collect();
-    segment
-}
+use housecat_core::parser::parsed_segment_to_model;
+#[cfg(test)]
+use housecat_core::parser::model_to_parsed_segment;
 
-fn model_to_parsed_segment(segment: &Segment) -> crate::parser::ParsedSegment {
-    let mut properties = segment.metadata.properties.clone();
-    let explicit_state = properties.remove("state");
-    let state = segment.metadata.state_qualifier.clone().or(explicit_state);
-    crate::parser::ParsedSegment {
-        id: segment.metadata.original_id.clone(),
-        source: segment.source.clone(),
-        target: segment.target.clone(),
-        state,
-        notes: segment.notes.iter().map(|n| n.content.clone()).collect(),
-        context: segment.metadata.resname.clone(),
-        max_length: segment.metadata.max_length,
-        speaker: None,
-        properties,
-    }
-}
-
-fn parsed_file_from_database(file_info: &ProjectFile, segments: &[Segment]) -> ParsedFile {
-    ParsedFile {
-        segments: segments.iter().map(model_to_parsed_segment).collect(),
-        source_lang: None,
-        target_lang: None,
-        format: file_info.format,
-        metadata: crate::parser::FileMetadata {
-            original_file: Some(file_info.filename.clone()),
-            properties: file_info.metadata.clone(),
-            ..Default::default()
-        },
-    }
+fn parsed_file_from_database(
+    file_info: &ProjectFile,
+    segments: &[Segment],
+) -> crate::parser::ParserResult<ParsedFile> {
+    crate::parser::segments_to_parsed_file(
+        segments,
+        file_info.format,
+        &file_info.filename,
+        &file_info.metadata,
+    )
 }
 
 /// Serialize a parsed file with the writer matching `format`
@@ -476,110 +427,22 @@ pub async fn import_tmx(
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&file_path);
 
-    // Emit parsing started
-    let _ = window.emit(
-        "tm-import-progress",
-        TmImportProgress {
-            processed: 0,
-            total: 0,
-            percentage: 0,
-            message: "Parsing TMX file...".to_string(),
-        },
-    );
-
-    let parsed = TmxParser::new()
-        .parse_file(&path)
-        .map_err(|e| e.to_string())?;
-    let total = parsed.units.len();
-
-    // Emit parsing complete
-    let _ = window.emit(
-        "tm-import-progress",
-        TmImportProgress {
-            processed: 0,
-            total,
-            percentage: 5,
-            message: format!("Parsed {total} translation units"),
-        },
-    );
-
-    // Convert to internal format in batches with progress
-    let batch_size = 500;
-    let mut all_tus: Vec<crate::models::TranslationUnit> = Vec::with_capacity(total);
-
-    for (i, tu) in parsed.units.iter().enumerate() {
-        all_tus.push(crate::models::TranslationUnit::new(
-            tm_uuid,
-            crate::models::LanguageCode::new_unchecked(&tu.source_lang),
-            crate::models::LanguageCode::new_unchecked(&tu.target_lang),
-            tu.source.clone(),
-            tu.target.clone(),
-        ));
-
-        // Emit progress every batch_size units
-        if (i + 1) % batch_size == 0 || i + 1 == total {
-            let percentage = ((i + 1) as f64 / total as f64 * 45.0 + 5.0) as u8; // 5-50%
-            let _ = window.emit(
-                "tm-import-progress",
-                TmImportProgress {
-                    processed: i + 1,
-                    total,
-                    percentage,
-                    message: format!("Converting {} of {} units...", i + 1, total),
-                },
-            );
-        }
-    }
-
-    // Emit inserting started
-    let _ = window.emit(
-        "tm-import-progress",
-        TmImportProgress {
-            processed: total,
-            total,
-            percentage: 50,
-            message: "Inserting into database...".to_string(),
-        },
-    );
-
-    let repo = crate::db::TmRepository::new(&state.db);
-
-    // Insert in batches with progress
-    let mut inserted = 0;
-    for chunk in all_tus.chunks(batch_size) {
-        repo.bulk_insert_tus(chunk).map_err(|e| e.to_string())?;
-        inserted += chunk.len();
-
-        let percentage = (50.0 + (inserted as f64 / total as f64 * 50.0)) as u8; // 50-100%
-        let _ = window.emit(
-            "tm-import-progress",
-            TmImportProgress {
-                processed: inserted,
-                total,
-                percentage,
-                message: format!("Inserted {inserted} of {total} units..."),
-            },
-        );
-    }
-
-    // Emit complete
-    let _ = window.emit(
-        "tm-import-progress",
-        TmImportProgress {
-            processed: total,
-            total,
-            percentage: 100,
-            message: format!("Import complete: {total} units added"),
-        },
-    );
-
-    Ok(total)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::tmx_io::import_tmx(
+            &db, tm_uuid, &path,
+            Some(&|progress| {
+                let _ = window.emit("tm-import-progress", TmImportProgress {
+                    processed: progress.processed, total: progress.total,
+                    percentage: progress.percentage, message: progress.message,
+                });
+            }),
+        ).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-/// Import any supported bilingual file (spreadsheet, XLIFF, PO, ...) into a TM.
-///
-/// Rows without a translation are skipped, so a partially translated
-/// spreadsheet can be used to pre-translate a project.
 #[tauri::command]
 pub async fn import_bilingual_to_tm(
     state: State<'_, AppState>,
@@ -669,49 +532,13 @@ pub async fn export_tmx(
     let tm_uuid = Uuid::parse_str(&tm_id).map_err(|e| e.to_string())?;
     let path = PathBuf::from(&output_path);
 
-    let repo = crate::db::TmRepository::new(&state.db);
-    let tm = repo
-        .get_tm(&tm_uuid)
-        .map_err(|e| e.to_string())?
-        .ok_or("TM not found")?;
-
-    // Get all TUs (simplified - would need pagination for large TMs)
-    let tus = repo
-        .get_tus_for_fuzzy(
-            &[tm_uuid],
-            tm.source_lang.as_str(),
-            tm.target_lang.as_str(),
-            0,
-            100000,
-        )
-        .map_err(|e| e.to_string())?;
-
-    let parsed_tm = crate::parser::ParsedTm {
-        units: tus
-            .iter()
-            .map(|tu| crate::parser::ParsedTu {
-                source: tu.source.clone(),
-                target: tu.target.clone(),
-                source_lang: tu.source_lang.to_string(),
-                target_lang: tu.target_lang.to_string(),
-                creation_date: Some(tu.created_at.to_rfc3339()),
-                created_by: tu.created_by.clone(),
-                change_date: Some(tu.modified_at.to_rfc3339()),
-                properties: std::collections::HashMap::new(),
-            })
-            .collect(),
-        source_lang: Some(tm.source_lang.to_string()),
-        target_lang: Some(tm.target_lang.to_string()),
-        metadata: crate::parser::TmMetadata {
-            creation_tool: Some("HouseCat".to_string()),
-            src_lang: Some(tm.source_lang.to_string()),
-            ..Default::default()
-        },
-    };
-
-    TmxParser::new()
-        .write_file(&path, &parsed_tm)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        housecat_core::services::tmx_io::export_tmx(&db, tm_uuid, &path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -796,7 +623,7 @@ mod tests {
         segment_repo.bulk_insert_segments(&[model]).unwrap();
         let loaded_file = project_repo.get_file(&file.id).unwrap().unwrap();
         let loaded_segments = segment_repo.list_segments_by_file(&file.id).unwrap();
-        let mut export = parsed_file_from_database(&loaded_file, &loaded_segments);
+        let mut export = parsed_file_from_database(&loaded_file, &loaded_segments).unwrap();
         // This is the legacy-row recovery performed by export_file.
         export
             .metadata
@@ -838,5 +665,70 @@ mod tests {
         let (template, recovered) = export_template_for_file(&file, dir.path(), "srt").unwrap();
         assert_eq!(template, "persisted import\n");
         assert!(recovered.is_none());
+    }
+
+    #[test]
+    fn sdlxliff_database_projection_preserves_noop_and_exact_target_edit() {
+        const SOURCE: &str = include_str!("../../../tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff");
+        const EDITED: &str = include_str!("../../../tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.single-edit.sdlxliff");
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("fixture.sdlxliff");
+        std::fs::write(&source_path, SOURCE).unwrap();
+        let parsed = parse_file_by_format(&source_path, FileFormat::SdlXliff).unwrap();
+        let db = crate::db::Database::in_memory().unwrap();
+        let project = crate::models::Project::new(
+            "SDL database roundtrip".into(),
+            crate::models::LanguageCode::new_unchecked("en-US"),
+            crate::models::LanguageCode::new_unchecked("ja-JP"),
+            dir.path().to_path_buf(),
+        );
+        let projects = ProjectRepository::new(&db);
+        projects.create_project(&project).unwrap();
+        let file = ProjectFile {
+            id: Uuid::new_v4(), project_id: project.id,
+            filename: "renamed-in-database.sdlxliff".into(), format: FileFormat::SdlXliff,
+            relative_path: "fixture.sdlxliff".into(),
+            imported_at: chrono::Utc::now(), modified_at: chrono::Utc::now(),
+            stats: FileStats::default(), metadata: parsed.metadata.properties.clone(),
+        };
+        projects.add_file(&file).unwrap();
+        let rows: Vec<_> = parsed.segments.iter().enumerate()
+            .map(|(i, segment)| parsed_segment_to_model(file.id, project.id, i as u32, segment)).collect();
+        let segments = SegmentRepository::new(&db);
+        segments.bulk_insert_segments(&rows).unwrap();
+        // The imported template, not the current source on disk, is authoritative.
+        std::fs::write(&source_path, "changed after import").unwrap();
+        let loaded_file = projects.get_file(&file.id).unwrap().unwrap();
+        let loaded_rows = segments.list_segments_by_file(&file.id).unwrap();
+        let output = parsed_file_from_database(&loaded_file, &loaded_rows).unwrap();
+        assert_eq!(output.source_lang, parsed.source_lang);
+        assert_eq!(output.target_lang, parsed.target_lang);
+        assert_eq!(output.metadata.original_file.as_deref(), Some("client/source/readme.txt"));
+        assert_eq!(output.segments[0].state, parsed.segments[0].state);
+        assert_eq!(output.segments[0].notes, parsed.segments[0].notes);
+        assert_eq!(
+            output.segments[0].properties.get("housecat:sdl-binding:v1"),
+            parsed.segments[0].properties.get("housecat:sdl-binding:v1"),
+        );
+        assert!(output.metadata.properties.contains_key("source_template"));
+        assert!(output
+            .metadata
+            .properties
+            .contains_key("housecat:sdl-file-identity:v1"));
+        let out = dir.path().join("result.sdlxliff");
+        write_parsed_file(&out, "sdlxliff", &output).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), SOURCE);
+        let expected = SdlXliffParser::new().parse_bytes(EDITED.as_bytes()).unwrap();
+        let edited_index = parsed.segments.iter().zip(&expected.segments)
+            .position(|(before, after)| before.target != after.target).unwrap();
+        segments.update_segment_target(
+            &loaded_rows[edited_index].id,
+            &expected.segments[edited_index].target,
+            loaded_rows[edited_index].status,
+        ).unwrap();
+        let edited_rows = segments.list_segments_by_file(&file.id).unwrap();
+        let edited_output = parsed_file_from_database(&loaded_file, &edited_rows).unwrap();
+        write_parsed_file(&out, "sdlxliff", &edited_output).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), EDITED);
     }
 }

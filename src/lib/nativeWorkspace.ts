@@ -3,7 +3,9 @@ import { createHousecatWindowHost, isSecondaryHostRoute, type HousecatWindowHost
 import { createEditorSession, createTauriEditorSessionTransport, type EditorIntent, type EditorSelection, type EditorSelectionIds, type EditorSessionTransport } from './editorSession';
 import { registerEditorAuthority, type EditorAuthority } from './editorAuthority';
 import { registerBeforeProjectTransition, useProjectStore, type ProjectTransition } from '../stores/projectStore';
-import { settleEditorWrites, useEditorStore } from '../stores/editorStore';
+import { registerEditorNativeBindingProvider, settleEditorCloseWrites, settleEditorWrites, useEditorStore } from '../stores/editorStore';
+import type { EditorNativeBindingProvider } from '../stores/editorStore';
+import type { NativeWindowHostBinding } from '../types/batchOperation';
 import { segmentApi } from './api';
 
 const WORKSPACE_PANEL = 'housecat.workspace';
@@ -13,12 +15,15 @@ export interface NativeWorkspaceDomain {
   subscribe(listener: () => void): () => void;
   connectProject(projectId: string): Promise<void>;
   hydrateSelection(projectId: string, selection: EditorSelectionIds | null, current: () => boolean): Promise<void>;
+  recoverBatchOperations(projectId: string, binding: NativeWindowHostBinding, current: () => boolean): Promise<void>;
   refreshCommitted(): Promise<void>;
   executeIntent(intent: EditorIntent, expected: EditorSelection, current: () => boolean): Promise<void>;
   flushDraft(): Promise<boolean>;
+  flushForClose(): Promise<boolean>;
   isDirty(): boolean;
   registerBeforeTransition(callback: (transition: ProjectTransition) => Promise<void>): () => void;
   registerAuthority(authority: EditorAuthority): () => void;
+  registerNativeBindingProvider(provider: EditorNativeBindingProvider): () => void;
 }
 export interface NativeWorkspaceOptions extends Pick<HousecatWindowHostOptions, 'panelIds' | 'secondary' | 'search' | 'captureLayout' | 'createHost'> {
   domain?: NativeWorkspaceDomain;
@@ -27,11 +32,22 @@ export interface NativeWorkspaceOptions extends Pick<HousecatWindowHostOptions, 
   refreshIntervalMs?: number;
 }
 export interface NativeWorkspaceState {
-  host: WindowHostSession | null; ready: boolean; busy: boolean; error: string | null; ownsWorkspace: boolean;
+  host: WindowHostSession | null;
+  ready: boolean;
+  busy: boolean;
+  error: string | null;
+  ownsWorkspace: boolean;
+  acceptedWorkspace: boolean;
+  writableWorkspace: boolean;
 }
 const sameSelection = (a: EditorSelectionIds, b: EditorSelectionIds) => a.fileId === b.fileId && a.segmentId === b.segmentId;
 class CommittedHydrationChanged extends Error {
   constructor() { super('Editor context changed during committed hydration'); }
+}
+class NativeHydrationReplaced extends Error {
+  constructor(readonly selection: EditorSelectionIds, readonly fileChanged: boolean) {
+    super('Native hydration was replaced by a newer editor selection');
+  }
 }
 
 /** DB-only hydration: no authority bypass is opened while requests are in flight. */
@@ -104,6 +120,8 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
   }
   return {
     snapshot, hydrateSelection,
+    recoverBatchOperations: (projectId, binding, current) =>
+      useEditorStore.getState().recoverBatchOperations(projectId, binding, current),
     subscribe(listener) { const project = useProjectStore.subscribe(listener); const editor = useEditorStore.subscribe(listener); return () => { project(); editor(); }; },
     connectProject: async projectId => {
       await useProjectStore.getState().openProject(projectId);
@@ -123,8 +141,11 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     // the normal case.
     flushDraft: async () => await settleEditorWrites() &&
       (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
+    flushForClose: async () => await settleEditorCloseWrites() &&
+      (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
     isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
+    registerNativeBindingProvider: registerEditorNativeBindingProvider,
     async executeIntent(intent, expected, current) {
       const assertExpected = () => {
         if (!current() || !sameSelection(snapshot().selection, expected)) throw new Error('Editor ownership or selection changed');
@@ -168,6 +189,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let editorSession: ReturnType<typeof createEditorSession> | null = null;
   let hydrated = false;
   let rendered = false;
+  let recovered = false;
   let initializing = false;
   let executingIntent = false;
   let revision = 0;
@@ -178,7 +200,16 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let closing: Promise<void> | null = null;
   let loggingOut: Promise<void> | null = null;
   let closeRequested = false;
+  let closeRecoveryDrain = false;
+  let closeRelease = false;
   let retrying: Promise<void> | null = null;
+  let recoveryEpoch = 0;
+  let recoveryAttempt: { epoch: number; promise: Promise<void> } | null = null;
+  let hydrationObservation: {
+    version: number;
+    initial: EditorSelectionIds;
+    latest: EditorSelectionIds | null;
+  } | null = null;
   let localError: string | null = null;
   let ownershipStop: (() => void) | null = null;
   let selectionStop: (() => void) | null = null;
@@ -186,21 +217,38 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let lastSnapshot = domain.snapshot();
   const stops: Array<() => void> = [];
   const listeners = new Set<() => void>();
-  let state: NativeWorkspaceState = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
+  let state: NativeWorkspaceState = {
+    host: null, ready: false, busy: false, error: null, ownsWorkspace: false,
+    acceptedWorkspace: false, writableWorkspace: false,
+  };
   const owns = () => !!boundHost?.ownedPanelIds.includes(WORKSPACE_PANEL);
-  const connected = () => !disposed && rendered && hydrated && coordinator.getState().ready && !domain.snapshot().transitioning;
-  const canEdit = () => connected() && owns() && !coordinator.getState().busy && !closeRequested;
+  const accepted = () => !disposed && rendered && hydrated && coordinator.getState().ready && !domain.snapshot().transitioning;
+  const writableOwner = () => accepted() && owns() && recovered;
+  // Save authority survives the already-authorized handoff/close flush. New
+  // edits still require an idle, accepted workspace through canEdit().
+  const canSave = () => !disposed && hydrated && coordinator.getState().ready && owns() && recovered;
+  // A non-owner remains a readable shell. An owner is not ready until its
+  // accepted native identity has completed durable recovery.
+  const connected = () => accepted() && (!owns() || recovered);
+  const canEdit = () => writableOwner() && !coordinator.getState().busy && !closeRequested;
   const coordinator = createHousecatWindowHost({ ...options, secondary,
     connectProject: projectId => domain.connectProject(projectId),
     isDraftDirty: () => domain.isDirty(),
     async flushDraft() {
+      if (closeRecoveryDrain) throw new Error('Native workspace is closing');
       if (!hydrated) {
+        if (closeRelease) return domain.flushForClose();
         if (closeRequested && !domain.isDirty()) return true;
         throw new Error(closeRequested ? 'Save or recover the current draft before closing' : 'Native workspace is still hydrating');
       }
+      if (closeRelease) {
+        const saved = await domain.flushForClose();
+        if (saved && !domain.isDirty() && connected()) await editorSession?.publishSelection();
+        return saved;
+      }
       if (!owns()) return !domain.isDirty();
       const saved = await domain.flushDraft();
-      if (saved && !domain.isDirty()) await editorSession?.publishSelection();
+      if (saved && !domain.isDirty() && connected()) await editorSession?.publishSelection();
       return saved;
     },
   });
@@ -208,12 +256,64 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     if (disposed) return;
     const host = coordinator.getState();
     state = { host: host.host, ready: connected(), busy: host.busy || !!closing || domain.snapshot().transitioning,
-      error: localError ?? host.error, ownsWorkspace: owns() };
+      error: localError ?? host.error, ownsWorkspace: owns(),
+      acceptedWorkspace: accepted() && owns(), writableWorkspace: writableOwner() };
     for (const listener of listeners) listener();
   }
   function fail(error: unknown) { if (!disposed) { localError = error instanceof Error ? error.message : String(error); publish(); } }
+  function invalidateRecoveryAttempt() {
+    recoveryEpoch++;
+    recoveryAttempt = null;
+  }
+  function invalidateRecovery() {
+    invalidateRecoveryAttempt();
+    recovered = false;
+  }
+  function bindingFor(host: WindowHostSession): NativeWindowHostBinding {
+    const identity = host.identity;
+    return Object.freeze({
+      app_id: identity.appId,
+      project_id: identity.projectId,
+      session_id: identity.sessionId,
+      window_id: identity.windowId,
+      generation: identity.generation,
+    });
+  }
+  function recoverOwnedWorkspace(): Promise<void> {
+    const host = boundHost;
+    if (!host || !accepted() || !owns() || closeRequested || coordinator.getState().busy) {
+      return Promise.reject(new Error('Native workspace recovery is unavailable'));
+    }
+    const epoch = recoveryEpoch;
+    if (recoveryAttempt?.epoch === epoch) return recoveryAttempt.promise;
+    const binding = bindingFor(host);
+    const selection = domain.snapshot().selection;
+    const current = () => {
+      const identity = host.identity;
+      const snapshot = domain.snapshot();
+      return !disposed && boundHost === host && recoveryEpoch === epoch && accepted() && owns() &&
+        !closeRequested && !coordinator.getState().busy &&
+        snapshot.projectId === binding.project_id && sameSelection(snapshot.selection, selection) &&
+        identity.appId === binding.app_id && identity.projectId === binding.project_id &&
+        identity.sessionId === binding.session_id && identity.windowId === binding.window_id &&
+        identity.generation === binding.generation;
+    };
+    recovered = false;
+    publish();
+    const attempt = { epoch, promise: Promise.resolve() };
+    attempt.promise = (async () => {
+      await domain.recoverBatchOperations(binding.project_id, binding, current);
+      if (!current()) return;
+      recovered = true;
+      publish();
+    })().finally(() => {
+      if (recoveryAttempt === attempt) recoveryAttempt = null;
+    });
+    recoveryAttempt = attempt;
+    return attempt.promise;
+  }
   function clearBinding() {
-    revision++; hydrationRevision++; hydrated = false; rendered = false;
+    revision++; hydrationRevision++; invalidateRecovery(); hydrated = false; rendered = false;
     ownershipStop?.(); ownershipStop = null; selectionStop?.(); selectionStop = null;
     editorSession?.dispose(); editorSession = null; boundHost = null;
   }
@@ -221,19 +321,61 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     const host = boundHost;
     if (!host) return Promise.resolve();
     const version = ++hydrationRevision;
+    const observation = {
+      version,
+      initial: { ...domain.snapshot().selection },
+      latest: null as EditorSelectionIds | null,
+    };
+    hydrationObservation = observation;
     hydrated = false; publish();
     const current = () => !disposed && boundHost === host && version === hydrationRevision;
     hydration = (async () => {
-      // Older polling results must settle before the new ownership baseline is read.
-      if (refresh) await refresh.catch(() => {});
-      if (!current()) return;
-      await domain.hydrateSelection(host.identity.projectId, selection, current);
-      if (!current()) return;
-      hydrated = true; localError = null; publish();
-      if (connected() && owns()) await editorSession?.publishSelection();
+      try {
+        // Older polling results must settle before the new ownership baseline is read.
+        if (refresh) await refresh.catch(() => {});
+        if (!current()) return;
+        await domain.hydrateSelection(host.identity.projectId, selection, current);
+        if (!current()) return;
+        hydrated = true; localError = null; publish();
+        if (connected() && owns()) await editorSession?.publishSelection();
+      } catch (error) {
+        if (current() && observation.latest && !sameSelection(observation.latest, observation.initial)) {
+          throw new NativeHydrationReplaced(
+            observation.latest,
+            observation.latest.fileId !== observation.initial.fileId,
+          );
+        }
+        throw error;
+      } finally {
+        if (hydrationObservation === observation) hydrationObservation = null;
+      }
     })();
-    void hydration.catch(error => { if (current()) fail(error); });
+    void hydration.catch(error => {
+      if (current() && !(error instanceof NativeHydrationReplaced)) fail(error);
+    });
     return hydration;
+  }
+  function hydrateAndRecover(selection: EditorSelectionIds | null): Promise<void> {
+    invalidateRecovery();
+    const host = boundHost;
+    const epoch = recoveryEpoch;
+    const current = () => !disposed && !!host && boundHost === host && recoveryEpoch === epoch;
+    return (async () => {
+      try { await hydrate(selection); }
+      catch (error) {
+        if (error instanceof NativeHydrationReplaced && current()) {
+          await hydrateAndRecover(error.fileChanged ? null : error.selection);
+        }
+        return; // hydrate() reports other failures only against its own host/version.
+      }
+      if (!current()) return;
+      try { await recoverOwnedWorkspace(); }
+      catch { return; }
+      if (current() && connected() && owns()) {
+        try { await editorSession?.publishSelection(); }
+        catch (error) { if (current()) fail(error); }
+      }
+    })();
   }
   function bind(host: WindowHostSession) {
     clearBinding(); boundHost = host;
@@ -256,8 +398,14 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     let wasOwner = owns();
     ownershipStop = host.subscribeOwnedPanels(() => {
       if (!current()) return;
-      const owner = owns(); const gained = owner && !wasOwner; wasOwner = owner;
-      if (gained && !initializing) void hydrate(session.getSelection() ?? domain.snapshot().selection).catch(() => {});
+      const owner = owns();
+      const gained = owner && !wasOwner;
+      const lost = !owner && wasOwner;
+      wasOwner = owner;
+      if (lost) invalidateRecovery();
+      if (gained && !initializing) {
+        void hydrateAndRecover(session.getSelection() ?? domain.snapshot().selection);
+      }
       publish();
     });
     initialization = (async () => {
@@ -271,8 +419,15 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     })();
     void initialization.catch(error => { if (current()) { initializing = false; fail(error); } });
   }
+  let hostWasBusy = false;
   function onHostChange() {
-    const host = coordinator.getState().host;
+    const coordinatorState = coordinator.getState();
+    // A handoff invalidates any in-flight recovery continuation, but a
+    // previously converged owner retains save authority long enough for the
+    // handoff guard to flush its draft.
+    if (coordinatorState.busy && !hostWasBusy) invalidateRecoveryAttempt();
+    hostWasBusy = coordinatorState.busy;
+    const host = coordinatorState.host;
     if (host !== boundHost) { if (host) bind(host); else clearBinding(); }
     publish();
   }
@@ -283,13 +438,28 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   }
   function onDomainChange() {
     const next = domain.snapshot(); const previous = lastSnapshot; lastSnapshot = next;
+    const selectionChanged = !sameSelection(next.selection, previous.selection);
+    if (!hydrated && selectionChanged && hydrationObservation?.version === hydrationRevision) {
+      hydrationObservation.latest = { ...next.selection };
+    }
+    if (next.projectId !== previous.projectId) invalidateRecovery();
+    else if (next.transitioning !== previous.transitioning) invalidateRecoveryAttempt();
     publish();
     if (!secondary && (next.projectId !== previous.projectId || (previous.transitioning && !next.transitioning))) {
       void reconcileProject().catch(fail);
     }
-    if (connected() && owns() && !executingIntent) {
+    // hydrate() closes `hydrated` before it asks the store to clear and set the
+    // selected row. Ignore those synchronous notifications; once hydration
+    // settles recoverOwnedWorkspace captures the final resulting selection.
+    if (!recovered && hydrated && selectionChanged && owns() && rendered && coordinator.getState().ready &&
+      !next.transitioning && !initializing) {
+      // The store intentionally rejects a recovery whose file/selection
+      // context changed. Begin a fresh hydrate/recovery cycle for that current
+      // context so the unchanged host cannot remain stuck in `recovering`.
+      void hydrateAndRecover(next.selection.fileId !== previous.selection.fileId ? null : next.selection);
+    } else if (connected() && owns() && !executingIntent) {
       if (next.selection.fileId !== previous.selection.fileId) void hydrate(null).catch(() => {});
-      else if (!sameSelection(next.selection, previous.selection)) void editorSession?.publishSelection().catch(fail);
+      else if (selectionChanged) void editorSession?.publishSelection().catch(fail);
     }
   }
   async function refreshCommitted() {
@@ -302,7 +472,19 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   function start(): Promise<void> {
     if (disposed) return Promise.reject(new Error('Native workspace is disposed'));
     return started ??= (async () => {
-      stops.push(domain.registerAuthority({ canEdit, canSave: () => !disposed && hydrated && coordinator.getState().ready && owns() }));
+      stops.push(domain.registerAuthority({ canEdit, canSave }));
+      stops.push(domain.registerNativeBindingProvider(() => {
+        const host = boundHost;
+        if (!host || !connected() || !owns() || coordinator.getState().busy || closeRequested || closing) return null;
+        const identity = host.identity;
+        return {
+          app_id: identity.appId,
+          project_id: identity.projectId,
+          session_id: identity.sessionId,
+          window_id: identity.windowId,
+          generation: identity.generation,
+        };
+      }));
       stops.push(domain.registerBeforeTransition(coordinator.beforeProjectTransition));
       stops.push(coordinator.subscribe(onHostChange));
       stops.push(domain.subscribe(onDomainChange));
@@ -319,6 +501,10 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     if (disposed || !host || boundHost !== host || !rendered || !hydrated) return;
     await coordinator.acknowledgeReady();
     await hydration;
+    if (accepted() && owns()) {
+      try { await recoverOwnedWorkspace(); }
+      catch { /* The store publishes a distinct persistent recovery failure. */ }
+    }
     if (connected() && owns()) await editorSession?.publishSelection();
     publish();
   }
@@ -333,6 +519,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     retrying = (async () => {
       await initialization.catch(() => {});
       if (disposed) return;
+      invalidateRecovery();
       localError = null;
       if (boundHost && editorSession) {
         const host = boundHost;
@@ -354,22 +541,55 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     })();
     return retrying.catch(error => { fail(error); throw error; }).finally(() => { retrying = null; });
   }
+  function retryRecovery(): Promise<void> {
+    if (recoveryAttempt?.epoch === recoveryEpoch) return recoveryAttempt.promise;
+    if (disposed || closeRequested || coordinator.getState().busy || domain.snapshot().transitioning ||
+      !accepted() || !owns()) return Promise.reject(new Error('Native workspace recovery is unavailable'));
+    return recoverOwnedWorkspace();
+  }
   function requestClose(): Promise<void> {
     if (loggingOut) return Promise.reject(new Error('Account logout is still pending'));
     if (closing) return closing;
+    const activeRecovery = recoveryAttempt?.promise ?? null;
+    let restartInterruptedRecovery = false;
     closeRequested = true;
+    closeRecoveryDrain = true;
+    invalidateRecoveryAttempt();
     closing = (async () => {
+      await activeRecovery?.catch(() => {});
+      if (disposed) return;
+      closeRecoveryDrain = false;
+      closeRelease = true;
       const host = boundHost;
-      if (host?.identity.secondary && coordinator.getState().ready && hydrated) await coordinator.returnToMain();
-      else {
-        if (host && !host.identity.secondary) await coordinator.endSessionForClose();
-        else if (domain.isDirty()) throw new Error('Save or recover the current draft before closing');
-        await options.destroyWindow();
+      try {
+        if (host?.identity.secondary && coordinator.getState().ready && hydrated) await coordinator.returnToMain();
+        else {
+          if (host && !host.identity.secondary) await coordinator.endSessionForClose();
+          else if (!await domain.flushForClose() || domain.isDirty()) {
+            throw new Error('Save or recover the current draft before closing');
+          }
+          await options.destroyWindow();
+        }
+      } finally {
+        closeRelease = false;
       }
       dispose();
     })();
     publish();
-    return closing.catch(error => { fail(error); throw error; }).finally(() => { closing = null; closeRequested = false; publish(); });
+    return closing.catch(error => {
+      restartInterruptedRecovery = Boolean(activeRecovery);
+      fail(error);
+      throw error;
+    }).finally(() => {
+      closing = null;
+      closeRequested = false;
+      closeRecoveryDrain = false;
+      closeRelease = false;
+      publish();
+      if (restartInterruptedRecovery && !disposed && accepted() && owns()) {
+        void recoverOwnedWorkspace().catch(() => {});
+      }
+    });
   }
   function requestLogout(finishLogout: () => void): Promise<void> {
     if (loggingOut) return loggingOut;
@@ -377,6 +597,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     if (secondary) return Promise.reject(new Error('Return to the main window to log out'));
     if (!boundHost && domain.snapshot().projectId) return Promise.reject(new Error('Wait for the project session before logging out'));
     closeRequested = true;
+    invalidateRecoveryAttempt();
     loggingOut = (async () => {
       const host = boundHost;
       try {
@@ -396,9 +617,10 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     disposed = true; if (timer) clearInterval(timer); window.removeEventListener('focus', onFocus);
     for (const stop of stops.splice(0)) stop();
     clearBinding(); coordinator.dispose(); listeners.clear();
-    state = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
+    state = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false,
+      acceptedWorkspace: false, writableWorkspace: false };
   }
-  return { start, dispose, retry, acknowledgeReady, dispatchIntent, requestClose, requestLogout, refreshCommitted,
+  return { start, dispose, retry, retryRecovery, acknowledgeReady, dispatchIntent, requestClose, requestLogout, refreshCommitted,
     clearError() { localError = null; coordinator.clearError(); publish(); },
     /** Move a panel into its own native window. Guarded like every other
         ownership operation: the draft is flushed first and a stale shell is

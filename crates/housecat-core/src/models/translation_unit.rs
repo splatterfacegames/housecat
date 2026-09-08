@@ -170,6 +170,21 @@ pub struct TuMetadata {
     pub properties: std::collections::HashMap<String, String>,
 }
 
+impl TuMetadata {
+    /// Interchange refuses fields it cannot preserve instead of silently
+    /// replacing them with the legacy decoder's defaults.
+    pub(crate) fn from_preserved_json(value: serde_json::Value) -> Result<Self, serde_json::Error> {
+        use serde::de::Error;
+        let object = value.as_object().ok_or_else(|| serde_json::Error::custom("TU metadata must be an object"))?;
+        for key in object.keys() {
+            if !matches!(key.as_str(), "subject" | "client" | "project" | "filename" | "tags" | "properties") {
+                return Err(serde_json::Error::custom(format!("Unsupported TU metadata field: {key}")));
+            }
+        }
+        serde_json::from_value(value)
+    }
+}
+
 /// Translation Memory container
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranslationMemory {

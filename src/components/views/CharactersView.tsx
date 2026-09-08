@@ -13,9 +13,10 @@ import { CharacterCardEditor } from '../characters/CharacterCardEditor';
 import { CharacterCardPreview } from '../characters/CharacterCardPreview';
 import { SpeakerMappingPanel } from '../characters/SpeakerMappingPanel';
 import { ReworkQueuePanel } from '../characters/ReworkQueuePanel';
+import { VoiceLibraryView } from '../characters/VoiceLibraryView';
 import { openDialog } from '../../lib/tauri';
 import { Download as ArrowDownTrayIcon, Plus as PlusIcon } from 'lucide-react';
-type Tab = 'card' | 'preview' | 'speakers' | 'rework' | 'history';
+type Tab = 'card' | 'preview' | 'speakers' | 'rework' | 'history' | 'voices';
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'card', label: 'Card' },
@@ -23,6 +24,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'speakers', label: 'Speakers' },
   { id: 'rework', label: 'Rework' },
   { id: 'history', label: 'History' },
+  { id: 'voices', label: 'Narrative voices' },
 ];
 
 export function CharactersView() {
@@ -257,7 +259,9 @@ export function CharactersView() {
           ))}
         </div>
 
-        {tab === 'speakers' ? (
+        {tab === 'voices' ? (
+          <VoiceLibraryView projectId={currentProject.id} />
+        ) : tab === 'speakers' ? (
           <SpeakerMappingPanel projectId={currentProject.id} />
         ) : tab === 'rework' ? (
           <ReworkQueuePanel projectId={currentProject.id} />

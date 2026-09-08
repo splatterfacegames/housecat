@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2"
+       xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0"
+       xmlns:fixture="urn:housecat:acceptance:fixture:1"
+       version="1.2">
+  <file original="client/source/readme.txt"
+        source-language="en-US"
+        target-language="ja-JP"
+        datatype="plaintext"
+        sdl:version="1.0"
+        fixture:file-token="keep-file-token">
+    <header>
+      <skl><external-file href="client/source/readme.txt.skl" uid="skl-001"/></skl>
+      <sdl:file-info fixture:opaque="keep-file-info">
+        <sdl:cxt-defs>
+          <sdl:cxt-def id="c1" type="Paragraph" name="Body" fixture:opaque="keep-context"/>
+        </sdl:cxt-defs>
+      </sdl:file-info>
+    </header>
+    <body>
+      <trans-unit id="tu-alpha" translate="yes" fixture:unit-token="keep-unit-token">
+        <sdl:seg-defs>
+          <sdl:seg id="m1" conf="ApprovedTranslation" locked="true" origin="tm" percent="100" origin-system="Client TM" fixture:opaque="keep-locked"/>
+          <sdl:seg id="m2" conf="Translated" locked="false" origin="interactive" percent="87" origin-system="translator" fixture:opaque="keep-editable"/>
+        </sdl:seg-defs>
+        <seg-source>
+          <mrk mtype="seg" mid="m1" xml:lang="en-US">Press <g id="fmt-bold" ctype="bold">Save</g>.</mrk>
+          <mrk mtype="seg" mid="m2" xml:lang="en-US">Keep <x id="ph-user" ctype="x-placeholder"/> signed in.</mrk>
+        </seg-source>
+        <target>
+          <mrk mtype="seg" mid="m2" xml:lang="ja-JP">ユーザー <x id="ph-user" ctype="x-placeholder"/> のログインを維持します。</mrk>
+          <mrk mtype="seg" mid="m1" xml:lang="ja-JP"><g id="fmt-bold" ctype="bold">保存</g>を押します。</mrk>
+        </target>
+        <note from="reviewer@example.invalid" priority="1">Locked wording is client-approved.</note>
+        <sdl:cxts><sdl:cxt id="c1"/></sdl:cxts>
+        <fixture:opaque-data key="must-survive">value-α</fixture:opaque-data>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

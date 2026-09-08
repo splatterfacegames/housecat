@@ -1,0 +1,16 @@
+# Synthetic fixture created for L08-01 on 2026-09-08.
+# Provenance: hand-authored GNU gettext PO syntax; no rival or customer content.
+msgid ""
+msgstr ""
+"Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. Shown beside the delete action.
+#: src/menu.rs:42 src/toolbar.rs:9
+#, fuzzy
+msgctxt "toolbar.delete"
+msgid "Delete one file"
+msgid_plural "Delete {count} files"
+msgstr[0] "Supprimer un fichier"
+msgstr[1] "Supprimer {count} fichiers"

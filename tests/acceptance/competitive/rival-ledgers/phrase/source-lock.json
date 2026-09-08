@@ -1,0 +1,1393 @@
+{
+  "schema_version": "2.1",
+  "base_commit": "30bca26",
+  "rival": "Phrase",
+  "inventory_rows": 424,
+  "phrase_inventory_ids": [
+    "phrase-cap-1",
+    "phrase-cap-10",
+    "phrase-cap-11",
+    "phrase-cap-12",
+    "phrase-cap-2",
+    "phrase-cap-3",
+    "phrase-cap-4",
+    "phrase-cap-5",
+    "phrase-cap-6",
+    "phrase-cap-7",
+    "phrase-cap-8",
+    "phrase-cap-9",
+    "phrase-scenario-1-1",
+    "phrase-scenario-1-2",
+    "phrase-scenario-1-3",
+    "phrase-scenario-1-4",
+    "phrase-scenario-1-5",
+    "phrase-scenario-1-6",
+    "phrase-scenario-2-1",
+    "phrase-scenario-2-2",
+    "phrase-scenario-2-3",
+    "phrase-scenario-2-4",
+    "phrase-scenario-2-5",
+    "phrase-scenario-2-6",
+    "phrase-scenario-3-1",
+    "phrase-scenario-3-2",
+    "phrase-scenario-3-3",
+    "phrase-scenario-3-4",
+    "phrase-scenario-3-5",
+    "phrase-scenario-3-6",
+    "phrase-scenario-3-7",
+    "phrase-scenario-4-1",
+    "phrase-scenario-4-2",
+    "phrase-scenario-4-3",
+    "phrase-scenario-4-4",
+    "phrase-scenario-4-5",
+    "phrase-scenario-4-6",
+    "phrase-scenario-5-1",
+    "phrase-scenario-5-2",
+    "phrase-scenario-5-3",
+    "phrase-scenario-5-4",
+    "phrase-scenario-5-5",
+    "phrase-scenario-5-6"
+  ],
+  "files": {
+    "docs/competitive/requirements.csv": "6b2e5cdf58a1eddc4bdf1c2f04924f7b664878f597c777ebb38c81d6bfbb4984",
+    "docs/competitive/phrase.md": "e46ff2fa6e0f7d43dbb7a81f9174f9a75c2dc5f5d639ae4f28b4cc9855f64539",
+    "ATTACK_PLAN.md": "c79c4a12262c9bb8ca766cbc18b370a102022b5dd2ad5687aa4da628ff26740d",
+    "MATCH_PLAN.md": "e94d509c6247326a9cb19dac368c213c6af24a39373f9766b83979a6a05e00d2"
+  },
+  "execution_contract": {
+    "matrices": {
+      "PH-Q02": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "enabled-bad",
+            "corrected",
+            "disabled",
+            "malformed-pattern"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-Q03": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "instant",
+            "manual"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-Q04": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "confirm",
+            "review",
+            "completion",
+            "direct-status"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-Q05": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "writable",
+            "no-write-TM",
+            "read-only-TM"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-Q06": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "permitted-reason",
+            "unauthorized",
+            "blank-reason"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-Q07": {
+        "dimensions": {
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online",
+            "tms-desktop-offline"
+          ],
+          "variation_setup": [
+            "English-provisioned",
+            "Japanese-availability",
+            "Arabic-availability"
+          ]
+        }
+      },
+      "PH-E02": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "literal",
+            "regex"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-E03": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-E04": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "TM",
+            "term",
+            "paired-tag"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-E05": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "popup-open",
+            "popup-closed"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R01": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "same-voice",
+            "different-character",
+            "different-phase",
+            "US-versus-us"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R02": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "set-restart",
+            "clear"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R03": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "reviewed-explicit",
+            "locked",
+            "approved"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R04": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "immediate-undo",
+            "restart-undo",
+            "later-edit-conflict"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R05": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "destination-failure",
+            "disk-full",
+            "restart-retry"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-R06": {
+        "dimensions": {
+          "variation_setup": [
+            "off",
+            "propagate-only",
+            "propagate-confirm",
+            "propagate-lock",
+            "propagate-confirm-lock",
+            "plural-exclusion"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-T01": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "A-B / middle",
+            "B-A / middle",
+            "A-B / first",
+            "B-A / first",
+            "A-B / last",
+            "B-A / last"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-T02": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "key-shop",
+            "key-door",
+            "neighbor-setting"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-T03": {
+        "dimensions": {
+          "variation_setup": [
+            "identical-wrapper",
+            "unwrapped-query",
+            "different-wrapper"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-T04": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "TM-only",
+            "non-translatable-only",
+            "MT-only",
+            "mixed-priority"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-T05": {
+        "dimensions": {
+          "corpus_size": [
+            "1000",
+            "100000",
+            "100001",
+            "1000000",
+            "10000000"
+          ],
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ]
+        }
+      },
+      "PH-T06": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP",
+            "shared-service",
+            "MXLIFF-handback"
+          ],
+          "variation_setup": [
+            "master-restricted / absent",
+            "master-restricted / existing",
+            "client-restricted / absent",
+            "client-restricted / existing",
+            "project-allowed / absent",
+            "project-allowed / existing"
+          ]
+        }
+      },
+      "PH-V01": {
+        "dimensions": {
+          "variation_setup": [
+            "source / grid-to-preview",
+            "source / preview-to-grid",
+            "target / grid-to-preview",
+            "target / preview-to-grid"
+          ],
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ]
+        }
+      },
+      "PH-V02": {
+        "dimensions": {
+          "variation_setup": [
+            "source / grid-to-preview",
+            "source / preview-to-grid",
+            "target / grid-to-preview",
+            "target / preview-to-grid"
+          ],
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ]
+        }
+      },
+      "PH-V03": {
+        "dimensions": {
+          "variation_setup": [
+            "source / grid-to-preview",
+            "source / preview-to-grid",
+            "target / grid-to-preview",
+            "target / preview-to-grid"
+          ],
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ]
+        }
+      },
+      "PH-W03": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "stale-approval",
+            "stale-return"
+          ]
+        }
+      },
+      "PH-W05": {
+        "dimensions": {
+          "variation_setup": [
+            "enabled-major-fail",
+            "adjudicated-minor-pass",
+            "disabled"
+          ]
+        }
+      },
+      "PH-W07": {
+        "dimensions": {
+          "variation_setup": [
+            "untouched-unconfirmed",
+            "edited",
+            "confirmed"
+          ]
+        }
+      },
+      "PH-W08": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP",
+            "server-direct"
+          ],
+          "variation_setup": [
+            "authorized",
+            "wrong-stage",
+            "out-of-range",
+            "outsider"
+          ]
+        }
+      },
+      "PH-A01": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ]
+        }
+      },
+      "PH-A03": {
+        "dimensions": {
+          "variation_setup": [
+            "add-change-delete-reorder",
+            "concurrent-target-conflict",
+            "disconnect-retry",
+            "unchanged-rerun"
+          ]
+        }
+      },
+      "PH-A05": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "create",
+            "import",
+            "pretranslate",
+            "QA",
+            "review",
+            "export",
+            "malformed-input",
+            "permission-denied"
+          ]
+        }
+      },
+      "PH-A06": {
+        "dimensions": {
+          "variation_setup": [
+            "Ollama-loopback / success",
+            "compatible-loopback / success",
+            "compatible-LAN / success",
+            "timeout",
+            "HTTP503",
+            "malformed",
+            "cancel",
+            "stale"
+          ]
+        }
+      },
+      "PH-A08": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "variation_setup": [
+            "Akira-early",
+            "Ren-late",
+            "missing-scope",
+            "revised-card"
+          ],
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ]
+        }
+      },
+      "PH-O01": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "edit",
+            "TM",
+            "TB",
+            "QA",
+            "preview",
+            "confirm-export"
+          ]
+        }
+      },
+      "PH-O02": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "clean-install",
+            "upgrade",
+            "interrupted-upgrade",
+            "rollback"
+          ]
+        }
+      },
+      "PH-O03": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "complete-restore",
+            "corrupt",
+            "disk-full",
+            "interrupted"
+          ]
+        }
+      },
+      "PH-O04": {
+        "dimensions": {
+          "variation_setup": [
+            "2-users",
+            "3-users",
+            "5-users",
+            "25-users"
+          ]
+        }
+      },
+      "PH-P01": {
+        "dimensions": {
+          "adapter": [
+            "desktop",
+            "CLI",
+            "MCP"
+          ],
+          "edit_variation": [
+            "no-op",
+            "single-edit"
+          ]
+        }
+      },
+      "PH-M-retrieval": {
+        "dimensions": {
+          "corpus_size": [
+            "1000",
+            "100000",
+            "100001",
+            "1000000",
+            "10000000"
+          ],
+          "cache_mode": [
+            "cold",
+            "warm"
+          ],
+          "measurement": [
+            "exact-context",
+            "fuzzy",
+            "fragment"
+          ]
+        }
+      },
+      "PH-M-latency": {
+        "dimensions": {
+          "corpus_size": [
+            "1000",
+            "100000",
+            "100001",
+            "1000000",
+            "10000000"
+          ],
+          "cache_mode": [
+            "cold",
+            "warm"
+          ],
+          "measurement": [
+            "exact-context",
+            "fuzzy",
+            "typing"
+          ]
+        }
+      },
+      "PH-M-qa": {
+        "dimensions": {
+          "applicability_id": [
+            "tms-web",
+            "tms-desktop-online"
+          ],
+          "variation_setup": [
+            "ja",
+            "ar",
+            "en-combining"
+          ],
+          "measurement": [
+            "quality",
+            "operator-correction-time"
+          ]
+        }
+      },
+      "PH-M-terminology": {
+        "dimensions": {
+          "corpus_size": [
+            "10000",
+            "100000"
+          ],
+          "variation_setup": [
+            "en-ja",
+            "en-fr",
+            "en-ar"
+          ],
+          "measurement": [
+            "quality",
+            "operator-correction-time"
+          ]
+        }
+      },
+      "PH-M-recovery": {
+        "dimensions": {
+          "source_gate_id": [
+            "PH-R04",
+            "PH-R05",
+            "PH-Q05",
+            "PH-A05",
+            "PH-O03"
+          ],
+          "variation_setup": [
+            "crash",
+            "disk-full",
+            "delayed-ack",
+            "disconnect"
+          ]
+        }
+      },
+      "PH-M-linguistic": {
+        "dimensions": {
+          "applicability_id": [
+            "local-mt",
+            "cloud-mt"
+          ],
+          "variation_setup": [
+            "en-ja / technical",
+            "en-ja / dialogue",
+            "ja-en / technical",
+            "ja-en / dialogue"
+          ]
+        }
+      },
+      "PH-M-ai": {
+        "dimensions": {
+          "applicability_id": [
+            "local-mt",
+            "cloud-mt"
+          ],
+          "variation_setup": [
+            "en-ja",
+            "ja-en"
+          ],
+          "measurement": [
+            "post-edit-time",
+            "inference-cost"
+          ]
+        }
+      },
+      "PH-M-accessibility": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "variation_setup": [
+            "100% / light / 1024x768",
+            "100% / light / 1920x1080",
+            "100% / dark / 1024x768",
+            "100% / dark / 1920x1080",
+            "150% / light / 1024x768",
+            "150% / light / 1920x1080",
+            "150% / dark / 1024x768",
+            "150% / dark / 1920x1080",
+            "200% / light / 1024x768",
+            "200% / light / 1920x1080",
+            "200% / dark / 1024x768",
+            "200% / dark / 1920x1080"
+          ],
+          "measurement": [
+            "keyboard",
+            "screen-reader",
+            "Japanese-IME",
+            "RTL",
+            "high-contrast"
+          ]
+        }
+      },
+      "PH-M-privacy": {
+        "dimensions": {
+          "os": [
+            "Windows",
+            "macOS",
+            "Linux"
+          ],
+          "applicability_id": [
+            "desktop-only",
+            "local-mt",
+            "cloud-mt"
+          ],
+          "measurement": [
+            "egress-control",
+            "offline-setup-time"
+          ]
+        }
+      },
+      "PH-M-team": {
+        "dimensions": {
+          "variation_setup": [
+            "2-users",
+            "3-users",
+            "5-users",
+            "25-users"
+          ],
+          "measurement": [
+            "visibility-latency",
+            "admin-coordination",
+            "conflict-recovery"
+          ]
+        }
+      },
+      "PH-M-resources": {
+        "dimensions": {
+          "corpus_size": [
+            "1000",
+            "100000",
+            "100001",
+            "1000000",
+            "10000000"
+          ],
+          "segment_count": [
+            "1000",
+            "10000",
+            "100000"
+          ],
+          "cache_mode": [
+            "cold",
+            "warm"
+          ]
+        }
+      },
+      "PH-M-cost": {
+        "dimensions": {
+          "cost_stratum": [
+            "desktop-only",
+            "on-prem-team",
+            "local-MT",
+            "consented-cloud-MT"
+          ],
+          "measurement": [
+            "three-year-cost",
+            "unaided-onboarding"
+          ]
+        }
+      }
+    },
+    "required_gate_ids": [
+      "PH-Q01",
+      "PH-Q02",
+      "PH-Q03",
+      "PH-Q04",
+      "PH-Q05",
+      "PH-Q06",
+      "PH-Q07",
+      "PH-E01",
+      "PH-E02",
+      "PH-E03",
+      "PH-E04",
+      "PH-E05",
+      "PH-R01",
+      "PH-R02",
+      "PH-R03",
+      "PH-R04",
+      "PH-R05",
+      "PH-R06",
+      "PH-T01",
+      "PH-T02",
+      "PH-T03",
+      "PH-T04",
+      "PH-T05",
+      "PH-T06",
+      "PH-V01",
+      "PH-V02",
+      "PH-V03",
+      "PH-V04",
+      "PH-W01",
+      "PH-W02",
+      "PH-W03",
+      "PH-W04",
+      "PH-W05",
+      "PH-W06",
+      "PH-W07",
+      "PH-W08",
+      "PH-W09",
+      "PH-A01",
+      "PH-A02",
+      "PH-A03",
+      "PH-A04",
+      "PH-A05",
+      "PH-A06",
+      "PH-A07",
+      "PH-A08",
+      "PH-O01",
+      "PH-O02",
+      "PH-O03",
+      "PH-O04",
+      "PH-O05",
+      "PH-S01",
+      "PH-S02",
+      "PH-S03",
+      "PH-P01",
+      "PH-M-task-time",
+      "PH-M-retrieval",
+      "PH-M-latency",
+      "PH-M-file-correctness",
+      "PH-M-interoperability",
+      "PH-M-resource-fidelity",
+      "PH-M-qa",
+      "PH-M-terminology",
+      "PH-M-recovery",
+      "PH-M-review",
+      "PH-M-linguistic",
+      "PH-M-ai",
+      "PH-M-software",
+      "PH-M-accessibility",
+      "PH-M-privacy",
+      "PH-M-team",
+      "PH-M-automation",
+      "PH-M-resources",
+      "PH-M-installation",
+      "PH-M-portability",
+      "PH-M-cost"
+    ],
+    "typed_cross_edges": [
+      [
+        "PH-M-interoperability",
+        "PH-M-file-correctness",
+        "matched",
+        "matched",
+        "always"
+      ],
+      [
+        "PH-M-file-correctness",
+        "PH-M-interoperability",
+        "exceeded",
+        "exceeded",
+        "always"
+      ],
+      [
+        "PH-M-latency",
+        "PH-M-retrieval",
+        "matched",
+        "matched",
+        "always"
+      ],
+      [
+        "PH-M-resources",
+        "PH-M-retrieval",
+        "matched",
+        "matched",
+        "always"
+      ],
+      [
+        "PH-M-resources",
+        "PH-M-latency",
+        "matched",
+        "matched",
+        "always"
+      ],
+      [
+        "PH-M-linguistic",
+        "PH-M-ai",
+        "exceeded",
+        "exceeded",
+        "ceiling"
+      ],
+      [
+        "PH-M-privacy",
+        "PH-M-installation",
+        "matched",
+        "exceeded",
+        "always"
+      ],
+      [
+        "PH-M-team",
+        "PH-O03",
+        "matched",
+        "matched",
+        "always"
+      ]
+    ]
+  },
+  "metric_protocols": {
+    "PH-M-task-time": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Measure discrete inputs/navigation and corrective actions alongside active seconds; for T05 include full N-TU import/export and independent consumer validation, for Q01 include glossary maintenance. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "All referenced jobs correct; median/p95 times and corrective actions no worse than Phrase; no quality or integrity regression.",
+      "exceed_criterion": "Each task case median active time and unnecessary inputs improve>=20% with upper95% ratioCI<1; no slower p95.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-retrieval": {
+      "action": "Generate exactly100 distinct queries against the same N-record resource manifest. Q01 Open with Shop/Hours key=shop.open voice=Akira/early expects U(N-1); Q02 Open with Door/Close key=door.open voice=Akira/early expects U(N-4); Q03 Open with Shop/Hours key=shop.open voice=Ren/late expects U(N-3); Q04 Open with Shop/Hours key=shop.open voice=Akira/late expects U(N-2); Q05 Close expects U(N). Q06..Q40 are exact Item i for i=10..44, expecting U(i). Q41..Q70 are fuzzy Item number i for i=50..79, with U(i) planted. Q71..Q99 are fragment Please check Item i before shipping. for i=80..108, with U(i) planted. Q100 Please Open the shop. has Shop/Hours key=shop.open voice=Akira/early and U(N-1) planted. No query asks for overwritten Item N-1; all referenced IDs are within N and cardinality stays N. Q01/Q100 must reject automatic reuse of the otherwise-context-matching Ren/late and Akira/late alternatives. Two translators independently label useful candidates for all100 exact strings/context/voice tuples, resolve disagreements and freeze query/gold hashes before outcomes; fixed recipe plants candidates but does not replace adjudication. Use candidate limit10 and same frozen thresholds/resources/policies. For cold mode reset process/index before each query; warm mode prime once then repeat each query30 times. Average repeats within each query, macro-average recall@10/precision@10 and incorrect-top1 rate within each of the40/30/30 query families. Bootstrap paired independent query IDs within family using10000 paired resamples seed20260908; repeats are never independent observations and latency blocks never supply quality uncertainty. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Exact/context recall=100%, every planted late/last unit found; fuzzy/fragment precision and recall at least Phrase per family and no protected wrong-voice automatic reuse.",
+      "exceed_criterion": "Quality branch: incorrect top1 count reduces>=20% with upper95% ratioCI<1 and no recall regression. Ceiling branch: both products have zero incorrect top1 and perfect required recall, plus typed exact retrieval task-time exceeded evidence; never infer gain from101/102 percentages.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-latency": {
+      "action": "Run30 paired independent blocks per case, each100 measured operations after one untimed priming block for warm mode; cold mode resets process/index before each operation. Record p50/p95/p99 by nearest rank inside each block and median paired block-p95 ratios; bootstrap blocks, never individual repeated requests. Use same100 frozen retrieval queries, record typed-character-to-paint with actual native input as separate cohort; measure complete hosted request path and server wait rather than hidden local-only timer. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "No UI job blocking; typing p95<=50ms, exact/context p95<=100ms at1m TUs; fuzzy p95<=100ms at100k,<=250ms at1m,<=1s at10m; correctness matched and full p50/p95/p99 retained.",
+      "exceed_criterion": "Per N/cache/query cohort p95 improves>=20%, upper95% ratioCI<1, no p99 regression and gain above noise.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-file-correctness": {
+      "action": "Perform3 independently captured no-op/single-edit exports per actual native producer/dialect; parse every field, reopen exact origin and generate native target. Record intended/actual/unrelated diff counts. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "100% declared format/package invariants; zero unrelated changes/repair/truncation; exact origin accepts and generates correct native target.",
+      "exceed_criterion": "Fidelity remains at ceiling parity; typed interoperability exceeded evidence supplies>=20% faster native handoff with upper95% ratioCI<1.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-interoperability": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Start importing actual MXLIFF, stop only after original Phrase producer accepts handback and native target passes independent validation. Record all proprietary rescue/intervention steps. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Original producer accepts every required return and file-correctness matched; complete version/dialect/intervention record with no repair.",
+      "exceed_criterion": "Native handoff median time reduces>=20% with upper95% ratioCI<1 and no proprietary rescue step on supported workflows.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-resource-fidelity": {
+      "action": "Repeat each source resource procedure3 times, compare all N en/ja/fr canonical pairs/properties with independent manifest and consumer, count authorization attempts/artifacts. Select exact T05 operator timing cohorts from task-time for portability advantage. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "100% required TU identities/fields preserved, zero unauthorized exports, all routes and sizes measured; unsupported conversion remains failure.",
+      "exceed_criterion": "Perfect fidelity and denial parity plus>=20% faster exact T05 maintenance/export timing with upper95% ratioCI<1 through typed task-time exceeded subset.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-qa": {
+      "action": "Freeze200 balanced defect/clean units per locale:100 clean and100 defects (20 each numbers/placeholders/tags/custom-regex/spelling), preserving Japanese/RTL/combining text strata and disabled-rule controls. Two independent linguists adjudicate before outputs; dictionary/rule versions equivalent and frozen. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Correct same original corpus including clean negatives; sum unit times per operator/repetition, record introduced/residual errors. Gold not supplied by tiny recipe alone. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Critical structural recall100%; total recall>=0.95, false-positive rate<=0.02 and no worse than Phrase, zero Unicode crashes; all gold/rule controls retained.",
+      "exceed_criterion": "At matched critical recall false positives reduce>=25% with upper95% ratioCI<1 AND correction time reduces>=20% with upper95% ratioCI<1; when both false-positive counts0 retain ceiling parity plus the separately measured correction-time gain.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-terminology": {
+      "action": "Freeze100 positive/negative sentences per en→ja/en→fr/en→ar pair (50 each), using Pay/payment synonym, preferred/admitted/forbidden targets, usage metadata, case-sensitive US/us and word boundaries. Two linguists independently label and resolve differences before results; equivalent term policy required. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Correct same100 sentences, sum per-operator times including clean negatives. Separately materialize10000/100000-concept distractor resources with gold concepts planted at end. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Terminology F1 at least Phrase; required/forbidden-term recall>=0.98 and false-positive rate<=0.02; all source synonyms/roles/languages and gold adjudication controls retained.",
+      "exceed_criterion": "False positives reduce>=25% and corpus correction time>=20%, each upper95% ratioCI<1 at matched recall; at0 false positives both products retain parity plus measured>=20% correction-time advantage.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-recovery": {
+      "action": "Run1000 forced-interruption cycles per fault/workflow case, seeded balanced across before-write/after-write/before-ack/after-ack boundaries, snapshot receipts independently. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Time fault notice through restored editable correct state on30 independently reset representative schedules per operator; retain all cycle failures. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Zero lost acknowledged edits, silent overwrites, duplicate confirmations/TUs or corrupt deliveries in all1000 cycles; all exact-before undo and stale conflict predicates hold.",
+      "exceed_criterion": "Recovery task p95 improves>=25% with upper95% paired ratioCI<1 per fault/workflow/profile, while perfect integrity remains at parity.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-review": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Use ten-segment handoff corpus with exactly two corrections, one major terminology annotation and later translator conflict; freeze equal review/LQA profile and adjudicator preparation. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Every stage/authority/conflict/report predicate correct, trace accepted changes to actor/time/operation and zero unexplained approvals; LQA score10/2 exactly audited.",
+      "exceed_criterion": "Complete review-cycle median time reduces>=20% with upper95% ratioCI<1 and no defect-detection, adjudication or attribution regression.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-linguistic": {
+      "action": "Held-out120 lines per language pair en→ja and ja→en:60 technical and60 dialogue balanced Akira/early and Ren/late. Three blinded qualified raters per pair score anchored1..5 adequacy/fluency and adjudicate critical/major/minor/voice errors; no LLM-only scoring. Same actual provider/model/context/prompt/budget and anonymous randomized order. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Record human post-edit seconds by operator/corpus, words/tokens and cost; frozen model parity required for local/cloud strata. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "No critical errors, adequacy/fluency non-inferior to Phrase with0.1/5 margin, post-edit time no worse, exact speaker/phase policy retained across adapters.",
+      "exceed_criterion": "Voice errors reduce>=30% with upper95% ratioCI<1 at general-quality non-inferiority; if voice errors both0 require ceiling parity plus typed exact AI post-edit-time cases exceeded on the same language pair and local/cloud stratum: post-edit time improves>=20% with upper95% ratioCI<1 at non-inferior quality/cost. A cost-only AI win cannot satisfy this ceiling.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-ai": {
+      "action": "Use identical held-out120-line language-pair corpus and3 blinded qualified raters; same provider/model/version/input/prompt/terms/context/destination/budget frozen for each stratum; different local/cloud models cannot substitute. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Meter inference tokens/retries/kWh/API charges and full post-edit task seconds, provenance and cancellation costs. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Adequacy/fluency non-inferior margin0.1/5, cancellation/timeout/provenance controls pass; equal inputs and usage records complete, no worse cost/time.",
+      "exceed_criterion": "Declare benefit branch before outcomes: post-edit-time cases exceed only when post-edit time improves>=20% at non-inferior quality/cost with upper95% ratioCI<1; inference-cost cases exceed only when inference cost improves>=20% at non-inferior quality/time with upper95% ratioCI<1. Either measured benefit may establish the AI gain for its declared stratum, but an inference-cost case or cost-only win cannot substantiate an exceeded post-edit-time prerequisite. All cases still supply matched observations; each selected case must independently meet its own named threshold.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-software": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Start upstream commit discovery, stop independent parsing/application load of reviewed locale export; include added/changed/deleted/reordered keys, plural branches, boolean and concurrent draft recovery. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "All keys/types/plural branches/context preserved, idempotent update/export, no schema/placeholder defects; Strings dependency observed separately.",
+      "exceed_criterion": "Source-update-to-reviewed-delivery time reduces>=25% with upper95% ratioCI<1 and no additional resource defects.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-accessibility": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. At exact OS/scaling/theme/input-mode tuple and1024x768 plus1920x1080 verify edit→QA→preview→review→export keyboard route. Actual Japanese IME, Arabic mixed-bidi caret and e plus combining acute/emoji selection; native screen reader NVDA/VoiceOver/Orca appropriate to OS, high-contrast as explicit mode. Capture focus/speech/video/contrast and every predicate; freeze WCAG2.2 criterion map. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "No unreachable controls/clipped text/focus traps; all applicable WCAG2.2AA predicates and native IME/RTL tasks pass; normal text contrast>=4.5:1, large/UI>=3:1.",
+      "exceed_criterion": "Per complete native tuple assistive/input task median improves>=20% with upper95% ratioCI<1 and every correctness/accessibility constraint retained.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-privacy": {
+      "action": "Run30 fresh process-attributed network captures per case with endpoint allowlist; inspect redacted diagnostics for document/secret logging. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. On paired clean images time local installer launch through first saved/confirmed project edit and migration; setup observations separate from egress counts. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Installed solo runs without hosted account/backend; offline cases zero unintended external attempts, optional provider only selected text/destination, no document/secret logging; rival limitation is recorded without inventing0.",
+      "exceed_criterion": "At zero-unintended-egress parity offline setup/migration time and steps reduce>=20% with upper95% ratioCI<1; no privacy gain claimed solely from local label.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-team": {
+      "action": "Run30 paired independent blocks per case, each100 measured operations after one untimed priming block for warm mode; cold mode resets process/index before each operation. Record p50/p95/p99 by nearest rank inside each block and median paired block-p95 ratios; bootstrap blocks, never individual repeated requests. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. For2/3/5/25 users run30 randomized stale-write/denied-write/disconnect schedules; measure server-ack-to-client-visibility on LAN and full hosted path separately. Time assignment/review coordination and conflict recovery to independently verified state. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Zero unauthorized changes, lost updates or duplicate retries; LAN visibility p95<=500ms; on-prem restore verified, exact rival governance evidenced.",
+      "exceed_criterion": "Admin/review coordination time reduces>=20% AND conflict recovery>=25%, upper95% ratioCI<1 per user/deployment cohort, no correctness regression.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-automation": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Repeat10 project jobs of1000 segments per cycle,30 interrupted/resumed cycles per phase; record all setup/retry/error-repair operator actions and completion seconds. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Equivalent desktop/CLI/MCP/server business semantics, stable errors, resumable jobs and zero duplicate effects; QA/review boundaries hold.",
+      "exceed_criterion": "Recurring-job operator effort (active seconds and actions) reduces>=25% with upper95% ratioCI<1; complete correctness retained.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-resources": {
+      "action": "At N TUs and case segment count materialize unique Item i/項目i project rows; keep100-query gold pack.Cold case uses30 paired fresh process restarts; warm case uses30 paired reopen operations in an already primed process; each tuple also has30 import runs of10MB structured JSON; record peak CAT process-tree RSS/CPU, disk bytes and ready-to-edit startup. Optional model memory separate and full task also reported. Bootstrap independent paired process runs. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Cold ready-to-edit<=3s at10k segments,10MB import<=5s; CAT memory<=1GB at100k segments/1m TUs; retrieval and latency matched; complete disk/CPU/startup p50/p95/p99 records.",
+      "exceed_criterion": "Startup/import latency AND peak CAT memory each improve>=20% with upper95% ratioCI<1, disk no>5% regression and equivalent visible functionality.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-installation": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Run30 paired clean images per OS/path and100-hour native edit/QA/review/export soak per OS. Record signed artifacts/build, each supported prior schema upgrade and interrupted recovery; supported schema inventory must be frozen before dispatch, not silently limited to one. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Every install/upgrade/rollback preserves data or safely restores documented backup; no critical/high unresolved defects;100-hour soak per OS has zero crashes and all required paths observed.",
+      "exceed_criterion": "Operational task time reduces>=20% with upper95% ratioCI<1 and zero additional failed trials; zero-crash ceiling alone gives no superiority.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-portability": {
+      "action": "Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Migrate complete project/resources out to declared portable artifacts, restore into empty owned profile and query context/voice units; clock selection through independent manifest and reuse verification. Client-facing export restrictions remain enforced. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "Complete owner backup/restore and permitted exchange with counts/metadata/reuse fidelity; no data hostage to subscription/cloud account and zero unauthorized exports.",
+      "exceed_criterion": "Migration out/in effort (time and actions) reduces>=25% with upper95% ratioCI<1 while perfect fidelity remains matched.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    },
+    "PH-M-cost": {
+      "action": "Meter100000 source-word monthly workload,10 projects,2 users separately for desktop-only,on-prem-team,local-MT,consented-cloud-MT; record license entitlement/date, API tokens including observed0, measured kWh, backup storage and admin minutes at predeclared JPY3000/hour. Amortize hardware36 months; freeze quantities/unit prices before runs and publish36-month total. Run3 independent monthly-equivalent workload replays per stratum; energy/labor +/-20% sensitivity. Use12 qualified operators, equal30-minute preparation, counterbalanced product order and3 reset repetitions per exact case. Clock first task command until independent final oracle; retain failed trials, repair steps and errors. Each operator median of3 times is the paired independent unit; aggregate median paired ratios and nearest-rank p95 operator times separately by case/profile. Unaided install→import→translate→review→export→restore; developer rescue counted as failure and time retained. Freeze corpus/gold/fixture hashes, actual Phrase editor/build/plan, HouseCat release commit, OS/hardware/storage, resources/rules, provider/model/destination/prompt, clocks and cache-reset method before outcomes. Compare on same client hardware (8-logical-core/16GB/NVMe Windows or Linux; Apple Silicon/16GB Mac), identical operator preparation and network trace; on-prem server8-core/32GB controlled LAN. Hosted server cost/latency stays visible, not equated to local service. Missing lawful access blocks result. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. ",
+      "match_criterion": "All prices/quantities/equivalent quality/governance evidenced; each complete workload recorded with all overhead; new users finish full task unaided; unknown Phrase license/prices block result.",
+      "exceed_criterion": "Onboarding time AND three-year total cost each reduce>=25% with upper95% ratioCI<1 for measured uncertainty; advantage survives energy/labor +/-20% sensitivity, no pooling deployment strata.",
+      "aggregation_rule": "Every declared case/profile is separate; all match predicates and typed prerequisites required. Exceeded also requires own matched state plus applicable always/ceiling branch. Preregister variance-only pilot before comparative outcomes; enlarge from12 operators/30 machine blocks as required for80% power at alpha0.05, Holm correction across claimed wins. Use10000 paired bootstrap resamples seed20260908, report95% CI; lower-is-better upper ratioCI<1 and effect exceeds instrument noise. No zero/unresolved denominator, discarded failures, pooled OS/editor/provider/size strata or pseudoreplication. "
+    }
+  },
+  "required_source_relations": {
+    "phrase-cap-1": [
+      "PH-O01",
+      "PH-O02",
+      "PH-S02"
+    ],
+    "phrase-cap-10": [
+      "PH-S02",
+      "PH-W05"
+    ],
+    "phrase-cap-11": [
+      "PH-A01",
+      "PH-A02",
+      "PH-A03",
+      "PH-A04",
+      "PH-A05"
+    ],
+    "phrase-cap-12": [
+      "PH-A08"
+    ],
+    "phrase-cap-2": [
+      "PH-E01",
+      "PH-E02",
+      "PH-E03",
+      "PH-E04",
+      "PH-E05",
+      "PH-M-task-time",
+      "PH-Q07",
+      "PH-S02"
+    ],
+    "phrase-cap-3": [
+      "PH-M-retrieval",
+      "PH-T01",
+      "PH-T02",
+      "PH-T03"
+    ],
+    "phrase-cap-4": [
+      "PH-A07",
+      "PH-Q05",
+      "PH-S02",
+      "PH-T01",
+      "PH-T04"
+    ],
+    "phrase-cap-5": [
+      "PH-R01",
+      "PH-R02",
+      "PH-R03",
+      "PH-R06"
+    ],
+    "phrase-cap-6": [
+      "PH-Q02",
+      "PH-Q03",
+      "PH-Q04",
+      "PH-Q06",
+      "PH-Q07"
+    ],
+    "phrase-cap-7": [
+      "PH-E04",
+      "PH-Q01"
+    ],
+    "phrase-cap-8": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-cap-9": [
+      "PH-O04",
+      "PH-W01",
+      "PH-W02",
+      "PH-W04",
+      "PH-W06",
+      "PH-W07",
+      "PH-W08"
+    ],
+    "phrase-plan-metrics": [
+      "PH-M-accessibility",
+      "PH-M-ai",
+      "PH-M-automation",
+      "PH-M-cost",
+      "PH-M-file-correctness",
+      "PH-M-installation",
+      "PH-M-interoperability",
+      "PH-M-latency",
+      "PH-M-linguistic",
+      "PH-M-portability",
+      "PH-M-privacy",
+      "PH-M-qa",
+      "PH-M-recovery",
+      "PH-M-resource-fidelity",
+      "PH-M-resources",
+      "PH-M-retrieval",
+      "PH-M-review",
+      "PH-M-software",
+      "PH-M-task-time",
+      "PH-M-team",
+      "PH-M-terminology"
+    ],
+    "phrase-plan-mxliff": [
+      "PH-P01"
+    ],
+    "phrase-report-enterprise": [
+      "PH-O05",
+      "PH-S01"
+    ],
+    "phrase-report-evidence": [],
+    "phrase-report-local": [
+      "PH-A06",
+      "PH-A07",
+      "PH-O01",
+      "PH-O03"
+    ],
+    "phrase-report-onprem": [],
+    "phrase-report-protection": [
+      "PH-O03",
+      "PH-T05",
+      "PH-T06"
+    ],
+    "phrase-report-strings": [
+      "PH-V04"
+    ],
+    "phrase-report-voice": [],
+    "phrase-scenario-1-1": [
+      "PH-Q01"
+    ],
+    "phrase-scenario-1-2": [
+      "PH-Q02",
+      "PH-Q03"
+    ],
+    "phrase-scenario-1-3": [
+      "PH-Q04"
+    ],
+    "phrase-scenario-1-4": [
+      "PH-Q03",
+      "PH-Q04",
+      "PH-Q05",
+      "PH-Q06"
+    ],
+    "phrase-scenario-1-5": [],
+    "phrase-scenario-1-6": [
+      "PH-Q04"
+    ],
+    "phrase-scenario-2-1": [
+      "PH-R01",
+      "PH-R03"
+    ],
+    "phrase-scenario-2-2": [
+      "PH-R03",
+      "PH-R04"
+    ],
+    "phrase-scenario-2-3": [
+      "PH-R01",
+      "PH-R02",
+      "PH-R03",
+      "PH-R04"
+    ],
+    "phrase-scenario-2-4": [
+      "PH-R05"
+    ],
+    "phrase-scenario-2-5": [],
+    "phrase-scenario-2-6": [
+      "PH-R02"
+    ],
+    "phrase-scenario-3-1": [
+      "PH-T01"
+    ],
+    "phrase-scenario-3-2": [
+      "PH-T01"
+    ],
+    "phrase-scenario-3-3": [
+      "PH-T01"
+    ],
+    "phrase-scenario-3-4": [
+      "PH-T01"
+    ],
+    "phrase-scenario-3-5": [
+      "PH-T01"
+    ],
+    "phrase-scenario-3-6": [],
+    "phrase-scenario-3-7": [
+      "PH-T01"
+    ],
+    "phrase-scenario-4-1": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-scenario-4-2": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-scenario-4-3": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-scenario-4-4": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-scenario-4-5": [],
+    "phrase-scenario-4-6": [
+      "PH-V01",
+      "PH-V02",
+      "PH-V03"
+    ],
+    "phrase-scenario-5-1": [
+      "PH-W01",
+      "PH-W05"
+    ],
+    "phrase-scenario-5-2": [
+      "PH-W03"
+    ],
+    "phrase-scenario-5-3": [
+      "PH-W02",
+      "PH-W03",
+      "PH-W04",
+      "PH-W05"
+    ],
+    "phrase-scenario-5-4": [
+      "PH-W01"
+    ],
+    "phrase-scenario-5-5": [],
+    "phrase-scenario-5-6": [
+      "PH-O05",
+      "PH-S01",
+      "PH-W08",
+      "PH-W09"
+    ]
+  }
+}

@@ -5,7 +5,7 @@
  * Supports both light and dark modes.
  */
 
-import { useLayoutEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -38,6 +38,33 @@ export function EditorView() {
   const currentProjectTargetLang = currentProject?.target_lang;
   const matchThreshold = currentProject?.settings.match_threshold ?? 75;
   const segmentContextStatus = segmentContextRequest?.status;
+  const dockRef = useRef<HTMLDivElement>(null);
+  const [dockSize, setDockSize] = useState({ width: 0, height: 0 });
+  const hasSegments = segments.length > 0;
+
+  useLayoutEffect(() => {
+    const dock = dockRef.current;
+    if (!dock) return;
+    let observing = true;
+    const measure = () => {
+      if (!observing) return;
+      const { width, height } = dock.getBoundingClientRect();
+      setDockSize(previous => previous.width === width && previous.height === height
+        ? previous : { width, height });
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(dock);
+    return () => { observing = false; observer?.disconnect(); };
+  }, [hasSegments]);
+
+  // Measure the dock, not the window: recovery notices and surrounding panels
+  // also consume height. Keep the saved orientation, but stack narrow docks so
+  // the target's controls have a usable line width.
+  const horizontal = splitViewHorizontal && dockSize.width >= 720;
+  const editorHeight = horizontal
+    ? Math.round(Math.min(260, Math.max(208, dockSize.height * 0.32)))
+    : Math.round(Math.min(320, Math.max(248, dockSize.height * 0.40)));
 
   // Invalidate the prior ready result before the settings-driven lookup can
   // paint. This prevents a same-segment settings change from briefly making
@@ -104,6 +131,8 @@ export function EditorView() {
 
   return (
     <div
+      ref={dockRef}
+      data-editor-dock
       style={{
         height: '100%',
         display: 'flex',
@@ -113,28 +142,30 @@ export function EditorView() {
     >
       {/* Center Workspace */}
       <div
+        data-editor-workspace
         style={{
           flex: 1,
           display: 'flex',
           flexDirection: 'column',
           minWidth: 0,
-          // Docked, this view gets less height than it did as a whole window.
-          // When filters, grid and editor cannot all meet their minimums, the
-          // column scrolls rather than crushing whichever is flexible.
+          minHeight: 0,
+          // A genuinely small dock still has a reachable scroll route, while
+          // the normal docked size divides space between the grid and editor.
           overflowY: 'auto',
         }}
       >
 
         {/* Top: Segment Grid (Main Focus) */}
         <div
+          data-editor-grid
           style={{
-            flex: 1,
+            flex: '1 1 0',
             overflow: 'hidden',
             position: 'relative',
             zIndex: 0,
             // The grid is the primary surface; without a floor it was the only
             // flexible child and collapsed to its header row.
-            minHeight: '180px',
+            minHeight: currentSegment ? '260px' : 0,
           }}
         >
           <SegmentGrid />
@@ -143,33 +174,33 @@ export function EditorView() {
         {/* Bottom: Active Segment Editor (Workbench) */}
         {currentSegment && (
           <div
+            data-active-segment-editor
             style={{
               backgroundColor: 'var(--hc-bg-surface)',
               boxShadow: '0 -4px 6px -1px rgba(0, 0, 0, 0.1)',
               zIndex: 10,
               display: 'flex',
-              flexDirection: splitViewHorizontal ? 'row' : 'column',
+              flexDirection: horizontal ? 'row' : 'column',
               margin: '0 var(--hc-space-3) var(--hc-space-3)',
               borderRadius: '12px',
               border: '1px solid var(--hc-border)',
               overflow: 'hidden',
-              // Sized by its content, not by a share of a height it may not
-              // have. A percentage clipped whichever child lost the argument -
-              // first the translation, then the action row under it - because
-              // the card was asked to fit into less than its parts need. The
-              // column scrolls instead.
-              flex: '0 0 auto',
-              minHeight: 'min-content',
+              // The grid gets the remaining height. Content length never grows
+              // this card; long source and target text scroll inside their panes.
+              // Below the combined floors, the workspace itself scrolls.
+              flex: `0 0 ${editorHeight}px`,
+              minHeight: 0,
             }}
           >
             <div
               style={{
-                flex: 1,
+                flex: horizontal ? '1 1 0' : '0 0 36%',
                 overflow: 'hidden',
-                minHeight: 0,
-                width: splitViewHorizontal ? '50%' : undefined,
-                borderRight: splitViewHorizontal ? '1px solid var(--hc-border)' : undefined,
-                borderBottom: splitViewHorizontal ? undefined : '1px solid var(--hc-border)',
+                minWidth: 0,
+                minHeight: horizontal ? 0 : '88px',
+                width: horizontal ? '50%' : undefined,
+                borderRight: horizontal ? '1px solid var(--hc-border)' : undefined,
+                borderBottom: horizontal ? undefined : '1px solid var(--hc-border)',
               }}
             >
               <SourcePanel segment={currentSegment} />
@@ -177,10 +208,13 @@ export function EditorView() {
 
             <div
               style={{
-                flex: 1,
+                // The target needs room for its header, editable body and
+                // confirmation footer; do not let source content starve it.
+                flex: '1 1 0',
                 overflow: 'hidden',
-                minHeight: 0,
-                width: splitViewHorizontal ? '50%' : undefined,
+                minWidth: 0,
+                minHeight: horizontal ? 0 : '156px',
+                width: horizontal ? '50%' : undefined,
               }}
             >
               <TargetEditor segment={currentSegment} />

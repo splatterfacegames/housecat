@@ -26,7 +26,6 @@ export function Sidebar() {
     currentView,
     setCurrentView,
     leftPanelOpen,
-    leftPanelWidth,
     openImportFileModal,
     openExportFileModal,
   } = useUIStore();
@@ -115,7 +114,9 @@ export function Sidebar() {
   return (
     <aside
       style={{
-        width: leftPanelWidth,
+        // The dock owns width; a second fixed width creates a nested scrollbar.
+        width: '100%',
+        minWidth: 0,
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
@@ -152,6 +153,7 @@ export function Sidebar() {
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
+              title={currentProject.name}
               style={{
                 fontSize: '14px',
                 fontWeight: 600,
@@ -182,14 +184,20 @@ export function Sidebar() {
           return (
             <button
               key={item.id}
+              type="button"
               onClick={() => setCurrentView(item.id)}
+              aria-label={item.label}
+              aria-current={isActive ? 'page' : undefined}
+              title={item.label}
               style={{
                 width: '100%',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '12px',
-                padding: '8px 16px',
-                fontSize: '14px',
+                gap: '8px',
+                minHeight: '40px',
+                padding: '6px 12px',
+                fontSize: '13px',
+                lineHeight: 1.35,
                 fontWeight: 500,
                 backgroundColor: isActive ? 'var(--hc-bg-selected)' : 'transparent',
                 color: isActive ? 'var(--hc-primary)' : 'var(--hc-text)',
@@ -220,8 +228,18 @@ export function Sidebar() {
                   }}
                 />
               )}
-              <item.Icon size={20} />
-              <span>{item.label}</span>
+              <item.Icon size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {item.label}
+              </span>
             </button>
           );
         })}
@@ -336,6 +354,7 @@ export function Sidebar() {
                       <button
                         onClick={() => handleFileSelect(file)}
                         onContextMenu={(e) => handleContextMenu(e, file)}
+                        title={file.filename}
                         style={{
                           flex: 1,
                           display: 'flex',

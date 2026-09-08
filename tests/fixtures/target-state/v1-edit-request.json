@@ -1,0 +1,38 @@
+{
+  "operation_id": "10000000-0000-4000-8000-000000000010",
+  "actor_id": "translator:local",
+  "segment_id": "10000000-0000-4000-8000-000000000001",
+  "expected_revision": 17,
+  "patch": {
+    "target": { "set": "Bonjour le monde" },
+    "status": { "set": "reviewed" },
+    "notes": { "set": [{
+      "id": "10000000-0000-4000-8000-000000000002",
+      "content": "Preserve the product name.",
+      "author": "reviewer:local",
+      "created_at": "2026-09-08T00:00:00Z",
+      "note_type": "instruction"
+    }] },
+    "locked": { "set": true },
+    "match_info": { "set": {
+      "match_type": "exact_out_of_voice",
+      "match_percentage": 98,
+      "tm_id": "10000000-0000-4000-8000-000000000003",
+      "tu_id": "10000000-0000-4000-8000-000000000004",
+      "from_client_tm": true,
+      "original_source": "Hello world"
+    } },
+    "voice": { "set": {
+      "speaker_raw": "Miyako",
+      "speaker_id": "10000000-0000-4000-8000-000000000005",
+      "speaker_source": "manual",
+      "phase_id": "10000000-0000-4000-8000-000000000006",
+      "phase_source": "boundary"
+    } },
+    "append_note": {
+      "content": "Escalate only if the legal term changes.",
+      "note_type": "warning"
+    }
+  },
+  "draft_key": { "client_id": "desktop-a", "generation": 42 }
+}

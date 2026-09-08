@@ -30,11 +30,13 @@ const mocks = vi.hoisted(() => ({
   previousUntranslated: vi.fn(),
   saveSegment: vi.fn(),
   openNewProjectModal: vi.fn(),
+  confirmSegment: vi.fn(),
+  toggleCommandPalette: vi.fn(),
   noop: vi.fn(),
 }));
 
 const editorState = vi.hoisted(() => ({
-  confirmSegment: mocks.noop,
+  confirmSegment: mocks.confirmSegment,
   copySourceToTarget: mocks.noop,
   nextSegment: mocks.noop,
   previousSegment: mocks.noop,
@@ -90,7 +92,7 @@ vi.mock('../stores/uiStore', () => ({
     openConcordanceSearch: mocks.noop,
     openAddGlossaryTermModal: mocks.noop,
     commandPaletteOpen: false,
-    toggleCommandPalette: mocks.noop,
+    toggleCommandPalette: mocks.toggleCommandPalette,
   }), {
     getState: () => ({ lastSearch: null, commandPaletteOpen: state.commandPaletteOpen, settingsModalOpen: state.settingsModalOpen }),
   }),
@@ -179,6 +181,8 @@ beforeEach(() => {
   mocks.previousUntranslated.mockReset();
   mocks.saveSegment.mockReset();
   mocks.openNewProjectModal.mockReset();
+  mocks.confirmSegment.mockReset();
+  mocks.toggleCommandPalette.mockReset();
 });
 
 afterEach(cleanup);
@@ -196,6 +200,29 @@ it('does not let the global MT shortcut insert after result ownership changes', 
   fireEvent.keyDown(target, { key: 'm', ctrlKey: true });
 
   expect(mocks.insertMatch).toHaveBeenCalledTimes(1);
+});
+
+it('does not run global commands on the native recovery surface while preserving browser copy', () => {
+  render(<><Harness /><div data-native-recovery-surface><button type="button">Recovery control</button></div></>);
+  const target = screen.getByRole('textbox', { name: 'target' });
+  const recovery = screen.getByRole('button', { name: 'Recovery control' });
+
+  fireEvent.keyDown(target, { key: 'k', ctrlKey: true });
+  expect(mocks.toggleCommandPalette).toHaveBeenCalledOnce();
+  mocks.toggleCommandPalette.mockClear();
+
+  fireEvent.keyDown(recovery, { key: 'k', ctrlKey: true });
+  expect(mocks.toggleCommandPalette).not.toHaveBeenCalled();
+
+  const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true });
+  recovery.dispatchEvent(copy);
+  expect(copy.defaultPrevented).toBe(false);
+
+  for (const shiftKey of [false, true]) {
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+    recovery.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+  }
 });
 
 it('does not insert a result after the live selection changes synchronously', () => {
@@ -291,10 +318,63 @@ it('defers global confirm and tab ownership while a modal is mounted', () => {
   const dialog = screen.getByRole('dialog');
 
   fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true });
-  fireEvent.keyDown(dialog, { key: 'Tab' });
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  dialog.dispatchEvent(tab);
   fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
 
+  expect(tab.defaultPrevented).toBe(false);
   expect(editorState.confirmSegment).not.toHaveBeenCalled();
+});
+
+it.each([
+  { shiftKey: false, direction: 'forward' },
+  { shiftKey: true, direction: 'backward' },
+])('leaves ordinary $direction Tab traversal to the browser throughout the workspace', ({ shiftKey }) => {
+  render(<><Harness /><button type="button">Grid action</button><div data-source-text tabIndex={0}>Source</div></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  const target = screen.getByRole('textbox', { name: 'target' });
+  gridAction.focus();
+
+  const fromAction = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+  gridAction.dispatchEvent(fromAction);
+
+  expect(fromAction.defaultPrevented).toBe(false);
+  // Synthetic keyboard events do not run jsdom's browser focus algorithm. A
+  // global focus toggle would still be observable here and must not run.
+  expect(document.activeElement).toBe(gridAction);
+
+  target.focus();
+  const fromEditor = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+  target.dispatchEvent(fromEditor);
+  expect(fromEditor.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(target);
+});
+
+it('retains the explicit modified editor focus command', () => {
+  render(<><Harness /><button type="button">Grid action</button></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  const target = screen.getByRole('textbox', { name: 'target' });
+  gridAction.focus();
+
+  const event = new KeyboardEvent('keydown', {
+    key: 'e', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+  });
+  gridAction.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(target);
+});
+
+it('leaves Enter with a focused workspace control instead of redirecting to the editor', () => {
+  render(<><Harness /><button type="button">Grid action</button></>);
+  const gridAction = screen.getByRole('button', { name: 'Grid action' });
+  gridAction.focus();
+
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  gridAction.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(gridAction);
 });
 
 it('dispatches specific modifier chords before generic shortcuts', () => {
@@ -310,4 +390,95 @@ it('dispatches specific modifier chords before generic shortcuts', () => {
   expect(mocks.previousUntranslated).toHaveBeenCalledTimes(1);
   expect(mocks.saveSegment).not.toHaveBeenCalled();
   expect(mocks.openNewProjectModal).not.toHaveBeenCalled();
+});
+
+it.each([
+  { key: 'Enter', ctrlKey: true, affected: 'confirm' },
+  { key: 's', ctrlKey: true, affected: 'save' },
+  { key: '1', ctrlKey: true, affected: 'tm' },
+  { key: 'k', ctrlKey: true, affected: 'palette' },
+])('leaves composing Ctrl+$key to the IME without preventing it or invoking $affected', ({ key, ctrlKey }) => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true, isComposing: true });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  expect(mocks.toggleCommandPalette).not.toHaveBeenCalled();
+});
+
+it('leaves a legacy 229 event to the IME', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'keyCode', { value: 229 });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('leaves composing Tab traversal to the IME and browser (shift=%s)', (shiftKey) => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  const event = new KeyboardEvent('keydown', {
+    key: 'Tab', shiftKey, bubbles: true, cancelable: true,
+  });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+});
+
+it('keeps false-flag keys with their composing target and restores one normal shortcut after compositionend', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  const composingSave = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  target.dispatchEvent(composingSave);
+
+  expect(composingSave.defaultPrevented).toBe(false);
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+
+  fireEvent.compositionEnd(target);
+  const ordinarySave = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  target.dispatchEvent(ordinarySave);
+
+  expect(ordinarySave.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
+});
+
+it('clears composition ownership on focus departure so another input is not suppressed', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const other = document.createElement('textarea');
+  document.body.appendChild(other);
+  fireEvent.compositionStart(target);
+  fireEvent.focusOut(target);
+  const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  other.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
+  other.remove();
+});
+
+it('clears composition ownership when the hook is unmounted and remounted', () => {
+  const view = render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  view.unmount();
+
+  render(<Harness />);
+  const replacement = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  replacement.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
 });

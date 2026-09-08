@@ -319,7 +319,22 @@ pub fn link_to_project(
     character_id: &Uuid,
     default_phase_id: Option<&Uuid>,
 ) -> Result<()> {
-    CharacterRepository::new(db).link_character_to_project(project_id, character_id, default_phase_id)?;
+    let repo = CharacterRepository::new(db);
+    if repo.get_character(character_id)?.is_none() {
+        return Err(CharacterServiceError::CharacterNotFound(*character_id));
+    }
+    if let Some(phase_id) = default_phase_id {
+        let phase = repo
+            .get_phase(phase_id)?
+            .ok_or(CharacterServiceError::PhaseNotFound(*phase_id))?;
+        if phase.character_id != *character_id {
+            return Err(CharacterServiceError::PhaseNotFound(*phase_id));
+        }
+    }
+
+    // Validate every optional foreign key before the upsert. This leaves an
+    // existing project link untouched when an invalid phase was supplied.
+    repo.link_character_to_project(project_id, character_id, default_phase_id)?;
     Ok(())
 }
 
@@ -1638,6 +1653,39 @@ mod tests {
         unlink_from_project(&db, &project_id, &character.id).unwrap();
         assert!(list_characters_for_project(&db, &project_id).unwrap().is_empty());
         assert!(get_character(&db, &character.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn project_link_rejects_a_missing_or_foreign_default_phase_without_replacing_the_old_link() {
+        let db = Database::in_memory().unwrap();
+        let project_id = insert_test_project(&db);
+        let character = create_character(&db, "miyako", "Miyako").unwrap();
+        let initial = create_phase(&db, &character.id, "p1", "Act 1", None).unwrap();
+        let other = create_character(&db, "ayaka", "Ayaka").unwrap();
+        let foreign = create_phase(&db, &other.id, "p1", "Act 1", None).unwrap();
+
+        link_to_project(&db, &project_id, &character.id, Some(&initial.id)).unwrap();
+
+        let missing_character = Uuid::new_v4();
+        assert!(matches!(
+            link_to_project(&db, &project_id, &missing_character, Some(&initial.id)),
+            Err(CharacterServiceError::CharacterNotFound(id)) if id == missing_character
+        ));
+        let missing = Uuid::new_v4();
+        assert!(matches!(
+            link_to_project(&db, &project_id, &character.id, Some(&missing)),
+            Err(CharacterServiceError::PhaseNotFound(id)) if id == missing
+        ));
+        assert!(matches!(
+            link_to_project(&db, &project_id, &character.id, Some(&foreign.id)),
+            Err(CharacterServiceError::PhaseNotFound(id)) if id == foreign.id
+        ));
+
+        let link = CharacterRepository::new(&db)
+            .get_project_character(&project_id, &character.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.default_phase_id, Some(initial.id));
     }
 
     #[test]

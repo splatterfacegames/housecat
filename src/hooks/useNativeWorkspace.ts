@@ -9,7 +9,15 @@ import { isTauri } from '../lib/tauri';
 import { editorToolIds, editorToolPanelId } from '../components/workspace/editorToolPanels';
 
 const panelIds = ['housecat.navigation', 'housecat.workspace', ...editorToolIds.map(editorToolPanelId)];
-const emptyState: NativeWorkspaceState = { host: null, ready: false, busy: false, error: null, ownsWorkspace: false };
+const emptyState: NativeWorkspaceState = {
+  host: null,
+  ready: false,
+  busy: false,
+  error: null,
+  ownsWorkspace: false,
+  acceptedWorkspace: false,
+  writableWorkspace: false,
+};
 
 /** Native lifecycle only; the rendered workspace explicitly acknowledges readiness. */
 export function useNativeWorkspace(enabled: boolean) {
@@ -54,6 +62,16 @@ export function useNativeWorkspace(enabled: boolean) {
       setReadinessRevision(revision => revision + 1);
     } catch (error) {
       if (activeRuntime.current === runtime) setState(previous => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+    }
+  }, [runtime]);
+  const retryRecovery = useCallback(async () => {
+    if (!runtime || activeRuntime.current !== runtime) return;
+    try { await runtime.retryRecovery(); }
+    catch {
+      // Batch recovery publishes its own persistent blocked reason. Keep it
+      // distinct from the native connection error surface.
+    } finally {
+      if (activeRuntime.current === runtime) setState(runtime.getState());
     }
   }, [runtime]);
 
@@ -105,5 +123,6 @@ export function useNativeWorkspace(enabled: boolean) {
   }, [native, enabled, captureLayout]);
 
   return { native, runtime: native && enabled ? runtime : null, state: native && enabled ? state : emptyState,
-    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, detachPanel, clearError, retry, readinessRevision };
+    captureLayout, onLayoutChange, layoutRef, acknowledgeReady, returnToMain, detachPanel, clearError, retry,
+    retryRecovery, readinessRevision };
 }

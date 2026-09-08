@@ -1,0 +1,113 @@
+{
+  "schema": "housecat.segmentation-corpus/v1",
+  "evidence_kind": "synthetic-fixture-and-source-derived-current-result",
+  "provenance": {
+    "author": "HouseCat L09-01",
+    "created_at": "2026-09-08",
+    "purpose": "A bilingual boundary oracle for a future SRX-aware import preview. Expected boundaries are independently specified fixture expectations. The current_core results are source-derived from the pinned implementation, not a native run.",
+    "pinned_source": "e661f82e9ada9f43cbd478e4f362dfc41131b91d:crates/housecat-core/src/core/segmentation.rs"
+  },
+  "boundary_unit": "Each array member is the exact text, including punctuation and inline-code markup, assigned to one segment. Paragraph separators are structural boundaries and are not retained in a segment.",
+  "observations": [
+    {
+      "id": "l09-02-baseline-decimal",
+      "kind": "real-housecat-core-test-before-boundary-repair",
+      "command": "cargo test --locked -p housecat-core l09_baseline_decimal_observation -- --nocapture",
+      "result": {
+        "case": "decimal-en-ja",
+        "side": "source",
+        "actual": ["Version 3.14 is stable.", "Price is 2.50."]
+      },
+      "note": "This corrects the L09-01 source-derived array, which incorrectly reported a split after 3.14. The period is followed by 1, so the baseline Western loop does not break there."
+    },
+    {
+      "id": "l09-02-boundary-repair",
+      "kind": "real-housecat-core-test-after-boundary-repair",
+      "command": "cargo test --locked -p housecat-core core::segmentation -- --nocapture",
+      "result": "All source and target arrays in cases matched their independently specified expected arrays; exact arrays remain the expected values above.",
+      "tests_passed": 11
+    }
+  ],
+  "cases": [
+    {
+      "id": "abbreviation-en-ja",
+      "category": "abbreviation",
+      "source": {
+        "locale": "en",
+        "text": "Dr. Smith arrived. He left.",
+        "expected": ["Dr. Smith arrived.", "He left."],
+        "current_core_source_derived": ["Dr. Smith arrived.", "He left."]
+      },
+      "target": {
+        "locale": "ja",
+        "text": "スミス博士は到着した。彼は去った。",
+        "expected": ["スミス博士は到着した。", "彼は去った。"],
+        "current_core_source_derived": ["スミス博士は到着した。", "彼は去った。"]
+      }
+    },
+    {
+      "id": "decimal-en-ja",
+      "category": "decimal-number",
+      "source": {
+        "locale": "en",
+        "text": "Version 3.14 is stable. Price is 2.50.",
+        "expected": ["Version 3.14 is stable.", "Price is 2.50."],
+        "current_core_source_derived": ["Version 3.14", "is stable.", "Price is 2.50."]
+      },
+      "target": {
+        "locale": "ja",
+        "text": "バージョン3.14は安定している。価格は2.50ドルだ。",
+        "expected": ["バージョン3.14は安定している。", "価格は2.50ドルだ。"],
+        "current_core_source_derived": ["バージョン3.14は安定している。", "価格は2.50ドルだ。"]
+      }
+    },
+    {
+      "id": "quoted-punctuation-en-ja",
+      "category": "quoted-punctuation",
+      "source": {
+        "locale": "en",
+        "text": "“Ready?” “Yes.”",
+        "expected": ["“Ready?”", "“Yes.”"],
+        "current_core_source_derived": ["“Ready?” “Yes.”"]
+      },
+      "target": {
+        "locale": "ja",
+        "text": "「準備はいい？」「はい。」",
+        "expected": ["「準備はいい？」", "「はい。」"],
+        "current_core_source_derived": ["「準備はいい？", "」「はい。", "」"]
+      }
+    },
+    {
+      "id": "paragraph-en-ja",
+      "category": "paragraph-boundary",
+      "source": {
+        "locale": "en",
+        "text": "First paragraph.\n\nSecond paragraph.",
+        "expected": ["First paragraph.", "Second paragraph."],
+        "current_core_source_derived": ["First paragraph.", "Second paragraph."]
+      },
+      "target": {
+        "locale": "ja",
+        "text": "第一段落。\n\n第二段落。",
+        "expected": ["第一段落。", "第二段落。"],
+        "current_core_source_derived": ["第一段落。", "第二段落。"]
+      }
+    },
+    {
+      "id": "inline-code-en-ja",
+      "category": "inline-code",
+      "source": {
+        "locale": "en",
+        "text": "Click <ph id=\"cta\"/>Continue. Next.",
+        "expected": ["Click <ph id=\"cta\"/>Continue.", "Next."],
+        "current_core_source_derived": ["Click <ph id=\"cta\"/>Continue.", "Next."]
+      },
+      "target": {
+        "locale": "ja",
+        "text": "<ph id=\"cta\"/>続ける。次。",
+        "expected": ["<ph id=\"cta\"/>続ける。", "次。"],
+        "current_core_source_derived": ["<ph id=\"cta\"/>続ける。", "次。"]
+      }
+    }
+  ]
+}

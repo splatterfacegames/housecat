@@ -1,0 +1,2359 @@
+{
+  "kind": "authoring-input-and-return-specification; native artifact not materialized",
+  "fixture_state": "specified-not-materialized",
+  "job_id": "J1",
+  "project_id": "project-P",
+  "file_id": "file-a",
+  "vendor_id": "V1",
+  "format": "XLIFF1.2",
+  "language_pair": "en-fr",
+  "source_word_rule": "Concatenate XML itertext in source order; split Unicode whitespace; tags count zero, numbered tokens count one.",
+  "assigned_unit_count": 333,
+  "billable_source_words": 1000,
+  "unit_rate_eur": "0.10",
+  "invoice_amount_eur": "100.00",
+  "units": [
+    {
+      "unit_id": "a1",
+      "source_xml": "<g id=\"1\">Open</g> the door.",
+      "initial_target": "",
+      "returned_target_xml": "<g id=\"1\">Ouvrez</g> la porte.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a2",
+      "source_xml": "Close the door.",
+      "initial_target": "",
+      "returned_target_xml": "Fermez la porte.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a004",
+      "source_xml": "Check door 004.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 004.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a005",
+      "source_xml": "Check door 005.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 005.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a006",
+      "source_xml": "Check door 006.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 006.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a007",
+      "source_xml": "Check door 007.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 007.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a008",
+      "source_xml": "Check door 008.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 008.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a009",
+      "source_xml": "Check door 009.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 009.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a010",
+      "source_xml": "Check door 010.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 010.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a011",
+      "source_xml": "Check door 011.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 011.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a012",
+      "source_xml": "Check door 012.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 012.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a013",
+      "source_xml": "Check door 013.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 013.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a014",
+      "source_xml": "Check door 014.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 014.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a015",
+      "source_xml": "Check door 015.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 015.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a016",
+      "source_xml": "Check door 016.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 016.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a017",
+      "source_xml": "Check door 017.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 017.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a018",
+      "source_xml": "Check door 018.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 018.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a019",
+      "source_xml": "Check door 019.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 019.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a020",
+      "source_xml": "Check door 020.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 020.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a021",
+      "source_xml": "Check door 021.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 021.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a022",
+      "source_xml": "Check door 022.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 022.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a023",
+      "source_xml": "Check door 023.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 023.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a024",
+      "source_xml": "Check door 024.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 024.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a025",
+      "source_xml": "Check door 025.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 025.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a026",
+      "source_xml": "Check door 026.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 026.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a027",
+      "source_xml": "Check door 027.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 027.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a028",
+      "source_xml": "Check door 028.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 028.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a029",
+      "source_xml": "Check door 029.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 029.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a030",
+      "source_xml": "Check door 030.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 030.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a031",
+      "source_xml": "Check door 031.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 031.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a032",
+      "source_xml": "Check door 032.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 032.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a033",
+      "source_xml": "Check door 033.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 033.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a034",
+      "source_xml": "Check door 034.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 034.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a035",
+      "source_xml": "Check door 035.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 035.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a036",
+      "source_xml": "Check door 036.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 036.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a037",
+      "source_xml": "Check door 037.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 037.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a038",
+      "source_xml": "Check door 038.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 038.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a039",
+      "source_xml": "Check door 039.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 039.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a040",
+      "source_xml": "Check door 040.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 040.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a041",
+      "source_xml": "Check door 041.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 041.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a042",
+      "source_xml": "Check door 042.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 042.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a043",
+      "source_xml": "Check door 043.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 043.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a044",
+      "source_xml": "Check door 044.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 044.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a045",
+      "source_xml": "Check door 045.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 045.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a046",
+      "source_xml": "Check door 046.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 046.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a047",
+      "source_xml": "Check door 047.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 047.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a048",
+      "source_xml": "Check door 048.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 048.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a049",
+      "source_xml": "Check door 049.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 049.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a050",
+      "source_xml": "Check door 050.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 050.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a051",
+      "source_xml": "Check door 051.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 051.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a052",
+      "source_xml": "Check door 052.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 052.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a053",
+      "source_xml": "Check door 053.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 053.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a054",
+      "source_xml": "Check door 054.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 054.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a055",
+      "source_xml": "Check door 055.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 055.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a056",
+      "source_xml": "Check door 056.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 056.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a057",
+      "source_xml": "Check door 057.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 057.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a058",
+      "source_xml": "Check door 058.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 058.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a059",
+      "source_xml": "Check door 059.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 059.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a060",
+      "source_xml": "Check door 060.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 060.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a061",
+      "source_xml": "Check door 061.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 061.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a062",
+      "source_xml": "Check door 062.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 062.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a063",
+      "source_xml": "Check door 063.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 063.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a064",
+      "source_xml": "Check door 064.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 064.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a065",
+      "source_xml": "Check door 065.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 065.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a066",
+      "source_xml": "Check door 066.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 066.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a067",
+      "source_xml": "Check door 067.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 067.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a068",
+      "source_xml": "Check door 068.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 068.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a069",
+      "source_xml": "Check door 069.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 069.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a070",
+      "source_xml": "Check door 070.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 070.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a071",
+      "source_xml": "Check door 071.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 071.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a072",
+      "source_xml": "Check door 072.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 072.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a073",
+      "source_xml": "Check door 073.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 073.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a074",
+      "source_xml": "Check door 074.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 074.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a075",
+      "source_xml": "Check door 075.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 075.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a076",
+      "source_xml": "Check door 076.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 076.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a077",
+      "source_xml": "Check door 077.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 077.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a078",
+      "source_xml": "Check door 078.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 078.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a079",
+      "source_xml": "Check door 079.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 079.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a080",
+      "source_xml": "Check door 080.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 080.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a081",
+      "source_xml": "Check door 081.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 081.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a082",
+      "source_xml": "Check door 082.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 082.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a083",
+      "source_xml": "Check door 083.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 083.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a084",
+      "source_xml": "Check door 084.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 084.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a085",
+      "source_xml": "Check door 085.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 085.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a086",
+      "source_xml": "Check door 086.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 086.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a087",
+      "source_xml": "Check door 087.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 087.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a088",
+      "source_xml": "Check door 088.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 088.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a089",
+      "source_xml": "Check door 089.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 089.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a090",
+      "source_xml": "Check door 090.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 090.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a091",
+      "source_xml": "Check door 091.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 091.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a092",
+      "source_xml": "Check door 092.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 092.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a093",
+      "source_xml": "Check door 093.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 093.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a094",
+      "source_xml": "Check door 094.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 094.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a095",
+      "source_xml": "Check door 095.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 095.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a096",
+      "source_xml": "Check door 096.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 096.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a097",
+      "source_xml": "Check door 097.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 097.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a098",
+      "source_xml": "Check door 098.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 098.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a099",
+      "source_xml": "Check door 099.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 099.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a100",
+      "source_xml": "Check door 100.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 100.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a101",
+      "source_xml": "Check door 101.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 101.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a102",
+      "source_xml": "Check door 102.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 102.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a103",
+      "source_xml": "Check door 103.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 103.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a104",
+      "source_xml": "Check door 104.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 104.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a105",
+      "source_xml": "Check door 105.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 105.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a106",
+      "source_xml": "Check door 106.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 106.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a107",
+      "source_xml": "Check door 107.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 107.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a108",
+      "source_xml": "Check door 108.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 108.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a109",
+      "source_xml": "Check door 109.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 109.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a110",
+      "source_xml": "Check door 110.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 110.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a111",
+      "source_xml": "Check door 111.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 111.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a112",
+      "source_xml": "Check door 112.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 112.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a113",
+      "source_xml": "Check door 113.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 113.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a114",
+      "source_xml": "Check door 114.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 114.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a115",
+      "source_xml": "Check door 115.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 115.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a116",
+      "source_xml": "Check door 116.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 116.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a117",
+      "source_xml": "Check door 117.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 117.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a118",
+      "source_xml": "Check door 118.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 118.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a119",
+      "source_xml": "Check door 119.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 119.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a120",
+      "source_xml": "Check door 120.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 120.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a121",
+      "source_xml": "Check door 121.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 121.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a122",
+      "source_xml": "Check door 122.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 122.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a123",
+      "source_xml": "Check door 123.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 123.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a124",
+      "source_xml": "Check door 124.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 124.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a125",
+      "source_xml": "Check door 125.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 125.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a126",
+      "source_xml": "Check door 126.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 126.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a127",
+      "source_xml": "Check door 127.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 127.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a128",
+      "source_xml": "Check door 128.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 128.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a129",
+      "source_xml": "Check door 129.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 129.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a130",
+      "source_xml": "Check door 130.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 130.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a131",
+      "source_xml": "Check door 131.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 131.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a132",
+      "source_xml": "Check door 132.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 132.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a133",
+      "source_xml": "Check door 133.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 133.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a134",
+      "source_xml": "Check door 134.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 134.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a135",
+      "source_xml": "Check door 135.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 135.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a136",
+      "source_xml": "Check door 136.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 136.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a137",
+      "source_xml": "Check door 137.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 137.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a138",
+      "source_xml": "Check door 138.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 138.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a139",
+      "source_xml": "Check door 139.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 139.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a140",
+      "source_xml": "Check door 140.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 140.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a141",
+      "source_xml": "Check door 141.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 141.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a142",
+      "source_xml": "Check door 142.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 142.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a143",
+      "source_xml": "Check door 143.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 143.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a144",
+      "source_xml": "Check door 144.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 144.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a145",
+      "source_xml": "Check door 145.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 145.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a146",
+      "source_xml": "Check door 146.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 146.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a147",
+      "source_xml": "Check door 147.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 147.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a148",
+      "source_xml": "Check door 148.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 148.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a149",
+      "source_xml": "Check door 149.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 149.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a150",
+      "source_xml": "Check door 150.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 150.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a151",
+      "source_xml": "Check door 151.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 151.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a152",
+      "source_xml": "Check door 152.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 152.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a153",
+      "source_xml": "Check door 153.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 153.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a154",
+      "source_xml": "Check door 154.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 154.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a155",
+      "source_xml": "Check door 155.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 155.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a156",
+      "source_xml": "Check door 156.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 156.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a157",
+      "source_xml": "Check door 157.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 157.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a158",
+      "source_xml": "Check door 158.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 158.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a159",
+      "source_xml": "Check door 159.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 159.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a160",
+      "source_xml": "Check door 160.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 160.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a161",
+      "source_xml": "Check door 161.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 161.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a162",
+      "source_xml": "Check door 162.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 162.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a163",
+      "source_xml": "Check door 163.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 163.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a164",
+      "source_xml": "Check door 164.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 164.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a165",
+      "source_xml": "Check door 165.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 165.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a166",
+      "source_xml": "Check door 166.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 166.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a167",
+      "source_xml": "Check door 167.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 167.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a168",
+      "source_xml": "Check door 168.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 168.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a169",
+      "source_xml": "Check door 169.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 169.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a170",
+      "source_xml": "Check door 170.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 170.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a171",
+      "source_xml": "Check door 171.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 171.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a172",
+      "source_xml": "Check door 172.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 172.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a173",
+      "source_xml": "Check door 173.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 173.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a174",
+      "source_xml": "Check door 174.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 174.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a175",
+      "source_xml": "Check door 175.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 175.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a176",
+      "source_xml": "Check door 176.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 176.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a177",
+      "source_xml": "Check door 177.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 177.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a178",
+      "source_xml": "Check door 178.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 178.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a179",
+      "source_xml": "Check door 179.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 179.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a180",
+      "source_xml": "Check door 180.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 180.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a181",
+      "source_xml": "Check door 181.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 181.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a182",
+      "source_xml": "Check door 182.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 182.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a183",
+      "source_xml": "Check door 183.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 183.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a184",
+      "source_xml": "Check door 184.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 184.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a185",
+      "source_xml": "Check door 185.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 185.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a186",
+      "source_xml": "Check door 186.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 186.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a187",
+      "source_xml": "Check door 187.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 187.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a188",
+      "source_xml": "Check door 188.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 188.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a189",
+      "source_xml": "Check door 189.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 189.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a190",
+      "source_xml": "Check door 190.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 190.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a191",
+      "source_xml": "Check door 191.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 191.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a192",
+      "source_xml": "Check door 192.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 192.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a193",
+      "source_xml": "Check door 193.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 193.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a194",
+      "source_xml": "Check door 194.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 194.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a195",
+      "source_xml": "Check door 195.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 195.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a196",
+      "source_xml": "Check door 196.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 196.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a197",
+      "source_xml": "Check door 197.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 197.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a198",
+      "source_xml": "Check door 198.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 198.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a199",
+      "source_xml": "Check door 199.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 199.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a200",
+      "source_xml": "Check door 200.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 200.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a201",
+      "source_xml": "Check door 201.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 201.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a202",
+      "source_xml": "Check door 202.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 202.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a203",
+      "source_xml": "Check door 203.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 203.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a204",
+      "source_xml": "Check door 204.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 204.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a205",
+      "source_xml": "Check door 205.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 205.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a206",
+      "source_xml": "Check door 206.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 206.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a207",
+      "source_xml": "Check door 207.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 207.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a208",
+      "source_xml": "Check door 208.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 208.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a209",
+      "source_xml": "Check door 209.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 209.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a210",
+      "source_xml": "Check door 210.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 210.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a211",
+      "source_xml": "Check door 211.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 211.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a212",
+      "source_xml": "Check door 212.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 212.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a213",
+      "source_xml": "Check door 213.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 213.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a214",
+      "source_xml": "Check door 214.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 214.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a215",
+      "source_xml": "Check door 215.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 215.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a216",
+      "source_xml": "Check door 216.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 216.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a217",
+      "source_xml": "Check door 217.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 217.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a218",
+      "source_xml": "Check door 218.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 218.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a219",
+      "source_xml": "Check door 219.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 219.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a220",
+      "source_xml": "Check door 220.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 220.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a221",
+      "source_xml": "Check door 221.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 221.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a222",
+      "source_xml": "Check door 222.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 222.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a223",
+      "source_xml": "Check door 223.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 223.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a224",
+      "source_xml": "Check door 224.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 224.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a225",
+      "source_xml": "Check door 225.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 225.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a226",
+      "source_xml": "Check door 226.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 226.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a227",
+      "source_xml": "Check door 227.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 227.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a228",
+      "source_xml": "Check door 228.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 228.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a229",
+      "source_xml": "Check door 229.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 229.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a230",
+      "source_xml": "Check door 230.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 230.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a231",
+      "source_xml": "Check door 231.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 231.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a232",
+      "source_xml": "Check door 232.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 232.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a233",
+      "source_xml": "Check door 233.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 233.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a234",
+      "source_xml": "Check door 234.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 234.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a235",
+      "source_xml": "Check door 235.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 235.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a236",
+      "source_xml": "Check door 236.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 236.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a237",
+      "source_xml": "Check door 237.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 237.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a238",
+      "source_xml": "Check door 238.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 238.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a239",
+      "source_xml": "Check door 239.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 239.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a240",
+      "source_xml": "Check door 240.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 240.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a241",
+      "source_xml": "Check door 241.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 241.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a242",
+      "source_xml": "Check door 242.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 242.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a243",
+      "source_xml": "Check door 243.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 243.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a244",
+      "source_xml": "Check door 244.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 244.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a245",
+      "source_xml": "Check door 245.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 245.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a246",
+      "source_xml": "Check door 246.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 246.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a247",
+      "source_xml": "Check door 247.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 247.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a248",
+      "source_xml": "Check door 248.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 248.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a249",
+      "source_xml": "Check door 249.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 249.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a250",
+      "source_xml": "Check door 250.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 250.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a251",
+      "source_xml": "Check door 251.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 251.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a252",
+      "source_xml": "Check door 252.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 252.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a253",
+      "source_xml": "Check door 253.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 253.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a254",
+      "source_xml": "Check door 254.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 254.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a255",
+      "source_xml": "Check door 255.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 255.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a256",
+      "source_xml": "Check door 256.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 256.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a257",
+      "source_xml": "Check door 257.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 257.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a258",
+      "source_xml": "Check door 258.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 258.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a259",
+      "source_xml": "Check door 259.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 259.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a260",
+      "source_xml": "Check door 260.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 260.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a261",
+      "source_xml": "Check door 261.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 261.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a262",
+      "source_xml": "Check door 262.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 262.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a263",
+      "source_xml": "Check door 263.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 263.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a264",
+      "source_xml": "Check door 264.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 264.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a265",
+      "source_xml": "Check door 265.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 265.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a266",
+      "source_xml": "Check door 266.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 266.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a267",
+      "source_xml": "Check door 267.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 267.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a268",
+      "source_xml": "Check door 268.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 268.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a269",
+      "source_xml": "Check door 269.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 269.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a270",
+      "source_xml": "Check door 270.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 270.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a271",
+      "source_xml": "Check door 271.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 271.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a272",
+      "source_xml": "Check door 272.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 272.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a273",
+      "source_xml": "Check door 273.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 273.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a274",
+      "source_xml": "Check door 274.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 274.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a275",
+      "source_xml": "Check door 275.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 275.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a276",
+      "source_xml": "Check door 276.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 276.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a277",
+      "source_xml": "Check door 277.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 277.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a278",
+      "source_xml": "Check door 278.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 278.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a279",
+      "source_xml": "Check door 279.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 279.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a280",
+      "source_xml": "Check door 280.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 280.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a281",
+      "source_xml": "Check door 281.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 281.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a282",
+      "source_xml": "Check door 282.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 282.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a283",
+      "source_xml": "Check door 283.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 283.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a284",
+      "source_xml": "Check door 284.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 284.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a285",
+      "source_xml": "Check door 285.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 285.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a286",
+      "source_xml": "Check door 286.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 286.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a287",
+      "source_xml": "Check door 287.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 287.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a288",
+      "source_xml": "Check door 288.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 288.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a289",
+      "source_xml": "Check door 289.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 289.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a290",
+      "source_xml": "Check door 290.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 290.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a291",
+      "source_xml": "Check door 291.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 291.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a292",
+      "source_xml": "Check door 292.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 292.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a293",
+      "source_xml": "Check door 293.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 293.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a294",
+      "source_xml": "Check door 294.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 294.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a295",
+      "source_xml": "Check door 295.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 295.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a296",
+      "source_xml": "Check door 296.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 296.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a297",
+      "source_xml": "Check door 297.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 297.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a298",
+      "source_xml": "Check door 298.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 298.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a299",
+      "source_xml": "Check door 299.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 299.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a300",
+      "source_xml": "Check door 300.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 300.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a301",
+      "source_xml": "Check door 301.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 301.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a302",
+      "source_xml": "Check door 302.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 302.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a303",
+      "source_xml": "Check door 303.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 303.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a304",
+      "source_xml": "Check door 304.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 304.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a305",
+      "source_xml": "Check door 305.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 305.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a306",
+      "source_xml": "Check door 306.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 306.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a307",
+      "source_xml": "Check door 307.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 307.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a308",
+      "source_xml": "Check door 308.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 308.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a309",
+      "source_xml": "Check door 309.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 309.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a310",
+      "source_xml": "Check door 310.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 310.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a311",
+      "source_xml": "Check door 311.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 311.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a312",
+      "source_xml": "Check door 312.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 312.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a313",
+      "source_xml": "Check door 313.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 313.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a314",
+      "source_xml": "Check door 314.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 314.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a315",
+      "source_xml": "Check door 315.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 315.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a316",
+      "source_xml": "Check door 316.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 316.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a317",
+      "source_xml": "Check door 317.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 317.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a318",
+      "source_xml": "Check door 318.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 318.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a319",
+      "source_xml": "Check door 319.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 319.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a320",
+      "source_xml": "Check door 320.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 320.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a321",
+      "source_xml": "Check door 321.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 321.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a322",
+      "source_xml": "Check door 322.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 322.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a323",
+      "source_xml": "Check door 323.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 323.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a324",
+      "source_xml": "Check door 324.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 324.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a325",
+      "source_xml": "Check door 325.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 325.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a326",
+      "source_xml": "Check door 326.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 326.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a327",
+      "source_xml": "Check door 327.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 327.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a328",
+      "source_xml": "Check door 328.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 328.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a329",
+      "source_xml": "Check door 329.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 329.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a330",
+      "source_xml": "Check door 330.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 330.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a331",
+      "source_xml": "Check door 331.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 331.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a332",
+      "source_xml": "Check door 332.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 332.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a333",
+      "source_xml": "Check door 333.",
+      "initial_target": "",
+      "returned_target_xml": "Vérifiez la porte 333.",
+      "expected_revision": 1
+    },
+    {
+      "unit_id": "a334",
+      "source_xml": "Keep this door closed.",
+      "initial_target": "",
+      "returned_target_xml": "Gardez cette porte fermée.",
+      "expected_revision": 1
+    }
+  ],
+  "unassigned_unit": {
+    "unit_id": "a3",
+    "source_xml": "Keep the window closed.",
+    "target": "Gardez la fenêtre fermée.",
+    "export": false
+  },
+  "resource_policy": {
+    "R": "read-only reference export allowed",
+    "G": "read-only glossary export allowed",
+    "S": "Master SECRET export denied"
+  }
+}

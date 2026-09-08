@@ -9,11 +9,12 @@
  * - Right-click context menu for segment operations
  */
 
-import { memo, useState, useCallback } from 'react';
+import { memo, useState, useCallback, useId } from 'react';
 import type { Segment, GlossaryEntry, SegmentStatus } from '../../types';
 import { highlightTags } from './TagRenderer';
 import { SourceText } from './SourceText';
 import { StatusIndicator } from './StatusIndicator';
+import { SEGMENT_GRID_COLUMNS } from './segmentGridLayout';
 import { SegmentContextMenu, type ContextMenuPosition } from './SegmentContextMenu';
 import { useEditorStore } from '../../stores/editorStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -29,6 +30,7 @@ interface SegmentRowProps {
   displayIndex: number;
   isSelected: boolean;
   onSelect: () => void;
+  compactColumns?: boolean;
   /** Glossary terms to highlight in source (optional) */
   glossaryTerms?: GlossaryEntry[] | undefined;
 }
@@ -39,6 +41,7 @@ export const SegmentRow = memo(function SegmentRow({
   displayIndex: _displayIndex,
   isSelected,
   onSelect,
+  compactColumns = false,
   glossaryTerms = [],
 }: SegmentRowProps) {
   // _index and _displayIndex are available for future use
@@ -68,6 +71,12 @@ export const SegmentRow = memo(function SegmentRow({
 
   // Hover state for buttons
   const [isHovered, setIsHovered] = useState(false);
+  const [hasFocusWithin, setHasFocusWithin] = useState(false);
+  const segmentLabelId = useId();
+  const segmentLabel = segment.metadata?.original_id || segment.metadata?.resname ||
+    String(Number.isFinite(segment.segment_number) ? segment.segment_number + 1 : '—');
+  const columns = SEGMENT_GRID_COLUMNS[compactColumns ? 'compact' : 'wide'];
+  const controlsVisible = isHovered || hasFocusWithin || isSelected;
 
   // Get identical segments count for this segment
   const identicalSegments = getIdenticalSegments(segment.id, { projectId: segment.project_id, fileId: segment.file_id });
@@ -163,10 +172,14 @@ export const SegmentRow = memo(function SegmentRow({
       onContextMenu={handleContextMenu}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
+      onFocusCapture={() => setHasFocusWithin(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setHasFocusWithin(false);
+      }}
       style={{
         display: 'flex',
         alignItems: 'stretch',
-        minHeight: '64px',
+        minHeight: '56px',
         fontSize: '14px',
         cursor: 'pointer',
         transition: 'all 0.15s',
@@ -177,39 +190,48 @@ export const SegmentRow = memo(function SegmentRow({
     >
       {/* 1. ID Column with Lock and Bookmark Buttons */}
       <div
+        data-segment-column="id"
         style={{
-          width: '120px',
+          width: columns.id,
           flexShrink: 0,
-          display: 'flex',
+          display: 'grid',
+          gridTemplateColumns: compactColumns ? '32px 32px' : '32px minmax(0, 1fr) 32px',
+          gridTemplateRows: compactColumns ? 'auto 32px' : 'auto',
           alignItems: 'center',
-          justifyContent: 'flex-start',
+          alignContent: 'center',
+          justifyContent: 'center',
           fontSize: '11px',
           color: 'var(--hc-text-subtle)',
           fontFamily: 'monospace',
-          position: 'relative',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-          padding: '0 8px 0 20px',
+          padding: compactColumns ? '3px 0' : 0,
         }}
-        title={segment.metadata?.original_id || segment.metadata?.resname || String(segment.segment_number + 1)}
       >
-        {segment.metadata?.original_id || segment.metadata?.resname || (Number.isFinite(segment.segment_number) ? segment.segment_number + 1 : '—')}
-        {/* Bookmark button - visible on hover or when bookmarked */}
+        <span
+          id={segmentLabelId}
+          title={segmentLabel}
+          style={{ gridColumn: compactColumns ? '1 / -1' : '2', gridRow: 1,
+            minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap', textAlign: 'center' }}
+        >
+          {segmentLabel}
+        </span>
+        {/* The full label remains available to both keyboard controls. */}
         <button
           onClick={handleToggleBookmark}
+          aria-label={segmentIsBookmarked ? 'Remove bookmark' : 'Add bookmark'}
+          aria-describedby={segmentLabelId}
           style={{
-            position: 'absolute',
-            left: 0,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            padding: '4px',
+            gridColumn: 1,
+            gridRow: compactColumns ? 2 : 1,
+            width: '32px',
+            height: '32px',
+            padding: '9px',
             borderRadius: '9999px',
             border: 'none',
             backgroundColor: 'transparent',
             cursor: 'pointer',
             transition: 'all 0.15s',
-            opacity: segmentIsBookmarked ? 1 : (isHovered ? 0.6 : 0),
+            opacity: segmentIsBookmarked ? 1 : (controlsVisible ? 0.6 : 0),
             color: segmentIsBookmarked ? 'var(--hc-primary)' : 'var(--hc-text-subtle)',
           }}
           title={segmentIsBookmarked ? 'Remove bookmark (Ctrl+B)' : 'Add bookmark (Ctrl+B)'}
@@ -226,18 +248,20 @@ export const SegmentRow = memo(function SegmentRow({
             e.stopPropagation();
             handleToggleLock();
           }}
+          aria-label={segment.locked ? 'Unlock segment' : 'Lock segment'}
+          aria-describedby={segmentLabelId}
           style={{
-            position: 'absolute',
-            right: 0,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            padding: '4px',
+            gridColumn: compactColumns ? 2 : 3,
+            gridRow: compactColumns ? 2 : 1,
+            width: '32px',
+            height: '32px',
+            padding: '9px',
             borderRadius: '9999px',
             border: 'none',
             backgroundColor: 'transparent',
             cursor: 'pointer',
             transition: 'all 0.15s',
-            opacity: segment.locked ? 1 : (isHovered ? 0.6 : 0),
+            opacity: segment.locked ? 1 : (controlsVisible ? 0.6 : 0),
             color: segment.locked ? '#d97706' : 'var(--hc-text-subtle)',
           }}
           title={segment.locked ? 'Unlock segment (Ctrl+L)' : 'Lock segment (Ctrl+L)'}
@@ -252,8 +276,9 @@ export const SegmentRow = memo(function SegmentRow({
 
       {/* 2. Status Column - with click-to-change functionality and QA/Notes indicators */}
       <div
+        data-segment-column="status"
         style={{
-          width: '48px',
+          width: columns.status,
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
@@ -271,8 +296,9 @@ export const SegmentRow = memo(function SegmentRow({
           <div
             style={{
               position: 'absolute',
-              top: '-2px',
-              right: '-2px',
+              top: 0,
+              right: 0,
+              pointerEvents: 'none',
               color: '#f59e0b',
             }}
             title="This segment has QA issues"
@@ -285,8 +311,9 @@ export const SegmentRow = memo(function SegmentRow({
           <div
             style={{
               position: 'absolute',
-              top: '-2px',
-              right: '-2px',
+              top: 0,
+              right: 0,
+              pointerEvents: 'none',
               color: '#06b6d4',
             }}
             title="This segment has notes"
@@ -298,10 +325,11 @@ export const SegmentRow = memo(function SegmentRow({
 
       {/* 3. Source Column - with glossary term highlighting */}
       <div
+        data-segment-column="source"
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: `10px ${columns.textPadding}px`,
           position: 'relative',
           overflow: 'hidden',
         }}
@@ -332,10 +360,11 @@ export const SegmentRow = memo(function SegmentRow({
 
       {/* 4. Target Column */}
       <div
+        data-segment-column="target"
         style={{
           flex: 1,
           minWidth: 0,
-          padding: '16px 24px',
+          padding: `10px ${columns.textPadding}px`,
           position: 'relative',
           overflow: 'hidden',
         }}
@@ -365,8 +394,9 @@ export const SegmentRow = memo(function SegmentRow({
 
       {/* 5. Match Column */}
       <div
+        data-segment-column="match"
         style={{
-          width: '80px',
+          width: columns.match,
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
@@ -377,6 +407,7 @@ export const SegmentRow = memo(function SegmentRow({
           <MatchBadge
             type={segment.match_info.match_type}
             percentage={segment.match_info.match_percentage}
+            compact={compactColumns}
           />
         )}
       </div>
@@ -399,7 +430,7 @@ export const SegmentRow = memo(function SegmentRow({
   );
 });
 
-function MatchBadge({ type, percentage }: { type: string; percentage: number }) {
+function MatchBadge({ type, percentage, compact }: { type: string; percentage: number; compact: boolean }) {
   const getColorStyle = (): React.CSSProperties => {
     // Context matches (102%, 101%) - darker green shades
     if (type === 'context_102') return { backgroundColor: '#166534', color: 'white' };
@@ -420,11 +451,13 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
   if (type === 'mt') {
     return (
       <span
+        data-match-badge
+        title="Machine translation"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           gap: '4px',
-          padding: '4px 8px',
+          padding: compact ? '4px' : '4px 8px',
           fontSize: '12px',
           fontWeight: 600,
           borderRadius: '9999px',
@@ -439,8 +472,12 @@ function MatchBadge({ type, percentage }: { type: string; percentage: number }) 
 
   return (
     <span
+      data-match-badge
+      title={`${percentage}% match`}
       style={{
-        padding: '4px 12px',
+        padding: compact ? '4px' : '4px 12px',
+        maxWidth: '100%',
+        overflowWrap: 'anywhere',
         fontSize: '12px',
         fontWeight: 600,
         borderRadius: '9999px',

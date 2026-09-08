@@ -1,0 +1,14 @@
+msgid ""
+msgstr ""
+"Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. Keep note
+#: menu.rs:7
+#, fuzzy
+msgctxt "menu"
+msgid "One item"
+msgid_plural "Many items"
+msgstr[0] "Un article"
+msgstr[1] "Des articles"

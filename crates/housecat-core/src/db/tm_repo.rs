@@ -61,6 +61,33 @@ impl<'a> TmRepository<'a> {
         Ok(result)
     }
 
+    /// Read a complete memory and its units from one SQLite read snapshot.
+    /// Export must not use fuzzy-search candidate limits or language filters.
+    pub fn export_snapshot(
+        &self,
+        id: &Uuid,
+    ) -> DbResult<Option<(TranslationMemory, Vec<TranslationUnit>)>> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        let tm = tx
+            .query_row(
+                "SELECT * FROM translation_memories WHERE id = ?",
+                [id.to_string()],
+                Self::row_to_tm,
+            )
+            .optional()?;
+        let Some(tm) = tm else { return Ok(None) };
+        let units = {
+            let mut stmt = tx.prepare(
+                "SELECT * FROM translation_units WHERE tm_id = ? ORDER BY id",
+            )?;
+            let rows = stmt.query_map([id.to_string()], Self::row_to_export_tu)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        tx.commit()?;
+        Ok(Some((tm, units)))
+    }
+
     /// List all TMs
     pub fn list_tms(&self) -> DbResult<Vec<TranslationMemory>> {
         let conn = self.db.get()?;
@@ -503,6 +530,18 @@ impl<'a> TmRepository<'a> {
                 .get::<_, Option<String>>(9)?
                 .and_then(|s| Uuid::parse_str(&s).ok()),
         })
+    }
+
+    fn row_to_export_tu(row: &Row) -> rusqlite::Result<TranslationUnit> {
+        let raw: Option<String> = row.get("metadata")?;
+        let metadata = raw.map(|raw| {
+            serde_json::from_str(&raw).and_then(TuMetadata::from_preserved_json)
+        }).transpose().map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+            18, rusqlite::types::Type::Text, Box::new(error),
+        ))?.unwrap_or_default();
+        let mut unit = Self::row_to_tu(row)?;
+        unit.metadata = metadata;
+        Ok(unit)
     }
 
     fn row_to_tu(row: &Row) -> rusqlite::Result<TranslationUnit> {

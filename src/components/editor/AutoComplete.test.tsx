@@ -86,6 +86,68 @@ it('does not consume modified Enter or Tab chords', () => {
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+it.each(['Enter', 'Tab', 'ArrowDown', 'ArrowUp', 'Escape'])(
+  'leaves composing %s to the IME without selecting, closing, preventing, or moving the popup',
+  (key) => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={onClose} position={{ top: 0, left: 0 }} />);
+
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, isComposing: true });
+    window.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect((document.querySelector('[data-index="0"]') as HTMLElement).style.backgroundColor).toBe('rgba(59, 130, 246, 0.1)');
+  },
+);
+
+it('treats legacy keyCode 229 as composition ownership', () => {
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={onClose} position={{ top: 0, left: 0 }} />);
+
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'keyCode', { value: 229 });
+  window.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('returns normal acceptance ownership after composition ends', () => {
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  const view = render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={onClose} position={{ top: 0, left: 0 }} compositionActive />);
+
+  const composingEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  window.dispatchEvent(composingEvent);
+  expect(composingEvent.defaultPrevented).toBe(false);
+  expect(onSelect).not.toHaveBeenCalled();
+
+  view.rerender(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={onClose} position={{ top: 0, left: 0 }} compositionActive={false} />);
+  const ordinaryEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  window.dispatchEvent(ordinaryEvent);
+
+  expect(ordinaryEvent.defaultPrevented).toBe(true);
+  expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it('does not retain composition ownership after the popup is disposed', () => {
+  const stale = render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={vi.fn()} onClose={vi.fn()} position={{ top: 0, left: 0 }} compositionActive />);
+  stale.unmount();
+
+  const onSelect = vi.fn();
+  render(<AutoComplete isOpen currentText="" cursorPosition={0} onSelect={onSelect} onClose={vi.fn()} position={{ top: 0, left: 0 }} />);
+  const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  window.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
 it('keeps only the newest glossary request actionable when settings change on one segment', async () => {
   let resolveA!: (value: unknown[]) => void;
   let resolveB!: (value: unknown[]) => void;

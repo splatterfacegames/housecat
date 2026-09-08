@@ -1,0 +1,1707 @@
+{
+  "schema": "housecat-programme-inputs-v1",
+  "snapshot_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+  "rivals": [
+    {
+      "rival_id": "cafetran",
+      "directory": "tests/acceptance/competitive/ledger-pilot",
+      "tables": {
+        "gates": "tests/acceptance/competitive/ledger-pilot/cafetran-gates.csv",
+        "cases": "tests/acceptance/competitive/ledger-pilot/cases.csv",
+        "sources": "tests/acceptance/competitive/ledger-pilot/source-map.csv",
+        "profiles": "tests/acceptance/competitive/ledger-pilot/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/applicability.csv",
+          "git_blob_sha256": "06ab1713704f398def57fc45cc0bcad2302b650d5cf8a8da31306af662dec905",
+          "accepted_byte_variants": [
+            {
+              "sha256": "06ab1713704f398def57fc45cc0bcad2302b650d5cf8a8da31306af662dec905",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "0fcc627d4cec803274f6283d1e30cbccc3595abca0929ca868ed6c91cf217d1a",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/cafetran-gates.csv",
+          "git_blob_sha256": "525ba558b57c7de6b07e075dc9e0ffab7539f65d78d3fefa8c61930b58125a2b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "525ba558b57c7de6b07e075dc9e0ffab7539f65d78d3fefa8c61930b58125a2b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "8bd8f62e7d6b1ff2a4aba1ecb2a35680ee195464f33c27a72f1e0f23950a9cb2",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/cases.csv",
+          "git_blob_sha256": "cf6713c248ff0a8e87ee2fa20b766d1c255319ffe05e7076f2877f9f8f3f9f4c",
+          "accepted_byte_variants": [
+            {
+              "sha256": "cf6713c248ff0a8e87ee2fa20b766d1c255319ffe05e7076f2877f9f8f3f9f4c",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "2f0305c794843f1f62dfc1edf1c012b626f51ac23753076f06ea6956ee9d013d",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/independent_review.py",
+          "git_blob_sha256": "733dd7834f23d2fbd43bee59c8b6535d9fb9acb2c21593ba06d56a70794db4c1",
+          "accepted_byte_variants": [
+            {
+              "sha256": "733dd7834f23d2fbd43bee59c8b6535d9fb9acb2c21593ba06d56a70794db4c1",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "ae00bf1c466ac644491aba8e9f27c356de201cfd8a8454e4bbf321a6a718597f",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/review_v21.py",
+          "git_blob_sha256": "06559fd090efe97deaaae636cebd600542771fccf223a1b67e94d6a46d6e3f65",
+          "accepted_byte_variants": [
+            {
+              "sha256": "06559fd090efe97deaaae636cebd600542771fccf223a1b67e94d6a46d6e3f65",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "d33a7155e87b38dda9a5195dd07f94d8800e41374d3d15ef423008bc3e60b136",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/source-lock.json",
+          "git_blob_sha256": "e3f15e70d942db464870a33db7358a9bb146f070886d2594eb210a7d9ccef156",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e3f15e70d942db464870a33db7358a9bb146f070886d2594eb210a7d9ccef156",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "aebf823b4a81783c270256b97da6e8048a5481c20670b2d02446a5cc1e2611f7",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/source-map.csv",
+          "git_blob_sha256": "89424ab3aae602a2f4a7d9176c6454a4a05beca407262ff0f2f942fd3b8b489b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "89424ab3aae602a2f4a7d9176c6454a4a05beca407262ff0f2f942fd3b8b489b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "083d2d7182a220d08d55ecbfb2427fe33c1c80912904bb0e31c49a3798898da0",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/ledger-pilot/validate_pilot.py",
+          "git_blob_sha256": "e19af56ec364bbebd270d460f635bb6030f8246eb043a1dcf3c953dda93cb69e",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e19af56ec364bbebd270d460f635bb6030f8246eb043a1dcf3c953dda93cb69e",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "493562bf84ec6e615a6ed87a66c2589d321b781efb08d3216b9a341bbdb9d73a",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "1aed0b487e0b76e1c93bda85094bd55bf2500b61",
+      "integrated_protocol_commit": "494fb5f3af012ea75db3d24c5abf7bae8c6f67da",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/acceptance/competitive/2026-09-08-cafetran-v21-acceptance.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "3492f338e1348e7ee4c3fc8c73be4e84960001d7ce318a751029a355cd11c01e",
+        "start_line": 5,
+        "source_text": "**Accept v2.1 for template freeze and constrained authoring of the remaining rival ledgers.** The previously reported blockers and matrix shortcomings are closed. No further blocking correction is identified by this review. This accepts the concrete ledger contract and its CafeTran worked mapping, not fixture acquisition, product behavior, comparative results, complete rival edition coverage or production dispatch. All existing unassessed/pending flags remain unchanged.",
+        "source_text_sha256": "09e08b624be10f229f4fbc1ad91e6eac87cbffa34bd489dabb6406c271dd6f85",
+        "reviewer_agent": "L15 reviewer in review/l15-cafetran-v21",
+        "reviewer_identity_provenance": "named review branch in committed review report",
+        "limitations": "committed independent review report; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "crowdin",
+      "directory": "tests/acceptance/competitive/rival-ledgers/crowdin",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/crowdin/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/crowdin/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/crowdin/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/crowdin/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/applicability.csv",
+          "git_blob_sha256": "9d1c7f104490a86a0d747913cf77040c9798810688c4310d7c3e961d9ef64abb",
+          "accepted_byte_variants": [
+            {
+              "sha256": "9d1c7f104490a86a0d747913cf77040c9798810688c4310d7c3e961d9ef64abb",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/build_ledger.py",
+          "git_blob_sha256": "1ba15d47de0943fbf0711b5ec1d9643c145d45151d3a4afb262cfc015be97d06",
+          "accepted_byte_variants": [
+            {
+              "sha256": "1ba15d47de0943fbf0711b5ec1d9643c145d45151d3a4afb262cfc015be97d06",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "2f94a06d6019d9f94f1a11517bf9e623371bb5efac21a2a5d8da334979ddcbfd",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/cases.csv",
+          "git_blob_sha256": "528ff7a466faa0d761fe187fd30f778b7252f007f8601279083fb4ecbe0b26e9",
+          "accepted_byte_variants": [
+            {
+              "sha256": "528ff7a466faa0d761fe187fd30f778b7252f007f8601279083fb4ecbe0b26e9",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/gates.csv",
+          "git_blob_sha256": "1a7a153ff10865c631d6879c511c5036c28f851745217de313ef3f84e0f1f4ec",
+          "accepted_byte_variants": [
+            {
+              "sha256": "1a7a153ff10865c631d6879c511c5036c28f851745217de313ef3f84e0f1f4ec",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/source-lock.json",
+          "git_blob_sha256": "a78a1e17f27c808970b88c7b9dee0f6c77c256a09e9b9a20ce764ddb41744cc4",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a78a1e17f27c808970b88c7b9dee0f6c77c256a09e9b9a20ce764ddb41744cc4",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "a8f4bb45ce0fc5f3e68191b9a112bdbf1c1cedbd84c4da42001c18918e8dae49",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/source-map.csv",
+          "git_blob_sha256": "936c15e4a108947c7cf6fdee14994ca13b0e6e114fde7b976afd125b7d151a31",
+          "accepted_byte_variants": [
+            {
+              "sha256": "936c15e4a108947c7cf6fdee14994ca13b0e6e114fde7b976afd125b7d151a31",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/crowdin/validate.py",
+          "git_blob_sha256": "0ddeab435d6ba26356fb63efab433b23305ba0a58bc00b11fddc7a772af1d59e",
+          "accepted_byte_variants": [
+            {
+              "sha256": "0ddeab435d6ba26356fb63efab433b23305ba0a58bc00b11fddc7a772af1d59e",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "ac3fa5c40104795b135a9aee455649498aa4aaad52209902e9e83747cdfe85d0",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "428fd69b71c6f5615fe4713bd5a12805d0eda084",
+      "integrated_protocol_commit": "bdc40fd6da0293bc0ce31d343e3d4b79b0d1d1c0",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 234,
+        "source_text": "Crowdin corrective428fd69 independently passed semantic re-review and integrated\nas231256b/bdc40fd. Root79400 exited0:4105 cases and2770 rejected mutations. Team\npermission/state matrices, length sidecar roundtrips, exact offline/ICU outputs\nand post-edit-only ceiling are accepted authoring protocols, not runtime evidence.\nWeblate's remaining Flutter ARB key fix is being checked before acceptance.",
+        "source_text_sha256": "4deb0eaa751d2e6f4a66c42ad6ecead50887418c4e1f6e357e208b51c8047486",
+        "reviewer_agent": "/root/ledger_weblate",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "memoq",
+      "directory": "tests/acceptance/competitive/rival-ledgers/memoq",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/memoq/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/memoq/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/memoq/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/memoq/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/applicability.csv",
+          "git_blob_sha256": "81b1d3642c9ea67e525e8f487bf960bfd74545709133550706af37aa337a8814",
+          "accepted_byte_variants": [
+            {
+              "sha256": "81b1d3642c9ea67e525e8f487bf960bfd74545709133550706af37aa337a8814",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/build_ledger.py",
+          "git_blob_sha256": "d2b2f0b8861cf5020faf6b21864c03ebd643ee565090182182065bf9ec0038b3",
+          "accepted_byte_variants": [
+            {
+              "sha256": "d2b2f0b8861cf5020faf6b21864c03ebd643ee565090182182065bf9ec0038b3",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "6e05d98b16fd3762f6a461de58a06efc7c4289bbcbe3c1f090f347f22dd81ed3",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/cases.csv",
+          "git_blob_sha256": "35104f329917d1260fac9b0cd4d01c499e2f13e32fe8064794fb8ff60df309a5",
+          "accepted_byte_variants": [
+            {
+              "sha256": "35104f329917d1260fac9b0cd4d01c499e2f13e32fe8064794fb8ff60df309a5",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/gates.csv",
+          "git_blob_sha256": "07002362502a825a83d09e643955994eec8d2699aebf778836a7111308504708",
+          "accepted_byte_variants": [
+            {
+              "sha256": "07002362502a825a83d09e643955994eec8d2699aebf778836a7111308504708",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/source-lock.json",
+          "git_blob_sha256": "6548584787ccd977230def7ca2997a0c0c5758cbceb09727880b87bab8e2148c",
+          "accepted_byte_variants": [
+            {
+              "sha256": "6548584787ccd977230def7ca2997a0c0c5758cbceb09727880b87bab8e2148c",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "91894a9854810b825cd77584dd1fc301f6e438d06cd4006765c7f79fc87cc068",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/source-map.csv",
+          "git_blob_sha256": "d4c9152ae41377c4c73e567e6bc1bb72b0c00611539adb74bbaae9c7f82f9409",
+          "accepted_byte_variants": [
+            {
+              "sha256": "d4c9152ae41377c4c73e567e6bc1bb72b0c00611539adb74bbaae9c7f82f9409",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/validate.py",
+          "git_blob_sha256": "8c3764a13cf9960e4ec02185e5deb82f553701291bcf6b16b3a0eaa41a7c43be",
+          "accepted_byte_variants": [
+            {
+              "sha256": "8c3764a13cf9960e4ec02185e5deb82f553701291bcf6b16b3a0eaa41a7c43be",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "042c5872cd283906668a8e8ce3549b8f996f857e87fed065a53911b04bc61f9b",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/memoq/validation-evidence.json",
+          "git_blob_sha256": "775140755132ae435a87c7e5741a4de0e5c796651c405df6a6cfa44499851394",
+          "accepted_byte_variants": [
+            {
+              "sha256": "775140755132ae435a87c7e5741a4de0e5c796651c405df6a6cfa44499851394",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "18ede6e00258af1c84c25664afc621508fccc77fd10572bbadf61fadf49c94ad",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "a0cd260b0aa8abf0dd74ab4a7edb5a34c68e498f",
+      "integrated_protocol_commit": "2cdba73f25a1005c30864c6958516f9a47dffbcb",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 272,
+        "source_text": "memoQ corrective authoring a0cd260 passed independent review and was integrated\nas708699d/2cdba73. Root69702 passed its validator and254 rejection mutations after\n21c38d6 fixed Git CRLF conversion inside hashed CSV fields. This is the first\nof ten follow-on rival authoring protocols integrated, not product/rival parity.\nAll root processes in this update are terminal; temporary public probe removed.",
+        "source_text_sha256": "6c87e946ecb54657cf8724a6394af422b4862bc1d3303a240eebbe5b54efb330",
+        "reviewer_agent": null,
+        "reviewer_identity_provenance": "not retained in committed acceptance record or reliably recovered coordinator context",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "omegat",
+      "directory": "tests/acceptance/competitive/rival-ledgers/omegat",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/omegat/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/omegat/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/omegat/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/omegat/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/applicability.csv",
+          "git_blob_sha256": "90f69e2649052c8287a17c56e9336edbcf1a880e4c81ff22c9ef964933dd9f74",
+          "accepted_byte_variants": [
+            {
+              "sha256": "90f69e2649052c8287a17c56e9336edbcf1a880e4c81ff22c9ef964933dd9f74",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/author.py",
+          "git_blob_sha256": "fc6495c865129011567c6c06cda5a11d5eb230f180643f8895327fb78cad6aa4",
+          "accepted_byte_variants": [
+            {
+              "sha256": "fc6495c865129011567c6c06cda5a11d5eb230f180643f8895327fb78cad6aa4",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "786aabfe22cd6c2434f9acd5f59182b32468ee84eb6d61078b9f78bb657fc9bc",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/cases.csv",
+          "git_blob_sha256": "0a2f161d2434d409da82fd88529d5baee58f8e08b3955a94812580dae518749c",
+          "accepted_byte_variants": [
+            {
+              "sha256": "0a2f161d2434d409da82fd88529d5baee58f8e08b3955a94812580dae518749c",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/gates.csv",
+          "git_blob_sha256": "171481181afabb219dc8f99e609774797a8aa0f88fd6893589b593736a6da8e9",
+          "accepted_byte_variants": [
+            {
+              "sha256": "171481181afabb219dc8f99e609774797a8aa0f88fd6893589b593736a6da8e9",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/source-lock.json",
+          "git_blob_sha256": "97d6f23f153f37b5cb40c747509e69ea5127b0fce1eb62684d202a6bd83a56de",
+          "accepted_byte_variants": [
+            {
+              "sha256": "97d6f23f153f37b5cb40c747509e69ea5127b0fce1eb62684d202a6bd83a56de",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "c7049644406a5bbf8968c12d4085c5e9339c69650071f6edc06840a4756cb9a2",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/source-map.csv",
+          "git_blob_sha256": "a6e9cb86968d7b9f15a4b171168b172119d0be56bf02737a7655054a88641532",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a6e9cb86968d7b9f15a4b171168b172119d0be56bf02737a7655054a88641532",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/omegat/validate.py",
+          "git_blob_sha256": "95b3ff69c777431134c4709386192aba174ef9c2870c55017f9c6d953a7292f2",
+          "accepted_byte_variants": [
+            {
+              "sha256": "95b3ff69c777431134c4709386192aba174ef9c2870c55017f9c6d953a7292f2",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "c1ef97a3df7f53d3163a24c0d0b7aeb2c6c2b6a02b8924d0d6ee26a30c855abc",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "d8031221f65164f010bd98f8da2827ff5f9bc7fd",
+      "integrated_protocol_commit": "671052733dc49b735203e9146f4294534f17858b",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 41,
+        "source_text": "Smartcat source `5ec25f9` passed independent narrow authoring review and is\nintegrated through `d6cd0e3`. Root validator process 35700 exited 0: 79 gates,\n2,790 cases, 15 profiles and 422 rejected mutations. Evidence is retained at\n`B:\\housecat\\artifacts\\attack\\smartcat-integrated-validation.json`.\nOmegaT source `d803122` passed independent review of the remaining delayed-reply\nand local-transport recovery cases; integrated through `6710527`. Root validator\nprocess 39028 is running; its output is `omegat-integrated-validation.json` in\nthe same artifact directory. All eleven rival protocols now have authoring\nacceptance. This does not establish native execution, parity, superiority or\ncompletion of the global requirement denominator; successful observations remain zero.",
+        "source_text_sha256": "8b0fb42b9df2a159bed2b1ca37be5f754fb1e690f37021771afae3fe67a44ab8",
+        "reviewer_agent": "/root/ledger_phrase",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "phrase",
+      "directory": "tests/acceptance/competitive/rival-ledgers/phrase",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/phrase/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/phrase/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/phrase/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/phrase/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/applicability.csv",
+          "git_blob_sha256": "296786bb534a00ac1d7a4fc2c0b9d35576148f9d94e9a571997f712dc0a5f4ef",
+          "accepted_byte_variants": [
+            {
+              "sha256": "296786bb534a00ac1d7a4fc2c0b9d35576148f9d94e9a571997f712dc0a5f4ef",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/author.py",
+          "git_blob_sha256": "a6e80d889f1f550764d7cd0a5d8619e416766c2ca51b16163d4d1d39dac7f884",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a6e80d889f1f550764d7cd0a5d8619e416766c2ca51b16163d4d1d39dac7f884",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "ea41cb8c0ea83caac2e7424b9967d177f6aa6a88c1e56c24aa8251fc4d18737a",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/cases.csv",
+          "git_blob_sha256": "0fe87015326d81d4e6c0d7b96568eac749648160cf9d39e0ccdda60b77c325ce",
+          "accepted_byte_variants": [
+            {
+              "sha256": "0fe87015326d81d4e6c0d7b96568eac749648160cf9d39e0ccdda60b77c325ce",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/gates.csv",
+          "git_blob_sha256": "aca99e23bb9bfcb375301db7b3422d305cf70225598184c82708cc17c6278d4d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "aca99e23bb9bfcb375301db7b3422d305cf70225598184c82708cc17c6278d4d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/source-lock.json",
+          "git_blob_sha256": "ec35599b30ee84021a300a47fe4638238d4f92476ab981183cad171f9035adca",
+          "accepted_byte_variants": [
+            {
+              "sha256": "ec35599b30ee84021a300a47fe4638238d4f92476ab981183cad171f9035adca",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "8a859519fadd25e225f840a05d5c4afdba42a8eef996e84c1a8d8871b221cb00",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/source-map.csv",
+          "git_blob_sha256": "47411fe0fd6a011f2cbdad77749c9f951507fb8e9061025f103a4657df61689b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "47411fe0fd6a011f2cbdad77749c9f951507fb8e9061025f103a4657df61689b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/phrase/validate.py",
+          "git_blob_sha256": "5367651d91354b74c3817da7fbcc3b421262ad02eb72f1a7a0bd2e4f0ef860bb",
+          "accepted_byte_variants": [
+            {
+              "sha256": "5367651d91354b74c3817da7fbcc3b421262ad02eb72f1a7a0bd2e4f0ef860bb",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "47a09c51803a5a249203d290eaa2c7c300403987d114b5723f6e6a31c9f367a6",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "ccd1e5ebe2e188f89f4ec5670ce5f16802dcce18",
+      "integrated_protocol_commit": "516adb320cc05bccb67c1ebab28fbf395b3e14c0",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 252,
+        "source_text": "Phrase corrective ccd1e5e passed independent semantic re-review and is integrated\nas30e2e10/516adb3. Root71879 exited0:1544 cases and689 rejected mutations, source\nlocks retained. Exact competing TM/MT and plural fixtures, within-N retrieval\nqueries, query-level uncertainty and post-edit-only ceiling prerequisites are\naccepted for authoring only. Artifact/native acquisition and comparative outcomes\nremain unassessed. Root Cargo/Python sessions in this update are all terminal.",
+        "source_text_sha256": "c4b89d260f7e3e3a57cf3ea91887b30ef9c5c49cac937454c03886534c5df52e",
+        "reviewer_agent": "/root/ledger_trados",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "smartcat",
+      "directory": "tests/acceptance/competitive/rival-ledgers/smartcat",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/smartcat/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/smartcat/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/smartcat/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/smartcat/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/applicability.csv",
+          "git_blob_sha256": "288ad73f3d020b5df0a5552da90539f13cbca96844178ab470dc96a386682f57",
+          "accepted_byte_variants": [
+            {
+              "sha256": "288ad73f3d020b5df0a5552da90539f13cbca96844178ab470dc96a386682f57",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/build_ledger.py",
+          "git_blob_sha256": "e4f6fa7bcc2dbeef0e4b34f5fccac13b4a874d4bfedfb976c559a6d6292c54b5",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e4f6fa7bcc2dbeef0e4b34f5fccac13b4a874d4bfedfb976c559a6d6292c54b5",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "22f4b8a5d05671744a3d8a2c1c593efb4d7171772ce91825c8d7bbfaef8f8057",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/cases.csv",
+          "git_blob_sha256": "2a2a34e68178742fdab4223683ec71eb8a1bf9ba456fdec4a84e699b8db003d2",
+          "accepted_byte_variants": [
+            {
+              "sha256": "2a2a34e68178742fdab4223683ec71eb8a1bf9ba456fdec4a84e699b8db003d2",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/gates.csv",
+          "git_blob_sha256": "182c43a9a038a9c5beb1d87ed98d03392a2c6da73d8d16d28795886f146be167",
+          "accepted_byte_variants": [
+            {
+              "sha256": "182c43a9a038a9c5beb1d87ed98d03392a2c6da73d8d16d28795886f146be167",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/source-lock.json",
+          "git_blob_sha256": "7c3958aaf797fe9db1f4cda51394f86a0f92afb2ac0ed088b06a1760f6f3e50b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "7c3958aaf797fe9db1f4cda51394f86a0f92afb2ac0ed088b06a1760f6f3e50b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "be8311da62a42e797dadb767637d13d2c6e61a291a21544117ff4b56b67d1dc3",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/source-map.csv",
+          "git_blob_sha256": "d80eec72b010ae61eccf8a4e872c7395ae21995fa2492746b723d9ac52160496",
+          "accepted_byte_variants": [
+            {
+              "sha256": "d80eec72b010ae61eccf8a4e872c7395ae21995fa2492746b723d9ac52160496",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/validate.py",
+          "git_blob_sha256": "e2fb35064466cb9b62f7cf80e08ded7ce8f7c53a86beb2da5abf131dcc06695d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e2fb35064466cb9b62f7cf80e08ded7ce8f7c53a86beb2da5abf131dcc06695d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "a368c517fb06864d4e314e123ba12a9763144c36913538aedd7170a4df3db688",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/smartcat/vendor-payload-spec.json",
+          "git_blob_sha256": "756caff1a8b3c30ac6af2005713b44cd7f3a0b64d4e091fd3b6a8bb4f0f72984",
+          "accepted_byte_variants": [
+            {
+              "sha256": "756caff1a8b3c30ac6af2005713b44cd7f3a0b64d4e091fd3b6a8bb4f0f72984",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "f4183b09c393654c5205b67a1c9683a26fdcf8c78536e058e74042c5303d5487",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "5ec25f9a2280b937a1b96e9de5f4f2d32ddc5dc0",
+      "integrated_protocol_commit": "d6cd0e3b61ec72c38acc6b659208507496394944",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 41,
+        "source_text": "Smartcat source `5ec25f9` passed independent narrow authoring review and is\nintegrated through `d6cd0e3`. Root validator process 35700 exited 0: 79 gates,\n2,790 cases, 15 profiles and 422 rejected mutations. Evidence is retained at\n`B:\\housecat\\artifacts\\attack\\smartcat-integrated-validation.json`.\nOmegaT source `d803122` passed independent review of the remaining delayed-reply\nand local-transport recovery cases; integrated through `6710527`. Root validator\nprocess 39028 is running; its output is `omegat-integrated-validation.json` in\nthe same artifact directory. All eleven rival protocols now have authoring\nacceptance. This does not establish native execution, parity, superiority or\ncompletion of the global requirement denominator; successful observations remain zero.",
+        "source_text_sha256": "8b0fb42b9df2a159bed2b1ca37be5f754fb1e690f37021771afae3fe67a44ab8",
+        "reviewer_agent": "/root/ledger_weblate",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "swordfish",
+      "directory": "tests/acceptance/competitive/rival-ledgers/swordfish",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/swordfish/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/swordfish/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/swordfish/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/swordfish/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/applicability.csv",
+          "git_blob_sha256": "201df7b4c849ce88c8ed0dc5f13f919f3a247dbc27897d6bcad2a4d6ffe5ad57",
+          "accepted_byte_variants": [
+            {
+              "sha256": "201df7b4c849ce88c8ed0dc5f13f919f3a247dbc27897d6bcad2a4d6ffe5ad57",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/build_ledger.py",
+          "git_blob_sha256": "b9b9c36c525a06269b251922fa5317d3897758cf6b41b4816540561adf444066",
+          "accepted_byte_variants": [
+            {
+              "sha256": "b9b9c36c525a06269b251922fa5317d3897758cf6b41b4816540561adf444066",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "75eee54c70982f4311b5c22df764668a31620c1e129cb5ed71d4f5313dff3381",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/cases.csv",
+          "git_blob_sha256": "188d32007bfadb821c21c31ea4bcdde264d2f80907679f8f866ee2f87d0ac32d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "188d32007bfadb821c21c31ea4bcdde264d2f80907679f8f866ee2f87d0ac32d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/gates.csv",
+          "git_blob_sha256": "bf99f9f4c5f40b22eea978f6e217bd07c39524ef3d74ec27554d0dd0bf93478e",
+          "accepted_byte_variants": [
+            {
+              "sha256": "bf99f9f4c5f40b22eea978f6e217bd07c39524ef3d74ec27554d0dd0bf93478e",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/protocols.py",
+          "git_blob_sha256": "e2ea658c91307bb7ed1c486a224809f2bd47251f393949f76a736d7a11a205cb",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e2ea658c91307bb7ed1c486a224809f2bd47251f393949f76a736d7a11a205cb",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "4197c6d8f5e01a388abd89b7e768273dddf3cc939a31cec4e5cf26a04a664c02",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/source-lock.json",
+          "git_blob_sha256": "a858cea0821311ef9d2dbcbccb905b741afdf2b95c6f7cd8aa3fd1bf67c75c95",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a858cea0821311ef9d2dbcbccb905b741afdf2b95c6f7cd8aa3fd1bf67c75c95",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "dc5c32f468e6587b225eb216c25d99e754053d40eab964324c79c250ef712603",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/source-map.csv",
+          "git_blob_sha256": "8ae6c9b35aaf9666e1ee8aa9172b6640b080ff4777e0fdf2eec27d2d2ab76d8f",
+          "accepted_byte_variants": [
+            {
+              "sha256": "8ae6c9b35aaf9666e1ee8aa9172b6640b080ff4777e0fdf2eec27d2d2ab76d8f",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/swordfish/validate.py",
+          "git_blob_sha256": "d721e6d60669137e287b4d69d8bf5fb9c5e72acc2bd9f80dfbb1d9798cfb736d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "d721e6d60669137e287b4d69d8bf5fb9c5e72acc2bd9f80dfbb1d9798cfb736d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "0b6d9ee6af2a4f3df25a3b0977fe01786ce211114bff306c9f2d061a8d3f1d62",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "530f29e95dfeeba06afece571fd76eac9f004c3d",
+      "integrated_protocol_commit": "c30841e4fb57fe4d620c50e542e1286e13390294",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 99,
+        "source_text": "Swordfish530f29e independently accepted for authoring and integrated20fbca6 and\nc30841e. Root10130 completed successfully:1719 cohorts/562 rejected mutations;\nlog swordfish-integrated-validation.json retained. Other native-format gates,\nsource locks and all32 original IDs remain; no runtime comparison claim.",
+        "source_text_sha256": "22b5827fe16be4e841ab47e83a70a96b1a003257b85b87aff5dcda7fe7a35a6b",
+        "reviewer_agent": "/root/ledger_phrase",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "trados",
+      "directory": "tests/acceptance/competitive/rival-ledgers/trados",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/trados/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/trados/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/trados/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/trados/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/applicability.csv",
+          "git_blob_sha256": "d803535d35280f137e866a62d48a19edf121294f602320c149f8dffb4ee3070e",
+          "accepted_byte_variants": [
+            {
+              "sha256": "d803535d35280f137e866a62d48a19edf121294f602320c149f8dffb4ee3070e",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/author_ledger.py",
+          "git_blob_sha256": "3768301a68c7b0991a8644c953e74029e061e42f9fab39e61741307e628fd87c",
+          "accepted_byte_variants": [
+            {
+              "sha256": "3768301a68c7b0991a8644c953e74029e061e42f9fab39e61741307e628fd87c",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "a72f899a89cc23c4c271ed30bf5fb4308d803dc30735d236c636f7359cc00112",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/cases.csv",
+          "git_blob_sha256": "a7ea81eec2769f89c3564bedb9dc3f24071f8834d257af2dce063b2800f3a299",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a7ea81eec2769f89c3564bedb9dc3f24071f8834d257af2dce063b2800f3a299",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/gates.csv",
+          "git_blob_sha256": "c05bd80aabbf3634b2f4b14070170e2b5f5dde4087b4bca5b6de104464b1b98b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "c05bd80aabbf3634b2f4b14070170e2b5f5dde4087b4bca5b6de104464b1b98b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/source-lock.json",
+          "git_blob_sha256": "843312180db46ec951eee3175d11bbe9ed3f0b8a60f977db2a8a5877eceea7e9",
+          "accepted_byte_variants": [
+            {
+              "sha256": "843312180db46ec951eee3175d11bbe9ed3f0b8a60f977db2a8a5877eceea7e9",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "9cc4fa37f3205ab695a63a6fdf9b0775728e28384f415f891e022b24bd0ee6cf",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/source-map.csv",
+          "git_blob_sha256": "6ee83804ec4b73a5f41d89441ac8a531f223faf0593ea9a4aceac123ed851fb4",
+          "accepted_byte_variants": [
+            {
+              "sha256": "6ee83804ec4b73a5f41d89441ac8a531f223faf0593ea9a4aceac123ed851fb4",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/trados/validate.py",
+          "git_blob_sha256": "28d520a1c0e2fcd07a4bb839d1a8fcc2aa71510464222333526fa5bf16f8c178",
+          "accepted_byte_variants": [
+            {
+              "sha256": "28d520a1c0e2fcd07a4bb839d1a8fcc2aa71510464222333526fa5bf16f8c178",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "e5738979b327f15dc6cbc2b03ea2467e638635c0c33ce0dcfdee038b04f34947",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "c227cf79c76d043d6cd11629914f4cc7a2170e95",
+      "integrated_protocol_commit": "6fd6ce84a00022f31c691742ceb09dbe7791a56d",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 211,
+        "source_text": "Independent reviewers accepted Trados c227cf7, Wordfast17e95f4 and Weblate a253544\nfor protocol authoring only. Integrated source series: Trados1c3b102/6fd6ce8,\nWordfast7e9c761/e1905e4 and Weblate47451b8/676ccda/1532b1a. Root42290 and33072\ncompleted successfully: Trados780 cases/392 rejected mutations, Wordfast823\ncohorts/306 rejected mutations. Logs trados-integrated-validation.json and\nwordfast-integrated-validation.json are retained under B:\\housecat\\artifacts\\attack.\nWeblate root35785 completed successfully:3487 cohorts/549 rejected mutations\nand17 policy checks; retained log weblate-integrated-validation.json. All comparative observations remain\nunassessed. Independent reviews of OmegaT, Transit, Swordfish and Smartcat have\nbeen dispatched to different authors; source scope and acceptance thresholds\nremain mandatory.\n## Latest integration: repository QA and report visibility",
+        "source_text_sha256": "cf2d4f2ddb60a06fff33cc23d9f7ae89e6faf5b06ad7bcd8992d184c0e810785",
+        "reviewer_agent": null,
+        "reviewer_identity_provenance": "not retained in committed acceptance record or reliably recovered coordinator context",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "transit",
+      "directory": "tests/acceptance/competitive/rival-ledgers/transit",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/transit/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/transit/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/transit/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/transit/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/applicability.csv",
+          "git_blob_sha256": "721f50e64f2e0c2396445849abcce91d25c4483d381fa7be7b8dfa3b16c101ba",
+          "accepted_byte_variants": [
+            {
+              "sha256": "721f50e64f2e0c2396445849abcce91d25c4483d381fa7be7b8dfa3b16c101ba",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/build_ledger.py",
+          "git_blob_sha256": "97df3b8db719ed72caaa8bbfc68c54625c26eb11ee22e8c57d8258aba68f2d6e",
+          "accepted_byte_variants": [
+            {
+              "sha256": "97df3b8db719ed72caaa8bbfc68c54625c26eb11ee22e8c57d8258aba68f2d6e",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "48640efd1fc3565a881f7d13a1fe9a568c10d913a34e25f3417242372541aa0b",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/cases.csv",
+          "git_blob_sha256": "f2c3d35f8eee77547be9a11e2c50878e62422c5887f351f0f8eb90ff0c3c1410",
+          "accepted_byte_variants": [
+            {
+              "sha256": "f2c3d35f8eee77547be9a11e2c50878e62422c5887f351f0f8eb90ff0c3c1410",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/gates.csv",
+          "git_blob_sha256": "a6a87cd87fd6f54b02c5796bd5841025f9a9d5fef8073c1cd3212b3efddbdb3b",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a6a87cd87fd6f54b02c5796bd5841025f9a9d5fef8073c1cd3212b3efddbdb3b",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/source-lock.json",
+          "git_blob_sha256": "7b4d3debbafbe95569c31082af68eeac9a792e3b1fdc7a57bd3ab91b222f2519",
+          "accepted_byte_variants": [
+            {
+              "sha256": "7b4d3debbafbe95569c31082af68eeac9a792e3b1fdc7a57bd3ab91b222f2519",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "4c497546de1af59f8352bdf8e4f587309af4a0aac9be810f63922957ca8fa9b1",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/source-map.csv",
+          "git_blob_sha256": "22607e302bf90b1d188e5c57df21f8e8c723473ab551c9baba89d414cbe46ddb",
+          "accepted_byte_variants": [
+            {
+              "sha256": "22607e302bf90b1d188e5c57df21f8e8c723473ab551c9baba89d414cbe46ddb",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/transit/validate.py",
+          "git_blob_sha256": "8e49fed69b75ee5fd177788c2625b9c8025a13492782c1b6a9e4342c1a179508",
+          "accepted_byte_variants": [
+            {
+              "sha256": "8e49fed69b75ee5fd177788c2625b9c8025a13492782c1b6a9e4342c1a179508",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "03975f7785ff1ea73c729d965d25be853a75bd3be44ae299d62cdf9ae7b4fcad",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "0eaf06e4bb83e51bd03726038811062451107b76",
+      "integrated_protocol_commit": "a3ba65d8a5f1d908872ad0dce9b3801d1455489c",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 133,
+        "source_text": "Transit authoring correction0eaf06e independently accepted and integrated as\n573a96a/a3ba65d. Root28835 passed1423 cohorts/412 rejected mutations and145 typed\nedges; log transit-integrated-validation.json retained under attack artifacts.\nOmegaT and Smartcat re-reviews found further contradictory fault/actor/accounting\nrecipes; authors are correcting them. No competitive runtime success is claimed.\n## Grid outcome UI prepared, awaiting store integration",
+        "source_text_sha256": "bf13f90c18f535fe499011812163a546632bc4777e0ff5a1ca80c35f8e02e9f9",
+        "reviewer_agent": "/root/ledger_memoq",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "weblate",
+      "directory": "tests/acceptance/competitive/rival-ledgers/weblate",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/weblate/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/weblate/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/weblate/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/weblate/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/applicability.csv",
+          "git_blob_sha256": "0dadd42e1dbed0fe54aa3f0de69530ff1c8b664b800069a8eb84edbd55857948",
+          "accepted_byte_variants": [
+            {
+              "sha256": "0dadd42e1dbed0fe54aa3f0de69530ff1c8b664b800069a8eb84edbd55857948",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/author.py",
+          "git_blob_sha256": "66609e7a40b45ea6090ac58b703a03175b07c84f3aa300413e89abe8d79e9c71",
+          "accepted_byte_variants": [
+            {
+              "sha256": "66609e7a40b45ea6090ac58b703a03175b07c84f3aa300413e89abe8d79e9c71",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "282832a6dd672f4a25e97f7a4e21236c8ac6877db666e39a9089e25f6b49ff8e",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/cases.csv",
+          "git_blob_sha256": "47781efe8992c6e4d8a42a61c4f3d31a14dda5d2ddd31815381b23613f589d65",
+          "accepted_byte_variants": [
+            {
+              "sha256": "47781efe8992c6e4d8a42a61c4f3d31a14dda5d2ddd31815381b23613f589d65",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/gates.csv",
+          "git_blob_sha256": "56a1a57f539ca78ff9698c7aed44d477b600b15f38740914e8614f70c48d551d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "56a1a57f539ca78ff9698c7aed44d477b600b15f38740914e8614f70c48d551d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/protocol-gold.json",
+          "git_blob_sha256": "1e6e6484434abe1377b1205249bda4e3867c2be39fe26b7ca4ab61546a3eaf1c",
+          "accepted_byte_variants": [
+            {
+              "sha256": "1e6e6484434abe1377b1205249bda4e3867c2be39fe26b7ca4ab61546a3eaf1c",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "19b0e7549c593a90a73db69beffe883d9871ce78d6dff1a9502c4a0c7e9db47c",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/protocol_data.py",
+          "git_blob_sha256": "e52c69fd1fb2b7ac3ec111e026f0c10e5628479483199c219366ddd30d269768",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e52c69fd1fb2b7ac3ec111e026f0c10e5628479483199c219366ddd30d269768",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "a8e374d6ab07a7cc185ffefe8958382cf219017c523d808e3553ed80867f9a79",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/source-lock.json",
+          "git_blob_sha256": "bff92b78884f2501a747a3a61140f629252da62fbc7f4d2b383dbdbb98fe7078",
+          "accepted_byte_variants": [
+            {
+              "sha256": "bff92b78884f2501a747a3a61140f629252da62fbc7f4d2b383dbdbb98fe7078",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "db9a865dc38060f36f1ae2e5417119fc886d7bfd68ba4a9e17c5b3771388f727",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/source-map.csv",
+          "git_blob_sha256": "622321a7d88b4fbee7783d3df2bf2fa9a7f56e9c327f6afba711f79ef6071d6f",
+          "accepted_byte_variants": [
+            {
+              "sha256": "622321a7d88b4fbee7783d3df2bf2fa9a7f56e9c327f6afba711f79ef6071d6f",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/validate.py",
+          "git_blob_sha256": "8377bffc1bc265375536052e770b8c4efdc2ea824afe2ea38c9ab11cd90cccc1",
+          "accepted_byte_variants": [
+            {
+              "sha256": "8377bffc1bc265375536052e770b8c4efdc2ea824afe2ea38c9ab11cd90cccc1",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "d3e8186d9972cb15d115ca33753aff13baaafc86397623c7f21810c445b4f63f",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/weblate/validation-evidence.json",
+          "git_blob_sha256": "5b58b6231d1a54b47034006b629c1bcf7af3f4c011396dbce3ac11a58f6b779d",
+          "accepted_byte_variants": [
+            {
+              "sha256": "5b58b6231d1a54b47034006b629c1bcf7af3f4c011396dbce3ac11a58f6b779d",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "dd525467d5650d27e9ed29e93e03dd1533b79f67ae2e23e6223a0ccbdf1cf6a2",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "a2535447b1f3c1d743c5a6d955a40c25235bc6a9",
+      "integrated_protocol_commit": "1532b1a9070d56307b8ffc26bc3c3ff73c1441d5",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 211,
+        "source_text": "Independent reviewers accepted Trados c227cf7, Wordfast17e95f4 and Weblate a253544\nfor protocol authoring only. Integrated source series: Trados1c3b102/6fd6ce8,\nWordfast7e9c761/e1905e4 and Weblate47451b8/676ccda/1532b1a. Root42290 and33072\ncompleted successfully: Trados780 cases/392 rejected mutations, Wordfast823\ncohorts/306 rejected mutations. Logs trados-integrated-validation.json and\nwordfast-integrated-validation.json are retained under B:\\housecat\\artifacts\\attack.\nWeblate root35785 completed successfully:3487 cohorts/549 rejected mutations\nand17 policy checks; retained log weblate-integrated-validation.json. All comparative observations remain\nunassessed. Independent reviews of OmegaT, Transit, Swordfish and Smartcat have\nbeen dispatched to different authors; source scope and acceptance thresholds\nremain mandatory.\n## Latest integration: repository QA and report visibility",
+        "source_text_sha256": "cf2d4f2ddb60a06fff33cc23d9f7ae89e6faf5b06ad7bcd8992d184c0e810785",
+        "reviewer_agent": "/root/ledger_phrase",
+        "reviewer_identity_provenance": "current coordinator/review thread only; agent identity is not attested by the committed STATUS excerpt",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    },
+    {
+      "rival_id": "wordfast",
+      "directory": "tests/acceptance/competitive/rival-ledgers/wordfast",
+      "tables": {
+        "gates": "tests/acceptance/competitive/rival-ledgers/wordfast/gates.csv",
+        "cases": "tests/acceptance/competitive/rival-ledgers/wordfast/cases.csv",
+        "sources": "tests/acceptance/competitive/rival-ledgers/wordfast/source-map.csv",
+        "profiles": "tests/acceptance/competitive/rival-ledgers/wordfast/applicability.csv"
+      },
+      "files": [
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/applicability.csv",
+          "git_blob_sha256": "a28b8174a8d89a075792feaf8bbf3172bdf5cd84850b4ec0782f91b794ba13ae",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a28b8174a8d89a075792feaf8bbf3172bdf5cd84850b4ec0782f91b794ba13ae",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/build_ledger.py",
+          "git_blob_sha256": "de496b7888bdae73416530e2f9d85db274e65653d90f471cfe982afade7cc3f0",
+          "accepted_byte_variants": [
+            {
+              "sha256": "de496b7888bdae73416530e2f9d85db274e65653d90f471cfe982afade7cc3f0",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "3bc03e0f142731eb63258588f57956b121bbe43bed786f094f1b62a15ef8579a",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/cases.csv",
+          "git_blob_sha256": "c32f972677f2689384caf0f340a29970379a3650fb1c41f75bb05d636de87467",
+          "accepted_byte_variants": [
+            {
+              "sha256": "c32f972677f2689384caf0f340a29970379a3650fb1c41f75bb05d636de87467",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/gates.csv",
+          "git_blob_sha256": "a33710645e447fccba5cc20f481f03b576cfb3112497f8b923bc549ad94c5147",
+          "accepted_byte_variants": [
+            {
+              "sha256": "a33710645e447fccba5cc20f481f03b576cfb3112497f8b923bc549ad94c5147",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/source-lock.json",
+          "git_blob_sha256": "73bf4aa84e48bf9e42a1279c15d35a593badd8deb2f87357ba95d20ac6f16ee6",
+          "accepted_byte_variants": [
+            {
+              "sha256": "73bf4aa84e48bf9e42a1279c15d35a593badd8deb2f87357ba95d20ac6f16ee6",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "f84e49f32203ac15a8c813f9a302458f17c86ca46d265864ac61a31614bc06ca",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/source-map.csv",
+          "git_blob_sha256": "1b0b9743b5a6114fc179cc9cf735b2e3471e5a9e8d0a5b7e766c29136d8e5f11",
+          "accepted_byte_variants": [
+            {
+              "sha256": "1b0b9743b5a6114fc179cc9cf735b2e3471e5a9e8d0a5b7e766c29136d8e5f11",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes",
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/validate.py",
+          "git_blob_sha256": "e740c96508409884179a7941e4bb237b831ab72d61c2381b5511187548c77a59",
+          "accepted_byte_variants": [
+            {
+              "sha256": "e740c96508409884179a7941e4bb237b831ab72d61c2381b5511187548c77a59",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "07a43f00fbbe93e40d98bacbd4aa55f3a445623eedcb200c632ddfb999df41ca",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        },
+        {
+          "path": "tests/acceptance/competitive/rival-ledgers/wordfast/validation.json",
+          "git_blob_sha256": "8d20c4cf5689a2d2a23f70ebb85582f90ce4898a8835f490b4e2824f2993cbf0",
+          "accepted_byte_variants": [
+            {
+              "sha256": "8d20c4cf5689a2d2a23f70ebb85582f90ce4898a8835f490b4e2824f2993cbf0",
+              "provenance": [
+                "exact committed Git blob (LF text; no transformation)",
+                "Git checkout filter core.autocrlf=false with snapshot .gitattributes"
+              ]
+            },
+            {
+              "sha256": "ea737bcb78fe0c7660cf0874e72bd0a6059bf8fc6e02306c7d15419c527d1c4b",
+              "provenance": [
+                "Git checkout filter core.autocrlf=true with snapshot .gitattributes"
+              ]
+            }
+          ]
+        }
+      ],
+      "accepted_authoring_source_commit": "17e95f4f76fb3f961de35bc579e4ee6748fd65c5",
+      "integrated_protocol_commit": "e1905e4b96f988bd5dccd20229ccbddb57c4d16d",
+      "review_provenance": {
+        "scope": "authoring-only",
+        "source_path": "docs/implementation/attack/STATUS.md",
+        "source_commit": "c4d0b3bfdbcb1b4637fa5106551505ec3eeff011",
+        "source_blob_sha256": "1885c49018e8df3dd23e2437e707f885738255d1fa49eabcc7f7d814808e2e79",
+        "start_line": 211,
+        "source_text": "Independent reviewers accepted Trados c227cf7, Wordfast17e95f4 and Weblate a253544\nfor protocol authoring only. Integrated source series: Trados1c3b102/6fd6ce8,\nWordfast7e9c761/e1905e4 and Weblate47451b8/676ccda/1532b1a. Root42290 and33072\ncompleted successfully: Trados780 cases/392 rejected mutations, Wordfast823\ncohorts/306 rejected mutations. Logs trados-integrated-validation.json and\nwordfast-integrated-validation.json are retained under B:\\housecat\\artifacts\\attack.\nWeblate root35785 completed successfully:3487 cohorts/549 rejected mutations\nand17 policy checks; retained log weblate-integrated-validation.json. All comparative observations remain\nunassessed. Independent reviews of OmegaT, Transit, Swordfish and Smartcat have\nbeen dispatched to different authors; source scope and acceptance thresholds\nremain mandatory.\n## Latest integration: repository QA and report visibility",
+        "source_text_sha256": "cf2d4f2ddb60a06fff33cc23d9f7ae89e6faf5b06ad7bcd8992d184c0e810785",
+        "reviewer_agent": null,
+        "reviewer_identity_provenance": "not retained in committed acceptance record or reliably recovered coordinator context",
+        "limitations": "committed coordinator acceptance record; separate reviewer transcript is not committed; no native/product/competitive/dispatch acceptance implied."
+      }
+    }
+  ]
+}

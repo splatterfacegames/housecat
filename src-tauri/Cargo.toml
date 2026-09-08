@@ -23,7 +23,7 @@ tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
-tools-frontend-host-tauri = { git = "https://github.com/jethac/tools-frontend-stack", rev = "a1c75dcc2127453443f25007a966428fb526f9d0" }
+tools-frontend-host-tauri = { git = "https://github.com/jethac/tools-frontend-stack", rev = "9b0014cd9a37fc8fbe676e24044e3a112def4153" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

@@ -85,6 +85,12 @@ fn main() {
             // Character card commands
             housecat_lib::commands::list_character_cards,
             housecat_lib::commands::get_character_card,
+            housecat_lib::commands::list_characters,
+            housecat_lib::commands::list_characters_for_project,
+            housecat_lib::commands::list_character_phases,
+            housecat_lib::commands::create_character,
+            housecat_lib::commands::link_character_to_project,
+            housecat_lib::commands::create_character_phase,
             housecat_lib::commands::create_character_card,
             housecat_lib::commands::save_character_card,
             housecat_lib::commands::unlink_character_card,
@@ -104,6 +110,12 @@ fn main() {
             housecat_lib::commands::update_rework_request,
             // Revision-checked edits
             housecat_lib::commands::apply_segment_edit,
+            housecat_lib::commands::apply_segment_batch,
+            housecat_lib::commands::undo_segment_batch,
+            housecat_lib::commands::apply_grid_propagation_batch,
+            housecat_lib::commands::discover_batch_recovery,
+            housecat_lib::commands::resume_batch_operation,
+            housecat_lib::commands::acknowledge_batch_operation,
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,

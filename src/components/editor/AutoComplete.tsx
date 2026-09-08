@@ -14,6 +14,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { glossaryApi } from '../../lib/api';
+import { isComposing } from '../../lib/composition';
 import type { GlossaryEntry } from '../../types';
 import { History as HistoryOutlinedIcon, CornerDownLeft as KeyboardReturnOutlinedIcon, BookOpen as MenuBookOutlinedIcon, Languages as TranslateOutlinedIcon } from 'lucide-react';
 
@@ -32,6 +33,8 @@ interface AutoCompleteProps {
   onClose: () => void;
   /** Position for the popup (relative to cursor) */
   position: { top: number; left: number };
+  /** True from the owning textarea between compositionstart and compositionend. */
+  compositionActive?: boolean;
 }
 
 export interface SuggestionOwnership {
@@ -131,6 +134,7 @@ export const AutoComplete = memo(function AutoComplete({
   onSelect,
   onClose,
   position,
+  compositionActive = false,
 }: AutoCompleteProps) {
   const { currentSegment, selectionGeneration, selectionToken } = useEditorStore();
   const { currentMatches, matchRequest } = useTmStore();
@@ -320,6 +324,10 @@ export const AutoComplete = memo(function AutoComplete({
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (!isOpen) return;
+    // IMEs own candidate navigation and commit keys. `isComposing` covers
+    // events that say so themselves (and Chromium's legacy 229); the owning
+    // textarea state covers an intervening event that reports false.
+    if (compositionActive || isComposing(e)) return;
 
     switch (e.key) {
       case 'ArrowDown':
@@ -344,7 +352,7 @@ export const AutoComplete = memo(function AutoComplete({
         onClose();
         break;
     }
-  }, [isOpen, suggestions, selectedIndex, selectSuggestion, onClose]);
+  }, [isOpen, compositionActive, suggestions, selectedIndex, selectSuggestion, onClose]);
 
   // Add keyboard listener
   useEffect(() => {

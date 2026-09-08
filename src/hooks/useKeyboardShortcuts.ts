@@ -4,15 +4,17 @@
  * Global keyboard shortcuts for the application.
  */
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useRef } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { isTmMatchOwnedBy, useTmStore } from '../stores/tmStore';
 import { useProjectStore } from '../stores/projectStore';
 import { hasOwnedMtResultAtEvent, opaqueMtRequestIdentity, useMtStore } from '../stores/mtStore';
 import { useGlossaryStore } from '../stores/glossaryStore';
+import { isComposing } from '../lib/composition';
 
 export function useKeyboardShortcuts() {
+  const compositionTargetRef = useRef<EventTarget | null>(null);
   const {
     confirmSegment,
     copySourceToTarget,
@@ -88,6 +90,17 @@ export function useKeyboardShortcuts() {
   }, [currentMatches, currentSegment]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    // The native IME owns candidate selection and commit. Chromium can report
+    // false on an intervening keydown, so retain ownership only for the input
+    // that emitted compositionstart; focus departure and unmount clear it.
+    if (isComposing(e) || compositionTargetRef.current === e.target) return;
+
+    // Frozen native recovery has its own small keyboard surface. Its owning
+    // event boundary decides which browser gestures remain available; global
+    // editor and palette commands must never act on those controls.
+    const eventTarget = e.target instanceof Element ? e.target : null;
+    if (eventTarget?.closest('[data-native-recovery-surface], [data-native-recovery-control], [data-native-recovery]')) return;
+
     const isMod = e.ctrlKey || e.metaKey;
     // Read overlay state at event time. A stale listener from a replaced tree
     // must not consume keystrokes belonging to a modal or command palette.
@@ -605,33 +618,10 @@ export function useKeyboardShortcuts() {
       return;
     }
 
-    // Enter: Focus editor
-    if (e.key === 'Enter') {
-      const editor = document.querySelector('textarea');
-      editor?.focus();
-      return;
-    }
-
-    // Tab: Toggle focus between source panel and target editor
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const editor = document.querySelector('textarea') as HTMLTextAreaElement | null;
-      const sourceText = document.querySelector('[data-source-text]') as HTMLElement | null;
-      
-      if (document.activeElement === editor && sourceText) {
-        // Focus source (select source text)
-        const selection = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(sourceText);
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        sourceText.focus();
-      } else if (editor) {
-        // Focus target editor
-        editor.focus();
-      }
-      return;
-    }
+    // Tab and Shift+Tab retain the browser's normal focus traversal. The
+    // explicit Ctrl/Cmd+Alt+E command above remains the editor focus shortcut.
+    // Unmodified Enter also remains with the focused control so a control
+    // reached by Tab can perform its native keyboard activation.
   }, [
     confirmSegment,
     copySourceToTarget,
@@ -683,8 +673,27 @@ export function useKeyboardShortcuts() {
   ]);
 
   useEffect(() => {
+    const startComposition = (event: CompositionEvent) => {
+      compositionTargetRef.current = event.target;
+    };
+    const endComposition = (event: CompositionEvent) => {
+      if (compositionTargetRef.current === event.target) compositionTargetRef.current = null;
+    };
+    const clearCompositionOnFocusDeparture = (event: FocusEvent) => {
+      if (compositionTargetRef.current === event.target) compositionTargetRef.current = null;
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('compositionstart', startComposition);
+    window.addEventListener('compositionend', endComposition);
+    window.addEventListener('focusout', clearCompositionOnFocusDeparture);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('compositionstart', startComposition);
+      window.removeEventListener('compositionend', endComposition);
+      window.removeEventListener('focusout', clearCompositionOnFocusDeparture);
+      compositionTargetRef.current = null;
+    };
   }, [handleKeyDown]);
 }
 
@@ -747,6 +756,6 @@ export const KEYBOARD_SHORTCUTS = [
   { keys: 'Ctrl/Cmd + Shift + N', action: 'History forward (next visited)' },
   { keys: 'Ctrl/Cmd + M', action: 'Insert MT suggestion' },
   { keys: 'Ctrl/Cmd + Shift + M', action: 'Go to source of selected TM match' },
-  { keys: 'Tab', action: 'Toggle focus between source and target' },
+  { keys: 'Tab / Shift + Tab', action: 'Move to the next / previous control' },
   { keys: '?', action: 'Show keyboard shortcuts' },
 ];

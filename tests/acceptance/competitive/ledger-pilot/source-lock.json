@@ -1,0 +1,99 @@
+{
+  "base_commit": "c6465365f2fba68c3ff0832d3bc707206f8cd9f6",
+  "inventory_rows": 424,
+  "cafetran_inventory_ids": [
+    "cafetran-cap-1",
+    "cafetran-cap-10",
+    "cafetran-cap-11",
+    "cafetran-cap-2",
+    "cafetran-cap-3",
+    "cafetran-cap-4",
+    "cafetran-cap-5",
+    "cafetran-cap-6",
+    "cafetran-cap-7",
+    "cafetran-cap-8",
+    "cafetran-cap-9",
+    "cafetran-scenario-1-1",
+    "cafetran-scenario-1-2",
+    "cafetran-scenario-1-3",
+    "cafetran-scenario-1-4",
+    "cafetran-scenario-1-5",
+    "cafetran-scenario-1-6",
+    "cafetran-scenario-1-7",
+    "cafetran-scenario-1-8",
+    "cafetran-scenario-2-1",
+    "cafetran-scenario-2-2",
+    "cafetran-scenario-2-3",
+    "cafetran-scenario-2-4",
+    "cafetran-scenario-2-5",
+    "cafetran-scenario-2-6",
+    "cafetran-scenario-3-1",
+    "cafetran-scenario-3-2",
+    "cafetran-scenario-3-3",
+    "cafetran-scenario-3-4",
+    "cafetran-scenario-3-5",
+    "cafetran-scenario-4-1",
+    "cafetran-scenario-4-2",
+    "cafetran-scenario-4-3",
+    "cafetran-scenario-4-4",
+    "cafetran-scenario-4-5",
+    "cafetran-scenario-5-1",
+    "cafetran-scenario-5-2",
+    "cafetran-scenario-5-3",
+    "cafetran-scenario-5-4",
+    "cafetran-scenario-5-5"
+  ],
+  "files": {
+    "docs/competitive/requirements.csv": "6b2e5cdf58a1eddc4bdf1c2f04924f7b664878f597c777ebb38c81d6bfbb4984",
+    "docs/competitive/cafetran.md": "bb1acaecdad6908feb2229d7981eee29a731e053f36e269f6dc43a41ee39783a"
+  },
+  "original_metric_actions": {
+    "CT-M-task-time": "12 bilingual operators execute K01-K11,W01-W08,A03 and Q01 with equal 30-minute preparation and counterbalanced product order; 3 repeats per task, same 1080p machine; record completion seconds, discrete inputs and errors.",
+    "CT-M-retrieval": "Use 100 pre-labeled queries: 40 exact/context,30 fuzzy paraphrases,30 embedded phrases; two independent translators adjudicate useful candidates before runs. Run sizes 1k/100k/150k/1m cold once per process and 30 warm repetitions with candidate limit10 and frozen thresholds.",
+    "CT-M-latency": "For same 100 queries at 1k/100k/150k/1m, measure request-to-render p50/p95/p99, 30 independent cold process/index loads plus 30 warm blocks. Use monotonic clock and machine protocol; record cache state and exact index configuration.",
+    "CT-M-resource-fidelity": "Import/export T1 and career manifest via all advertised adapters; compare independent concept/TU canonical field sets, provenance, language roles and export denials; 3 runs per route.",
+    "CT-M-terminology": "Expand T1 into 100 independently labeled positive/negative sentences covering synonyms,roles,word-part,regex,case and three languages; two linguists adjudicate gold before results; each product uses equivalent configured policies.",
+    "CT-M-qa": "Use 200 independently adjudicated units balanced defects/clean with tag, spelling, terminology, Japanese,RTL,combining-character cases; freeze rule/dictionary versions; two reviewers independently label and resolve disagreements before outcomes.",
+    "CT-M-cost": "Meter fixed 100000 source-word monthly workload,10 projects,2 users for desktop-only,LAN-TM,local-MT and consented-cloud-MT separately; record license entitlement/date, API tokens, measured kWh, backup storage and operator administration minutes priced at predeclared hourly rate. Amortize hardware over36 months; publish quantity and unit price inputs before runs."
+  },
+  "execution_contract": {
+    "version": "2.1",
+    "career_sizes": [
+      1000,
+      100000,
+      150000,
+      1000000
+    ],
+    "career_routes": [
+      "desktop",
+      "CLI",
+      "MCP"
+    ],
+    "ime_os": [
+      "Windows",
+      "macOS",
+      "Linux"
+    ],
+    "ime_popup": [
+      "open",
+      "closed"
+    ],
+    "permission_resources": [
+      "master-restricted",
+      "client-restricted",
+      "project-allowed"
+    ],
+    "permission_routes": [
+      "desktop",
+      "CLI",
+      "MCP",
+      "shared service"
+    ],
+    "cost_strata": {
+      "desktop-only": "desktop-only",
+      "LAN-TM": "rendezvous",
+      "local-MT": "local-ai",
+      "consented-cloud-MT": "ai"
+    }
+  }
+}

@@ -6,6 +6,7 @@ pub mod tmx;
 pub mod tbx;
 pub mod docx;
 pub mod json_i18n;
+pub mod json_preserved;
 pub mod srt;
 pub mod vtt;
 pub mod markdown;
@@ -116,6 +117,52 @@ pub fn write_file_by_format(path: &Path, file: &ParsedFile) -> ParserResult<()> 
     }
 }
 
+/// Shared import projection for desktop, CLI and MCP adapters.
+/// Imported format state is preserved separately from HouseCat workflow status.
+pub fn parsed_segment_to_model(
+    file_id: uuid::Uuid,
+    project_id: uuid::Uuid,
+    index: u32,
+    parsed: &ParsedSegment,
+) -> crate::models::Segment {
+    use crate::models::{NoteType, Segment, SegmentNote, SegmentStatus};
+    let mut segment = Segment::new(file_id, project_id, index, parsed.source.clone());
+    segment.target = parsed.target.clone();
+    if !parsed.target.is_empty() {
+        segment.status = SegmentStatus::Translated;
+    }
+    segment.metadata.original_id = parsed.id.clone();
+    segment.metadata.resname = parsed.context.clone();
+    segment.metadata.max_length = parsed.max_length;
+    segment.metadata.properties = parsed.properties.clone();
+    segment.metadata.state_qualifier = parsed.state.clone();
+    if let Some(state) = &parsed.state {
+        segment.metadata.properties.insert("state".into(), state.clone());
+    }
+    segment.notes = parsed.notes.iter()
+        .map(|text| SegmentNote::new(text.clone(), NoteType::Comment)).collect();
+    segment.speaker_raw = parsed.speaker.clone();
+    segment
+}
+
+/// Restore preserved client metadata without synthesizing a format state from
+/// the internal workflow status or resolving a speaker tag to a library name.
+pub fn model_to_parsed_segment(segment: &crate::models::Segment) -> ParsedSegment {
+    let mut properties = segment.metadata.properties.clone();
+    let legacy_state = properties.remove("state");
+    ParsedSegment {
+        id: segment.metadata.original_id.clone(),
+        source: segment.source.clone(),
+        target: segment.target.clone(),
+        state: segment.metadata.state_qualifier.clone().or(legacy_state),
+        notes: segment.notes.iter().map(|note| note.content.clone()).collect(),
+        context: segment.metadata.resname.clone(),
+        max_length: segment.metadata.max_length,
+        speaker: segment.speaker_raw.clone(),
+        properties,
+    }
+}
+
 /// Build a `ParsedFile` from database segments for whole-file export.
 ///
 /// The inverse of the projection import performs, and the export half of the
@@ -142,31 +189,89 @@ pub fn segments_to_parsed_file(
     format: FileFormat,
     filename: &str,
     file_properties: &std::collections::HashMap<String, String>,
-) -> ParsedFile {
-    ParsedFile {
-        segments: segments
-            .iter()
-            .map(|s| ParsedSegment {
-                speaker: s.speaker_raw.clone(),
-                id: s.metadata.original_id.clone(),
-                source: s.source.clone(),
-                target: s.target.clone(),
-                state: None,
-                notes: Vec::new(),
-                context: s.metadata.resname.clone(),
-                max_length: s.metadata.max_length,
-                properties: s.metadata.properties.clone(),
-            })
-            .collect(),
-        source_lang: None,
-        target_lang: None,
+) -> ParserResult<ParsedFile> {
+    let parsed_segments = segments
+        .iter()
+        .map(model_to_parsed_segment)
+        .collect();
+    parsed_file_with_preserved_metadata(parsed_segments, format, filename, file_properties)
+}
+
+/// Rebuild file-level parser context from the database projection.
+///
+/// SDLXLIFF persists its document languages and external `file original`
+/// identity beside the immutable source template. Legacy rows derive that
+/// identity from the template. Malformed typed metadata and malformed legacy
+/// templates fail explicitly rather than producing a partially bound export.
+pub fn parsed_file_with_preserved_metadata(
+    segments: Vec<ParsedSegment>,
+    format: FileFormat,
+    filename: &str,
+    file_properties: &std::collections::HashMap<String, String>,
+) -> ParserResult<ParsedFile> {
+    let (source_lang, target_lang, original_file) = if format == FileFormat::SdlXliff {
+        let (source, target, original) = sdlxliff::restore_file_identity(file_properties)?;
+        (source, target, Some(original))
+    } else {
+        (None, None, Some(filename.to_string()))
+    };
+    Ok(ParsedFile {
+        segments,
+        source_lang,
+        target_lang,
         format,
         metadata: FileMetadata {
-            original_file: Some(filename.to_string()),
+            original_file,
             // The parser's own file-level context, without which a format that
             // rebuilds from a template — VTT refuses outright — cannot export.
             properties: file_properties.clone(),
             ..Default::default()
         },
+    })
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn shared_projection_preserves_format_state_notes_and_raw_speaker() {
+        let parsed = ParsedSegment {
+            id: Some("unit-1".into()), source: "猫".into(), target: "cat".into(),
+            state: Some("needs-review-translation".into()),
+            notes: vec!["確認してください".into(), "".into()],
+            context: Some("dialogue".into()), max_length: Some(42),
+            speaker: Some("speaker/raw".into()),
+            properties: [("opaque".into(), "keep".into()), ("state".into(), "stale".into())].into(),
+        };
+        let model = parsed_segment_to_model(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), 3, &parsed);
+        let file = segments_to_parsed_file(
+            &[model],
+            FileFormat::Xliff,
+            "fixture.xlf",
+            &Default::default(),
+        )
+        .unwrap();
+        let restored = &file.segments[0];
+        assert_eq!(restored.state, parsed.state);
+        assert_eq!(restored.notes, parsed.notes);
+        assert_eq!(restored.speaker, parsed.speaker);
+        assert_eq!(restored.id, parsed.id);
+        assert_eq!(restored.context, parsed.context);
+        assert_eq!(restored.max_length, parsed.max_length);
+        assert_eq!(restored.source, parsed.source);
+        assert_eq!(restored.target, parsed.target);
+        assert_eq!(restored.properties.get("opaque"), Some(&"keep".to_string()));
+        assert!(!restored.properties.contains_key("state"));
+    }
+
+    #[test]
+    fn legacy_state_is_restored_without_inventing_workflow_state() {
+        let mut model = crate::models::Segment::new(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), 0, "s".into());
+        model.status = crate::models::SegmentStatus::Approved;
+        assert_eq!(model_to_parsed_segment(&model).state, None);
+        model.metadata.properties.insert("state".into(), "custom-client-state".into());
+        assert_eq!(model_to_parsed_segment(&model).state.as_deref(), Some("custom-client-state"));
+        assert!(model.metadata.properties.contains_key("state"));
     }
 }

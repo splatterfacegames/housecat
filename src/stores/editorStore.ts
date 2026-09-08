@@ -10,8 +10,30 @@ import { createPendingWrites } from '@jethac/tools-frontend-stack/host';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
+import { batchEditApi, DurableBatchUnavailableError } from '../lib/batchEditApi';
+import type {
+  BatchEditOutcome,
+  BatchEditReceipt,
+  BatchEditResponse,
+  BatchSegmentEditRequest,
+  BatchRecoveryState,
+  GridPropagationRequest,
+  NativeWindowHostBinding,
+  RecoverableBatchOperation,
+  RecoverableBatchRequest,
+  RecoveredBatchSegmentEditRequest,
+  RecoveredGridPropagationRequest,
+  RecoveredPropagation,
+  RecoveredSegmentIdentity,
+  RecoveredUndoSegmentBatchRequest,
+  RecoveredUndoState,
+  SegmentChangeReceipt,
+  UndoSegmentBatchRequest,
+} from '../types/batchOperation';
+import type { BatchRecoveryPhase, RecoveredBatchNotice } from '../types/batchRecovery';
 import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
+import type { SegmentSnapshot } from '../types/operation';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
 import { useSettingsStore } from './settingsStore';
@@ -27,18 +49,59 @@ let nextMutationOperationToken = 0;
 let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
 let committedRefreshRequest = 0;
+let batchRecoveryAttemptToken = 0;
+let retainedRecoveryNotices: {
+  projectId: string;
+  projectSessionToken: number;
+  notices: Map<string, RecoveredBatchNotice>;
+} | null = null;
 const mutationTails = new Map<string, Promise<unknown>>();
 const pendingWrites = createPendingWrites();
+export type EditorNativeBindingProvider = () => NativeWindowHostBinding | null;
+export type { BatchRecoveryPhase } from '../types/batchRecovery';
+let editorNativeBindingProvider: EditorNativeBindingProvider | null = null;
+
+/** Registers the live native owner projection used by durable grid writes. */
+export function registerEditorNativeBindingProvider(provider: EditorNativeBindingProvider): () => void {
+  editorNativeBindingProvider = provider;
+  return () => {
+    if (editorNativeBindingProvider === provider) editorNativeBindingProvider = null;
+  };
+}
+
+function currentEditorNativeBinding(): NativeWindowHostBinding | null {
+  return editorNativeBindingProvider?.() ?? null;
+}
+
 function trackConfirmation(task: () => Promise<void>): Promise<void> {
   return pendingWrites.track(task());
 }
 
-/** A native handoff must include accepted writes even when the buffer is clean. */
-export async function settleEditorWrites(): Promise<boolean> {
+async function settleEditorWritesForRelease(allowDurableRecoveryBlock: boolean): Promise<boolean> {
   const waited = pendingWrites.pendingCount > 0;
   if (!await pendingWrites.settle()) return false;
   const state = useEditorStore.getState();
-  return !state.committedConflict && !(waited && state.error);
+  const hasUncertainBatch = Boolean(
+    state.pendingPropagationOperation?.uncertain || state.pendingGridPropagationOperation?.phase === 'uncertain' ||
+      state.pendingUndoOperation?.uncertain,
+  );
+  const recoveryBlocks = state.batchRecovery.phase === 'recovering' || state.batchRecovery.phase === 'blocked';
+  return !hasUncertainBatch && (allowDurableRecoveryBlock || !recoveryBlocks) &&
+    !state.committedConflict && !(waited && state.error);
+}
+
+/** A native handoff must include accepted writes even when the buffer is clean. */
+export async function settleEditorWrites(): Promise<boolean> {
+  return settleEditorWritesForRelease(false);
+}
+
+/**
+ * A window may close over a durable recovery blocker because the SQLite
+ * ledger survives the process. Local uncertain request identity, accepted
+ * writes and draft conflicts remain process-owned and must not be discarded.
+ */
+export async function settleEditorCloseWrites(): Promise<boolean> {
+  return settleEditorWritesForRelease(true);
 }
 // Only acknowledgements from this queue may advance a queued draft's base.
 // Reading the latest server row here would hide concurrent external edits.
@@ -57,6 +120,8 @@ function acknowledgeRevision(key: string, base: number, revision: number): void 
 const queuedTargetBaselines = new Map<string, string>();
 const mutationVersions = new Map<string, number>();
 const completedMutationVersions = new Map<string, number>();
+const UNCERTAIN_MUTATION_MESSAGE = 'A durable propagation result is still uncertain. Retry that operation before editing these segments.';
+const PENDING_BATCH_MUTATION_MESSAGE = 'A durable propagation or undo is already pending for these segments. Finish or retry it before starting another batch operation.';
 
 type MutationDomain = 'target' | 'locked';
 
@@ -87,9 +152,18 @@ function mutationVersionStillLatest(key: string, version: number): boolean {
 
 function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = mutationTails.get(key);
+  const guardedTask = (): Promise<T> => {
+    const state = useEditorStore.getState();
+    const uncertain = (state.pendingPropagationOperation?.uncertain && state.pendingPropagationOperation.affectedKeys.includes(key)) ||
+      (state.pendingGridPropagationOperation?.phase === 'uncertain' && state.pendingGridPropagationOperation.affectedKeys.includes(key)) ||
+      (state.pendingUndoOperation?.uncertain && state.pendingUndoOperation.affectedKeys.includes(key));
+    return uncertain
+      ? Promise.reject(new Error(UNCERTAIN_MUTATION_MESSAGE))
+      : task();
+  };
   // Preserve the existing action timing for the first mutation while still
   // queueing every later mutation behind it.
-  const next = previous ? previous.then(task, task) : task();
+  const next = previous ? previous.then(guardedTask, guardedTask) : guardedTask();
   mutationTails.set(key, next);
   pendingWrites.track(next);
   const cleanup = () => {
@@ -101,6 +175,36 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   };
   void next.then(cleanup, cleanup);
   return next;
+}
+
+/** Install one shared barrier on every key before any predecessor is awaited. */
+function enqueueGroupedMutation<T>(keys: string[], task: () => Promise<T>): Promise<T> {
+  const uniqueKeys = Array.from(new Set(keys));
+  const predecessors = Array.from(new Set(
+    uniqueKeys.map(key => mutationTails.get(key)).filter((tail): tail is Promise<unknown> => Boolean(tail)),
+  ));
+  const next = Promise.allSettled(predecessors).then(task);
+  for (const key of uniqueKeys) mutationTails.set(key, next);
+  pendingWrites.track(next);
+  const cleanup = () => {
+    for (const key of uniqueKeys) {
+      if (mutationTails.get(key) !== next) continue;
+      mutationTails.delete(key);
+      queuedRevisions.delete(key);
+      queuedTargetBaselines.delete(key);
+    }
+  };
+  void next.then(cleanup, cleanup);
+  return next;
+}
+
+function overlapsMutationKeys(left: string[], right: string[]): boolean {
+  const leftKeys = new Set(left);
+  return right.some(key => leftKeys.has(key));
+}
+
+function newOperationId(): string {
+  return crypto.randomUUID();
 }
 const allocateSelectionGeneration = (): number => {
   const currentGeneration = useEditorStore.getState().selectionGeneration ?? 0;
@@ -130,6 +234,599 @@ const scheduleStatsRefresh = (): void => {
 const errorText = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
+type UnknownRecord = Record<string, unknown>;
+const SEGMENT_STATUSES = new Set(['draft', 'translated', 'reviewed', 'approved', 'rejected']);
+const NOTE_TYPES = new Set(['comment', 'instruction', 'warning', 'context']);
+const MATCH_TYPES = new Set(['exact', 'context_101', 'context_102', 'exact_out_of_voice', 'fuzzy', 'mt', 'none']);
+const ATTRIBUTION_SOURCES = new Set(['parser', 'alias', 'manual']);
+const PHASE_SOURCES = new Set(['boundary', 'default', 'manual']);
+
+function exactRecord(value: unknown, keys: readonly string[]): value is UnknownRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const actual = Object.keys(value);
+  return actual.length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function validOperationNote(value: unknown): boolean {
+  return exactRecord(value, ['id', 'content', 'author', 'created_at', 'note_type']) &&
+    typeof value.id === 'string' && typeof value.content === 'string' && nullableString(value.author) &&
+    typeof value.created_at === 'string' && typeof value.note_type === 'string' && NOTE_TYPES.has(value.note_type);
+}
+
+function validMatchInfo(value: unknown): boolean {
+  return value === null || (exactRecord(value,
+    ['match_type', 'match_percentage', 'tu_id', 'tm_id', 'from_client_tm', 'original_source']) &&
+    typeof value.match_type === 'string' && MATCH_TYPES.has(value.match_type) &&
+    Number.isInteger(value.match_percentage) && Number(value.match_percentage) >= 0 && Number(value.match_percentage) <= 255 &&
+    typeof value.tu_id === 'string' && typeof value.tm_id === 'string' &&
+    typeof value.from_client_tm === 'boolean' && nullableString(value.original_source));
+}
+
+function validVoice(value: unknown): boolean {
+  return exactRecord(value, ['speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source']) &&
+    nullableString(value.speaker_raw) && nullableString(value.speaker_id) &&
+    (value.speaker_source === null || (typeof value.speaker_source === 'string' && ATTRIBUTION_SOURCES.has(value.speaker_source))) &&
+    nullableString(value.phase_id) &&
+    (value.phase_source === null || (typeof value.phase_source === 'string' && PHASE_SOURCES.has(value.phase_source)));
+}
+
+function validSegmentSnapshot(value: unknown): value is SegmentSnapshot {
+  return exactRecord(value,
+    ['segment_id', 'revision', 'target', 'status', 'locked', 'staged', 'notes', 'match_info', 'voice', 'modified_by']) &&
+    typeof value.segment_id === 'string' && Number.isSafeInteger(value.revision) && Number(value.revision) >= 0 &&
+    typeof value.target === 'string' && typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
+    typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
+    Array.isArray(value.notes) && value.notes.every(validOperationNote) && validMatchInfo(value.match_info) &&
+    validVoice(value.voice) && nullableString(value.modified_by);
+}
+
+function sameCanonicalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((entry, index) => sameCanonicalValue(entry, right[index]));
+  }
+  if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) return false;
+  const leftRecord = left as UnknownRecord;
+  const rightRecord = right as UnknownRecord;
+  const leftKeys = Object.keys(leftRecord);
+  const rightKeys = Object.keys(rightRecord);
+  return leftKeys.length === rightKeys.length && leftKeys.every(key =>
+    Object.prototype.hasOwnProperty.call(rightRecord, key) && sameCanonicalValue(leftRecord[key], rightRecord[key]));
+}
+
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function canonicalUuid(value: unknown): value is string {
+  return typeof value === 'string' && CANONICAL_UUID.test(value);
+}
+
+function signedSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value);
+}
+
+function validFieldChange(value: unknown, setValue: (entry: unknown) => boolean): boolean {
+  return value === 'keep' || (exactRecord(value, ['set']) && setValue(value.set));
+}
+
+function validRecoveryNote(value: unknown): boolean {
+  return validOperationNote(value) && canonicalUuid((value as UnknownRecord).id);
+}
+
+function validRecoveryMatch(value: unknown): boolean {
+  return validMatchInfo(value) && (value === null ||
+    (canonicalUuid((value as UnknownRecord).tu_id) && canonicalUuid((value as UnknownRecord).tm_id)));
+}
+
+function validRecoveryVoice(value: unknown): boolean {
+  return validVoice(value) && exactRecord(value, ['speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source']) &&
+    (value.speaker_id === null || canonicalUuid(value.speaker_id)) &&
+    (value.phase_id === null || canonicalUuid(value.phase_id));
+}
+
+function validRecoverySnapshot(value: unknown): value is SegmentSnapshot {
+  return validSegmentSnapshot(value) && canonicalUuid(value.segment_id) && value.notes.every(validRecoveryNote) &&
+    validRecoveryMatch(value.match_info) && validRecoveryVoice(value.voice);
+}
+
+function validRecoveryMetadata(value: unknown): boolean {
+  if (!exactRecord(value,
+    ['original_id', 'context_group', 'resname', 'max_length', 'size_unit', 'state_qualifier', 'properties']) ||
+    !nullableString(value.original_id) || !nullableString(value.context_group) || !nullableString(value.resname) ||
+    !(value.max_length === null || (Number.isSafeInteger(value.max_length) && Number(value.max_length) >= 0)) ||
+    !nullableString(value.size_unit) || !nullableString(value.state_qualifier) ||
+    typeof value.properties !== 'object' || value.properties === null || Array.isArray(value.properties)) return false;
+  return Object.values(value.properties).every(entry => typeof entry === 'string');
+}
+
+function validRecoveryRow(value: unknown, projectId: string, fileId: string | null): value is Segment {
+  if (!exactRecord(value, [
+    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'status', 'locked', 'staged',
+    'match_info', 'metadata', 'notes', 'created_at', 'modified_at', 'modified_by', 'revision',
+    'speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source',
+  ])) return false;
+  return canonicalUuid(value.id) && canonicalUuid(value.file_id) && canonicalUuid(value.project_id) &&
+    value.project_id === projectId && (fileId === null || value.file_id === fileId) &&
+    Number.isSafeInteger(value.segment_number) && Number(value.segment_number) >= 0 &&
+    typeof value.source === 'string' && typeof value.target === 'string' &&
+    typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
+    typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
+    validRecoveryMatch(value.match_info) && validRecoveryMetadata(value.metadata) &&
+    Array.isArray(value.notes) && value.notes.every(validRecoveryNote) &&
+    typeof value.created_at === 'string' && typeof value.modified_at === 'string' && nullableString(value.modified_by) &&
+    Number.isSafeInteger(value.revision) && Number(value.revision) >= 0 && nullableString(value.speaker_raw) &&
+    (value.speaker_id === null || canonicalUuid(value.speaker_id)) &&
+    (value.speaker_source === null || (typeof value.speaker_source === 'string' && ATTRIBUTION_SOURCES.has(value.speaker_source))) &&
+    (value.phase_id === null || canonicalUuid(value.phase_id)) &&
+    (value.phase_source === null || (typeof value.phase_source === 'string' && PHASE_SOURCES.has(value.phase_source)));
+}
+
+function validCanonicalPatch(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  const required = ['target', 'status', 'notes', 'locked', 'match_info', 'voice'];
+  if (!(keys.length === required.length || (keys.length === required.length + 1 && keys.includes('append_note'))) ||
+    !required.every(key => Object.prototype.hasOwnProperty.call(value, key))) return false;
+  const patch = value as UnknownRecord;
+  return validFieldChange(patch.target, entry => typeof entry === 'string') &&
+    validFieldChange(patch.status, entry => typeof entry === 'string' && SEGMENT_STATUSES.has(entry)) &&
+    validFieldChange(patch.notes, entry => Array.isArray(entry) && entry.every(validRecoveryNote)) &&
+    validFieldChange(patch.locked, entry => typeof entry === 'boolean') &&
+    validFieldChange(patch.match_info, validRecoveryMatch) && validFieldChange(patch.voice, validRecoveryVoice) &&
+    (!keys.includes('append_note') || (exactRecord(patch.append_note, ['content', 'note_type']) &&
+      typeof patch.append_note.content === 'string' && typeof patch.append_note.note_type === 'string' &&
+      NOTE_TYPES.has(patch.append_note.note_type)));
+}
+
+function validRecoveredDirectRequest(value: unknown, projectId: string): value is RecoveredBatchSegmentEditRequest {
+  if (!exactRecord(value, ['operation_id', 'actor_id', 'intent', 'project_id', 'changes']) ||
+    !canonicalUuid(value.operation_id) || value.actor_id !== 'desktop:local' || value.project_id !== projectId ||
+    !exactRecord(value.intent, ['kind', 'source_segment_id', 'source_expected_revision', 'scope_file_id']) ||
+    value.intent.kind !== 'propagation' || !canonicalUuid(value.intent.source_segment_id) ||
+    !signedSafeInteger(value.intent.source_expected_revision) ||
+    !(value.intent.scope_file_id === null || canonicalUuid(value.intent.scope_file_id)) || !Array.isArray(value.changes)) return false;
+  return value.changes.every(change => exactRecord(change, ['segment_id', 'expected_revision', 'patch']) &&
+    canonicalUuid(change.segment_id) && signedSafeInteger(change.expected_revision) && validCanonicalPatch(change.patch));
+}
+
+function validRecoveredGridRequest(value: unknown, projectId: string): value is RecoveredGridPropagationRequest {
+  if (!exactRecord(value, ['operation_id', 'actor_id', 'project_id', 'scope_file_id', 'groups']) ||
+    !canonicalUuid(value.operation_id) || value.actor_id !== 'desktop:local' || value.project_id !== projectId ||
+    !(value.scope_file_id === null || canonicalUuid(value.scope_file_id)) || !Array.isArray(value.groups)) return false;
+  return value.groups.every(group => exactRecord(group,
+    ['donor_file_id', 'donor_segment_id', 'donor_expected_revision', 'donor_expected_source', 'targets']) &&
+    canonicalUuid(group.donor_file_id) && canonicalUuid(group.donor_segment_id) &&
+    signedSafeInteger(group.donor_expected_revision) && typeof group.donor_expected_source === 'string' &&
+    Array.isArray(group.targets) && group.targets.every(target => exactRecord(target,
+      ['file_id', 'segment_id', 'expected_revision']) && canonicalUuid(target.file_id) &&
+      canonicalUuid(target.segment_id) && signedSafeInteger(target.expected_revision)));
+}
+
+function validRecoveredUndoRequest(value: unknown, projectId: string): value is RecoveredUndoSegmentBatchRequest {
+  return exactRecord(value, ['operation_id', 'actor_id', 'project_id', 'original_operation_id']) &&
+    canonicalUuid(value.operation_id) && value.actor_id === 'desktop:local' && value.project_id === projectId &&
+    canonicalUuid(value.original_operation_id);
+}
+
+function validateRecoverableRequest(value: unknown, projectId: string): RecoverableBatchRequest | null {
+  if (!exactRecord(value, ['kind', 'request']) || typeof value.kind !== 'string') return null;
+  if (value.kind === 'direct' && validRecoveredDirectRequest(value.request, projectId)) return value as unknown as RecoverableBatchRequest;
+  if (value.kind === 'grid' && validRecoveredGridRequest(value.request, projectId)) return value as unknown as RecoverableBatchRequest;
+  if (value.kind === 'undo' && validRecoveredUndoRequest(value.request, projectId)) return value as unknown as RecoverableBatchRequest;
+  return null;
+}
+
+function directWithoutActor(request: RecoveredBatchSegmentEditRequest): BatchSegmentEditRequest {
+  return { operation_id: request.operation_id, intent: request.intent, project_id: request.project_id, changes: request.changes };
+}
+
+function retainedDirectCanonical(request: BatchSegmentEditRequest, projectId: string): RecoveredBatchSegmentEditRequest | null {
+  if (!exactRecord(request, ['operation_id', 'intent', 'project_id', 'changes'])) return null;
+  const value = {
+    ...request,
+    actor_id: 'desktop:local',
+    changes: Array.isArray(request.changes) ? request.changes.map(change => ({
+      ...change,
+      patch: {
+        target: change.patch.target ?? 'keep',
+        status: change.patch.status ?? 'keep',
+        notes: change.patch.notes ?? 'keep',
+        locked: change.patch.locked ?? 'keep',
+        match_info: change.patch.match_info ?? 'keep',
+        voice: change.patch.voice ?? 'keep',
+        ...(change.patch.append_note === undefined ? {} : { append_note: change.patch.append_note }),
+      },
+    })) : request.changes,
+  };
+  return validRecoveredDirectRequest(value, projectId) ? value : null;
+}
+
+function retainedGridCanonical(request: GridPropagationRequest, projectId: string): RecoveredGridPropagationRequest | null {
+  if (!exactRecord(request, ['operation_id', 'project_id', 'scope_file_id', 'groups'])) return null;
+  const value = { ...request, actor_id: 'desktop:local' };
+  return validRecoveredGridRequest(value, projectId) ? value : null;
+}
+
+function retainedUndoCanonical(request: UndoSegmentBatchRequest, projectId: string): RecoveredUndoSegmentBatchRequest | null {
+  if (!exactRecord(request, ['operation_id', 'project_id', 'original_operation_id'])) return null;
+  const value = { ...request, actor_id: 'desktop:local' };
+  return validRecoveredUndoRequest(value, projectId) ? value : null;
+}
+
+function validRecoveryGridChange(value: unknown, target: { segment_id: string; expected_revision: number }): boolean {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== target.segment_id ||
+    typeof value.changed !== 'boolean' || !validRecoverySnapshot(value.before) || !validRecoverySnapshot(value.after)) return false;
+  if (value.before.revision !== target.expected_revision || value.before.target !== '' || value.after.status !== 'draft' ||
+    value.before.segment_id !== value.segment_id || value.after.segment_id !== value.segment_id ||
+    !sameStableSnapshotFields(value.before, value.after)) return false;
+  return value.changed
+    ? value.before.revision < Number.MAX_SAFE_INTEGER && value.after.revision === value.before.revision + 1
+    : sameCanonicalValue(value.before, value.after);
+}
+
+function successfulRecoveryRequest(request: RecoverableBatchRequest): boolean {
+  if (request.kind === 'direct') {
+    const ids = request.request.changes.map(change => change.segment_id);
+    return request.request.intent.source_expected_revision >= 0 && request.request.changes.length > 0 &&
+      new Set(ids).size === ids.length && request.request.changes.every(change => change.expected_revision >= 0);
+  }
+  if (request.kind === 'grid') {
+    if (request.request.groups.length === 0) return false;
+    const donors = new Set<string>();
+    const targets = new Set<string>();
+    for (const group of request.request.groups) {
+      if (group.donor_expected_revision < 0 || group.targets.length === 0 || donors.has(group.donor_segment_id)) return false;
+      donors.add(group.donor_segment_id);
+      for (const target of group.targets) {
+        if (target.expected_revision < 0 || targets.has(target.segment_id) || donors.has(target.segment_id)) return false;
+        targets.add(target.segment_id);
+      }
+    }
+    return [...donors].every(id => !targets.has(id));
+  }
+  return request.request.original_operation_id !== request.request.operation_id;
+}
+
+function validateRecoveryOutcome(value: unknown, operationId: string, request: RecoverableBatchRequest): BatchEditOutcome | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const outcome = value as UnknownRecord;
+  const variants = ['applied', 'conflict', 'rejected'].filter(key => Object.prototype.hasOwnProperty.call(outcome, key));
+  if (variants.length !== 1 || Object.keys(outcome).length !== 1) return null;
+  if (variants[0] === 'conflict') {
+    if (!exactRecord(outcome.conflict, ['entity_ids']) || !Array.isArray(outcome.conflict.entity_ids) ||
+      !outcome.conflict.entity_ids.every(canonicalUuid) || new Set(outcome.conflict.entity_ids).size !== outcome.conflict.entity_ids.length) return null;
+    return value as BatchEditOutcome;
+  }
+  if (variants[0] === 'rejected') {
+    if (!exactRecord(outcome.rejected, ['code', 'message']) || typeof outcome.rejected.code !== 'string' ||
+      typeof outcome.rejected.message !== 'string') return null;
+    return value as BatchEditOutcome;
+  }
+  if (!successfulRecoveryRequest(request) || !exactRecord(outcome.applied, ['operation_id', 'value']) ||
+    outcome.applied.operation_id !== operationId || !exactRecord(outcome.applied.value, ['changes']) ||
+    !Array.isArray(outcome.applied.value.changes)) return null;
+  const changes = outcome.applied.value.changes;
+  if (request.kind === 'direct') {
+    if (!changes.every(change => exactRecord(change, ['segment_id', 'changed', 'before', 'after']) &&
+      canonicalUuid(change.segment_id) && validRecoverySnapshot(change.before) && validRecoverySnapshot(change.after))) return null;
+    const response = validateDirectBatchResponse({ operation_id: operationId, outcome: value }, directWithoutActor(request.request));
+    return response?.outcome ?? null;
+  }
+  if (request.kind === 'grid') {
+    const targets = request.request.groups.flatMap(group => group.targets);
+    if (changes.length !== targets.length || !changes.every((change, index) => validRecoveryGridChange(change, targets[index]!))) return null;
+    return value as BatchEditOutcome;
+  }
+  const seen = new Set<string>();
+  if (!changes.every(change => {
+    if (!validUndoChange(change) || !canonicalUuid(change.segment_id) || !validRecoverySnapshot(change.before) ||
+      !validRecoverySnapshot(change.after) || seen.has(change.segment_id)) return false;
+    seen.add(change.segment_id);
+    return true;
+  })) return null;
+  return value as BatchEditOutcome;
+}
+
+function validateRecoveryResponse(value: unknown, operationId: string, request: RecoverableBatchRequest): BatchEditResponse | null {
+  if (!exactRecord(value, ['operation_id', 'outcome']) || value.operation_id !== operationId) return null;
+  const outcome = validateRecoveryOutcome(value.outcome, operationId, request);
+  return outcome ? { operation_id: operationId, outcome } : null;
+}
+
+function validRecoveredIdentity(value: unknown, projectId: string): value is RecoveredSegmentIdentity {
+  return exactRecord(value, ['project_id', 'file_id', 'segment_id']) && value.project_id === projectId &&
+    (value.file_id === null || canonicalUuid(value.file_id)) && canonicalUuid(value.segment_id);
+}
+
+function validLatestReceiptChange(value: unknown, expectedId: string): value is SegmentChangeReceipt {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== expectedId ||
+    typeof value.changed !== 'boolean' || !validRecoverySnapshot(value.before) || !validRecoverySnapshot(value.after) ||
+    value.before.segment_id !== expectedId || value.after.segment_id !== expectedId ||
+    !sameStableSnapshotFields(value.before, value.after)) return false;
+  return value.changed
+    ? value.before.revision < Number.MAX_SAFE_INTEGER && value.after.revision === value.before.revision + 1 &&
+      value.after.status === 'draft' && value.after.modified_by === 'desktop:local'
+    : sameCanonicalValue(value.before, value.after);
+}
+
+function validateRecoveredUndoState(value: unknown, operationId: string, targetIds: Set<string>): RecoveredUndoState | null {
+  if (exactRecord(value, ['state']) && value.state === 'ready') return value as unknown as RecoveredUndoState;
+  if (exactRecord(value, ['state', 'entity_ids']) && value.state === 'conflicted' && Array.isArray(value.entity_ids) &&
+    value.entity_ids.every(id => canonicalUuid(id) && targetIds.has(id)) && new Set(value.entity_ids).size === value.entity_ids.length) {
+    return value as unknown as RecoveredUndoState;
+  }
+  if (exactRecord(value, ['state', 'undo_operation_id']) && value.state === 'undone' &&
+    canonicalUuid(value.undo_operation_id) && value.undo_operation_id !== operationId) return value as unknown as RecoveredUndoState;
+  return null;
+}
+
+function validateRecoveredPropagation(value: unknown, projectId: string): RecoveredPropagation | null {
+  if (!exactRecord(value, ['operation_id', 'kind', 'project_id', 'scope_file_id', 'donors', 'targets', 'receipt', 'undo_state']) ||
+    !canonicalUuid(value.operation_id) || (value.kind !== 'direct' && value.kind !== 'grid') || value.project_id !== projectId ||
+    !(value.scope_file_id === null || canonicalUuid(value.scope_file_id)) || !Array.isArray(value.donors) ||
+    !Array.isArray(value.targets) || !exactRecord(value.receipt, ['changes']) || !Array.isArray(value.receipt.changes)) return null;
+  if (!value.donors.every(identity => validRecoveredIdentity(identity, projectId)) ||
+    !value.targets.every(identity => validRecoveredIdentity(identity, projectId))) return null;
+  const donors = value.donors as RecoveredSegmentIdentity[];
+  const targets = value.targets as RecoveredSegmentIdentity[];
+  if ((value.kind === 'direct' && donors.length !== 1) ||
+    (value.kind === 'grid' && donors.length === 0) || targets.length === 0 ||
+    (value.kind === 'grid' && [...donors, ...targets].some(identity => identity.file_id === null)) ||
+    (value.scope_file_id !== null && [...donors, ...targets].some(identity =>
+      identity.file_id !== null && identity.file_id !== value.scope_file_id))) return null;
+  const segmentIds = [...donors, ...targets].map(identity => identity.segment_id);
+  if (new Set(segmentIds).size !== segmentIds.length ||
+    value.receipt.changes.length !== targets.length ||
+    !value.receipt.changes.every((change, index) => validLatestReceiptChange(change, targets[index]!.segment_id))) return null;
+  const targetIds = new Set(targets.map(identity => identity.segment_id));
+  const undoState = validateRecoveredUndoState(value.undo_state, value.operation_id, targetIds);
+  if (!undoState || (undoState.state === 'ready' && targets.some(identity => identity.file_id === null))) return null;
+  return value as unknown as RecoveredPropagation;
+}
+
+function validateBatchRecoveryState(value: unknown, projectId: string): BatchRecoveryState | null {
+  if (!exactRecord(value, ['unacknowledged', 'latest_propagation']) || !Array.isArray(value.unacknowledged)) return null;
+  const operations: RecoverableBatchOperation[] = [];
+  const ids = new Set<string>();
+  for (const entry of value.unacknowledged) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+    const record = entry as UnknownRecord;
+    if (!canonicalUuid(record.operation_id) || ids.has(record.operation_id)) return null;
+    ids.add(record.operation_id);
+    if (record.state === 'unsupported') {
+      if (!exactRecord(record, ['state', 'operation_id', 'kind', 'request_schema']) ||
+        typeof record.kind !== 'string' || record.kind.length === 0 || !Number.isSafeInteger(record.request_schema) ||
+        Number(record.request_schema) <= 0) return null;
+      operations.push(record as unknown as RecoverableBatchOperation);
+      continue;
+    }
+    if (record.state !== 'pending' && record.state !== 'completed') return null;
+    const expectedKeys = record.state === 'pending'
+      ? ['state', 'operation_id', 'request']
+      : ['state', 'operation_id', 'request', 'outcome'];
+    if (!exactRecord(record, expectedKeys)) return null;
+    const request = validateRecoverableRequest(record.request, projectId);
+    if (!request || request.request.operation_id !== record.operation_id) return null;
+    if (record.state === 'completed' && !validateRecoveryOutcome(record.outcome, record.operation_id, request)) return null;
+    operations.push(record as unknown as RecoverableBatchOperation);
+  }
+  const latest = value.latest_propagation === null
+    ? null
+    : validateRecoveredPropagation(value.latest_propagation, projectId);
+  if (value.latest_propagation !== null && !latest) return null;
+  return { unacknowledged: operations, latest_propagation: latest };
+}
+
+function validateAcknowledgement(value: unknown, operationId: string): string | null {
+  return exactRecord(value, ['operation_id', 'acknowledged_at']) && value.operation_id === operationId &&
+    typeof value.acknowledged_at === 'string' && value.acknowledged_at.length > 0
+    ? value.acknowledged_at : null;
+}
+
+function sameStableSnapshotFields(before: SegmentSnapshot, after: SegmentSnapshot): boolean {
+  return after.locked === before.locked && after.staged === before.staged &&
+    sameCanonicalValue(after.notes, before.notes) && sameCanonicalValue(after.match_info, before.match_info) &&
+    sameCanonicalValue(after.voice, before.voice);
+}
+
+function validateBatchResponse(
+  value: unknown,
+  operationId: string,
+  validateAppliedChanges: (changes: unknown[]) => boolean,
+): BatchEditResponse | null {
+  if (!exactRecord(value, ['operation_id', 'outcome']) || value.operation_id !== operationId ||
+    typeof value.outcome !== 'object' || value.outcome === null || Array.isArray(value.outcome)) return null;
+  const outcome = value.outcome as UnknownRecord;
+  const variants = ['applied', 'conflict', 'rejected'].filter(key => Object.prototype.hasOwnProperty.call(outcome, key));
+  if (variants.length !== 1 || Object.keys(outcome).length !== 1) return null;
+  if (variants[0] === 'conflict') {
+    if (!exactRecord(outcome.conflict, ['entity_ids']) || !Array.isArray(outcome.conflict.entity_ids) ||
+      !outcome.conflict.entity_ids.every(entityId => typeof entityId === 'string')) return null;
+    return value as unknown as BatchEditResponse;
+  }
+  if (variants[0] === 'rejected') {
+    if (!exactRecord(outcome.rejected, ['code', 'message']) || typeof outcome.rejected.code !== 'string' ||
+      typeof outcome.rejected.message !== 'string') return null;
+    return value as unknown as BatchEditResponse;
+  }
+  if (!exactRecord(outcome.applied, ['operation_id', 'value']) || outcome.applied.operation_id !== operationId ||
+    !exactRecord(outcome.applied.value, ['changes']) || !Array.isArray(outcome.applied.value.changes) ||
+    !validateAppliedChanges(outcome.applied.value.changes)) return null;
+  return value as unknown as BatchEditResponse;
+}
+
+function validDirectChange(value: unknown, requested: BatchSegmentEditRequest['changes'][number]): value is SegmentChangeReceipt {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
+    value.segment_id !== requested.segment_id || typeof value.changed !== 'boolean' ||
+    !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+  const targetPatch = requested.patch.target;
+  const statusPatch = requested.patch.status;
+  if (!targetPatch || targetPatch === 'keep' || !statusPatch || statusPatch === 'keep') return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    before.revision !== requested.expected_revision || after.target !== targetPatch.set ||
+    after.status !== statusPatch.set || !sameStableSnapshotFields(before, after)) return false;
+  if (!value.changed) return sameCanonicalValue(before, after);
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validateDirectBatchResponse(value: unknown, request: BatchSegmentEditRequest): BatchEditResponse | null {
+  return validateBatchResponse(value, request.operation_id, changes =>
+    changes.length === request.changes.length && changes.every((change, index) => {
+      const requested = request.changes[index];
+      return requested ? validDirectChange(change, requested) : false;
+    }));
+}
+
+function validUndoChange(value: unknown): value is SegmentChangeReceipt {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || typeof value.segment_id !== 'string' ||
+    value.changed !== true || !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    !sameStableSnapshotFields(before, after)) return false;
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validExactUndoChange(value: unknown, original: SegmentChangeReceipt): value is SegmentChangeReceipt {
+  if (!validUndoChange(value) || !original.changed) return false;
+  const current = value.before;
+  const propagated = original.after;
+  if (current.segment_id !== propagated.segment_id || current.revision !== propagated.revision ||
+    current.target !== propagated.target || current.status !== propagated.status ||
+    !sameStableSnapshotFields(current, propagated)) return false;
+  const restored = value.after;
+  const expected = original.before;
+  return restored.segment_id === expected.segment_id && restored.target === expected.target &&
+    restored.status === expected.status && restored.locked === expected.locked && restored.staged === expected.staged &&
+    sameCanonicalValue(restored.notes, expected.notes) && sameCanonicalValue(restored.match_info, expected.match_info) &&
+    sameCanonicalValue(restored.voice, expected.voice);
+}
+
+function validateUndoBatchResponse(
+  value: unknown,
+  request: UndoSegmentBatchRequest,
+  targetIdentities: SegmentIdentity[],
+  changedTargetIdentities: SegmentIdentity[] | undefined,
+  changedCount: number,
+  originalReceipt: BatchEditReceipt | undefined,
+): BatchEditResponse | null {
+  const expectedIds = new Set(targetIdentities.map(identity => identity.segmentId));
+  const originalChanges = originalReceipt?.changes.filter(change => change.changed);
+  return validateBatchResponse(value, request.operation_id, changes => {
+    if (changes.length !== changedCount ||
+      (changedTargetIdentities && changedTargetIdentities.length !== changedCount) ||
+      (originalChanges && originalChanges.length !== changedCount)) return false;
+    const seen = new Set<string>();
+    return changes.every((change, index) => {
+      if (!validUndoChange(change) || !expectedIds.has(change.segment_id) || seen.has(change.segment_id)) return false;
+      if (changedTargetIdentities && changedTargetIdentities[index]?.segmentId !== change.segment_id) return false;
+      if (originalChanges && (!originalChanges[index] || !validExactUndoChange(change, originalChanges[index]))) return false;
+      seen.add(change.segment_id);
+      return true;
+    });
+  });
+}
+
+function validGridChange(
+  value: unknown,
+  target: GridPropagationRequest['groups'][number]['targets'][number],
+  donorTarget: string,
+): value is SegmentChangeReceipt {
+  if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) ||
+    value.segment_id !== target.segment_id || typeof value.changed !== 'boolean' ||
+    !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+  const before = value.before;
+  const after = value.after;
+  if (before.segment_id !== value.segment_id || after.segment_id !== value.segment_id ||
+    before.revision !== target.expected_revision || before.target !== '' ||
+    after.target !== donorTarget || after.status !== 'draft' ||
+    after.locked !== before.locked || after.staged !== before.staged ||
+    !sameCanonicalValue(after.notes, before.notes) || !sameCanonicalValue(after.match_info, before.match_info) ||
+    !sameCanonicalValue(after.voice, before.voice)) return false;
+  if (!value.changed) return sameCanonicalValue(before, after);
+  return before.revision < Number.MAX_SAFE_INTEGER && after.revision === before.revision + 1;
+}
+
+function validateGridBatchResponse(
+  value: unknown,
+  request: GridPropagationRequest,
+  groups: FrozenGridPropagationGroup[],
+): BatchEditResponse | null {
+  if (groups.length !== request.groups.length) return null;
+  const expected = request.groups.flatMap((group, groupIndex) =>
+    group.targets.map(target => ({ target, donorTarget: groups[groupIndex]?.donorTarget })));
+  return validateBatchResponse(value, request.operation_id, changes =>
+    changes.length === expected.length && changes.every((change, index) => {
+      const expectedChange = expected[index];
+      return expectedChange && typeof expectedChange.donorTarget === 'string' &&
+        validGridChange(change, expectedChange.target, expectedChange.donorTarget);
+    }));
+}
+
+function segmentMatchesSnapshot(segment: Segment, snapshot: SegmentChangeReceipt['before']): boolean {
+  return segment.id === snapshot.segment_id && segment.revision === snapshot.revision &&
+    segment.target === snapshot.target && segment.status === snapshot.status &&
+    segment.locked === snapshot.locked && segment.staged === snapshot.staged &&
+    sameCanonicalValue(segment.notes, snapshot.notes) && sameCanonicalValue(segment.match_info, snapshot.match_info) &&
+    sameCanonicalValue({
+      speaker_raw: segment.speaker_raw,
+      speaker_id: segment.speaker_id,
+      speaker_source: segment.speaker_source,
+      phase_id: segment.phase_id,
+      phase_source: segment.phase_source,
+    }, snapshot.voice) && segment.modified_by === snapshot.modified_by;
+}
+
+function mergeBatchSnapshot(segment: Segment, change: SegmentChangeReceipt): Segment {
+  const snapshot = change.after;
+  return {
+    ...segment,
+    target: snapshot.target,
+    status: snapshot.status,
+    notes: snapshot.notes,
+    locked: snapshot.locked,
+    staged: snapshot.staged,
+    match_info: snapshot.match_info,
+    speaker_raw: snapshot.voice.speaker_raw,
+    speaker_id: snapshot.voice.speaker_id,
+    speaker_source: snapshot.voice.speaker_source,
+    phase_id: snapshot.voice.phase_id,
+    phase_source: snapshot.voice.phase_source,
+    revision: snapshot.revision,
+    modified_by: snapshot.modified_by,
+  };
+}
+
+function propagationFailure(
+  source: Segment,
+  targets: Segment[],
+  operationToken: string,
+  selectionOwnerToken: string,
+  projectSessionToken: number,
+  scopeFileId: string | null,
+): PropagationResult {
+  return {
+    projectId: source.project_id,
+    fileId: source.file_id,
+    sourceSegmentId: source.id,
+    targetSegmentIds: [],
+    targetIdentities: [],
+    translatedText: source.target,
+    count: 0,
+    failed: targets.length,
+    operationToken,
+    selectionOwnerToken,
+    projectSessionToken,
+    scopeFileId,
+  };
+}
+
 const CONFLICT_MESSAGE = new SegmentRevisionConflict().message;
 
 /** Match type filter values */
@@ -148,6 +845,10 @@ export interface PropagationResult {
   sourceSegmentId: string;
   targetSegmentIds: string[];
   targetIdentities?: SegmentIdentity[] | undefined;
+  /** Exact changed subset expected in a successful undo receipt. */
+  changedTargetIdentities?: SegmentIdentity[];
+  /** Exact applied receipt used to verify a later undo reversal. */
+  receipt?: BatchEditReceipt;
   translatedText: string;
   count: number;
   /** Number of selected targets whose backend update failed. */
@@ -158,6 +859,111 @@ export interface PropagationResult {
   projectSessionToken?: number;
   /** Null means the propagation was intentionally project-wide. */
   scopeFileId?: string | null;
+  /** Durable operation identity required by exact undo. */
+  operationId?: string;
+  /** Reused while an undo transport result is uncertain. */
+  undoOperationId?: string;
+}
+
+export type GridPropagationOutcome =
+  | { kind: 'applied' }
+  | { kind: 'conflict'; entityIds: string[] }
+  | { kind: 'rejected'; code: string; message: string }
+  | { kind: 'uncertain'; message: string }
+  | { kind: 'no_targets' }
+  | {
+      kind: 'not_dispatched';
+      reason: 'authority' | 'context_changed' | 'pending_operation';
+      message: string;
+    };
+
+export interface GridPropagationResult {
+  projectId: string;
+  scopeFileId: string | null;
+  operationId: string | null;
+  donorIdentities: SegmentIdentity[];
+  targetIdentities: SegmentIdentity[];
+  /** Exact changed subset expected in a successful undo receipt. */
+  changedTargetIdentities?: SegmentIdentity[];
+  /** Exact applied receipt used to verify a later undo reversal. */
+  receipt?: BatchEditReceipt;
+  propagated: number;
+  skipped: number;
+  failed: number;
+  operationToken: string;
+  selectionOwnerToken: string;
+  projectSessionToken: number;
+  outcome: GridPropagationOutcome;
+  /** Reused while an undo transport result is uncertain. */
+  undoOperationId?: string;
+}
+
+export interface RecoveredPropagationResult {
+  recovered: true;
+  kind: 'direct' | 'grid';
+  projectId: string;
+  scopeFileId: string | null;
+  operationId: string;
+  donorIdentities: RecoveredSegmentIdentity[];
+  targetIdentities: SegmentIdentity[];
+  changedTargetIdentities: SegmentIdentity[];
+  receipt: BatchEditReceipt;
+  count: number;
+  operationToken: string;
+  projectSessionToken: number;
+  undoOperationId?: string;
+}
+
+export type UndoablePropagation = PropagationResult | GridPropagationResult | RecoveredPropagationResult;
+
+interface PendingPropagationOperation {
+  signature: string;
+  request: BatchSegmentEditRequest;
+  sourceSnapshot: Segment;
+  targetSnapshots: Segment[];
+  affectedKeys: string[];
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
+  sourceIdentity: SegmentIdentity;
+  targetIdentities: SegmentIdentity[];
+  operationToken: string;
+  uncertain: boolean;
+}
+
+interface FrozenGridPropagationGroup {
+  donorSnapshot: Segment;
+  donorIdentity: SegmentIdentity;
+  donorTarget: string;
+  targets: Array<{ snapshot: Segment; identity: SegmentIdentity; targetBaseline: string }>;
+}
+
+interface PendingGridPropagationOperation {
+  signature: string;
+  operationId: string;
+  request: GridPropagationRequest | null;
+  groups: FrozenGridPropagationGroup[];
+  donorIdentities: SegmentIdentity[];
+  targetIdentities: SegmentIdentity[];
+  affectedKeys: string[];
+  skipped: number;
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
+  scopeFileId: string | null;
+  operationToken: string;
+  phase: 'queued' | 'dispatching' | 'uncertain';
+}
+
+interface PendingUndoOperation {
+  request: UndoSegmentBatchRequest;
+  propagation: UndoablePropagation;
+  affectedKeys: string[];
+  originalOperationId: string;
+  uncertain: boolean;
+  selectionToken: number;
+  ownerToken: string;
+  projectSessionToken: number;
 }
 
 /** Undo/redo history entry */
@@ -218,7 +1024,11 @@ interface EditorState {
   qaLoading: boolean;
   
   // Propagation state
-  lastPropagation: PropagationResult | null;
+  lastPropagation: UndoablePropagation | null;
+  pendingPropagationOperation: PendingPropagationOperation | null;
+  pendingGridPropagationOperation: PendingGridPropagationOperation | null;
+  pendingUndoOperation: PendingUndoOperation | null;
+  batchRecovery: BatchRecoveryPhase;
   
   // Undo/redo state
   undoStack: HistoryEntry[];
@@ -236,6 +1046,11 @@ interface EditorState {
   loadProjectSegments: (projectId: string) => Promise<void>;
   /** Waits for already queued writes belonging to a project. */
   awaitProjectMutations: (projectId: string) => Promise<void>;
+  recoverBatchOperations: (
+    projectId: string,
+    binding: NativeWindowHostBinding,
+    current: () => boolean,
+  ) => Promise<void>;
   /** Reconciles durable project-wide writes without replacing a live draft. */
   reconcileProjectSegments: (projectId: string, owner?: { selectionGeneration?: number; sessionToken?: number }) => Promise<boolean>;
   /** Resolves with the exact selection owner token, or null when rejected. */
@@ -270,8 +1085,9 @@ interface EditorState {
   // Propagation actions
   getIdenticalSegments: (segmentId: string, owner: Omit<SegmentIdentity, 'segmentId'>) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
-  undoLastPropagation: (expected?: PropagationResult) => Promise<void>;
-  batchPropagate: () => Promise<{ propagated: number; skipped: number; failed: number }>;
+  /** Returns a validated terminal receipt when one was received; undefined never proves success. */
+  undoLastPropagation: (expected?: UndoablePropagation) => Promise<BatchEditResponse | undefined>;
+  batchPropagate: () => Promise<GridPropagationResult>;
   
   // Batch operations
   confirmAllSegments: () => Promise<{ confirmed: number; skipped: number; failed: number }>;
@@ -400,6 +1216,173 @@ async function reconcileCommittedSegments(
   }
 }
 
+type RecoveryReason = Extract<BatchRecoveryPhase, { phase: 'blocked' }>['reason'];
+
+class BatchRecoveryFailure extends Error {
+  constructor(
+    readonly reason: RecoveryReason,
+    message: string,
+    readonly operation?: { operationId: string; kind: string; requestSchema: number },
+  ) {
+    super(message);
+    this.name = 'BatchRecoveryFailure';
+  }
+}
+
+class StaleBatchRecovery extends Error {
+  constructor() {
+    super('Batch recovery context changed before convergence.');
+    this.name = 'StaleBatchRecovery';
+  }
+}
+
+type RetainedRecovery =
+  | { kind: 'direct'; reference: PendingPropagationOperation; request: RecoverableBatchRequest & { kind: 'direct' } }
+  | { kind: 'grid'; reference: PendingGridPropagationOperation; request: RecoverableBatchRequest & { kind: 'grid' } }
+  | { kind: 'undo'; reference: PendingUndoOperation; request: RecoverableBatchRequest & { kind: 'undo' } };
+
+interface RecoveryTerminal {
+  request: RecoverableBatchRequest;
+  outcome: BatchEditOutcome;
+}
+
+function captureRetainedRecovery(state: EditorState, projectId: string): RetainedRecovery[] {
+  const captured: RetainedRecovery[] = [];
+  if (state.pendingPropagationOperation) {
+    const pending = state.pendingPropagationOperation;
+    const request = retainedDirectCanonical(pending.request, projectId);
+    if (!pending.uncertain || !request) throw new BatchRecoveryFailure(
+      'reconciliation', 'A retained direct propagation cannot be safely matched for recovery.');
+    captured.push({ kind: 'direct', reference: pending, request: { kind: 'direct', request } });
+  }
+  if (state.pendingGridPropagationOperation) {
+    const pending = state.pendingGridPropagationOperation;
+    const request = pending.request && retainedGridCanonical(pending.request, projectId);
+    if (pending.phase !== 'uncertain' || !request) throw new BatchRecoveryFailure(
+      'reconciliation', 'A retained grid propagation cannot be safely matched for recovery.');
+    captured.push({ kind: 'grid', reference: pending, request: { kind: 'grid', request } });
+  }
+  if (state.pendingUndoOperation) {
+    const pending = state.pendingUndoOperation;
+    const request = retainedUndoCanonical(pending.request, projectId);
+    if (!pending.uncertain || !request) throw new BatchRecoveryFailure(
+      'reconciliation', 'A retained propagation undo cannot be safely matched for recovery.');
+    captured.push({ kind: 'undo', reference: pending, request: { kind: 'undo', request } });
+  }
+  return captured;
+}
+
+function retainedMatchesRecovered(retained: RetainedRecovery, recovered: RecoverableBatchRequest): boolean {
+  return retained.kind === recovered.kind &&
+    sameCanonicalValue(retained.request.request, recovered.request);
+}
+
+function retainedStillExact(retained: RetainedRecovery, state: EditorState, projectId: string): boolean {
+  if (retained.kind === 'direct') {
+    return state.pendingPropagationOperation === retained.reference && retained.reference.uncertain &&
+      sameCanonicalValue(retainedDirectCanonical(retained.reference.request, projectId), retained.request.request);
+  }
+  if (retained.kind === 'grid') {
+    return state.pendingGridPropagationOperation === retained.reference && retained.reference.phase === 'uncertain' &&
+      Boolean(retained.reference.request) &&
+      sameCanonicalValue(retainedGridCanonical(retained.reference.request!, projectId), retained.request.request);
+  }
+  return state.pendingUndoOperation === retained.reference && retained.reference.uncertain &&
+    sameCanonicalValue(retainedUndoCanonical(retained.reference.request, projectId), retained.request.request);
+}
+
+function clearExactRetained(retained: RetainedRecovery, set: (state: Partial<EditorState>) => void,
+  get: () => EditorState, projectId: string): void {
+  if (!retainedStillExact(retained, get(), projectId)) throw new BatchRecoveryFailure(
+    'reconciliation', 'Retained batch state changed while recovery was reconciling committed rows.');
+  if (retained.kind === 'direct') set({ pendingPropagationOperation: null });
+  else if (retained.kind === 'grid') set({ pendingGridPropagationOperation: null });
+  else set({ pendingUndoOperation: null });
+}
+
+function validateExactRetainedResponse(value: unknown, retained: RetainedRecovery): BatchEditResponse | null {
+  if (retained.kind === 'direct') return validateDirectBatchResponse(value, retained.reference.request);
+  if (retained.kind === 'grid') return retained.reference.request
+    ? validateGridBatchResponse(value, retained.reference.request, retained.reference.groups)
+    : null;
+  const propagation = retained.reference.propagation;
+  const targetIdentities = propagation.targetIdentities ??
+    ('targetSegmentIds' in propagation ? propagation.targetSegmentIds.map(segmentId => ({
+      projectId: propagation.projectId,
+      fileId: propagation.fileId,
+      segmentId,
+    })) : []);
+  const changedCount = 'propagated' in propagation ? propagation.propagated : propagation.count;
+  if (!propagation.receipt || !propagation.changedTargetIdentities) return null;
+  return validateUndoBatchResponse(value, retained.reference.request, targetIdentities,
+    propagation.changedTargetIdentities, changedCount, propagation.receipt);
+}
+
+function recoveredResult(latest: RecoveredPropagation, projectSessionToken: number, attempt: number): RecoveredPropagationResult {
+  const targetIdentities = latest.targets.map(identity => ({
+    projectId: identity.project_id,
+    fileId: identity.file_id!,
+    segmentId: identity.segment_id,
+  }));
+  return {
+    recovered: true,
+    kind: latest.kind,
+    projectId: latest.project_id,
+    scopeFileId: latest.scope_file_id,
+    operationId: latest.operation_id,
+    donorIdentities: latest.donors,
+    targetIdentities,
+    changedTargetIdentities: latest.receipt.changes.flatMap((change, index) =>
+      change.changed && targetIdentities[index] ? [targetIdentities[index]!] : []),
+    receipt: latest.receipt,
+    count: latest.receipt.changes.filter(change => change.changed).length,
+    operationToken: `recovery-${attempt}-${latest.operation_id}`,
+    projectSessionToken,
+  };
+}
+
+async function loadRecoveryRows(
+  projectId: string,
+  fileId: string | null,
+  currentIdentity: string | null,
+  initialEditingTarget: string,
+  isCurrent: () => boolean,
+  set: (state: Partial<EditorState>) => void,
+  get: () => EditorState,
+): Promise<void> {
+  let rows: Segment[];
+  try {
+    rows = fileId ? await segmentApi.listByFile(fileId) : await segmentApi.listByProject(projectId);
+  } catch (error) {
+    throw new BatchRecoveryFailure('unavailable', errorText(error));
+  }
+  if (!isCurrent()) throw new StaleBatchRecovery();
+  if (!Array.isArray(rows) || rows.some(row => !validRecoveryRow(row, projectId, fileId)) ||
+    new Set(rows.map(compositeKey)).size !== rows.length) throw new BatchRecoveryFailure(
+      'malformed', 'Committed recovery rows were malformed or did not belong to the captured project selection.');
+  const state = get();
+  if (state.isDirty || state.committedConflict || state.editingTarget !== initialEditingTarget ||
+    (state.currentSegment ? compositeKey(state.currentSegment) : null) !== currentIdentity) throw new BatchRecoveryFailure(
+      'reconciliation', 'The editor selection or draft changed while batch recovery was running.');
+  const currentSegment = currentIdentity ? rows.find(row => compositeKey(row) === currentIdentity) ?? null : null;
+  if (currentIdentity && !currentSegment) throw new BatchRecoveryFailure(
+    'reconciliation', 'The selected segment disappeared while batch recovery was running.');
+  const filteredSegments = applyFilters(rows, state.filterStatus, state.filterMatchType,
+    state.filterQaIssues, state.segmentsWithQaIssues, state.searchQuery);
+  set({
+    segments: rows,
+    filteredSegments,
+    currentSegment,
+    currentSegmentIndex: currentSegment ? filteredSegments.findIndex(row => sameSegment(row, currentSegment)) : -1,
+    editingTarget: currentSegment?.target ?? '',
+    isDirty: false,
+    committedConflict: null,
+    segmentContext: state.segmentContext && currentSegment
+      ? { ...state.segmentContext, current: currentSegment }
+      : state.segmentContext,
+  });
+}
+
 export const useEditorStore = create<EditorState>()(
   devtools(
     (set, get) => ({
@@ -425,6 +1408,10 @@ export const useEditorStore = create<EditorState>()(
       segmentsWithQaIssues: new Set<string>(),
       qaLoading: false,
       lastPropagation: null,
+      pendingPropagationOperation: null,
+      pendingGridPropagationOperation: null,
+      pendingUndoOperation: null,
+      batchRecovery: { phase: 'idle' },
       undoStack: [],
       redoStack: [],
       navigationHistory: [],
@@ -453,11 +1440,14 @@ export const useEditorStore = create<EditorState>()(
           // File selection within one project must not invalidate a
           // project-wide propagation toast. Project teardown still uses the
           // default and clears the record.
-          ...(preservePropagation ? {} : { lastPropagation: null }),
+          ...(preservePropagation ? {} : { lastPropagation: null, batchRecovery: { phase: 'idle' } }),
           selectionGeneration,
           selectionOwnerToken: get().selectionToken,
         });
-        if (!preservePropagation) latestPropagationOperationToken = null;
+        if (!preservePropagation) {
+          latestPropagationOperationToken = null;
+          retainedRecoveryNotices = null;
+        }
       },
 
       refreshContext: async (segment, selectionGeneration) => {
@@ -686,6 +1676,324 @@ export const useEditorStore = create<EditorState>()(
           .filter(([key]) => key.startsWith(projectPrefix))
           .map(([, promise]) => promise);
         await Promise.allSettled(pending);
+      },
+
+      recoverBatchOperations: async (projectId, binding, current) => {
+        const attempt = ++batchRecoveryAttemptToken;
+        const project = useProjectStore.getState();
+        const projectSessionToken = project.getProjectSessionToken();
+        const previousRecovery = get().batchRecovery;
+        const fileId = project.currentFile?.id ?? null;
+        const selectionToken = selectionRequestToken;
+        const selectionGeneration = get().selectionGeneration;
+        const selectionOwnerToken = get().selectionOwnerToken;
+        const currentIdentity = get().currentSegment ? compositeKey(get().currentSegment!) : null;
+        let retainedForGuard: RetainedRecovery[] | null = null;
+        let retainedSlotsForGuard: {
+          direct: PendingPropagationOperation | null;
+          grid: PendingGridPropagationOperation | null;
+          undo: PendingUndoOperation | null;
+        } | null = null;
+        let noticeSession: typeof retainedRecoveryNotices = null;
+        let noticeBaseline = new Map<string, RecoveredBatchNotice>();
+        let notices = new Map<string, RecoveredBatchNotice>();
+        const clearedRetained = new Set<string>();
+        const safeCurrent = (): boolean => {
+          try { return current(); } catch { return false; }
+        };
+        if (!safeCurrent() || project.currentProject?.id !== projectId || project.isTransitioning ||
+          (project.currentFile && project.currentFile.project_id !== projectId)) throw new StaleBatchRecovery();
+        set({ batchRecovery: { phase: 'recovering', projectId, projectSessionToken },
+          ...(get().lastPropagation && 'recovered' in get().lastPropagation! ? { lastPropagation: null } : {}) });
+        const isCurrent = (): boolean => {
+          const activeProject = useProjectStore.getState();
+          const recovery = get().batchRecovery;
+          return attempt === batchRecoveryAttemptToken && safeCurrent() && recovery.phase === 'recovering' &&
+            recovery.projectId === projectId && recovery.projectSessionToken === projectSessionToken &&
+            activeProject.currentProject?.id === projectId && !activeProject.isTransitioning &&
+            activeProject.getProjectSessionToken() === projectSessionToken &&
+            (activeProject.currentFile?.id ?? null) === fileId &&
+            (!activeProject.currentFile || activeProject.currentFile.project_id === projectId) &&
+            selectionToken === selectionRequestToken && get().selectionGeneration === selectionGeneration &&
+            get().selectionOwnerToken === selectionOwnerToken;
+        };
+        const requireCurrent = (): void => {
+          if (!isCurrent()) throw new StaleBatchRecovery();
+        };
+        const requireRetainedStable = (): void => {
+          if (!retainedSlotsForGuard) return;
+          const state = get();
+          if (state.pendingPropagationOperation !== retainedSlotsForGuard.direct ||
+            state.pendingGridPropagationOperation !== retainedSlotsForGuard.grid ||
+            state.pendingUndoOperation !== retainedSlotsForGuard.undo ||
+            retainedForGuard?.some(retained => !clearedRetained.has(retained.request.request.operation_id) &&
+              !retainedStillExact(retained, state, projectId))) throw new BatchRecoveryFailure(
+            'reconciliation', 'Retained batch state was replaced while recovery was running.');
+        };
+        const checkpoint = (): void => {
+          requireCurrent();
+          requireRetainedStable();
+        };
+        const checkpointCurrent = (): boolean => {
+          checkpoint();
+          return true;
+        };
+        const discover = async (): Promise<BatchRecoveryState> => {
+          checkpoint();
+          let value: unknown;
+          try {
+            value = await batchEditApi.discoverBatchRecovery(projectId);
+          } catch (error) {
+            throw new BatchRecoveryFailure('unavailable', errorText(error));
+          }
+          checkpoint();
+          const validated = validateBatchRecoveryState(value, projectId);
+          if (!validated) throw new BatchRecoveryFailure('malformed', 'Batch recovery discovery returned malformed data.');
+          const unsupported = validated.unacknowledged.find(operation => operation.state === 'unsupported');
+          if (unsupported?.state === 'unsupported') throw new BatchRecoveryFailure(
+            'unsupported', `Batch operation ${unsupported.operation_id} requires a compatible HouseCat version.`, {
+              operationId: unsupported.operation_id,
+              kind: unsupported.kind,
+              requestSchema: unsupported.request_schema,
+            });
+          return validated;
+        };
+        const resume = async (operation: RecoverableBatchOperation & { state: 'pending' }): Promise<BatchEditResponse> => {
+          checkpoint();
+          let value: unknown;
+          try {
+            value = await batchEditApi.resumeBatchOperation({ operation_id: operation.operation_id, project_id: projectId }, binding);
+          } catch (error) {
+            throw new BatchRecoveryFailure('unavailable', errorText(error));
+          }
+          checkpoint();
+          const response = validateRecoveryResponse(value, operation.operation_id, operation.request);
+          if (!response) throw new BatchRecoveryFailure('malformed', `Batch operation ${operation.operation_id} returned a malformed resume response.`);
+          return response;
+        };
+        const replay = async (retained: RetainedRecovery): Promise<BatchEditResponse> => {
+          checkpoint();
+          let value: unknown;
+          try {
+            value = retained.kind === 'direct'
+              ? await batchEditApi.applySegmentBatch(retained.reference.request, binding)
+              : retained.kind === 'grid'
+                ? await batchEditApi.applyGridPropagation(retained.reference.request!, binding)
+                : await batchEditApi.undoSegmentBatch(retained.reference.request, binding);
+          } catch (error) {
+            throw new BatchRecoveryFailure('unavailable', errorText(error));
+          }
+          checkpoint();
+          const operationId = retained.request.request.operation_id;
+          const response = validateRecoveryResponse(value, operationId, retained.request);
+          if (!response) throw new BatchRecoveryFailure('malformed', `Retained batch operation ${operationId} returned a malformed replay response.`);
+          if (!validateExactRetainedResponse(response, retained)) throw new BatchRecoveryFailure(
+            'malformed', `Retained batch operation ${operationId} did not return its exact expected receipt.`);
+          if ('rejected' in response.outcome && response.outcome.rejected.code === 'operation_id_reused') throw new BatchRecoveryFailure(
+            'reconciliation', `Retained batch operation ${operationId} does not match the durable request with that ID.`);
+          return response;
+        };
+        const acknowledge = async (operationId: string): Promise<string> => {
+          checkpoint();
+          let value: unknown;
+          try {
+            value = await batchEditApi.acknowledgeBatchOperation({ operation_id: operationId, project_id: projectId }, binding);
+          } catch (error) {
+            throw new BatchRecoveryFailure('unavailable', errorText(error));
+          }
+          checkpoint();
+          const timestamp = validateAcknowledgement(value, operationId);
+          if (!timestamp) throw new BatchRecoveryFailure('malformed', `Batch operation ${operationId} returned a malformed acknowledgement.`);
+          return timestamp;
+        };
+
+        try {
+          if (!canonicalUuid(projectId) || binding.app_id !== 'housecat' || binding.project_id !== projectId ||
+            typeof binding.session_id !== 'string' || binding.session_id.length === 0 ||
+            typeof binding.window_id !== 'string' || binding.window_id.length === 0 ||
+            !Number.isInteger(binding.generation) || binding.generation < 0 || binding.generation > 0xffff_ffff ||
+            get().isLoading || get().isDirty || Boolean(get().committedConflict)) throw new BatchRecoveryFailure(
+              'reconciliation', 'The accepted editor context is not safe for batch recovery.');
+          const reuseNotices = (previousRecovery.phase === 'blocked' || previousRecovery.phase === 'ready') &&
+            previousRecovery.projectId === projectId && previousRecovery.projectSessionToken === projectSessionToken &&
+            retainedRecoveryNotices?.projectId === projectId &&
+            retainedRecoveryNotices.projectSessionToken === projectSessionToken;
+          noticeSession = {
+            projectId,
+            projectSessionToken,
+            notices: new Map(reuseNotices ? retainedRecoveryNotices!.notices : []),
+          };
+          retainedRecoveryNotices = noticeSession;
+          notices = new Map(noticeSession.notices);
+          noticeBaseline = new Map(noticeSession.notices);
+          await get().awaitProjectMutations(projectId);
+          checkpoint();
+
+          let retained: RetainedRecovery[] | null = null;
+          let nextInitial: BatchRecoveryState | null = null;
+          for (let pass = 0; pass < 3; pass += 1) {
+            const initial = nextInitial ?? await discover();
+            nextInitial = null;
+            if (!retained) {
+              const capturedState = get();
+              retainedSlotsForGuard = {
+                direct: capturedState.pendingPropagationOperation,
+                grid: capturedState.pendingGridPropagationOperation,
+                undo: capturedState.pendingUndoOperation,
+              };
+              retained = captureRetainedRecovery(get(), projectId);
+              retainedForGuard = retained;
+              const retainedIds = retained.map(entry => entry.request.request.operation_id);
+              if (new Set(retainedIds).size !== retainedIds.length) throw new BatchRecoveryFailure(
+                'reconciliation', 'Retained batch operations contain a duplicate durable ID.');
+              for (const local of retained) {
+                const found = initial.unacknowledged.find(operation => operation.operation_id === local.request.request.operation_id);
+                if (found && (found.state === 'unsupported' || !retainedMatchesRecovered(local, found.request))) throw new BatchRecoveryFailure(
+                  'reconciliation', `Retained batch operation ${local.request.request.operation_id} does not match discovery.`);
+              }
+            }
+
+            const terminals = new Map<string, RecoveryTerminal>();
+            for (const operation of initial.unacknowledged) {
+              if (operation.state === 'unsupported') throw new BatchRecoveryFailure('unsupported', 'Unsupported batch operation.');
+              let response = operation.state === 'pending' ? await resume(operation) : {
+                operation_id: operation.operation_id,
+                outcome: operation.outcome,
+              };
+              const local = retained.find(candidate => candidate.request.request.operation_id === operation.operation_id);
+              if (local) {
+                const exact = validateExactRetainedResponse(response, local);
+                if (!exact) throw new BatchRecoveryFailure(
+                  'malformed', `Retained batch operation ${operation.operation_id} did not return its exact expected receipt.`);
+                response = exact;
+              }
+              terminals.set(operation.operation_id, { request: operation.request, outcome: response.outcome });
+              notices.set(operation.operation_id, {
+                operationId: operation.operation_id,
+                kind: operation.request.kind,
+                outcome: response.outcome,
+                acknowledgedAt: null,
+              });
+            }
+            for (const local of retained) {
+              const operationId = local.request.request.operation_id;
+              if (clearedRetained.has(operationId)) continue;
+              if (terminals.has(operationId)) continue;
+              const response = await replay(local);
+              terminals.set(operationId, { request: local.request, outcome: response.outcome });
+              notices.set(operationId, {
+                operationId,
+                kind: local.kind,
+                outcome: response.outcome,
+                acknowledgedAt: null,
+              });
+            }
+
+            checkpoint();
+            await loadRecoveryRows(projectId, fileId, currentIdentity, get().editingTarget, checkpointCurrent, set, get);
+            checkpoint();
+            for (const local of retained) {
+              if (clearedRetained.has(local.request.request.operation_id)) continue;
+              const terminal = terminals.get(local.request.request.operation_id);
+              if (terminal && retainedMatchesRecovered(local, terminal.request)) {
+                if (!retainedSlotsForGuard) throw new BatchRecoveryFailure(
+                  'reconciliation', 'Retained batch slot ownership was unavailable during recovery.');
+                if (local.kind === 'direct') retainedSlotsForGuard.direct = null;
+                else if (local.kind === 'grid') retainedSlotsForGuard.grid = null;
+                else retainedSlotsForGuard.undo = null;
+                clearExactRetained(local, set, get, projectId);
+                clearedRetained.add(local.request.request.operation_id);
+              }
+            }
+
+            let verification = await discover();
+            for (const [operationId, terminal] of terminals) {
+              const found = verification.unacknowledged.find(operation => operation.operation_id === operationId);
+              if (!found) continue;
+              if (found.state !== 'completed' || !sameCanonicalValue(found.request, terminal.request) ||
+                !sameCanonicalValue(found.outcome, terminal.outcome)) throw new BatchRecoveryFailure(
+                  'reconciliation', `Batch operation ${operationId} did not remain terminal during recovery.`);
+            }
+            if (verification.unacknowledged.some(operation => !terminals.has(operation.operation_id))) {
+              nextInitial = verification;
+              continue;
+            }
+            let pairedLatest = initial.latest_propagation;
+            if (!sameCanonicalValue(verification.latest_propagation, pairedLatest)) {
+              pairedLatest = verification.latest_propagation;
+              await loadRecoveryRows(projectId, fileId, currentIdentity, get().editingTarget, checkpointCurrent, set, get);
+              verification = await discover();
+              if (!sameCanonicalValue(verification.latest_propagation, pairedLatest)) {
+                nextInitial = verification;
+                continue;
+              }
+            }
+
+            if (!noticeSession || retainedRecoveryNotices !== noticeSession) throw new StaleBatchRecovery();
+            for (const operationId of terminals.keys()) {
+              const notice = notices.get(operationId);
+              if (notice) noticeSession.notices.set(operationId, notice);
+            }
+
+            for (const operationId of terminals.keys()) {
+              const acknowledgedAt = await acknowledge(operationId);
+              const notice = notices.get(operationId);
+              if (notice) {
+                const acknowledged = { ...notice, acknowledgedAt };
+                notices.set(operationId, acknowledged);
+                noticeSession.notices.set(operationId, acknowledged);
+              }
+            }
+            const finalState = await discover();
+            if (finalState.unacknowledged.length > 0 ||
+              !sameCanonicalValue(finalState.latest_propagation, pairedLatest)) {
+              nextInitial = finalState;
+              continue;
+            }
+
+            checkpoint();
+            const latest = finalState.latest_propagation;
+            const propagation = latest?.undo_state.state === 'ready'
+              ? recoveredResult(latest, projectSessionToken, attempt)
+              : null;
+            if (propagation) latestPropagationOperationToken = propagation.operationToken;
+            else latestPropagationOperationToken = null;
+            set({
+              lastPropagation: propagation,
+              batchRecovery: {
+                phase: 'ready',
+                projectId,
+                projectSessionToken,
+                notices: Array.from(noticeSession.notices.values()),
+                latestUndo: latest ? { operationId: latest.operation_id, undoState: latest.undo_state } : null,
+              },
+            });
+            return;
+          }
+          throw new BatchRecoveryFailure(
+            'reconciliation', 'Batch recovery did not reach a stable ledger and row snapshot after three passes.');
+        } catch (error) {
+          if (error instanceof StaleBatchRecovery || !isCurrent()) {
+            if (noticeSession && retainedRecoveryNotices === noticeSession) retainedRecoveryNotices = {
+              projectId: noticeSession.projectId,
+              projectSessionToken: noticeSession.projectSessionToken,
+              notices: noticeBaseline,
+            };
+            throw error instanceof StaleBatchRecovery ? error : new StaleBatchRecovery();
+          }
+          const failure = error instanceof BatchRecoveryFailure
+            ? error
+            : new BatchRecoveryFailure('unavailable', errorText(error));
+          set({ batchRecovery: {
+            phase: 'blocked',
+            projectId,
+            projectSessionToken,
+            reason: failure.reason,
+            message: failure.message,
+            ...(failure.operation ? { operation: failure.operation } : {}),
+          } });
+          throw failure;
+        }
       },
 
       reconcileProjectSegments: async (projectId, owner) => {
@@ -1484,9 +2792,20 @@ export const useEditorStore = create<EditorState>()(
         const { segments, currentSegment } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
-        const sourceSegment = currentSegment?.id === fromSegmentId && isActiveSegment(currentSegment)
+        // An uncertain operation is already a fixed request. Reloaded rows are
+        // not its inputs: they may be absent or have changed since dispatch.
+        const retained = get().pendingPropagationOperation;
+        const requestedIds = new Set(toSegmentIds);
+        const retry = retained?.uncertain &&
+          retained.request.project_id === activeProject?.id &&
+          retained.request.intent.scope_file_id === (activeFile?.id ?? null) &&
+          retained.sourceIdentity.segmentId === fromSegmentId &&
+          requestedIds.size === retained.targetIdentities.length &&
+          retained.targetIdentities.every(identity => requestedIds.has(identity.segmentId))
+          ? retained : null;
+        const sourceSegment = retry?.sourceSnapshot ?? (currentSegment?.id === fromSegmentId && isActiveSegment(currentSegment)
           ? currentSegment
-          : segments.find(s => s.id === fromSegmentId && isActiveSegment(s));
+          : segments.find(s => s.id === fromSegmentId && isActiveSegment(s)));
 
         if (!sourceSegment || !sourceSegment.target) {
           throw new Error('Source segment has no translation');
@@ -1499,9 +2818,7 @@ export const useEditorStore = create<EditorState>()(
         const propagationSelectionToken = selectionRequestToken;
         const propagationOwnerToken = get().selectionOwnerToken;
         const propagationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
-        const propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
-        latestPropagationOperationToken = propagationOperationToken;
-        const targetStatus: SegmentStatus = 'draft'; // Propagated translations start as draft
+        let propagationOperationToken = latestPropagationOperationToken ?? 'propagation-not-dispatched';
         const targetIds = new Set(
           toSegmentIds.filter(targetId => segments.some(s =>
             s.id === targetId &&
@@ -1509,127 +2826,283 @@ export const useEditorStore = create<EditorState>()(
             (!activeFile || s.file_id === sourceSegment.file_id)
           ))
         );
-
-        // Update each target segment
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const successfulTargetIds: string[] = [];
-        const successfulTargetKeys = new Set<string>();
-        const targetMutationVersions = new Map<string, number>();
-        const propagationTargets = Array.from(targetIds)
+        const propagationTargets = retry?.targetSnapshots ?? Array.from(targetIds)
           .map(targetId => segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id)))
           .filter((target): target is Segment => Boolean(target));
-        // Reserve every intended target synchronously. Later targets must not
-        // become writable by this aggregate after a newer user mutation wins
-        // while an earlier target is awaiting the backend.
+        const scopeFileId = activeFile?.id ?? null;
+        if (propagationTargets.length === 0) {
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+          set({ error: 'Editor write authority is unavailable.' });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        const sourceIdentity = toIdentity(sourceSegment);
+        const targetIdentities = propagationTargets.map(toIdentity);
+        const affectedKeys = [sourceSegment, ...propagationTargets].flatMap(segment => [
+          mutationKey(segment, 'target'),
+          mutationKey(segment, 'locked'),
+        ]);
+        const pendingGrid = get().pendingGridPropagationOperation;
+        if (pendingGrid && overlapsMutationKeys(affectedKeys, pendingGrid.affectedKeys)) {
+          set({ error: pendingGrid.phase === 'uncertain' ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        const pendingUndo = get().pendingUndoOperation;
+        if (pendingUndo && overlapsMutationKeys(affectedKeys, pendingUndo.affectedKeys)) {
+          set({ error: PENDING_BATCH_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        const signature = JSON.stringify({
+          projectId: sourceSegment.project_id,
+          scopeFileId,
+          sourceIdentity,
+          targetIdentities,
+        });
+        const existingPending = get().pendingPropagationOperation;
+        if (existingPending && (!existingPending.uncertain || existingPending.signature !== signature)) {
+          set({ error: existingPending.uncertain ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
+        if (existingPending) {
+          propagationOperationToken = existingPending.operationToken;
+        } else {
+          propagationOperationToken = `propagation-${++nextMutationOperationToken}`;
+          latestPropagationOperationToken = propagationOperationToken;
+        }
+
+        const predecessorDonorTarget = queuedTargetBaselines.get(mutationKey(sourceSegment, 'target')) ?? translatedText;
+        const pending: PendingPropagationOperation = existingPending ?? {
+          signature,
+          sourceSnapshot: sourceSegment,
+          targetSnapshots: propagationTargets,
+          request: {
+            operation_id: newOperationId(),
+            project_id: sourceSegment.project_id,
+            intent: {
+              kind: 'propagation',
+              source_segment_id: sourceSegment.id,
+              source_expected_revision: sourceSegment.revision,
+              scope_file_id: scopeFileId,
+            },
+            changes: propagationTargets.map(target => ({
+              segment_id: target.id,
+              expected_revision: target.revision,
+              patch: {
+                target: { set: predecessorDonorTarget },
+                status: { set: 'draft' },
+              },
+            })),
+          },
+          affectedKeys,
+          selectionToken: propagationSelectionToken,
+          ownerToken: propagationOwnerToken,
+          projectSessionToken: propagationProjectSessionToken,
+          sourceIdentity,
+          targetIdentities,
+          operationToken: propagationOperationToken,
+          uncertain: false,
+        };
+        set({ pendingPropagationOperation: existingPending ? { ...pending, uncertain: false } : pending });
+
+        const targetMutationVersions = new Map<string, number>();
         for (const target of propagationTargets) {
           const targetKey = compositeKey(target);
           const targetMutationKey = mutationKey(target, 'target');
           targetMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, translatedText);
+          queuedTargetBaselines.set(targetMutationKey, predecessorDonorTarget);
         }
-        for (const target of propagationTargets) {
-          const targetId = target.id;
-          const targetKey = compositeKey(target);
-          const targetVersion = targetMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(target, 'target'), targetVersion)) continue;
+
+        return enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
-            await enqueueMutation(mutationKey(target, 'target'), () => segmentApi.updateTarget(targetId, translatedText, targetStatus, {
-              notification: 'silent',
-              operation: 'segment-propagation',
-              context: { segmentId: targetId },
-            }));
-            successfulTargetIds.push(targetId);
-            if (publishMutation(mutationKey(target, 'target'), targetVersion)) successfulTargetKeys.add(targetKey);
-          } catch (err) {
-            const message = `Failed to propagate to segment ${targetId}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(target, 'target'), targetVersion)) publisherErrors.push(message);
+            const projectState = useProjectStore.getState();
+            const live = get();
+            const liveSource = live.segments.find(segment =>
+              segment.id === pending.sourceIdentity.segmentId &&
+              segment.project_id === pending.sourceIdentity.projectId &&
+              segment.file_id === pending.sourceIdentity.fileId);
+            const liveTargets = pending.targetIdentities.map(identity => live.segments.find(segment =>
+              segment.id === identity.segmentId && segment.project_id === identity.projectId && segment.file_id === identity.fileId));
+            const stillAttached = propagationSelectionToken === selectionRequestToken &&
+              propagationOwnerToken === live.selectionOwnerToken &&
+              projectState.currentProject?.id === pending.request.project_id &&
+              projectState.getProjectSessionToken() === propagationProjectSessionToken;
+            const hasAuthority = canEditEditor() && canSaveEditor();
+            const dispatchBinding = currentEditorNativeBinding();
+            const donorTarget = existingPending
+              ? (pending.request.changes[0]?.patch.target as { set?: string } | undefined)?.set ?? predecessorDonorTarget
+              : predecessorDonorTarget;
+            const invalidLiveRows = !existingPending && (!liveSource || liveTargets.some(target => !target) ||
+              liveTargets.some(target => target!.locked || target!.source.toLowerCase().trim() !== liveSource.source.toLowerCase().trim()) ||
+              (sameSegment(live.currentSegment, liveSource) && live.editingTarget !== donorTarget));
+            if (!stillAttached || !hasAuthority || !dispatchBinding || invalidLiveRows) {
+              if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  pendingPropagationOperation: existingPending ? { ...pending, uncertain: true } : null,
+                  ...(stillAttached ? { error: hasAuthority && dispatchBinding
+                    ? 'Propagation context changed before the durable operation started.'
+                    : 'Editor write authority is unavailable.' } : {}),
+                });
+              }
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            if (!existingPending) {
+              pending.request.intent.source_expected_revision = queuedRevision(
+                mutationKey(liveSource!, 'target'), sourceSegment.revision);
+              pending.request.changes.forEach((change, index) => {
+                const target = propagationTargets[index]!;
+                change.expected_revision = queuedRevision(mutationKey(target, 'target'), target.revision);
+                change.patch = { target: { set: donorTarget }, status: { set: 'draft' } };
+              });
+            }
+
+            let responseValue: unknown;
+            try {
+              responseValue = await batchEditApi.applySegmentBatch(pending.request, dispatchBinding);
+            } catch (error) {
+              if (error instanceof DurableBatchUnavailableError) {
+                if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                  set({
+                    pendingPropagationOperation: existingPending ? { ...pending, uncertain: true } : null,
+                    error: error.message,
+                  });
+                }
+                return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                  propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+              }
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
+              if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  pendingPropagationOperation: { ...pending, uncertain: true },
+                  ...(ownsError ? { error: `${errorText(error)} The durable result is uncertain; retry the same propagation.` } : {}),
+                });
+              }
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            const response = validateDirectBatchResponse(responseValue, pending.request);
+            if (!response) throw new Error('The propagation response was malformed');
+            if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+              set({ pendingPropagationOperation: null });
+            }
+            if ('conflict' in response.outcome || 'rejected' in response.outcome) {
+              const message = 'conflict' in response.outcome
+                ? `Propagation conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
+                : response.outcome.rejected.message;
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
+              if (ownsError) set({ error: message });
+              return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+                propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+            }
+
+            const receipt: BatchEditReceipt = response.outcome.applied.value;
+            const changesByComposite = new Map(receipt.changes.map((change, index) => [
+              compositeKey(pending.targetSnapshots[index]!), change,
+            ]));
+            const publishedKeys = new Set<string>();
+            const publicationProject = useProjectStore.getState();
+            const ownsProject = publicationProject.currentProject?.id === pending.request.project_id &&
+              publicationProject.getProjectSessionToken() === pending.projectSessionToken;
+            const prepublication = get();
+            for (const target of propagationTargets) {
+              const change = changesByComposite.get(compositeKey(target));
+              const version = targetMutationVersions.get(compositeKey(target));
+              const current = prepublication.segments.find(segment => sameIdentity(segment, toIdentity(target)));
+              if (!ownsProject || !change || version === undefined || !current || !segmentMatchesSnapshot(current, change.before)) continue;
+              acknowledgeRevision(mutationKey(target, 'target'), change.before.revision, change.after.revision);
+              if (publishMutation(mutationKey(target, 'target'), version)) publishedKeys.add(compositeKey(target));
+            }
+            const latest = get();
+            const updatedSegments = ownsProject ? latest.segments.map(segment => {
+              const change = changesByComposite.get(compositeKey(segment));
+              return change && publishedKeys.has(compositeKey(segment)) &&
+                pending.targetIdentities.some(identity => identity.projectId === segment.project_id && identity.fileId === segment.file_id && identity.segmentId === segment.id)
+                ? mergeBatchSnapshot(segment, change) : segment;
+            }) : latest.segments;
+            const ownsSelection = ownsProject && pending.selectionToken === selectionRequestToken &&
+              pending.ownerToken === latest.selectionOwnerToken;
+            const currentChange = latest.currentSegment ? changesByComposite.get(compositeKey(latest.currentSegment)) : undefined;
+            const currentIdentityOwned = Boolean(latest.currentSegment && currentChange &&
+              publishedKeys.has(compositeKey(latest.currentSegment)) &&
+              pending.targetIdentities.some(identity => identity.projectId === latest.currentSegment!.project_id && identity.fileId === latest.currentSegment!.file_id && identity.segmentId === latest.currentSegment!.id));
+            const currentSegment = ownsSelection && currentIdentityOwned && latest.currentSegment && currentChange
+              ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+            const ownsEditor = Boolean(ownsSelection && currentSegment && currentChange && currentIdentityOwned &&
+              latest.editingTarget === currentChange.before.target);
+            const translated = receipt.changes[0]?.after.target ?? donorTarget;
+            const result: PropagationResult = {
+              projectId: pending.request.project_id,
+              fileId: pending.sourceIdentity.fileId,
+              sourceSegmentId: pending.sourceIdentity.segmentId,
+              targetSegmentIds: pending.targetIdentities.map(identity => identity.segmentId),
+              targetIdentities: pending.targetIdentities,
+              changedTargetIdentities: receipt.changes.flatMap((change, index) =>
+                change.changed && pending.targetIdentities[index] ? [pending.targetIdentities[index]!] : []),
+              receipt,
+              translatedText: translated,
+              count: receipt.changes.filter(change => change.changed).length,
+              failed: 0,
+              operationToken: propagationOperationToken,
+              selectionOwnerToken: pending.ownerToken,
+              projectSessionToken: pending.projectSessionToken,
+              scopeFileId: pending.request.intent.scope_file_id,
+              operationId: pending.request.operation_id,
+            };
+            const canPublishPropagationRecord = ownsSelection &&
+              latestPropagationOperationToken === propagationOperationToken;
+            const filters = get();
+            set({
+              segments: updatedSegments,
+              filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+                filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+              ...(canPublishPropagationRecord ? { lastPropagation: result, error: null } : {}),
+              currentSegment,
+              editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+              isDirty: ownsEditor ? false : latest.isDirty,
+            });
+            if (ownsProject) scheduleStatsRefresh();
+            return result;
+          } catch (error) {
+            if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
+              set({
+                pendingPropagationOperation: { ...pending, uncertain: true },
+                ...(ownsError ? { error: `${errorText(error)} The durable result is uncertain; retry the same propagation.` } : {}),
+              });
+            }
+            return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+              propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
           }
-        }
-
-        const ownsPropagationPublisher = propagationSelectionToken === selectionRequestToken &&
-          propagationOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
-          (!useProjectStore.getState().currentFile || (useProjectStore.getState().currentFile?.project_id === sourceSegment.project_id && useProjectStore.getState().currentFile?.id === sourceSegment.file_id));
-        if (publisherErrors.length > 0 && ownsPropagationPublisher) {
-          set({ error: publisherErrors.join('; ') });
-        }
-
-        // Update local state only for targets that were persisted successfully.
-        const latest = get();
-        const currentTargetKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentTargetVersion = currentTargetKey ? targetMutationVersions.get(currentTargetKey) : undefined;
-        const currentWasUpdated = Boolean(currentTargetKey && currentTargetVersion !== undefined &&
-          successfulTargetKeys.has(currentTargetKey) &&
-          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentTargetVersion));
-        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = targetMutationVersions.get(key);
-          if (successfulTargetIds.includes(s.id) && successfulTargetKeys.has(key) &&
-            targetVersion !== undefined && mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, target: translatedText, status: targetStatus };
-          }
-          return s;
         });
-
-        const currentFilters = get();
-        const filtered = applyFilters(updatedSegments, currentFilters.filterStatus, currentFilters.filterMatchType, currentFilters.filterQaIssues, currentFilters.segmentsWithQaIssues, currentFilters.searchQuery);
-        const ownedSuccessfulTargetIds = successfulTargetIds.filter(targetId => {
-          const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id));
-          return Boolean(target && successfulTargetKeys.has(compositeKey(target)));
-        });
-
-        const result: PropagationResult = {
-          projectId: sourceSegment.project_id,
-          fileId: sourceSegment.file_id,
-          sourceSegmentId: fromSegmentId,
-          targetSegmentIds: ownedSuccessfulTargetIds,
-          targetIdentities: ownedSuccessfulTargetIds.map(targetId => {
-            const target = segments.find(s => s.id === targetId && s.project_id === sourceSegment.project_id && (!activeFile || s.file_id === sourceSegment.file_id));
-            return target ? toIdentity(target) : null;
-          }).filter((identity): identity is SegmentIdentity => Boolean(identity)),
-          translatedText,
-          count: ownedSuccessfulTargetIds.length,
-          failed: errors.length,
-          operationToken: propagationOperationToken,
-          selectionOwnerToken: propagationOwnerToken,
-          projectSessionToken: propagationProjectSessionToken,
-          scopeFileId: activeFile?.id ?? null,
-        };
-
-        const canPublishPropagationRecord = latestPropagationOperationToken === propagationOperationToken &&
-          propagationSelectionToken === selectionRequestToken &&
-          propagationOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === sourceSegment.project_id &&
-          useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken &&
-          (() => {
-            const file = useProjectStore.getState().currentFile;
-            return !file || (file.project_id === sourceSegment.project_id && file.id === sourceSegment.file_id);
-          })();
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          ...(canPublishPropagationRecord ? { lastPropagation: result } : {}),
-          // Update current segment if it was one of the targets
-          isDirty: currentWasUpdated
-            ? (ownsEditor ? false : latest.editingTarget !== translatedText)
-            : latest.isDirty,
-          editingTarget: ownsEditor
-            ? translatedText
-            : latest.editingTarget,
-          currentSegment: currentWasUpdated && latest.currentSegment
-            ? { ...latest.currentSegment, target: translatedText, status: targetStatus }
-            : latest.currentSegment,
-        });
-
-        return result;
       },
 
       // Undo last propagation
       undoLastPropagation: async (expectedPropagation) => {
-        const { lastPropagation } = get();
+        const stateAtEntry = get();
+        const retainedUndo = stateAtEntry.pendingUndoOperation;
+        const expectedRetainedUndo = retainedUndo?.uncertain && expectedPropagation &&
+          retainedUndo.originalOperationId === expectedPropagation.operationId &&
+          (retainedUndo.propagation === expectedPropagation ||
+            (retainedUndo.propagation.operationToken !== undefined &&
+              retainedUndo.propagation.operationToken === expectedPropagation.operationToken));
+        const lastPropagation = expectedRetainedUndo ? retainedUndo.propagation : stateAtEntry.lastPropagation;
         
         if (!lastPropagation) {
           throw new Error('No propagation to undo');
@@ -1645,7 +3118,7 @@ export const useEditorStore = create<EditorState>()(
         // `undefined` is legacy (file-scoped); an explicit null is the
         // project-wide scope and must not collapse to the source file.
         const propagationScopeFileId = lastPropagation.scopeFileId === undefined
-          ? lastPropagation.fileId
+          ? ('fileId' in lastPropagation ? lastPropagation.fileId : null)
           : lastPropagation.scopeFileId;
         if (
           activeProject?.id !== lastPropagation.projectId ||
@@ -1653,263 +3126,558 @@ export const useEditorStore = create<EditorState>()(
             ? Boolean(activeFile && activeFile.project_id !== lastPropagation.projectId)
             : !(activeFile && activeFile.project_id === lastPropagation.projectId && activeFile.id === propagationScopeFileId))
         ) return;
-        const undoOperationToken = lastPropagation.operationToken;
-
-        // Clear targets on propagated segments, retaining any target whose undo
-        // failed so the local state does not diverge from the backend.
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const successfulUndoIds: string[] = [];
-        const successfulUndoKeys = new Set<string>();
-        const undoMutationVersions = new Map<string, number>();
-        const undoTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
-          projectId: lastPropagation.projectId,
-          fileId: lastPropagation.fileId,
-          segmentId,
-        }));
-        // The completion record is authoritative even when a cross-file
-        // target is no longer in the currently loaded segment window. Use its
-        // exact composite identity to issue the clear; loaded rows are only
-        // needed later for local reconciliation.
+        if (!lastPropagation.operationId) {
+          set({ error: 'This propagation has no durable operation ID and cannot be undone safely.' });
+          return;
+        }
+        if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+          set({ error: 'Editor write authority is unavailable.' });
+          return;
+        }
+        const undoInvocationSelectionToken = selectionRequestToken;
+        const undoInvocationOwnerToken = get().selectionOwnerToken;
+        const undoInvocationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
+        const undoTargetIdentities = lastPropagation.targetIdentities ??
+          ('targetSegmentIds' in lastPropagation ? lastPropagation.targetSegmentIds.map(segmentId => ({
+            projectId: lastPropagation.projectId,
+            fileId: lastPropagation.fileId,
+            segmentId,
+          })) : []);
         const undoTargets = undoTargetIdentities.map(identity =>
           get().segments.find(s => s.id === identity.segmentId && s.project_id === identity.projectId && s.file_id === identity.fileId) ??
           ({ id: identity.segmentId, project_id: identity.projectId, file_id: identity.fileId } as Segment)
         );
-        for (const target of undoTargets) {
-          const targetKey = compositeKey(target);
-          const targetMutationKey = mutationKey(target, 'target');
-          undoMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, '');
+        const affectedKeys = undoTargets.flatMap(target => [mutationKey(target, 'target'), mutationKey(target, 'locked')]);
+        const pendingGrid = get().pendingGridPropagationOperation;
+        if (pendingGrid && overlapsMutationKeys(affectedKeys, pendingGrid.affectedKeys)) {
+          set({ error: pendingGrid.phase === 'uncertain' ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return;
         }
+        const pendingPropagation = get().pendingPropagationOperation;
+        if (pendingPropagation && overlapsMutationKeys(affectedKeys, pendingPropagation.affectedKeys)) {
+          set({ error: PENDING_BATCH_MUTATION_MESSAGE });
+          return;
+        }
+        const existingPending = get().pendingUndoOperation;
+        if (existingPending && (!existingPending.uncertain || existingPending.originalOperationId !== lastPropagation.operationId)) {
+          set({ error: existingPending.uncertain ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
+          return;
+        }
+        const pending: PendingUndoOperation = existingPending ?? {
+          request: {
+            operation_id: lastPropagation.undoOperationId ?? newOperationId(),
+            project_id: lastPropagation.projectId,
+            original_operation_id: lastPropagation.operationId,
+          },
+          propagation: lastPropagation,
+          affectedKeys,
+          originalOperationId: lastPropagation.operationId,
+          uncertain: false,
+          selectionToken: selectionRequestToken,
+          ownerToken: get().selectionOwnerToken,
+          projectSessionToken: useProjectStore.getState().getProjectSessionToken(),
+        };
+        set({ pendingUndoOperation: existingPending ? { ...pending, uncertain: false } : pending });
+        const undoMutationVersions = new Map<string, number>();
         for (const target of undoTargets) {
-          const targetId = target.id;
           const targetKey = compositeKey(target);
-          const targetVersion = undoMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(target, 'target'), targetVersion)) continue;
+          undoMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
+        }
+
+        return enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
-            await enqueueMutation(mutationKey(target, 'target'), () => segmentApi.updateTarget(targetId, '', EMPTY_TARGET_STATUS, {
-              notification: 'silent',
-              operation: 'segment-propagation-undo',
-              context: { segmentId: targetId },
+            const invocationProject = useProjectStore.getState();
+            const invocationFile = invocationProject.currentFile;
+            const ownsScope = invocationProject.currentProject?.id === pending.request.project_id &&
+              (propagationScopeFileId === null
+                ? !invocationFile || invocationFile.project_id === pending.request.project_id
+                : invocationFile?.project_id === pending.request.project_id && invocationFile.id === propagationScopeFileId);
+            const stillAttached = ownsScope &&
+              invocationProject.getProjectSessionToken() === undoInvocationProjectSessionToken &&
+              undoInvocationSelectionToken === selectionRequestToken &&
+              undoInvocationOwnerToken === get().selectionOwnerToken &&
+              (Boolean(existingPending) || get().lastPropagation?.operationId === pending.originalOperationId);
+            const hasAuthority = canEditEditor() && canSaveEditor();
+            const dispatchBinding = currentEditorNativeBinding();
+            if (!stillAttached || !hasAuthority || !dispatchBinding) {
+              if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  pendingUndoOperation: existingPending ? { ...pending, uncertain: true } : null,
+                  ...(stillAttached ? { error: 'Editor write authority is unavailable.' } : {}),
+                });
+              }
+              return;
+            }
+            const responseValue: unknown = await batchEditApi.undoSegmentBatch(pending.request, dispatchBinding);
+            const changedCount = 'propagated' in lastPropagation ? lastPropagation.propagated : lastPropagation.count;
+            const response = validateUndoBatchResponse(
+              responseValue,
+              pending.request,
+              undoTargetIdentities,
+              lastPropagation.changedTargetIdentities,
+              changedCount,
+              lastPropagation.receipt,
+            );
+            if (!response) throw new Error('The undo response was malformed');
+            if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+              set({ pendingUndoOperation: null });
+            }
+            if ('conflict' in response.outcome || 'rejected' in response.outcome) {
+              const message = 'conflict' in response.outcome
+                ? `Undo conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
+                : response.outcome.rejected.message;
+              const ownsError = undoInvocationSelectionToken === selectionRequestToken &&
+                undoInvocationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === undoInvocationProjectSessionToken;
+              if (ownsError && get().lastPropagation?.operationId === pending.originalOperationId) set({ error: message });
+              return response;
+            }
+            const identityById = new Map(undoTargetIdentities.map(identity => [identity.segmentId, identity]));
+            const changesByComposite = new Map<string, SegmentChangeReceipt>(response.outcome.applied.value.changes.flatMap(change => {
+              const identity = identityById.get(change.segment_id);
+              return identity ? [[`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`, change] as const] : [];
             }));
-            successfulUndoIds.push(targetId);
-            // `target` is the exact composite row captured before the await;
-            // never re-resolve it through the propagation source file.
-            if (publishMutation(mutationKey(target, 'target'), targetVersion)) successfulUndoKeys.add(targetKey);
-          } catch (err) {
-            const message = `Failed to undo propagation on segment ${targetId}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(target, 'target'), targetVersion)) publisherErrors.push(message);
+            const publishedKeys = new Set<string>();
+            const projectState = useProjectStore.getState();
+            const ownsProject = projectState.currentProject?.id === lastPropagation.projectId &&
+              (lastPropagation.projectSessionToken === undefined || projectState.getProjectSessionToken() === lastPropagation.projectSessionToken);
+            const prepublication = get();
+            for (const target of undoTargets) {
+              const change = changesByComposite.get(compositeKey(target));
+              const version = undoMutationVersions.get(compositeKey(target));
+              const current = prepublication.segments.find(segment => sameIdentity(segment, toIdentity(target)));
+              if (!ownsProject || !change || version === undefined || !current || !segmentMatchesSnapshot(current, change.before)) continue;
+              acknowledgeRevision(mutationKey(target, 'target'), change.before.revision, change.after.revision);
+              if (publishMutation(mutationKey(target, 'target'), version)) publishedKeys.add(compositeKey(target));
+            }
+            const latest = get();
+            const updatedSegments = ownsProject ? latest.segments.map(segment => {
+              const change = changesByComposite.get(compositeKey(segment));
+              return change && publishedKeys.has(compositeKey(segment)) && undoTargetIdentities.some(identity =>
+                identity.projectId === segment.project_id && identity.fileId === segment.file_id && identity.segmentId === segment.id)
+                ? mergeBatchSnapshot(segment, change) : segment;
+            }) : latest.segments;
+            const currentChange = latest.currentSegment ? changesByComposite.get(compositeKey(latest.currentSegment)) : undefined;
+            const ownsSelection = ownsProject && pending.selectionToken === selectionRequestToken &&
+              pending.ownerToken === latest.selectionOwnerToken &&
+              pending.projectSessionToken === projectState.getProjectSessionToken();
+            const currentOwned = Boolean(ownsSelection && latest.currentSegment && currentChange &&
+              publishedKeys.has(compositeKey(latest.currentSegment)) && undoTargetIdentities.some(identity =>
+                identity.projectId === latest.currentSegment!.project_id && identity.fileId === latest.currentSegment!.file_id && identity.segmentId === latest.currentSegment!.id));
+            const currentSegment = currentOwned && latest.currentSegment && currentChange
+              ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+            const ownsEditor = Boolean(currentOwned && currentChange && latest.editingTarget === currentChange.before.target);
+            const filters = get();
+            set({
+              segments: updatedSegments,
+              filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+                filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+              currentSegment,
+              editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+              isDirty: ownsEditor ? false : latest.isDirty,
+              ...(get().lastPropagation?.operationId === pending.originalOperationId
+                ? { lastPropagation: null, ...(ownsSelection ? { error: null } : {}) } : {}),
+            });
+            if (ownsProject) scheduleStatsRefresh();
+            return response;
+          } catch (error) {
+            if (error instanceof DurableBatchUnavailableError) {
+              if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  pendingUndoOperation: existingPending ? { ...pending, uncertain: true } : null,
+                  error: error.message,
+                });
+              }
+              return;
+            }
+            if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+              const ownsError = undoInvocationSelectionToken === selectionRequestToken &&
+                undoInvocationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === undoInvocationProjectSessionToken;
+              set({
+                pendingUndoOperation: { ...pending, uncertain: true },
+                lastPropagation: get().lastPropagation?.operationId === pending.originalOperationId
+                  ? { ...lastPropagation, undoOperationId: pending.request.operation_id } : get().lastPropagation,
+                ...(ownsError ? { error: `${errorText(error)} The durable undo result is uncertain; retry Undo.` } : {}),
+              });
+            }
           }
-        }
-
-        const undoProjectState = useProjectStore.getState();
-        const ownsUndoPublisher = undoProjectState.currentProject?.id === lastPropagation.projectId &&
-          (lastPropagation.projectSessionToken === undefined || undoProjectState.getProjectSessionToken() === lastPropagation.projectSessionToken) &&
-          (propagationScopeFileId === null
-            ? (!undoProjectState.currentFile || undoProjectState.currentFile.project_id === lastPropagation.projectId)
-            : Boolean(undoProjectState.currentFile &&
-              undoProjectState.currentFile.project_id === lastPropagation.projectId &&
-              undoProjectState.currentFile.id === propagationScopeFileId)) &&
-          ((!undoOperationToken && get().lastPropagation === lastPropagation) || get().lastPropagation?.operationToken === undoOperationToken);
-        if (publisherErrors.length > 0 && ownsUndoPublisher) {
-          set({ error: publisherErrors.join('; ') });
-        }
-
-        // Update local state
-        const latest = get();
-        const currentUndoKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentUndoVersion = currentUndoKey ? undoMutationVersions.get(currentUndoKey) : undefined;
-        const currentWasUndone = Boolean(currentUndoKey && currentUndoVersion !== undefined &&
-          successfulUndoKeys.has(currentUndoKey) && mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentUndoVersion));
-        // A target selected while undo is pending still owns the durable result
-        // once its exact composite mutation completes. Only preserve a draft
-        // when the user changed it after that target became current.
-        const ownsEditor = currentWasUndone && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = undoMutationVersions.get(key);
-          if (successfulUndoKeys.has(key) && targetVersion !== undefined &&
-            mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            return { ...s, target: '', status: EMPTY_TARGET_STATUS };
-          }
-          return s;
-        });
-
-        const currentFilters = get();
-        const filtered = applyFilters(updatedSegments, currentFilters.filterStatus, currentFilters.filterMatchType, currentFilters.filterQaIssues, currentFilters.segmentsWithQaIssues, currentFilters.searchQuery);
-
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          ...(ownsUndoPublisher ? (() => {
-            const allTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
-              projectId: lastPropagation.projectId,
-              fileId: lastPropagation.fileId,
-              segmentId,
-            }));
-            const remainingTargetIdentities = allTargetIdentities.filter(identity =>
-              !successfulUndoKeys.has(`${identity.projectId}\u0000${identity.fileId}\u0000${identity.segmentId}`));
-            return {
-              lastPropagation: remainingTargetIdentities.length === 0
-                ? null
-                : {
-                  ...lastPropagation,
-                  targetSegmentIds: remainingTargetIdentities.map(identity => identity.segmentId),
-                  targetIdentities: remainingTargetIdentities,
-                  count: remainingTargetIdentities.length,
-                },
-            };
-          })() : {}),
-          isDirty: currentWasUndone
-            ? (ownsEditor ? false : latest.editingTarget !== '')
-            : latest.isDirty,
-          editingTarget: ownsEditor
-            ? ''
-            : latest.editingTarget,
-          currentSegment: currentWasUndone && latest.currentSegment
-            ? { ...latest.currentSegment, target: '', status: EMPTY_TARGET_STATUS }
-            : latest.currentSegment,
         });
       },
 
       // Batch propagate all identical segments in the project
       batchPropagate: async () => {
-        const { segments, selectionOwnerToken } = get();
+        const projectState = useProjectStore.getState();
+        const batchProjectId = projectState.currentProject?.id ?? '';
+        const batchFile = projectState.currentFile;
+        const scopeFileId = batchFile?.id ?? null;
+        const retained = get().pendingGridPropagationOperation;
+        const emptyResult = (
+          outcome: GridPropagationOutcome,
+          operationToken: string,
+          skipped = 0,
+          donors: SegmentIdentity[] = [],
+          targets: SegmentIdentity[] = [],
+        ): GridPropagationResult => ({
+          projectId: batchProjectId,
+          scopeFileId,
+          operationId: null,
+          donorIdentities: donors,
+          targetIdentities: targets,
+          propagated: 0,
+          skipped,
+          failed: targets.length,
+          operationToken,
+          selectionOwnerToken: get().selectionOwnerToken,
+          projectSessionToken: projectState.getProjectSessionToken(),
+          outcome,
+        });
+
+        if (retained && retained.phase !== 'uncertain') {
+          return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message: PENDING_BATCH_MUTATION_MESSAGE },
+            retained.operationToken, retained.skipped, retained.donorIdentities, retained.targetIdentities);
+        }
+        const retry = retained?.phase === 'uncertain' && retained.request?.project_id === batchProjectId &&
+          retained.scopeFileId === scopeFileId ? retained : null;
+        if (retained && !retry) {
+          return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message: UNCERTAIN_MUTATION_MESSAGE },
+            retained.operationToken, retained.skipped, retained.donorIdentities, retained.targetIdentities);
+        }
+
         const batchSelectionToken = selectionRequestToken;
-        const batchProjectId = useProjectStore.getState().currentProject?.id;
-        const batchFile = useProjectStore.getState().currentFile;
-        const batchFileId = batchFile?.id;
-        const batchOwnerToken = selectionOwnerToken;
+        const batchOwnerToken = get().selectionOwnerToken;
+        const batchProjectSessionToken = projectState.getProjectSessionToken();
+        let batchOperationToken = retry?.operationToken ?? latestPropagationOperationToken ?? 'propagation-not-dispatched';
         if (!batchProjectId || (batchFile && batchFile.project_id !== batchProjectId)) {
-          return { propagated: 0, skipped: 0, failed: 0 };
+          return emptyResult({ kind: 'not_dispatched', reason: 'context_changed', message: 'Propagation context is unavailable.' }, batchOperationToken);
         }
-        const activeSegments = segments.filter(segment => isActiveSegment(segment) &&
-          segment.project_id === batchProjectId &&
-          (!batchFileId || segment.file_id === batchFileId));
-        
-        // Find all segments that have translations
-        // Group segments by normalized source text
-        const sourceGroups = new Map<string, Segment[]>();
-        for (const segment of activeSegments) {
-          const normalizedSource = segment.source.toLowerCase().trim();
-          const groupKey = `${segment.project_id}\u0000${batchFile ? segment.file_id : ''}\u0000${normalizedSource}`;
-          if (!sourceGroups.has(groupKey)) {
-            sourceGroups.set(groupKey, []);
+
+        let pending = retry;
+        if (!pending) {
+          const activeSegments = get().segments.filter(segment => isActiveSegment(segment) &&
+            segment.project_id === batchProjectId && (!scopeFileId || segment.file_id === scopeFileId));
+          const sourceGroups = new Map<string, Segment[]>();
+          for (const segment of activeSegments) {
+            const normalizedSource = segment.source.trim().toLowerCase();
+            const groupKey = `${segment.project_id}\u0000${scopeFileId ? segment.file_id : ''}\u0000${normalizedSource}`;
+            const group = sourceGroups.get(groupKey);
+            if (group) group.push(segment);
+            else sourceGroups.set(groupKey, [segment]);
           }
-          sourceGroups.get(groupKey)!.push(segment);
-        }
-        
-        let propagated = 0;
-        let failed = 0;
-        let skipped = 0;
-        const errors: string[] = [];
-        const publisherErrors: string[] = [];
-        const updatedSegmentKeys = new Set<string>();
-        const batchMutationVersions = new Map<string, number>();
-        const batchTargets: Array<{ target: Segment; source: Segment }> = [];
-        // Determine every target before the first await, preserving the source
-        // snapshot used by this aggregate.
-        for (const [, group] of sourceGroups) {
-          if (group.length <= 1) continue;
-          
-          // Find the first translated segment in the group
-          const sourceSegment = group.find(s => s.target && !s.locked);
-          if (!sourceSegment) {
-            skipped += group.length;
-            continue;
-          }
-          
-          // Propagate to all other segments in the group that don't have translations
-          for (const targetSegment of group) {
-            if (targetSegment.id === sourceSegment.id) continue;
-            if (targetSegment.locked) {
-              skipped++;
+
+          let skipped = 0;
+          const groups: FrozenGridPropagationGroup[] = [];
+          const allDonors: SegmentIdentity[] = [];
+          for (const group of sourceGroups.values()) {
+            if (group.length <= 1) continue;
+            const donor = group.find(segment => !segment.locked && Boolean(segment.target));
+            if (!donor) {
+              skipped += group.length;
               continue;
             }
-            if (targetSegment.target) {
-              skipped++;
-              continue; // Already has translation
+            const donorIdentity = toIdentity(donor);
+            allDonors.push(donorIdentity);
+            const donorTarget = queuedTargetBaselines.get(mutationKey(donor, 'target')) ?? donor.target;
+            const targets: FrozenGridPropagationGroup['targets'] = [];
+            for (const target of group) {
+              if (sameSegment(target, donor)) continue;
+              if (target.locked || target.target) {
+                skipped += 1;
+                continue;
+              }
+              targets.push({
+                snapshot: target,
+                identity: toIdentity(target),
+                targetBaseline: queuedTargetBaselines.get(mutationKey(target, 'target')) ?? target.target,
+              });
             }
-            batchTargets.push({ target: targetSegment, source: sourceSegment });
+            if (targets.length > 0) groups.push({ donorSnapshot: donor, donorIdentity, donorTarget, targets });
+          }
+          const targetIdentities = groups.flatMap(group => group.targets.map(target => target.identity));
+          if (targetIdentities.length === 0) {
+            return emptyResult({ kind: 'no_targets' }, batchOperationToken, skipped, allDonors, []);
+          }
+          if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+            const message = 'Editor write authority is unavailable.';
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'authority', message }, batchOperationToken,
+              skipped, groups.map(group => group.donorIdentity), targetIdentities);
+          }
+          const affectedSegments = groups.flatMap(group => [group.donorSnapshot, ...group.targets.map(target => target.snapshot)]);
+          const affectedKeys = affectedSegments.flatMap(segment => [mutationKey(segment, 'target'), mutationKey(segment, 'locked')]);
+          const pendingDirect = get().pendingPropagationOperation;
+          const pendingUndo = get().pendingUndoOperation;
+          if ((pendingDirect && overlapsMutationKeys(affectedKeys, pendingDirect.affectedKeys)) ||
+            (pendingUndo && overlapsMutationKeys(affectedKeys, pendingUndo.affectedKeys))) {
+            const message = PENDING_BATCH_MUTATION_MESSAGE;
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'pending_operation', message }, batchOperationToken,
+              skipped, groups.map(group => group.donorIdentity), targetIdentities);
+          }
+          batchOperationToken = `propagation-${++nextMutationOperationToken}`;
+          latestPropagationOperationToken = batchOperationToken;
+          pending = {
+            signature: JSON.stringify({ projectId: batchProjectId, scopeFileId,
+              donors: groups.map(group => group.donorIdentity), targets: targetIdentities }),
+            operationId: newOperationId(),
+            request: null,
+            groups,
+            donorIdentities: groups.map(group => group.donorIdentity),
+            targetIdentities,
+            affectedKeys,
+            skipped,
+            selectionToken: batchSelectionToken,
+            ownerToken: batchOwnerToken,
+            projectSessionToken: batchProjectSessionToken,
+            scopeFileId,
+            operationToken: batchOperationToken,
+            phase: 'queued',
+          };
+          set({ pendingGridPropagationOperation: pending });
+        } else {
+          if (!canEditEditor() || !canSaveEditor() || !currentEditorNativeBinding()) {
+            const message = 'Editor write authority is unavailable.';
+            set({ error: message });
+            return emptyResult({ kind: 'not_dispatched', reason: 'authority', message }, pending.operationToken,
+              pending.skipped, pending.donorIdentities, pending.targetIdentities);
+          }
+          pending = {
+            ...pending,
+            selectionToken: batchSelectionToken,
+            ownerToken: batchOwnerToken,
+            projectSessionToken: batchProjectSessionToken,
+            phase: 'queued',
+          };
+          set({ pendingGridPropagationOperation: pending });
+        }
+        const targetMutationVersions = new Map<string, number>();
+        for (const group of pending.groups) {
+          for (const target of group.targets) {
+            const key = mutationKey(target.snapshot, 'target');
+            targetMutationVersions.set(compositeKey(target.snapshot), reserveMutation(key));
+            queuedTargetBaselines.set(key, group.donorTarget);
           }
         }
-        for (const { target, source } of batchTargets) {
-          const targetKey = compositeKey(target);
-          const targetMutationKey = mutationKey(target, 'target');
-          batchMutationVersions.set(targetKey, reserveMutation(targetMutationKey));
-          queuedTargetBaselines.set(targetMutationKey, source.target);
-        }
-        // Execute the pre-authorized targets sequentially.
-        for (const { target: targetSegment, source: sourceSegment } of batchTargets) {
-          const targetKey = compositeKey(targetSegment);
-          const targetVersion = batchMutationVersions.get(targetKey)!;
-          if (!ownsMutation(mutationKey(targetSegment, 'target'), targetVersion)) continue;
-          try {
-            await enqueueMutation(mutationKey(targetSegment, 'target'), () => segmentApi.updateTarget(targetSegment.id, sourceSegment.target, 'draft', {
-              notification: 'silent',
-              operation: 'segment-batch-propagation',
-              context: { segmentId: targetSegment.id },
-            }));
-            if (publishMutation(mutationKey(targetSegment, 'target'), targetVersion)) updatedSegmentKeys.add(targetKey);
-            propagated++;
-          } catch (err) {
-            failed++;
-            const message = `Failed to propagate to segment ${targetSegment.segment_number + 1}: ${errorText(err)}`;
-            errors.push(message);
-            if (ownsMutation(mutationKey(targetSegment, 'target'), targetVersion)) publisherErrors.push(message);
-          }
-        }
-        
-        const ownsBatchPublisher = batchSelectionToken === selectionRequestToken &&
-          batchOwnerToken === get().selectionOwnerToken &&
-          useProjectStore.getState().currentProject?.id === batchProjectId &&
-          useProjectStore.getState().currentFile?.id === batchFileId &&
-          useProjectStore.getState().currentFile?.project_id === (batchFile ? batchProjectId : undefined);
-        if (publisherErrors.length > 0 && ownsBatchPublisher) {
-          set({ error: publisherErrors.slice(0, 5).join('; ') + (publisherErrors.length > 5 ? ` and ${publisherErrors.length - 5} more...` : '') });
-        }
-        
-        // Update local state
-        const translationMap = new Map<string, string>();
-        for (const [, group] of sourceGroups) {
-          const source = group.find(segment => segment.target && !segment.locked);
-          if (!source) continue;
-          for (const target of group) translationMap.set(compositeKey(target), source.target);
-        }
-        
-        const latest = get();
-        const updatedSegments = latest.segments.map(s => {
-          const key = compositeKey(s);
-          const targetVersion = batchMutationVersions.get(key);
-          if (updatedSegmentKeys.has(key) && targetVersion !== undefined &&
-            mutationVersionStillLatest(mutationKey(s, 'target'), targetVersion)) {
-            const translation = translationMap.get(key);
-            if (translation) {
-              return { ...s, target: translation, status: 'draft' as SegmentStatus };
+        const activePending = pending;
+        return enqueueGroupedMutation(activePending.affectedKeys, async () => {
+          const result = (outcome: GridPropagationOutcome, operationId: string | null, propagated: number, failed: number): GridPropagationResult => ({
+            projectId: activePending.request?.project_id ?? batchProjectId,
+            scopeFileId: activePending.scopeFileId,
+            operationId,
+            donorIdentities: activePending.donorIdentities,
+            targetIdentities: activePending.targetIdentities,
+            propagated,
+            skipped: activePending.skipped,
+            failed,
+            operationToken: activePending.operationToken,
+            selectionOwnerToken: activePending.ownerToken,
+            projectSessionToken: activePending.projectSessionToken,
+            outcome,
+          });
+          const ownsOriginalPublisher = () => {
+            const currentProject = useProjectStore.getState();
+            return activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === get().selectionOwnerToken &&
+              currentProject.currentProject?.id === batchProjectId &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken;
+          };
+          const clearOwnPending = () => {
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: null });
             }
-          }
-          return s;
-        });
-        
-        const filtered = applyFilters(updatedSegments, latest.filterStatus, latest.filterMatchType, latest.filterQaIssues, latest.segmentsWithQaIssues, latest.searchQuery);
-        const currentBatchKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
-        const currentBatchVersion = currentBatchKey ? batchMutationVersions.get(currentBatchKey) : undefined;
-        const currentWasUpdated = Boolean(currentBatchKey && currentBatchVersion !== undefined && updatedSegmentKeys.has(currentBatchKey) &&
-          mutationVersionStillLatest(mutationKey(latest.currentSegment!, 'target'), currentBatchVersion));
-        const ownsEditor = currentWasUpdated && latest.currentSegment && latest.editingTarget === latest.currentSegment.target;
+          };
+          const notDispatched = (reason: 'authority' | 'context_changed', message: string): GridPropagationResult => {
+            if (!retry) clearOwnPending();
+            if (ownsOriginalPublisher()) set({ error: message });
+            return result({ kind: 'not_dispatched', reason, message }, null, 0, activePending.targetIdentities.length);
+          };
 
-        set({
-          segments: updatedSegments,
-          filteredSegments: filtered,
-          isDirty: currentWasUpdated ? (ownsEditor ? false : latest.editingTarget !== (translationMap.get(compositeKey(latest.currentSegment!)) ?? latest.currentSegment?.target)) : latest.isDirty,
-          editingTarget: ownsEditor ? (translationMap.get(compositeKey(latest.currentSegment!)) ?? latest.editingTarget) : latest.editingTarget,
-          currentSegment: currentWasUpdated && latest.currentSegment
-            ? { ...latest.currentSegment, target: translationMap.get(compositeKey(latest.currentSegment)) ?? latest.currentSegment.target, status: 'draft' as SegmentStatus }
-            : latest.currentSegment,
+          let request = activePending.request;
+          let dispatchBinding: NativeWindowHostBinding | null = null;
+          if (!retry) {
+            const currentProject = useProjectStore.getState();
+            const live = get();
+            const ownsContext = activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === live.selectionOwnerToken &&
+              currentProject.currentProject?.id === batchProjectId &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken &&
+              (activePending.scopeFileId === null
+                ? currentProject.currentFile === null
+                : currentProject.currentFile?.project_id === batchProjectId && currentProject.currentFile.id === activePending.scopeFileId);
+            if (!ownsContext) return notDispatched('context_changed', 'Propagation context changed before the durable operation started.');
+            if (!canEditEditor() || !canSaveEditor()) return notDispatched('authority', 'Editor write authority is unavailable.');
+
+            const wireGroups: GridPropagationRequest['groups'] = [];
+            let rowsValid = true;
+            for (const group of activePending.groups) {
+              const donor = live.segments.find(segment => sameIdentity(segment, group.donorIdentity));
+              const donorRevision = queuedRevision(mutationKey(group.donorSnapshot, 'target'), group.donorSnapshot.revision);
+              const normalizedSource = group.donorSnapshot.source.trim().toLowerCase();
+              if (!donor || donor.source !== group.donorSnapshot.source || donor.source.trim().toLowerCase() !== normalizedSource ||
+                donor.locked || !group.donorTarget || donor.target !== group.donorTarget || donor.revision !== donorRevision ||
+                (sameSegment(live.currentSegment, donor) && live.editingTarget !== group.donorTarget)) {
+                rowsValid = false;
+                break;
+              }
+              const wireTargets: GridPropagationRequest['groups'][number]['targets'] = [];
+              for (const frozenTarget of group.targets) {
+                const target = live.segments.find(segment => sameIdentity(segment, frozenTarget.identity));
+                const targetRevision = queuedRevision(mutationKey(frozenTarget.snapshot, 'target'), frozenTarget.snapshot.revision);
+                if (!target || target.locked || target.source.trim().toLowerCase() !== normalizedSource ||
+                  target.target !== frozenTarget.targetBaseline || target.target !== '' || target.revision !== targetRevision) {
+                  rowsValid = false;
+                  break;
+                }
+                wireTargets.push({ file_id: target.file_id, segment_id: target.id, expected_revision: targetRevision });
+              }
+              if (!rowsValid) break;
+              wireGroups.push({
+                donor_file_id: donor.file_id,
+                donor_segment_id: donor.id,
+                donor_expected_revision: donorRevision,
+                donor_expected_source: group.donorSnapshot.source,
+                targets: wireTargets,
+              });
+            }
+            if (!rowsValid) return notDispatched('context_changed', 'Propagation rows changed before the durable operation started.');
+            dispatchBinding = currentEditorNativeBinding();
+            if (!dispatchBinding) return notDispatched('authority', 'Editor write authority is unavailable.');
+            request = {
+              operation_id: activePending.operationId,
+              project_id: batchProjectId,
+              scope_file_id: activePending.scopeFileId,
+              groups: wireGroups,
+            };
+            const dispatching: PendingGridPropagationOperation = { ...activePending, request, phase: 'dispatching' };
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: dispatching });
+            }
+          } else {
+            const currentProject = useProjectStore.getState();
+            const currentFile = currentProject.currentFile;
+            const requestedProjectId = request?.project_id;
+            const ownsScope = Boolean(requestedProjectId) && currentProject.currentProject?.id === requestedProjectId &&
+              (activePending.scopeFileId === null
+                ? currentFile === null
+                : Boolean(currentFile && currentFile.project_id === requestedProjectId && currentFile.id === activePending.scopeFileId));
+            const ownsAttempt = ownsScope && activePending.selectionToken === selectionRequestToken &&
+              activePending.ownerToken === get().selectionOwnerToken &&
+              currentProject.getProjectSessionToken() === activePending.projectSessionToken;
+            if (!ownsAttempt) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'context_changed', message: 'Propagation context is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            if (!canEditEditor() || !canSaveEditor()) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'authority', message: 'Editor write authority is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            dispatchBinding = currentEditorNativeBinding();
+            if (!dispatchBinding) {
+              if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+                set({ pendingGridPropagationOperation: { ...activePending, phase: 'uncertain' } });
+              }
+              return result({ kind: 'not_dispatched', reason: 'authority', message: 'Editor write authority is unavailable.' },
+                null, 0, activePending.targetIdentities.length);
+            }
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, phase: 'dispatching' } });
+            }
+          }
+
+          if (!request || !dispatchBinding) return notDispatched('context_changed', 'Propagation request was not ready.');
+          let responseValue: unknown;
+          try {
+            responseValue = await batchEditApi.applyGridPropagation(request, dispatchBinding);
+          } catch (error) {
+            const message = `${errorText(error)} The durable result is uncertain; retry the same propagation.`;
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, request, phase: 'uncertain' },
+                ...(ownsOriginalPublisher() ? { error: message } : {}) });
+            }
+            return result({ kind: 'uncertain', message }, request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          const flattenedTargets = activePending.groups.flatMap(group => group.targets);
+          const response = validateGridBatchResponse(responseValue, request, activePending.groups);
+          if (!response) {
+            const message = 'The propagation response was malformed; retry the same durable operation.';
+            if (get().pendingGridPropagationOperation?.operationToken === activePending.operationToken) {
+              set({ pendingGridPropagationOperation: { ...activePending, request, phase: 'uncertain' },
+                ...(ownsOriginalPublisher() ? { error: message } : {}) });
+            }
+            return result({ kind: 'uncertain', message }, request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          clearOwnPending();
+          if ('conflict' in response.outcome) {
+            const message = `Propagation conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`;
+            if (ownsOriginalPublisher()) set({ error: message });
+            return result({ kind: 'conflict', entityIds: response.outcome.conflict.entity_ids }, request.operation_id, 0,
+              activePending.targetIdentities.length);
+          }
+          if ('rejected' in response.outcome) {
+            if (ownsOriginalPublisher()) set({ error: response.outcome.rejected.message });
+            return result({ kind: 'rejected', code: response.outcome.rejected.code, message: response.outcome.rejected.message },
+              request.operation_id, 0, activePending.targetIdentities.length);
+          }
+
+          const changesByComposite = new Map<string, SegmentChangeReceipt>();
+          const publishedKeys = new Set<string>();
+          const publicationProject = useProjectStore.getState();
+          const ownsProject = publicationProject.currentProject?.id === request.project_id &&
+            publicationProject.getProjectSessionToken() === activePending.projectSessionToken;
+          const prepublication = get();
+          response.outcome.applied.value.changes.forEach((change, index) => {
+            const frozenTarget = flattenedTargets[index]!;
+            const key = `${frozenTarget.identity.projectId}\u0000${frozenTarget.identity.fileId}\u0000${frozenTarget.identity.segmentId}`;
+            changesByComposite.set(key, change);
+            const current = prepublication.segments.find(segment => sameIdentity(segment, frozenTarget.identity));
+            if (!ownsProject || !current || !segmentMatchesSnapshot(current, change.before)) return;
+            acknowledgeRevision(mutationKey(frozenTarget.snapshot, 'target'), change.before.revision, change.after.revision);
+            const version = targetMutationVersions.get(compositeKey(frozenTarget.snapshot));
+            if (version !== undefined && publishMutation(mutationKey(frozenTarget.snapshot, 'target'), version)) publishedKeys.add(key);
+          });
+          const latest = get();
+          const updatedSegments = ownsProject ? latest.segments.map(segment => {
+            const key = compositeKey(segment);
+            const change = changesByComposite.get(key);
+            return change && publishedKeys.has(key) ? mergeBatchSnapshot(segment, change) : segment;
+          }) : latest.segments;
+          const currentKey = latest.currentSegment ? compositeKey(latest.currentSegment) : null;
+          const currentChange = currentKey ? changesByComposite.get(currentKey) : undefined;
+          const ownsSelection = ownsProject && activePending.selectionToken === selectionRequestToken &&
+            activePending.ownerToken === latest.selectionOwnerToken;
+          const currentOwned = Boolean(ownsSelection && currentKey && currentChange && publishedKeys.has(currentKey));
+          const currentSegment = currentOwned && latest.currentSegment && currentChange
+            ? mergeBatchSnapshot(latest.currentSegment, currentChange) : latest.currentSegment;
+          const ownsEditor = Boolean(currentOwned && currentChange && latest.editingTarget === currentChange.before.target);
+          const appliedResult = result({ kind: 'applied' }, request.operation_id,
+            response.outcome.applied.value.changes.filter(change => change.changed).length, 0);
+          appliedResult.changedTargetIdentities = response.outcome.applied.value.changes.flatMap((change, index) =>
+            change.changed && activePending.targetIdentities[index] ? [activePending.targetIdentities[index]!] : []);
+          appliedResult.receipt = response.outcome.applied.value;
+          const canPublishPropagationRecord = ownsSelection && latestPropagationOperationToken === activePending.operationToken;
+          const filters = get();
+          set({
+            segments: updatedSegments,
+            filteredSegments: ownsProject ? applyFilters(updatedSegments, filters.filterStatus, filters.filterMatchType,
+              filters.filterQaIssues, filters.segmentsWithQaIssues, filters.searchQuery) : filters.filteredSegments,
+            currentSegment,
+            editingTarget: ownsEditor ? currentChange!.after.target : latest.editingTarget,
+            isDirty: ownsEditor ? false : latest.isDirty,
+            ...(canPublishPropagationRecord ? { lastPropagation: appliedResult, error: null } : {}),
+          });
+          if (ownsProject) scheduleStatsRefresh();
+          return appliedResult;
         });
-        
-        return { propagated, skipped, failed };
       },
 
       // Confirm all segments with translations
@@ -2531,6 +4299,10 @@ function sameSegment(a: Segment | null, b: Segment | null): boolean {
     a.file_id === b.file_id &&
     a.project_id === b.project_id
   );
+}
+
+function sameIdentity(segment: Segment, identity: SegmentIdentity): boolean {
+  return segment.id === identity.segmentId && segment.file_id === identity.fileId && segment.project_id === identity.projectId;
 }
 
 function compositeKey(segment: Segment): string {

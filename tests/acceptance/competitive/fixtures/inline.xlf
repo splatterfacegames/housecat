@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2">
+  <file original="fixture.txt" source-language="en" target-language="fr" datatype="plaintext">
+    <header><skl><external-file href="fixture.skl"/></skl></header>
+    <body><trans-unit id="A" translate="yes"><source>Hello <g id="bold">world</g>!</source><target state="translated">Bonjour <g id="bold">monde</g>!</target><note>Keep note</note></trans-unit></body>
+  </file>
+</xliff>

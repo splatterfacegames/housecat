@@ -1,0 +1,16 @@
+{
+  "title": "Bienvenue",
+  "nested": {
+    "subtitle": "Choose a file",
+    "release": 4
+  },
+  "maxItems": 3,
+  "featureEnabled": false,
+  "unset": null,
+  "items": ["literal array string", 2, true, null],
+  "literal.dot": "A key containing a dot",
+  "chrome": {
+    "message": "Open",
+    "description": "Menu label that must survive"
+  }
+}

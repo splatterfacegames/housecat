@@ -1,0 +1,384 @@
+{
+  "fixture_version": "1.1",
+  "provenance": {
+    "kind": "synthetic-contract-fixture",
+    "created_for": "L05-01 terminology recognition contract",
+    "source_evidence": [
+      "docs/competitive/cafetran.md:31",
+      "docs/competitive/trados.md:33",
+      "docs/competitive/wordfast.md:34",
+      "docs/competitive/swordfish.md:35"
+    ],
+    "not_evidence_of": [
+      "a native HouseCat run",
+      "a rival application run"
+    ]
+  },
+  "span_contract": {
+    "native": "half-open UTF-8 byte offsets into the original, unnormalised input string",
+    "frontend": "the adapter derives half-open UTF-16 code-unit offsets from native byte spans before String.slice or DOM selection",
+    "normalisation": "Unicode NFC plus case folding is used only to compare; every emitted span addresses original input"
+  },
+  "case_input_contract": {
+    "scope": "Each case explicitly selects source_locale, target_locale, and active_entry_ids. The recognizer receives only those active approved entries; expected hits never determine the snapshot.",
+    "target_expectations": "Every case declares the pure recognizer target hits. An empty array asserts that no target form is returned, including when source activation is absent."
+  },
+  "case_inputs": {
+    "canonical-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "source-synonym-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "irrelevant-source":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "latin-boundary-rejection":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "target-synonym-admitted":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "forbidden-and-missing":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "case-sensitive-abbreviation-rejection":{"source_locale":"en","target_locale":"ja","active_entry_ids":["api"]},
+    "case-sensitive-abbreviation-hit":{"source_locale":"en","target_locale":"ja","active_entry_ids":["api"]},
+    "combining-mark-normalised-hit":{"source_locale":"fr","target_locale":"ja","active_entry_ids":["cafe"]},
+    "full-casefold-sharp-s-expansion-hit":{"source_locale":"de","target_locale":"en","active_entry_ids":["strasse"]},
+    "normalisation-reordered-marks-hit":{"source_locale":"fr","target_locale":"en","active_entry_ids":["reordered-mark"]},
+    "default-casefold-dotted-i-rejection": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-default-fold"]},
+    "default-casefold-dotted-i-hit": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-dotted-i"]}
+    ,"japanese-predicate-boundary-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["cat-ja"]}
+    ,"japanese-compound-boundary-rejection": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["cat-ja"]}
+    ,"japanese-multi-token-term-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["dog-copula-ja"]}
+    ,"latin-identifier-in-japanese-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
+    ,"latin-identifier-in-japanese-longer-rejection": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
+  },
+  "target_expectations": {
+    "canonical-preferred": [{"entry_id":"border","form":"preferred","text":"境界","utf8":[0,6],"utf16":[0,2]}],
+    "source-synonym-preferred": [{"entry_id":"border","form":"preferred","text":"境界","utf8":[0,6],"utf16":[0,2]}],
+    "irrelevant-source": [],
+    "latin-boundary-rejection": [],
+    "target-synonym-admitted": [{"entry_id":"border","form":"admitted_synonym","text":"ボーダー","utf8":[0,12],"utf16":[0,4]}],
+    "forbidden-and-missing": [{"entry_id":"border","form":"forbidden","text":"境目","utf8":[0,6],"utf16":[0,2]}],
+    "case-sensitive-abbreviation-rejection": [],
+    "case-sensitive-abbreviation-hit": [{"entry_id":"api","form":"preferred","text":"API","utf8":[0,3],"utf16":[0,3]}],
+    "japanese-predicate-boundary-hit": [{"entry_id":"cat-ja","form":"preferred","text":"cat","utf8":[0,3],"utf16":[0,3]}],
+    "japanese-compound-boundary-rejection": [],
+    "combining-mark-normalised-hit": [{"entry_id":"cafe","form":"preferred","text":"カフェ","utf8":[0,9],"utf16":[0,3]}],
+    "full-casefold-sharp-s-expansion-hit": [{"entry_id":"strasse","form":"preferred","text":"street","utf8":[0,6],"utf16":[0,6]}],
+    "default-casefold-dotted-i-rejection": [],
+    "default-casefold-dotted-i-hit": [{"entry_id":"istanbul-dotted-i","form":"preferred","text":"Istanbul","utf8":[0,8],"utf16":[0,8]}],
+    "normalisation-reordered-marks-hit": [{"entry_id":"reordered-mark","form":"preferred","text":"marked-a","utf8":[0,8],"utf16":[0,8]}],
+    "japanese-multi-token-term-hit": [{"entry_id":"dog-copula-ja","form":"preferred","text":"dog","utf8":[0,3],"utf16":[0,3]}],
+    "latin-identifier-in-japanese-hit": [{"entry_id":"api","form":"preferred","text":"API","utf8":[4,7],"utf16":[4,7]}],
+    "latin-identifier-in-japanese-longer-rejection": []
+  },
+  "entries": [
+    {
+      "id": "border",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source_term": "border",
+      "source_synonyms": ["boundary"],
+      "target_term": "境界",
+      "target_synonyms": ["ボーダー"],
+      "forbidden_terms": ["境目"],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "api",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source_term": "API",
+      "source_synonyms": [],
+      "target_term": "API",
+      "target_synonyms": [],
+      "forbidden_terms": ["api"],
+      "case_sensitive": true,
+      "exact_match": true
+    },
+    {
+      "id": "cat-ja",
+      "source_locale": "ja-JP",
+      "target_locale": "en",
+      "source_term": "猫",
+      "source_synonyms": [],
+      "target_term": "cat",
+      "target_synonyms": [],
+      "forbidden_terms": ["kitty"],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "cafe",
+      "source_locale": "fr",
+      "target_locale": "ja",
+      "source_term": "café",
+      "source_synonyms": [],
+      "target_term": "カフェ",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "strasse",
+      "source_locale": "de",
+      "target_locale": "en",
+      "source_term": "strasse",
+      "source_synonyms": [],
+      "target_term": "street",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "istanbul-default-fold",
+      "source_locale": "tr",
+      "target_locale": "en",
+      "source_term": "istanbul",
+      "source_synonyms": [],
+      "target_term": "Istanbul",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "istanbul-dotted-i",
+      "source_locale": "tr",
+      "target_locale": "en",
+      "source_term": "i\u0307stanbul",
+      "source_synonyms": [],
+      "target_term": "Istanbul",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "reordered-mark",
+      "source_locale": "fr",
+      "target_locale": "en",
+      "source_term": "à\u0315",
+      "source_synonyms": [],
+      "target_term": "marked-a",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "dog-copula-ja",
+      "source_locale": "ja-JP",
+      "target_locale": "en",
+      "source_term": "犬です",
+      "source_synonyms": [],
+      "target_term": "dog",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "canonical-preferred",
+      "purpose": "canonical source form activates highlighting and accepts the preferred target",
+      "source": "Use the border.",
+      "target": "境界を確認する。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "source-synonym-preferred",
+      "purpose": "a source synonym has the same preferred target and QA obligation as its canonical source term",
+      "source": "Respect the boundary.",
+      "target": "境界を守る。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "source_synonym", "utf8": [12, 20], "utf16": [12, 20], "text": "boundary"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "irrelevant-source",
+      "purpose": "target terminology alone does not activate entry-specific QA",
+      "source": "Open the window.",
+      "target": "境目を開く。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-boundary-rejection",
+      "purpose": "exact matching rejects a canonical source term inside a longer Latin word",
+      "source": "The borderland is remote.",
+      "target": "境界地帯は遠い。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "target-synonym-admitted",
+      "purpose": "a target synonym is admitted and is never inferred to be forbidden",
+      "source": "Use the border.",
+      "target": "ボーダーを使う。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "forbidden-and-missing",
+      "purpose": "an explicit forbidden target produces both the forbidden and missing preferred-form findings",
+      "source": "Use the border.",
+      "target": "境目を確認する。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": [
+          {"rule_id": "missing_terminology", "entry_id": "border", "source_utf8": [8, 14], "source_utf16": [8, 14], "target_utf8": null, "target_utf16": null, "suggestion": "境界"},
+          {"rule_id": "forbidden_terminology", "entry_id": "border", "source_utf8": [8, 14], "source_utf16": [8, 14], "target_utf8": [0, 6], "target_utf16": [0, 2], "forbidden": "境目", "suggestion": "境界"}
+        ]}
+      }
+    },
+    {
+      "id": "case-sensitive-abbreviation-rejection",
+      "purpose": "a case-sensitive abbreviation does not trigger from a case mismatch, even when the target contains an explicitly forbidden lowercase form",
+      "source": "Use the api.",
+      "target": "api を呼び出す。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "case-sensitive-abbreviation-hit",
+      "purpose": "the same abbreviation triggers only with its configured case",
+      "source": "Use the API.",
+      "target": "API を呼び出す。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "api", "form": "canonical", "utf8": [8, 11], "utf16": [8, 11], "text": "API"}]},
+        "suggestion": {"entry_ids": ["api"], "preferred_targets": ["API"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-predicate-boundary-hit",
+      "purpose": "Japanese exact matching uses the approved ja-JP lexical boundary policy: 猫 is a lexical term before the copula です",
+      "source": "猫です。",
+      "target": "cat.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "cat-ja", "form": "canonical", "utf8": [0, 3], "utf16": [0, 1], "text": "猫"}]},
+        "suggestion": {"entry_ids": ["cat-ja"], "preferred_targets": ["cat"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-compound-boundary-rejection",
+      "purpose": "Japanese exact matching must not treat the 猫 inside the compound 黒猫 as the standalone glossary term",
+      "source": "黒猫です。",
+      "target": "black cat.",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "combining-mark-normalised-hit",
+      "purpose": "NFC canonical café matches decomposed source Cafe plus U+0301 while spans still address original text",
+      "source": "Café fermé",
+      "target": "カフェは閉店です。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "cafe", "form": "canonical", "utf8": [0, 6], "utf16": [0, 5], "text": "Café"}]},
+        "suggestion": {"entry_ids": ["cafe"], "preferred_targets": ["カフェ"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "full-casefold-sharp-s-expansion-hit",
+      "purpose": "full default case folding expands ß to ss, but the source span remains the original Straße bytes",
+      "source": "Die Straße.",
+      "target": "street.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "strasse", "form": "canonical", "utf8": [4, 11], "utf16": [4, 10], "text": "Straße"}]},
+        "suggestion": {"entry_ids": ["strasse"], "preferred_targets": ["street"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "default-casefold-dotted-i-rejection",
+      "purpose": "default Unicode case folding maps U+0130 to i plus U+0307, so it is not equal to plain istanbul",
+      "source": "İstanbul",
+      "target": "Istanbul",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "default-casefold-dotted-i-hit",
+      "purpose": "a term containing i plus U+0307 matches U+0130 after default case folding and reports the original U+0130 byte span",
+      "source": "İstanbul",
+      "target": "Istanbul",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "istanbul-dotted-i", "form": "canonical", "utf8": [0, 9], "utf16": [0, 8], "text": "İstanbul"}]},
+        "suggestion": {"entry_ids": ["istanbul-dotted-i"], "preferred_targets": ["Istanbul"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "normalisation-reordered-marks-hit",
+      "purpose": "NFC reorders and composes marks; the emitted span is the minimal original grapheme span covering every source scalar that produced the match",
+      "source": "a\u0315\u0300",
+      "target": "marked-a",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "reordered-mark", "form": "canonical", "utf8": [0, 5], "utf16": [0, 3], "text": "a\u0315\u0300"}]},
+        "suggestion": {"entry_ids": ["reordered-mark"], "preferred_targets": ["marked-a"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-multi-token-term-hit",
+      "purpose": "a Japanese phrase may span consecutive lexical tokens, but its start and end must align to UniDic token endpoints",
+      "source": "犬です。",
+      "target": "dog.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "dog-copula-ja", "form": "canonical", "utf8": [0, 9], "utf16": [0, 3], "text": "犬です"}]},
+        "suggestion": {"entry_ids": ["dog-copula-ja"], "preferred_targets": ["dog"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-identifier-in-japanese-hit",
+      "purpose": "a Latin identifier uses the Latin identifier boundary rule, so adjacent Japanese text does not split API into A/P/I or suppress the API hit",
+      "source": "猫APIを使う。",
+      "target": "cat API.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "api", "form": "canonical", "utf8": [3, 6], "utf16": [1, 4], "text": "API"}]},
+        "suggestion": {"entry_ids": ["api"], "preferred_targets": ["API"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-identifier-in-japanese-longer-rejection",
+      "purpose": "the Latin identifier boundary rule rejects API when ASCII identifier continuation s is adjacent, even in Japanese text",
+      "source": "猫APIsを使う。",
+      "target": "cat APIs.",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    }
+  ],
+  "validation": {
+    "command": "python -X utf8 -c \"import json, pathlib; p=pathlib.Path(r'tests/acceptance/competitive/terminology/recognition-v1.json'); d=json.loads(p.read_text(encoding='utf-8')); assert d['fixture_version']=='1.1' and len(d['cases']) == 18; print(len(d['cases']))\"",
+    "expected_stdout": "18",
+    "expected_exit_code": 0
+  }
+}

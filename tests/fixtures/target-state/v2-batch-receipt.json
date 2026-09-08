@@ -1,0 +1,57 @@
+{
+  "changes": [{
+    "segment_id": "10000000-0000-4000-8000-000000000001",
+    "changed": true,
+    "before": {
+      "segment_id": "10000000-0000-4000-8000-000000000001",
+      "revision": 17,
+      "target": "",
+      "target_present": false,
+      "status": "draft",
+      "notes": [],
+      "locked": false,
+      "staged": true,
+      "match_info": null,
+      "voice": {
+        "speaker_raw": "Miyako",
+        "speaker_id": "10000000-0000-4000-8000-000000000005",
+        "speaker_source": "manual",
+        "phase_id": "10000000-0000-4000-8000-000000000006",
+        "phase_source": "boundary"
+      },
+      "modified_by": null
+    },
+    "after": {
+      "segment_id": "10000000-0000-4000-8000-000000000001",
+      "revision": 18,
+      "target": "",
+      "target_present": true,
+      "status": "reviewed",
+      "notes": [{
+        "id": "10000000-0000-4000-8000-000000000002",
+        "content": "Intentional empty translation approved.",
+        "author": "reviewer:local",
+        "created_at": "2026-09-08T00:00:00Z",
+        "note_type": "warning"
+      }],
+      "locked": true,
+      "staged": true,
+      "match_info": {
+        "match_type": "exact_out_of_voice",
+        "match_percentage": 98,
+        "tm_id": "10000000-0000-4000-8000-000000000003",
+        "tu_id": "10000000-0000-4000-8000-000000000004",
+        "from_client_tm": true,
+        "original_source": "Hello world"
+      },
+      "voice": {
+        "speaker_raw": "Miyako",
+        "speaker_id": "10000000-0000-4000-8000-000000000005",
+        "speaker_source": "manual",
+        "phase_id": "10000000-0000-4000-8000-000000000006",
+        "phase_source": "boundary"
+      },
+      "modified_by": "reviewer:local"
+    }
+  }]
+}

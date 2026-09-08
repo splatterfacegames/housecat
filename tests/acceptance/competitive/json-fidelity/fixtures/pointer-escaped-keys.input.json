@@ -1,0 +1,8 @@
+{
+  "a/b": "slash source",
+  "x~y": "tilde source",
+  "0": "numeric object-key source",
+  "nested": {
+    "01": "zero-one source"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "suite": "L06 preserved bilingual SDLXLIFF first slice",
+  "provenance": {
+    "kind": "synthetic",
+    "author": "HouseCat acceptance suite",
+    "created": "2026-09-08",
+    "license": "repository project license",
+    "native_product_generated": false,
+    "statement": "Built from the XLIFF 1.2 and SDL namespace shapes already exercised by HouseCat parser tests. The fixture namespace is deliberately opaque test data. It does not claim Trados behavior or native validity."
+  },
+  "fixtures": [
+    {
+      "path": "sdlxliff-preserved-v1.sdlxliff",
+      "sha256": "43dc47c40b538aa956a85429d3bbb7f11a0caf704330148f18bc8fc813e09a58",
+      "purpose": "Imported original and exact expected no-op artifact",
+      "expected": "The export is byte-identical. XML remains XLIFF 1.2; file/language/skeleton/unit/mrk identities, reversed target order, inline g/x relationships, lock/conf/origin/percent fields, note, and opaque extension nodes remain unchanged."
+    },
+    {
+      "path": "sdlxliff-preserved-v1.single-edit.sdlxliff",
+      "sha256": "1dd8a24900b7be64108cf590de39e38df47758025da2b907e8a569d38fe29b32",
+      "purpose": "Exact expected artifact after editing only unlocked target (file original, trans-unit id, mrk mid, target language) = (client/source/readme.txt, tu-alpha, m2, ja-JP)",
+      "expected": "Only the selected target marker's text changes from ログインを維持します。 to サインイン状態を保持します。. Its x inline code and every unrelated byte remain unchanged."
+    }
+  ],
+  "commands": [
+    "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py fixture tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff",
+    "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py noop tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff <HOUSECAT_NOOP_EXPORT>",
+    "python tests/acceptance/competitive/bilingual/sdlxliff_oracle.py single-edit tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.sdlxliff <HOUSECAT_EDIT_EXPORT> --expected tests/acceptance/competitive/bilingual/sdlxliff-preserved-v1.single-edit.sdlxliff"
+  ],
+  "external_gate": "A licensed supported Trados Studio release must reopen the HouseCat output and generate the target document without repair. No such environment was available for this preparation slice."
+}

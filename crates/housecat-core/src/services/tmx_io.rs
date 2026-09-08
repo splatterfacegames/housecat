@@ -11,8 +11,10 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::db::{Database, DbError, TmRepository};
-use crate::models::{LanguageCode, TranslationUnit};
+use crate::models::{LanguageCode, TmType, TranslationUnit, TuMetadata};
 use crate::parser::{ParsedTm, ParsedTu, ParserError, TmMetadata, TmParser, TmxParser};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 /// Number of units converted/inserted between progress reports.
 const BATCH_SIZE: usize = 500;
@@ -47,6 +49,127 @@ pub enum TmxIoError {
     /// The requested translation memory does not exist.
     #[error("TM not found")]
     TmNotFound,
+
+    #[error("Master translation memories cannot be exported")]
+    ExportForbidden,
+
+    #[error("TMX output could not be committed: {0}")]
+    Output(#[from] std::io::Error),
+}
+
+// A versioned TU-level extension preserves HouseCat semantics without treating
+// foreign database IDs or derived hashes as portable authority.
+const PORTABLE_PROPERTY: &str = "x-housecat:unit-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableUnit {
+    version: u8,
+    context_prev: Option<String>,
+    context_next: Option<String>,
+    created_at: DateTime<Utc>,
+    modified_at: DateTime<Utc>,
+    last_used_at: Option<DateTime<Utc>>,
+    usage_count: u32,
+    origin: Option<String>,
+    quality: Option<u8>,
+    #[serde(deserialize_with = "deserialize_metadata")]
+    metadata: TuMetadata,
+    voice_character_key: Option<String>,
+    voice_phase_key: Option<String>,
+}
+
+fn deserialize_metadata<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TuMetadata, D::Error> {
+    TuMetadata::from_preserved_json(serde_json::Value::deserialize(deserializer)?)
+        .map_err(serde::de::Error::custom)
+}
+
+fn imported_unit(tm_id: Uuid, parsed: &ParsedTu) -> Result<TranslationUnit, TmxIoError> {
+    let mut unit = TranslationUnit::new(
+        tm_id,
+        LanguageCode::new_unchecked(&parsed.source_lang),
+        LanguageCode::new_unchecked(&parsed.target_lang),
+        parsed.source.clone(),
+        parsed.target.clone(),
+    );
+    if let Some(payload) = parsed.properties.get(PORTABLE_PROPERTY) {
+        let portable: PortableUnit = serde_json::from_str(payload).map_err(ParserError::from)?;
+        if portable.version != 1 || portable.quality.is_some_and(|q| !(1..=5).contains(&q)) {
+            return Err(
+                ParserError::InvalidFormat("Unsupported HouseCat TU metadata".into()).into(),
+            );
+        }
+        unit.set_context(portable.context_prev, portable.context_next);
+        unit.created_at = portable.created_at;
+        unit.modified_at = portable.modified_at;
+        unit.last_used_at = portable.last_used_at;
+        unit.usage_count = portable.usage_count;
+        unit.origin = portable.origin;
+        unit.quality = portable.quality;
+        unit.metadata = portable.metadata;
+        unit.voice_character_key = portable.voice_character_key;
+        unit.voice_phase_key = portable.voice_phase_key;
+    }
+    for (key, value) in &parsed.properties {
+        if key != PORTABLE_PROPERTY {
+            unit.metadata.properties.insert(key.clone(), value.clone());
+        }
+    }
+    let parse_date = |date: &str| -> Result<DateTime<Utc>, TmxIoError> {
+        DateTime::parse_from_rfc3339(date)
+            .map(|d| d.with_timezone(&Utc))
+            .or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(date, "%Y%m%dT%H%M%SZ").map(|d| d.and_utc())
+            })
+            .map_err(|_| ParserError::InvalidFormat("Invalid TMX unit timestamp".into()).into())
+    };
+    if !parsed.properties.contains_key(PORTABLE_PROPERTY) {
+        if let Some(date) = parsed.creation_date.as_deref() {
+            unit.created_at = parse_date(date)?;
+        }
+        if let Some(date) = parsed.change_date.as_deref() {
+            unit.modified_at = parse_date(date)?;
+        }
+    }
+    unit.created_by = parsed.created_by.clone();
+    Ok(unit)
+}
+
+fn exported_unit(unit: &TranslationUnit) -> Result<ParsedTu, TmxIoError> {
+    let portable = PortableUnit {
+        version: 1,
+        context_prev: unit.context_prev.clone(),
+        context_next: unit.context_next.clone(),
+        created_at: unit.created_at,
+        modified_at: unit.modified_at,
+        last_used_at: unit.last_used_at,
+        usage_count: unit.usage_count,
+        origin: unit.origin.clone(),
+        quality: unit.quality,
+        metadata: unit.metadata.clone(),
+        voice_character_key: unit.voice_character_key.clone(),
+        voice_phase_key: unit.voice_phase_key.clone(),
+    };
+    let mut properties = unit.metadata.properties.clone();
+    // Converting through Value sorts nested property maps as well as the
+    // parser's outer map, making equivalent snapshots deterministic.
+    let value = serde_json::to_value(portable).map_err(ParserError::from)?;
+    properties.insert(
+        PORTABLE_PROPERTY.into(),
+        serde_json::to_string(&value).map_err(ParserError::from)?,
+    );
+    Ok(ParsedTu {
+        source: unit.source.clone(),
+        target: unit.target.clone(),
+        source_lang: unit.source_lang.to_string(),
+        target_lang: unit.target_lang.to_string(),
+        creation_date: Some(unit.created_at.format("%Y%m%dT%H%M%SZ").to_string()),
+        created_by: unit.created_by.clone(),
+        change_date: Some(unit.modified_at.format("%Y%m%dT%H%M%SZ").to_string()),
+        properties,
+    })
 }
 
 /// Report progress if the caller asked for it.
@@ -67,6 +190,9 @@ pub fn import_tmx(
     path: &Path,
     progress: Option<&dyn Fn(ImportProgress)>,
 ) -> Result<usize, TmxIoError> {
+    let repo = TmRepository::new(db);
+    repo.get_tm(&tm_id)?.ok_or(TmxIoError::TmNotFound)?;
+
     report(
         progress,
         ImportProgress {
@@ -94,13 +220,7 @@ pub fn import_tmx(
     let mut all_tus: Vec<TranslationUnit> = Vec::with_capacity(total);
 
     for (i, tu) in parsed.units.iter().enumerate() {
-        all_tus.push(TranslationUnit::new(
-            tm_id,
-            LanguageCode::new_unchecked(&tu.source_lang),
-            LanguageCode::new_unchecked(&tu.target_lang),
-            tu.source.clone(),
-            tu.target.clone(),
-        ));
+        all_tus.push(imported_unit(tm_id, tu)?);
 
         // Report progress every BATCH_SIZE units
         if (i + 1) % BATCH_SIZE == 0 || i + 1 == total {
@@ -127,25 +247,9 @@ pub fn import_tmx(
         },
     );
 
-    let repo = TmRepository::new(db);
-
-    // Insert in batches with progress
-    let mut inserted = 0;
-    for chunk in all_tus.chunks(BATCH_SIZE) {
-        repo.bulk_insert_tus(chunk)?;
-        inserted += chunk.len();
-
-        let percentage = (50.0 + (inserted as f64 / total as f64 * 50.0)) as u8; // 50-100%
-        report(
-            progress,
-            ImportProgress {
-                processed: inserted,
-                total,
-                percentage,
-                message: format!("Inserted {} of {} units...", inserted, total),
-            },
-        );
-    }
+    // One transaction for the entire parsed import: validation or a late
+    // insertion failure must not leave a seemingly successful partial memory.
+    repo.bulk_insert_tus(&all_tus)?;
 
     report(
         progress,
@@ -165,38 +269,348 @@ pub fn export_tmx(db: &Database, tm_id: Uuid, path: &Path) -> Result<(), TmxIoEr
     let repo = TmRepository::new(db);
     let tm = repo.get_tm(&tm_id)?.ok_or(TmxIoError::TmNotFound)?;
 
-    // Get all TUs (simplified - would need pagination for large TMs)
-    let tus = repo.get_tus_for_fuzzy(
-        &[tm_id],
-        tm.source_lang.as_str(),
-        tm.target_lang.as_str(),
-        0,
-        100000,
-    )?;
-
+    if tm.tm_type == TmType::Master {
+        return Err(TmxIoError::ExportForbidden);
+    }
+    let (tm, tus) = repo
+        .export_snapshot(&tm_id)?
+        .ok_or(TmxIoError::TmNotFound)?;
+    // Recheck policy from the same snapshot as the units, even if a future
+    // policy-update API is introduced between the initial check and this read.
+    if tm.tm_type == TmType::Master {
+        return Err(TmxIoError::ExportForbidden);
+    }
+    // A mixed-direction memory cannot label every TU with the container's
+    // source. TMX *all* makes each TU's first TUV its source.
+    let source_lang = if tus.iter().any(|tu| {
+        !tu.source_lang
+            .as_str()
+            .eq_ignore_ascii_case(tm.source_lang.as_str())
+    }) {
+        "*all*".to_string()
+    } else {
+        tm.source_lang.to_string()
+    };
     let parsed_tm = ParsedTm {
         units: tus
             .iter()
-            .map(|tu| ParsedTu {
-                source: tu.source.clone(),
-                target: tu.target.clone(),
-                source_lang: tu.source_lang.to_string(),
-                target_lang: tu.target_lang.to_string(),
-                creation_date: Some(tu.created_at.to_rfc3339()),
-                created_by: tu.created_by.clone(),
-                change_date: Some(tu.modified_at.to_rfc3339()),
-                properties: std::collections::HashMap::new(),
-            })
-            .collect(),
-        source_lang: Some(tm.source_lang.to_string()),
+            .map(exported_unit)
+            .collect::<Result<Vec<_>, _>>()?,
+        source_lang: Some(source_lang.clone()),
         target_lang: Some(tm.target_lang.to_string()),
         metadata: TmMetadata {
             creation_tool: Some("HouseCat".to_string()),
-            src_lang: Some(tm.source_lang.to_string()),
+            src_lang: Some(source_lang),
             ..Default::default()
         },
     };
-
-    TmxParser::new().write_file(path, &parsed_tm)?;
+    // Stage in the destination directory, flush/sync, then atomically replace.
+    // No failed serialization/write may truncate an existing client artifact.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    TmxParser::new().write_to(staged.as_file_mut(), &parsed_tm)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TranslationMemory;
+
+    fn memory(db: &Database, master: bool) -> TranslationMemory {
+        let mut tm = TranslationMemory::new_master(
+            "Export fixture".into(),
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+        );
+        if !master {
+            tm.tm_type = TmType::Project;
+        }
+        TmRepository::new(db).create_tm(&tm).unwrap();
+        tm
+    }
+
+    #[test]
+    fn protected_export_never_creates_or_replaces_an_artifact() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, true);
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("memory.tmx");
+        assert!(matches!(
+            export_tmx(&db, tm.id, &output),
+            Err(TmxIoError::ExportForbidden)
+        ));
+        assert!(!output.exists());
+        std::fs::write(&output, b"original artifact").unwrap();
+        assert!(matches!(
+            export_tmx(&db, tm.id, &output),
+            Err(TmxIoError::ExportForbidden)
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"original artifact");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exported_metadata_restores_context_voice_and_provenance_with_new_local_identity() {
+        let db = Database::in_memory().unwrap();
+        let original = memory(&db, false);
+        let destination = memory(&db, false);
+        let repo = TmRepository::new(&db);
+        let mut tu = TranslationUnit::with_context(
+            original.id,
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            "Hello <friend>".into(),
+            "こんにちは & 世界".into(),
+            Some("previous".into()),
+            Some("next".into()),
+        );
+        tu.created_by = Some("translator & reviewer".into());
+        tu.origin = Some("game/dialogue.lua".into());
+        tu.quality = Some(5);
+        tu.usage_count = 7;
+        tu.last_used_at = Some(tu.created_at);
+        tu.voice_character_key = Some("miyako".into());
+        tu.voice_phase_key = Some("act-2".into());
+        tu.metadata.tags = vec!["approved".into()];
+        tu.metadata
+            .properties
+            .insert("custom".into(), "value & < >".into());
+        // Even a colliding user key survives inside the versioned metadata.
+        tu.metadata
+            .properties
+            .insert(PORTABLE_PROPERTY.into(), "user value".into());
+        repo.add_tu(&tu).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("memory.tmx");
+        export_tmx(&db, original.id, &output).unwrap();
+        assert_eq!(import_tmx(&db, destination.id, &output, None).unwrap(), 1);
+        let (_, imported) = repo.export_snapshot(&destination.id).unwrap().unwrap();
+        let mut actual = serde_json::to_value(&imported[0]).unwrap();
+        let expected = serde_json::to_value(&tu).unwrap();
+        assert_ne!(imported[0].id, tu.id);
+        actual["id"] = expected["id"].clone();
+        actual["tm_id"] = expected["tm_id"].clone();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn malformed_late_metadata_does_not_partially_import() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("broken.tmx");
+        std::fs::write(&input, r#"<tmx version="1.4"><header srclang="en"/><body>
+          <tu><tuv xml:lang="en"><seg>first</seg></tuv><tuv xml:lang="ja"><seg>one</seg></tuv></tu>
+          <tu><prop type="x-housecat:unit-v1">not-json</prop><tuv xml:lang="en"><seg>second</seg></tuv><tuv xml:lang="ja"><seg>two</seg></tuv></tu>
+        </body></tmx>"#).unwrap();
+        assert!(import_tmx(&db, tm.id, &input, None).is_err());
+        assert!(TmRepository::new(&db)
+            .export_snapshot(&tm.id)
+            .unwrap()
+            .unwrap()
+            .1
+            .is_empty());
+    }
+
+    #[test]
+    fn empty_import_rejects_a_missing_destination_memory() {
+        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("empty.tmx");
+        std::fs::write(
+            &input,
+            r#"<tmx version="1.4"><header srclang="en"/><body></body></tmx>"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            import_tmx(&db, Uuid::new_v4(), &input, None),
+            Err(TmxIoError::TmNotFound)
+        ));
+    }
+
+    #[test]
+    fn export_includes_more_than_search_limit_and_all_unit_languages() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let units: Vec<_> = (0..100_001)
+            .map(|n| {
+                TranslationUnit::new(
+                    tm.id,
+                    LanguageCode::new_unchecked(if n == 100_000 { "fr" } else { "en" }),
+                    LanguageCode::new_unchecked("ja"),
+                    format!("source-{n}"),
+                    format!("target-{n}"),
+                )
+            })
+            .collect();
+        TmRepository::new(&db).bulk_insert_tus(&units).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("large.tmx");
+        export_tmx(&db, tm.id, &output).unwrap();
+        // Independent event-level count, not HouseCat's own projection parser.
+        let mut reader = quick_xml::Reader::from_file(&output).unwrap();
+        let mut buf = Vec::new();
+        let mut count = 0;
+        loop {
+            match reader.read_event_into(&mut buf).unwrap() {
+                quick_xml::events::Event::Start(e) if e.name().as_ref() == b"tu" => count += 1,
+                quick_xml::events::Event::Eof => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        assert_eq!(count, 100_001);
+        let destination = memory(&db, false);
+        assert_eq!(
+            import_tmx(&db, destination.id, &output, None).unwrap(),
+            100_001
+        );
+        let (restored, imported) = TmRepository::new(&db)
+            .export_snapshot(&destination.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.entry_count, 100_001);
+        let contents = |rows: &[TranslationUnit]| -> std::collections::HashSet<_> {
+            rows.iter()
+                .map(|tu| {
+                    (
+                        tu.source.clone(),
+                        tu.target.clone(),
+                        tu.source_lang.to_string(),
+                        tu.target_lang.to_string(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(contents(&imported), contents(&units));
+        assert_eq!(
+            imported
+                .iter()
+                .map(|tu| tu.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            100_001
+        );
+    }
+
+    #[test]
+    fn failed_publish_removes_staged_file_and_preserves_destination() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("existing-directory");
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(output.join("sentinel"), b"original").unwrap();
+        assert!(export_tmx(&db, tm.id, &output).is_err());
+        assert_eq!(std::fs::read(output.join("sentinel")).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn mixed_directions_and_regional_variants_roundtrip_without_reversal_or_loss() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let destination = memory(&db, false);
+        let repo = TmRepository::new(&db);
+        let units = vec![
+            TranslationUnit::new(
+                tm.id,
+                LanguageCode::new_unchecked("fr"),
+                LanguageCode::new_unchecked("en"),
+                "bonjour".into(),
+                "hello".into(),
+            ),
+            TranslationUnit::new(
+                tm.id,
+                LanguageCode::new_unchecked("en-US"),
+                LanguageCode::new_unchecked("en-GB"),
+                "color".into(),
+                "colour".into(),
+            ),
+        ];
+        repo.bulk_insert_tus(&units).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixed.tmx");
+        export_tmx(&db, tm.id, &path).unwrap();
+        assert_eq!(import_tmx(&db, destination.id, &path, None).unwrap(), 2);
+        let (_, imported) = repo.export_snapshot(&destination.id).unwrap().unwrap();
+        for expected in units {
+            assert!(imported.iter().any(|u| u.source == expected.source
+                && u.target == expected.target
+                && u.source_lang == expected.source_lang
+                && u.target_lang == expected.target_lang));
+        }
+    }
+
+    #[test]
+    fn unknown_portable_or_corrupt_stored_metadata_fails_without_data_loss() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let repo = TmRepository::new(&db);
+        let tu = TranslationUnit::new(
+            tm.id,
+            LanguageCode::new_unchecked("en"),
+            LanguageCode::new_unchecked("ja"),
+            "source".into(),
+            "target".into(),
+        );
+        let mut parsed = exported_unit(&tu).unwrap();
+        let mut portable: serde_json::Value =
+            serde_json::from_str(&parsed.properties[PORTABLE_PROPERTY]).unwrap();
+        portable["metadata"]["future_field"] = serde_json::json!("must survive");
+        parsed
+            .properties
+            .insert(PORTABLE_PROPERTY.into(), portable.to_string());
+        assert!(imported_unit(tm.id, &parsed).is_err());
+        repo.add_tu(&tu).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.tmx");
+        std::fs::write(&path, b"original artifact").unwrap();
+        for invalid in ["not-json", r#"{"future_field":"must survive"}"#] {
+            db.get()
+                .unwrap()
+                .execute(
+                    "UPDATE translation_units SET metadata = ? WHERE id = ?",
+                    rusqlite::params![invalid, tu.id.to_string()],
+                )
+                .unwrap();
+            assert!(export_tmx(&db, tm.id, &path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"original artifact");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn late_sql_insert_failure_rolls_back_units_and_entry_count() {
+        let db = Database::in_memory().unwrap();
+        let tm = memory(&db, false);
+        let repo = TmRepository::new(&db);
+        db.get()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE INSERT ON translation_units
+            WHEN NEW.source = 'source-500' BEGIN SELECT RAISE(FAIL, 'injected late failure'); END;",
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("two.tmx");
+        // Row 501 fails after the old 500-row first batch would have committed.
+        let mut xml = String::from(r#"<tmx><header srclang="en"/><body>"#);
+        for n in 0..501 {
+            xml.push_str(&format!(r#"<tu><tuv xml:lang="en"><seg>source-{n}</seg></tuv><tuv xml:lang="ja"><seg>target-{n}</seg></tuv></tu>"#));
+        }
+        xml.push_str("</body></tmx>");
+        std::fs::write(&path, xml).unwrap();
+        assert!(import_tmx(&db, tm.id, &path, None).is_err());
+        let (current, units) = repo.export_snapshot(&tm.id).unwrap().unwrap();
+        assert_eq!(current.entry_count, 0);
+        assert!(units.is_empty());
+    }
 }

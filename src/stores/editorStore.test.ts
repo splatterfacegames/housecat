@@ -3,7 +3,10 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/ui/Toast';
 import { projectApi, segmentApi, SegmentRevisionConflict } from '../lib/api';
-import { useEditorStore } from './editorStore';
+import { batchEditApi } from '../lib/batchEditApi';
+import type { BatchEditOutcome, BatchEditReceipt, BatchRecoveryState, BatchSegmentEditRequest, GridPropagationRequest, RecoverableBatchRequest, RecoveredPropagation, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
+import type { SegmentSnapshot } from '../types/operation';
+import { registerEditorNativeBindingProvider, settleEditorCloseWrites, settleEditorWrites, useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
 import { useTmStore } from './tmStore';
@@ -11,21 +14,240 @@ import { TargetEditor } from '../components/editor/TargetEditor';
 import type { Segment } from '../types';
 import { registerEditorAuthority } from '../lib/editorAuthority';
 import { createStoreNativeWorkspaceDomain } from '../lib/nativeWorkspace';
+import { getPropagationUndoCandidate } from '../lib/propagationUndo';
+import recoveryCoreFixtures from '../../tests/fixtures/recovery-core-fixtures.json';
+
+const emittedRecoveryFixtures = recoveryCoreFixtures as unknown as {
+  artifact: 'housecat-core-recovery-fixtures';
+  cases: Array<{
+    id: string;
+    operation_id: string;
+    pending_recovery: BatchRecoveryState;
+    resumed_outcome: import('../types/batchOperation').BatchEditOutcome;
+    completed_recovery: BatchRecoveryState;
+    acknowledgement: { operation_id: string; acknowledged_at: string };
+    after_ack_recovery: BatchRecoveryState;
+  }>;
+  latest_propagation_lifecycle_cases: Array<{
+    id: string;
+    recovery: BatchRecoveryState;
+  }>;
+};
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null });
 const toIdentityForTest = (segment: Segment) => ({ projectId: segment.project_id, fileId: segment.file_id, segmentId: segment.id });
+const batchReceipts = new Map<string, BatchEditReceipt>();
+const toSnapshot = (segment: Segment, revision = segment.revision): SegmentSnapshot => ({
+  segment_id: segment.id,
+  revision,
+  target: segment.target,
+  status: segment.status,
+  locked: segment.locked,
+  staged: segment.staged,
+  notes: segment.notes,
+  match_info: segment.match_info,
+  voice: {
+    speaker_raw: segment.speaker_raw,
+    speaker_id: segment.speaker_id,
+    speaker_source: segment.speaker_source,
+    phase_id: segment.phase_id,
+    phase_source: segment.phase_source,
+  },
+  modified_by: segment.modified_by,
+});
+const mergeSnapshotForTest = (segment: Segment, snapshot: SegmentSnapshot): Segment => ({
+  ...segment,
+  target: snapshot.target,
+  status: snapshot.status,
+  locked: snapshot.locked,
+  staged: snapshot.staged,
+  notes: snapshot.notes,
+  match_info: snapshot.match_info,
+  speaker_raw: snapshot.voice.speaker_raw,
+  speaker_id: snapshot.voice.speaker_id,
+  speaker_source: snapshot.voice.speaker_source,
+  phase_id: snapshot.voice.phase_id,
+  phase_source: snapshot.voice.phase_source,
+  revision: snapshot.revision,
+  modified_by: snapshot.modified_by,
+});
+
+const appliedBatchResponse = (request: BatchSegmentEditRequest, rows = useEditorStore.getState().segments) => {
+  const changes: SegmentChangeReceipt[] = request.changes.map(change => {
+    const row = rows.find(segment => segment.id === change.segment_id)!;
+    const before = toSnapshot(row, change.expected_revision);
+    const target = (change.patch.target as { set: string }).set;
+    const status = (change.patch.status as { set: Segment['status'] }).set;
+    const changed = before.target !== target || before.status !== status;
+    return {
+      segment_id: row.id,
+      changed,
+      before,
+      after: changed
+        ? { ...before, target, status, revision: before.revision + 1, modified_by: 'desktop:local' }
+        : before,
+    };
+  });
+  const receipt = { changes };
+  batchReceipts.set(request.operation_id, receipt);
+  return { operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id, value: receipt } } } as const;
+};
+
+const appliedUndoResponse = (request: UndoSegmentBatchRequest) => {
+  const original = batchReceipts.get(request.original_operation_id)!;
+  const changes = original.changes.filter(change => change.changed).map(change => ({
+    segment_id: change.segment_id,
+    changed: true,
+    before: change.after,
+    after: {
+      ...change.before,
+      revision: change.after.revision + 1,
+      modified_by: 'desktop:local',
+    },
+  }));
+  return { operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id, value: { changes } } } } as const;
+};
+
+const appliedGridResponse = (request: GridPropagationRequest, rows = useEditorStore.getState().segments) => {
+  const changes = request.groups.flatMap(group => group.targets.map(target => {
+    const row = rows.find(segment => segment.id === target.segment_id && segment.file_id === target.file_id)!;
+    const donor = rows.find(segment => segment.id === group.donor_segment_id && segment.file_id === group.donor_file_id)!;
+    const before = toSnapshot(row, target.expected_revision);
+    return {
+      segment_id: row.id,
+      changed: true,
+      before,
+      after: { ...before, target: donor.target, status: 'draft' as const, revision: before.revision + 1, modified_by: 'desktop:local' },
+    };
+  }));
+  const receipt = { changes };
+  batchReceipts.set(request.operation_id, receipt);
+  return { operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id, value: receipt } } } as const;
+};
+
+const RECOVERY_PROJECT = '10000000-0000-4000-8000-000000000001';
+const RECOVERY_FILE = '20000000-0000-4000-8000-000000000001';
+const RECOVERY_DONOR = '30000000-0000-4000-8000-000000000001';
+const RECOVERY_TARGET = '30000000-0000-4000-8000-000000000002';
+const RECOVERY_OPERATION = '40000000-0000-4000-8000-000000000001';
+const RECOVERY_UNDO = '40000000-0000-4000-8000-000000000002';
+const RECOVERY_BINDING = {
+  app_id: 'housecat', project_id: RECOVERY_PROJECT, session_id: 'recovery-session', window_id: 'main', generation: 7,
+} as const;
+
+const recoverySegment = (id: string, target = '', revision = 0): Segment => ({
+  ...seg('s1', target),
+  id,
+  file_id: RECOVERY_FILE,
+  project_id: RECOVERY_PROJECT,
+  source: id === RECOVERY_DONOR ? 'Shared source' : 'Shared source',
+  revision,
+});
+
+const canonicalDirectRecoveryRequest = (changes: BatchSegmentEditRequest['changes'] = [{
+  segment_id: RECOVERY_TARGET,
+  expected_revision: 0,
+  patch: {
+    target: { set: 'Recovered' }, status: { set: 'draft' }, notes: 'keep', locked: 'keep', match_info: 'keep', voice: 'keep',
+  },
+}]): RecoverableBatchRequest => ({
+  kind: 'direct',
+  request: {
+    operation_id: RECOVERY_OPERATION,
+    actor_id: 'desktop:local',
+    project_id: RECOVERY_PROJECT,
+    intent: {
+      kind: 'propagation', source_segment_id: RECOVERY_DONOR, source_expected_revision: 0, scope_file_id: RECOVERY_FILE,
+    },
+    changes,
+  },
+});
+
+const recoveredDirectReceipt = (): BatchEditReceipt => {
+  const before = toSnapshot(recoverySegment(RECOVERY_TARGET), 0);
+  return { changes: [{
+    segment_id: RECOVERY_TARGET,
+    changed: true,
+    before,
+    after: { ...before, target: 'Recovered', status: 'draft', revision: 1, modified_by: 'desktop:local' },
+  }] };
+};
+
+const recoveryAppliedOutcome = () => ({
+  applied: { operation_id: RECOVERY_OPERATION, value: recoveredDirectReceipt() },
+} as const);
+
+const recoveredLatest = (undoState: RecoveredPropagation['undo_state'] = { state: 'ready' }): RecoveredPropagation => ({
+  operation_id: RECOVERY_OPERATION,
+  kind: 'direct',
+  project_id: RECOVERY_PROJECT,
+  scope_file_id: RECOVERY_FILE,
+  donors: [{ project_id: RECOVERY_PROJECT, file_id: RECOVERY_FILE, segment_id: RECOVERY_DONOR }],
+  targets: [{ project_id: RECOVERY_PROJECT, file_id: RECOVERY_FILE, segment_id: RECOVERY_TARGET }],
+  receipt: recoveredDirectReceipt(),
+  undo_state: undoState,
+});
+
+function installRecoverySelection(rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)]): void {
+  useProjectStore.setState({
+    currentProject: { id: RECOVERY_PROJECT } as never,
+    currentFile: { id: RECOVERY_FILE, project_id: RECOVERY_PROJECT } as never,
+    files: [],
+    isTransitioning: false,
+  });
+  const current = rows[0] ?? null;
+  useEditorStore.setState({
+    segments: rows,
+    filteredSegments: rows,
+    currentSegment: current,
+    currentSegmentIndex: current ? 0 : -1,
+    editingTarget: current?.target ?? '',
+    isDirty: false,
+    committedConflict: null,
+  });
+  vi.spyOn(segmentApi, 'listByFile').mockResolvedValue(rows);
+}
+
+function retainedDirectRecoveryOperation() {
+  const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+  const target = recoverySegment(RECOVERY_TARGET);
+  const canonical = canonicalDirectRecoveryRequest();
+  const { actor_id: _actorId, ...request } = canonical.request;
+  return {
+    signature: 'retained', request, sourceSnapshot: donor, targetSnapshots: [target], affectedKeys: [],
+    selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+    sourceIdentity: toIdentityForTest(donor), targetIdentities: [toIdentityForTest(target)],
+    operationToken: 'retained-operation', uncertain: true,
+  };
+}
 
 describe('editor store', () => {
   let releaseAuthority: () => void;
+  let releaseNativeBinding: () => void;
   beforeEach(() => {
     releaseAuthority = registerEditorAuthority({ canEdit: () => true, canSave: () => true });
+    releaseNativeBinding = registerEditorNativeBindingProvider(() => ({
+      app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: 1,
+    }));
     useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, currentSegmentIndex: 0, editingTarget: '', isDirty: false, error: null, committedConflict: null, segmentContext: null, segmentContextRequest: null, selectionGeneration: 0, selectionToken: 'selection-0', selectionOwnerToken: 'selection-0', navigationHistory: [], navigationHistoryIndex: -1 });
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null, files: [], isTransitioning: false });
     useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, go_to_next_untranslated_after_confirm: true } });
     vi.restoreAllMocks();
+    batchReceipts.clear();
+    useEditorStore.setState({ pendingPropagationOperation: null, pendingGridPropagationOperation: null,
+      pendingUndoOperation: null, lastPropagation: null, batchRecovery: { phase: 'idle' } });
+    vi.spyOn(batchEditApi, 'applySegmentBatch').mockImplementation(async request => appliedBatchResponse(request));
+    vi.spyOn(batchEditApi, 'applyGridPropagation').mockImplementation(async request => appliedGridResponse(request));
+    vi.spyOn(batchEditApi, 'undoSegmentBatch').mockImplementation(async request => appliedUndoResponse(request));
+    vi.spyOn(batchEditApi, 'discoverBatchRecovery').mockResolvedValue({ unacknowledged: [], latest_propagation: null });
+    vi.spyOn(batchEditApi, 'resumeBatchOperation').mockRejectedValue(new Error('unexpected recovery resume'));
+    vi.spyOn(batchEditApi, 'acknowledgeBatchOperation').mockImplementation(async request => ({
+      operation_id: request.operation_id,
+      acknowledged_at: '2026-09-08T00:00:00Z',
+    }));
     invoke.mockReset();
     invoke.mockImplementation((command: string) => {
       if (command === 'record_backend_failure') return Promise.resolve();
@@ -34,7 +256,7 @@ describe('editor store', () => {
   });
 
   afterEach(() => {
-    cleanup(); releaseAuthority();
+    cleanup(); releaseNativeBinding(); releaseAuthority();
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
@@ -823,7 +1045,14 @@ describe('editor store', () => {
     const result = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
 
     expect(result.targetSegmentIds).toEqual(['s2']);
-    expect(segmentApi.updateTarget).toHaveBeenCalledWith('s2', 'shared translation', 'draft', expect.anything());
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: 'p',
+      intent: expect.objectContaining({ source_segment_id: 's1', scope_file_id: null }),
+      changes: [expect.objectContaining({
+        segment_id: 's2',
+        patch: { target: { set: 'shared translation' }, status: { set: 'draft' } },
+      })],
+    }), expect.objectContaining({ app_id: 'housecat', project_id: 'p' }));
   });
 
   it('keeps propagation file-scoped when a file is active', async () => {
@@ -849,8 +1078,466 @@ describe('editor store', () => {
 
     const result = await useEditorStore.getState().batchPropagate();
 
-    expect(result.propagated).toBe(1);
-    expect(segmentApi.updateTarget).toHaveBeenCalledWith('s2', 'shared translation', 'draft', expect.anything());
+    expect(result).toMatchObject({ propagated: 1, operationId: expect.any(String), outcome: { kind: 'applied' } });
+    expect(batchEditApi.applyGridPropagation).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: 'p', scope_file_id: null,
+      groups: [expect.objectContaining({
+        donor_file_id: 'file-a', donor_segment_id: 's1', donor_expected_source: 'Shared',
+        targets: [{ file_id: 'file-b', segment_id: 's2', expected_revision: 0 }],
+      })],
+    }), expect.objectContaining({ app_id: 'housecat', project_id: 'p' }));
+    expect(segmentApi.updateTarget).not.toHaveBeenCalled();
+  });
+
+  it('dispatches two donor groups and three targets as one ordered grid request', async () => {
+    const donorA = { ...seg('s1', 'ja-A'), file_id: 'fa', source: 'Open file', revision: 4 };
+    const targetB = { ...seg('s2'), file_id: 'fa', source: 'Open file', revision: 7 };
+    const targetC = { ...seg('s3'), file_id: 'fb', source: 'Open file', revision: 8 };
+    const donorX = { ...seg('s4', 'ja-X'), file_id: 'fb', source: 'Save file', revision: 2 };
+    const targetY = { ...seg('s5'), file_id: 'fb', source: 'Save file', revision: 3 };
+    const rows = [donorA, targetB, targetC, donorX, targetY];
+    const updateTarget = vi.spyOn(segmentApi, 'updateTarget');
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donorA, editingTarget: donorA.target, isDirty: false });
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(batchEditApi.applyGridPropagation).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0]).toMatchObject({
+      project_id: 'p', scope_file_id: null,
+      groups: [
+        { donor_file_id: 'fa', donor_segment_id: 's1', donor_expected_revision: 4, donor_expected_source: 'Open file',
+          targets: [{ file_id: 'fa', segment_id: 's2', expected_revision: 7 }, { file_id: 'fb', segment_id: 's3', expected_revision: 8 }] },
+        { donor_file_id: 'fb', donor_segment_id: 's4', donor_expected_revision: 2, donor_expected_source: 'Save file',
+          targets: [{ file_id: 'fb', segment_id: 's5', expected_revision: 3 }] },
+      ],
+    });
+    expect(result).toMatchObject({ propagated: 3, skipped: 0, failed: 0, outcome: { kind: 'applied' } });
+    expect(result.donorIdentities).toEqual([toIdentityForTest(donorA), toIdentityForTest(donorX)]);
+    expect(result.targetIdentities).toEqual([toIdentityForTest(targetB), toIdentityForTest(targetC), toIdentityForTest(targetY)]);
+    expect(useEditorStore.getState().segments.find(row => row.id === 's1')).toEqual(donorA);
+    expect(useEditorStore.getState().segments.find(row => row.id === 's4')).toEqual(donorX);
+    expect(updateTarget).not.toHaveBeenCalled();
+  });
+
+  it('publishes rich across-file receipts and undoes the complete grid with its original operation ID', async () => {
+    const donorA = { ...seg('s1', 'ja-A'), file_id: 'fa', source: 'Open', revision: 4 };
+    const targetB = { ...seg('s2'), file_id: 'fb', source: 'Open', revision: 7, staged: true,
+      notes: [{ id: 'note-b', content: 'Keep B', author: null, created_at: '', note_type: 'instruction' as const }],
+      speaker_raw: 'B speaker', speaker_source: 'parser' as const };
+    const donorX = { ...seg('s3', 'ja-X'), file_id: 'fc', source: 'Save', revision: 2 };
+    const targetY = { ...seg('s4'), file_id: 'fd', source: 'Save', revision: 3,
+      notes: [{ id: 'note-y', content: 'Keep Y', author: null, created_at: '', note_type: 'warning' as const }] };
+    const rows = [donorA, targetB, donorX, targetY];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: targetB, editingTarget: '', isDirty: false });
+
+    const result = await useEditorStore.getState().batchPropagate();
+    const operationId = result.operationId!;
+    expect(useEditorStore.getState().segments.find(row => row.id === 's2')).toMatchObject({
+      target: 'ja-A', status: 'draft', revision: 8, staged: true, notes: targetB.notes, speaker_raw: 'B speaker',
+    });
+    expect(useEditorStore.getState().segments.find(row => row.id === 's4')).toMatchObject({
+      target: 'ja-X', status: 'draft', revision: 4, notes: targetY.notes,
+    });
+
+    await useEditorStore.getState().undoLastPropagation(result);
+
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1);
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ original_operation_id: operationId }),
+      expect.objectContaining({ app_id: 'housecat', project_id: 'p' }),
+    );
+    expect(useEditorStore.getState().segments.find(row => row.id === 's2')).toMatchObject({
+      target: '', revision: 9, staged: true, notes: targetB.notes, speaker_raw: 'B speaker',
+    });
+    expect(useEditorStore.getState().segments.find(row => row.id === 's4')).toMatchObject({ target: '', revision: 5, notes: targetY.notes });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('keeps every grid target and the undo record when exact undo conflicts', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const targetB = { ...seg('s2'), source: 'Shared' };
+    const targetC = { ...seg('s3'), source: 'Shared' };
+    const rows = [donor, targetB, targetC];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    const applied = await useEditorStore.getState().batchPropagate();
+    const after = useEditorStore.getState().segments;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => ({
+      operation_id: request.operation_id, outcome: { conflict: { entity_ids: ['s2'] } },
+    }));
+
+    const undoOutcome = await useEditorStore.getState().undoLastPropagation(applied);
+
+    expect(undoOutcome?.outcome).toEqual({ conflict: { entity_ids: ['s2'] } });
+    expect(useEditorStore.getState().segments).toEqual(after);
+    expect(useEditorStore.getState().lastPropagation).toBe(applied);
+    expect(useEditorStore.getState().error).toContain('changed');
+  });
+
+  it.each([
+    ['conflict', { conflict: { entity_ids: ['s2'] as string[] } }, { kind: 'conflict', entityIds: ['s2'] }],
+    ['rejected', { rejected: { code: 'source_mismatch', message: 'source mismatch' } },
+      { kind: 'rejected', code: 'source_mismatch', message: 'source mismatch' }],
+  ] as const)('reports a deterministic grid %s without speculative state', async (_label, outcome, expected) => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => ({ operation_id: request.operation_id, outcome }));
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result).toMatchObject({ operationId: expect.any(String), propagated: 0, failed: 1, outcome: expected });
+    expect(useEditorStore.getState().segments[1]).toEqual(target);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+  });
+
+  it('keeps transport and malformed grid outcomes uncertain with the exact durable request', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+    const lost = await useEditorStore.getState().batchPropagate();
+    const exactRequest = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    expect(lost).toMatchObject({ operationId: exactRequest.operation_id, failed: 1, outcome: { kind: 'uncertain' } });
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ request: exactRequest, phase: 'uncertain' });
+
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => ({
+      operation_id: request.operation_id,
+      outcome: { applied: { operation_id: request.operation_id, value: { changes: [] } } },
+    }));
+    const malformed = await useEditorStore.getState().batchPropagate();
+    expect(malformed).toMatchObject({ operationId: exactRequest.operation_id, failed: 1, outcome: { kind: 'uncertain' } });
+    expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![0]).toEqual(exactRequest);
+    expect(useEditorStore.getState().segments[1]).toEqual(target);
+  });
+
+  it.each([
+    ['missing response', () => undefined],
+    ['null response', () => null],
+    ['missing outcome', (request: GridPropagationRequest) => ({ operation_id: request.operation_id })],
+    ['null outcome', (request: GridPropagationRequest) => ({ operation_id: request.operation_id, outcome: null })],
+    ['empty outcome', (request: GridPropagationRequest) => ({ operation_id: request.operation_id, outcome: {} })],
+    ['missing applied value', (request: GridPropagationRequest) => ({
+      operation_id: request.operation_id, outcome: { applied: { operation_id: request.operation_id } },
+    })],
+    ['missing changes', (request: GridPropagationRequest) => ({
+      operation_id: request.operation_id,
+      outcome: { applied: { operation_id: request.operation_id, value: {} } },
+    })],
+    ['null changes', (request: GridPropagationRequest) => ({
+      operation_id: request.operation_id,
+      outcome: { applied: { operation_id: request.operation_id, value: { changes: null } } },
+    })],
+    ['multiple outcomes', (request: GridPropagationRequest) => {
+      const response = appliedGridResponse(request);
+      return { ...response, outcome: { ...response.outcome, conflict: { entity_ids: ['s2'] } } };
+    }],
+  ])('retains the exact uncertain request for a %s', async (_label, malformed) => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => malformed(request) as never);
+
+    const result = await useEditorStore.getState().batchPropagate();
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+
+    expect(result).toMatchObject({ operationId: request.operation_id, propagated: 0, failed: 1, outcome: { kind: 'uncertain' } });
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ request, phase: 'uncertain' });
+    expect(useEditorStore.getState().segments).toEqual([donor, target]);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('validates every snapshot before publishing any part of an applied receipt', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const targetB = { ...seg('s2'), source: 'Shared' };
+    const targetC = { ...seg('s3'), source: 'Shared' };
+    const rows = [donor, targetB, targetC];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => {
+      const response = appliedGridResponse(request, rows);
+      const later = response.outcome.applied.value.changes[1]!;
+      response.outcome.applied.value.changes[1] = { ...later, after: { ...later.after, revision: -1 } };
+      return response;
+    });
+
+    const result = await useEditorStore.getState().batchPropagate();
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+
+    expect(result.outcome.kind).toBe('uncertain');
+    expect(useEditorStore.getState().segments).toEqual(rows);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ request, phase: 'uncertain' });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('accepts canonical snapshot objects whose nested keys arrive in a different order', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = {
+      ...seg('s2'), source: 'Shared', speaker_raw: 'Narrator', speaker_id: 'speaker-1',
+      speaker_source: 'manual' as const, phase_id: 'phase-1', phase_source: 'manual' as const,
+      notes: [{ id: 'note-1', content: 'Keep this', author: 'reviewer', created_at: '2026-09-08', note_type: 'context' as const }],
+      match_info: {
+        match_type: 'fuzzy' as const, match_percentage: 87, tu_id: 'tu-1', tm_id: 'tm-1',
+        from_client_tm: true, original_source: 'Shared',
+      },
+    };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor,
+      editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => {
+      const response = appliedGridResponse(request, [donor, target]);
+      const change = response.outcome.applied.value.changes[0]!;
+      change.after = {
+        ...change.after,
+        notes: change.after.notes.map(note => ({
+          note_type: note.note_type, created_at: note.created_at, author: note.author, content: note.content, id: note.id,
+        })),
+        match_info: change.after.match_info && {
+          original_source: change.after.match_info.original_source,
+          from_client_tm: change.after.match_info.from_client_tm,
+          tm_id: change.after.match_info.tm_id,
+          tu_id: change.after.match_info.tu_id,
+          match_percentage: change.after.match_info.match_percentage,
+          match_type: change.after.match_info.match_type,
+        },
+        voice: {
+          phase_source: change.after.voice.phase_source,
+          phase_id: change.after.voice.phase_id,
+          speaker_source: change.after.voice.speaker_source,
+          speaker_id: change.after.voice.speaker_id,
+          speaker_raw: change.after.voice.speaker_raw,
+        },
+      };
+      return response;
+    });
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result.outcome.kind).toBe('applied');
+    expect(useEditorStore.getState().segments[1]).toMatchObject({ id: 's2', target: 'translation', revision: 1 });
+    expect(useEditorStore.getState().lastPropagation).toBe(result);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+  });
+
+  it.each([-1, 1.5, 256])('rejects an out-of-range wire match percentage %s', async matchPercentage => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = {
+      ...seg('s2'), source: 'Shared',
+      match_info: {
+        match_type: 'fuzzy' as const, match_percentage: 87, tu_id: 'tu-1', tm_id: 'tm-1',
+        from_client_tm: false, original_source: null,
+      },
+    };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor,
+      editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => {
+      const response = appliedGridResponse(request, [donor, target]);
+      const change = response.outcome.applied.value.changes[0]!;
+      change.after = { ...change.after, match_info: { ...change.after.match_info!, match_percentage: matchPercentage } };
+      return response;
+    });
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result.outcome.kind).toBe('uncertain');
+    expect(useEditorStore.getState().segments).toEqual([donor, target]);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ phase: 'uncertain' });
+  });
+
+  it('rejects a reordered composite receipt without publishing a prefix', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const targetB = { ...seg('s2'), source: 'Shared' };
+    const targetC = { ...seg('s3'), source: 'Shared' };
+    const rows = [donor, targetB, targetC];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => {
+      const response = appliedGridResponse(request, rows);
+      response.outcome.applied.value.changes.reverse();
+      return response;
+    });
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result.outcome.kind).toBe('uncertain');
+    expect(useEditorStore.getState().segments).toEqual(rows);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ phase: 'uncertain' });
+  });
+
+  it('does not publish a late grid success into a replacement project session', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let finish!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+
+    const grid = useEditorStore.getState().batchPropagate();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    useProjectStore.setState({ currentProject: { id: 'replacement' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, error: 'replacement message' });
+    finish(appliedGridResponse(request, [donor, target]));
+    await grid;
+
+    expect(useEditorStore.getState()).toMatchObject({ segments: [], currentSegment: null, error: 'replacement message', lastPropagation: null });
+  });
+
+  it('retains an exact uncertain grid without replacing the new project error', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let reject!: (error: Error) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+
+    const grid = useEditorStore.getState().batchPropagate();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    useProjectStore.setState({ currentProject: { id: 'replacement' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [], filteredSegments: [], currentSegment: null, error: 'replacement message' });
+    reject(new Error('old transport failure'));
+    await grid;
+
+    expect(useEditorStore.getState().error).toBe('replacement message');
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ request, phase: 'uncertain' });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('ignores a late grid success after the same project is reopened', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    let session = 1;
+    vi.spyOn(useProjectStore.getState(), 'getProjectSessionToken').mockImplementation(() => session);
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let finish!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+
+    const grid = useEditorStore.getState().batchPropagate();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    session = 2;
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor,
+      editingTarget: donor.target, selectionOwnerToken: 'reopened-owner', lastPropagation: null });
+    finish(appliedGridResponse(request, [donor, target]));
+    await grid;
+
+    expect(useEditorStore.getState().segments[1]).toEqual(target);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+  });
+
+  it('returns no_targets with legacy skip counts without allocating or dispatching an operation', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const locked = { ...seg('s2'), source: 'Shared', locked: true };
+    const translated = { ...seg('s3', 'other'), source: 'Shared' };
+    const noDonorA = { ...seg('s4'), source: 'Blank group' };
+    const noDonorB = { ...seg('s5'), source: 'Blank group' };
+    const rows = [donor, locked, translated, noDonorA, noDonorB];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donor, editingTarget: donor.target, isDirty: false });
+
+    const result = await useEditorStore.getState().batchPropagate();
+
+    expect(result).toMatchObject({ operationId: null, skipped: 4, propagated: 0, failed: 0, outcome: { kind: 'no_targets' } });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+  });
+
+  it.each([
+    ['source', (donor: Segment, target: Segment) => [{ ...donor, source: 'Changed source' }, target]],
+    ['lock', (donor: Segment, target: Segment) => [donor, { ...target, locked: true }]],
+    ['empty target', (donor: Segment, target: Segment) => [donor, { ...target, target: 'filled elsewhere' }]],
+    ['external revision', (donor: Segment, target: Segment) => [donor, { ...target, revision: 99 }]],
+  ] as const)('cancels the whole queued grid when %s membership changes before IPC', async (_label, change) => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+
+    const grid = useEditorStore.getState().batchPropagate();
+    const changed = change(donor, target);
+    useEditorStore.setState({ segments: [...changed], filteredSegments: [...changed] });
+    const result = await grid;
+
+    expect(result).toMatchObject({ operationId: null, propagated: 0, failed: 1,
+      outcome: { kind: 'not_dispatched', reason: 'context_changed' } });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+  });
+
+  it('requires a live binding at entry and reacquires it after queued predecessors', async () => {
+    const donor = { ...seg('s1', 'old'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    releaseNativeBinding();
+    const unavailable = await useEditorStore.getState().batchPropagate();
+    expect(unavailable.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'authority' });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+
+    let calls = 0;
+    releaseNativeBinding = registerEditorNativeBindingProvider(() => ++calls === 1
+      ? { app_id: 'housecat', project_id: 'p', session_id: 's', window_id: 'main', generation: 1 }
+      : null);
+    const deniedLate = await useEditorStore.getState().batchPropagate();
+    expect(calls).toBe(2);
+    expect(deniedLate.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'authority' });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+  });
+
+  it('cancels before IPC when editor authority is lost after the grid is queued', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+
+    const grid = useEditorStore.getState().batchPropagate();
+    const deny = registerEditorAuthority({ canEdit: () => false, canSave: () => false });
+    try {
+      const result = await grid;
+      expect(result.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'authority' });
+      expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+    } finally { deny(); }
+  });
+
+  it('cancels a queued grid when its project session changes before dispatch', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    let session = 1;
+    vi.spyOn(useProjectStore.getState(), 'getProjectSessionToken').mockImplementation(() => session);
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+
+    const grid = useEditorStore.getState().batchPropagate();
+    session = 2;
+    const result = await grid;
+
+    expect(result.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'context_changed' });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+  });
+
+  it('cancels a queued project-wide grid when a file scope is selected before dispatch', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+
+    const grid = useEditorStore.getState().batchPropagate();
+    useProjectStore.setState({ currentFile: { id: 'f', project_id: 'p' } as never });
+    const result = await grid;
+
+    expect(result.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'context_changed' });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
   });
 
   it('reconciles confirm-all into a target selected mid-flight', async () => {
@@ -917,13 +1604,16 @@ describe('editor store', () => {
 
   it('reconciles propagation undo into canonical and current state', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
-    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const, revision: 1 };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({
       segments: [source, target], filteredSegments: [source, target], currentSegment: target,
       editingTarget: 'shared translation', isDirty: false,
-      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'shared translation', count: 1, operationToken: 'propagation-undo-test' },
+      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'shared translation', count: 1, operationToken: 'propagation-undo-test', operationId: 'propagation-op' },
     });
+    const before = toSnapshot({ ...target, target: '' }, 0);
+    const after = toSnapshot(target, 1);
+    batchReceipts.set('propagation-op', { changes: [{ segment_id: 's2', changed: true, before, after }] });
     vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue(null);
 
     await useEditorStore.getState().undoLastPropagation();
@@ -934,6 +1624,131 @@ describe('editor store', () => {
     expect(state.editingTarget).toBe('');
     expect(state.isDirty).toBe(false);
     expect(state.lastPropagation).toBeNull();
+  });
+
+  it('restores each propagated target exact target and status after undo and reload [L02 regression]', async () => {
+    const donorA = { ...seg('s1', 'shared translation'), source: 'Repeated source', status: 'reviewed' as const, revision: 4 };
+    const targetB = { ...seg('s2', 'B before propagation'), source: 'Repeated source', status: 'translated' as const, revision: 7, staged: true,
+      notes: [{ id: 'nb', content: 'B note', author: null, created_at: '', note_type: 'instruction' as const }],
+      speaker_raw: 'B speaker', speaker_source: 'parser' as const };
+    const targetC = { ...seg('s3', 'C before propagation'), source: 'Repeated source', status: 'approved' as const, revision: 11,
+      notes: [{ id: 'nc', content: 'C note', author: null, created_at: '', note_type: 'warning' as const }] };
+    const before = new Map([donorA, targetB, targetC].map(segment => [segment.id, { ...segment }]));
+    const durable = new Map<string, Segment>([donorA, targetB, targetC].map(segment => [segment.id, { ...segment }]));
+    const editableSnapshot = (segment: Segment | undefined) => segment && ({
+      id: segment.id,
+      project_id: segment.project_id,
+      file_id: segment.file_id,
+      target: segment.target,
+      status: segment.status,
+      notes: segment.notes,
+      staged: segment.staged,
+      match_info: segment.match_info,
+      speaker_raw: segment.speaker_raw,
+      speaker_source: segment.speaker_source,
+    });
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [donorA, targetB, targetC], filteredSegments: [donorA, targetB, targetC],
+      currentSegment: donorA, editingTarget: donorA.target, isDirty: false, lastPropagation: null,
+    });
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(async request => {
+      const response = appliedBatchResponse(request, Array.from(durable.values()));
+      for (const change of response.outcome.applied.value.changes) {
+        durable.set(change.segment_id, mergeSnapshotForTest(durable.get(change.segment_id)!, change.after));
+      }
+      return response;
+    });
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementation(async request => {
+      const response = appliedUndoResponse(request);
+      for (const change of response.outcome.applied.value.changes) {
+        durable.set(change.segment_id, mergeSnapshotForTest(durable.get(change.segment_id)!, change.after));
+      }
+      return response;
+    });
+    vi.spyOn(segmentApi, 'listByFile').mockImplementation(async () =>
+      [donorA.id, targetB.id, targetC.id].map(id => ({ ...durable.get(id)! })));
+
+    await useEditorStore.getState().propagateTranslation(donorA.id, [targetB.id, targetC.id]);
+    await useEditorStore.getState().undoLastPropagation();
+    await useEditorStore.getState().loadSegments('f');
+
+    expect(editableSnapshot(durable.get(donorA.id))).toEqual(editableSnapshot(before.get(donorA.id)));
+    expect(editableSnapshot(durable.get(targetB.id))).toEqual(editableSnapshot(before.get(targetB.id)));
+    expect(editableSnapshot(durable.get(targetC.id))).toEqual(editableSnapshot(before.get(targetC.id)));
+    expect(useEditorStore.getState().segments.map(editableSnapshot)).toEqual(
+      [donorA.id, targetB.id, targetC.id].map(id => editableSnapshot(before.get(id))),
+    );
+  });
+
+  it('conflicts atomically when a target is edited after propagation [L02 regression]', async () => {
+    const donorA = { ...seg('s1', 'shared translation'), source: 'Repeated source', status: 'reviewed' as const, revision: 4 };
+    const targetB = { ...seg('s2', 'B before propagation'), source: 'Repeated source', status: 'translated' as const, revision: 7 };
+    const targetC = { ...seg('s3', 'C before propagation'), source: 'Repeated source', status: 'approved' as const, revision: 11 };
+    const durable = new Map<string, Segment>([donorA, targetB, targetC].map(segment => [segment.id, { ...segment }]));
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [donorA, targetB, targetC], filteredSegments: [donorA, targetB, targetC],
+      currentSegment: donorA, editingTarget: donorA.target, isDirty: false, lastPropagation: null,
+    });
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(async request => {
+      const response = appliedBatchResponse(request, Array.from(durable.values()));
+      for (const change of response.outcome.applied.value.changes) {
+        durable.set(change.segment_id, mergeSnapshotForTest(durable.get(change.segment_id)!, change.after));
+      }
+      return response;
+    });
+    vi.spyOn(segmentApi, 'listByFile').mockImplementation(async () =>
+      [donorA.id, targetB.id, targetC.id].map(id => ({ ...durable.get(id)! })));
+
+    await useEditorStore.getState().propagateTranslation(donorA.id, [targetB.id, targetC.id]);
+    const propagatedC = { ...durable.get(targetC.id)! };
+    const externallyEditedB = {
+      ...durable.get(targetB.id)!, target: 'B second edit', status: 'reviewed' as const,
+      revision: durable.get(targetB.id)!.revision + 1,
+    };
+    durable.set(targetB.id, externallyEditedB);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementation(async request => ({
+      operation_id: request.operation_id,
+      outcome: { conflict: { entity_ids: [targetB.id] } },
+    }));
+
+    await useEditorStore.getState().undoLastPropagation();
+    const conflictError = useEditorStore.getState().error;
+    await useEditorStore.getState().loadSegments('f');
+
+    expect(durable.get(targetB.id)).toMatchObject(externallyEditedB);
+    expect(durable.get(targetC.id)).toMatchObject(propagatedC);
+    expect(useEditorStore.getState().lastPropagation).not.toBeNull();
+    expect(conflictError).toContain('changed');
+  });
+
+  it('rolls back every propagation target when one database write fails [L02 regression]', async () => {
+    const donorA = { ...seg('s1', 'shared translation'), source: 'Repeated source', status: 'reviewed' as const, revision: 4 };
+    const targetB = { ...seg('s2', 'B before propagation'), source: 'Repeated source', status: 'translated' as const, revision: 7 };
+    const targetC = { ...seg('s3', 'C before propagation'), source: 'Repeated source', status: 'approved' as const, revision: 11 };
+    const before = new Map([donorA, targetB, targetC].map(segment => [segment.id, { ...segment }]));
+    const durable = new Map<string, Segment>([donorA, targetB, targetC].map(segment => [segment.id, { ...segment }]));
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [donorA, targetB, targetC], filteredSegments: [donorA, targetB, targetC],
+      currentSegment: donorA, editingTarget: donorA.target, isDirty: false, lastPropagation: null,
+    });
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(async request => ({
+      operation_id: request.operation_id,
+      outcome: { rejected: { code: 'database_write_failed', message: 'Atomic propagation rolled back after target C failed' } },
+    }));
+    vi.spyOn(segmentApi, 'listByFile').mockImplementation(async () =>
+      [donorA.id, targetB.id, targetC.id].map(id => ({ ...durable.get(id)! })));
+
+    const result = await useEditorStore.getState().propagateTranslation(donorA.id, [targetB.id, targetC.id]);
+    await useEditorStore.getState().loadSegments('f');
+
+    expect(result).toMatchObject({ count: 0, failed: 2 });
+    expect(durable.get(targetB.id)).toMatchObject(before.get(targetB.id)!);
+    expect(durable.get(targetC.id)).toMatchObject(before.get(targetC.id)!);
+    expect(useEditorStore.getState().segments.find(segment => segment.id === targetB.id)).toMatchObject(before.get(targetB.id)!);
+    expect(useEditorStore.getState().segments.find(segment => segment.id === targetC.id)).toMatchObject(before.get(targetC.id)!);
   });
 
   it('reconciles project-wide propagation undo to a cross-file target identity', async () => {
@@ -984,11 +1799,11 @@ describe('editor store', () => {
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
     let rejectPropagation!: (error: Error) => void;
-    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectPropagation = reject; }));
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise((_, reject) => { rejectPropagation = reject; }));
 
     const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
     useEditorStore.getState().setSearchQuery('Source s2');
-    await Promise.resolve();
     rejectPropagation(new Error('late propagation failure'));
     await propagation;
 
@@ -1033,11 +1848,11 @@ describe('editor store', () => {
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
     let rejectBatch!: (error: Error) => void;
-    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectBatch = reject; }));
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementation(() => new Promise((_, reject) => { rejectBatch = reject; }));
 
     const batch = useEditorStore.getState().batchPropagate();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
     useEditorStore.getState().setSearchQuery('Source s2');
-    await Promise.resolve();
     rejectBatch(new Error('late batch failure'));
     await batch;
 
@@ -1061,22 +1876,25 @@ describe('editor store', () => {
     expect(useProjectStore.getState().currentProject).toBeNull();
   });
 
-  it('updates a target selected during propagation without losing clean state', async () => {
+  it('does not overwrite a changed selection when propagation completes', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
     const target = { ...seg('s2'), source: 'Shared' };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
-    let resolvePropagation!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise<Segment | null>(resolve => { resolvePropagation = () => resolve(null); }));
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
 
     const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
     useEditorStore.setState({ currentSegment: target, editingTarget: '', isDirty: false, selectionOwnerToken: 'selection-new' });
-    resolvePropagation();
+    resolvePropagation(appliedBatchResponse(request));
     await propagation;
 
     const state = useEditorStore.getState();
-    expect(state.currentSegment).toMatchObject({ id: 's2', target: 'shared translation' });
-    expect(state.editingTarget).toBe('shared translation');
+    expect(state.segments.find(segment => segment.id === 's2')).toMatchObject({ target: 'shared translation' });
+    expect(state.currentSegment).toMatchObject({ id: 's2', target: '' });
+    expect(state.editingTarget).toBe('');
     expect(state.isDirty).toBe(false);
   });
 
@@ -1085,69 +1903,74 @@ describe('editor store', () => {
     const target = { ...seg('s2'), source: 'Shared' };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'shared translation', isDirty: false });
-    let resolvePropagation!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise<Segment | null>(resolve => { resolvePropagation = () => resolve(null); }));
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
 
     const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
     useEditorStore.setState({ currentSegment: target, editingTarget: 'new draft', isDirty: true, selectionOwnerToken: 'selection-new' });
-    resolvePropagation();
+    resolvePropagation(appliedBatchResponse(request));
     await propagation;
 
     const state = useEditorStore.getState();
-    expect(state.currentSegment?.target).toBe('shared translation');
+    expect(state.segments.find(segment => segment.id === 's2')?.target).toBe('shared translation');
+    expect(state.currentSegment?.target).toBe('');
     expect(state.editingTarget).toBe('new draft');
     expect(state.isDirty).toBe(true);
   });
 
   it('updates a target selected during propagation undo to an empty clean baseline', async () => {
     const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
-    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const, revision: 1 };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({
       segments: [source, target], filteredSegments: [source, target], currentSegment: source,
       editingTarget: 'shared translation', isDirty: false,
-      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'shared translation', count: 1, operationToken: 'undo-selected-test' },
+      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], translatedText: 'shared translation', count: 1, operationToken: 'undo-selected-test', operationId: 'undo-selected-original' },
     });
-    let resolveUndo!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise<Segment | null>(resolve => { resolveUndo = () => resolve(null); }));
+    batchReceipts.set('undo-selected-original', { changes: [{
+      segment_id: 's2', changed: true, before: toSnapshot({ ...target, target: '' }, 0), after: toSnapshot(target, 1),
+    }] });
+    let resolveUndo!: (response: ReturnType<typeof appliedUndoResponse>) => void;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementation(() => new Promise(resolve => { resolveUndo = resolve; }));
 
     const undo = useEditorStore.getState().undoLastPropagation();
+    await vi.waitFor(() => expect(batchEditApi.undoSegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
     useEditorStore.setState({ currentSegment: target, editingTarget: 'shared translation', isDirty: false, selectionOwnerToken: 'selection-new' });
-    resolveUndo();
+    resolveUndo(appliedUndoResponse(request));
     await undo;
 
     const state = useEditorStore.getState();
-    expect(state.currentSegment).toMatchObject({ id: 's2', target: '' });
-    expect(state.editingTarget).toBe('');
+    expect(state.segments.find(segment => segment.id === 's2')).toMatchObject({ target: '' });
+    expect(state.currentSegment).toMatchObject({ id: 's2', target: 'shared translation' });
+    expect(state.editingTarget).toBe('shared translation');
     expect(state.isDirty).toBe(false);
   });
 
-  it('does not let a later save be overwritten by a batch publisher', async () => {
+  it('queues a later save behind the atomic grid publisher and lets that save win', async () => {
     const source = { ...seg('s1', 'batch-old'), source: 'Shared' };
     const second = { ...seg('s2'), source: 'Shared' };
     const third = { ...seg('s3'), source: 'Shared' };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, second, third], filteredSegments: [source, second, third], currentSegment: source, editingTarget: 'batch-old', isDirty: false });
-    let resolveSecond!: () => void;
-    let resolveThird!: () => void;
     let resolveNewer!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget')
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveSecond = () => resolve(null); }))
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveThird = () => resolve(null); }))
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveNewer = () => resolve(null); }));
+    const update = vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementation(() => new Promise<Segment | null>(resolve => { resolveNewer = () => resolve({ ...second, target: 'newer-save', revision: 2 }); }));
+    let resolveGrid!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementation(() => new Promise(resolve => { resolveGrid = resolve; }));
 
     const batch = useEditorStore.getState().batchPropagate();
-    await Promise.resolve();
-    resolveSecond();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
     useEditorStore.setState({ currentSegment: second, editingTarget: 'newer-save', isDirty: true, selectionOwnerToken: 'selection-new' });
     const newerSave = useEditorStore.getState().saveSegment();
     await Promise.resolve();
-    expect(segmentApi.updateTarget).toHaveBeenCalledTimes(3);
+    expect(update).not.toHaveBeenCalled();
+    resolveGrid(appliedGridResponse(request));
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
     resolveNewer();
-    await Promise.resolve();
-    resolveThird();
     await Promise.all([batch, newerSave]);
 
     expect(useEditorStore.getState().segments.find(s => s.id === 's2')?.target).toBe('newer-save');
@@ -1156,28 +1979,79 @@ describe('editor store', () => {
     expect(useEditorStore.getState().isDirty).toBe(false);
   });
 
-  it('does not publish a batch failure after a newer same-key save intent', async () => {
+  it('orders an acknowledged donor save, one grid request, and a later target save', async () => {
+    const donor = { ...seg('s1', 'old donor'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared', revision: 0 };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: 'saved donor', isDirty: true });
+    let finishDonor!: () => void;
+    const update = vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { finishDonor = () => resolve({ ...donor, target: 'saved donor', revision: 5 }); }))
+      .mockResolvedValueOnce({ ...target, target: 'later draft', revision: 2 });
+    let finishGrid!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finishGrid = resolve; }));
+
+    const donorSave = useEditorStore.getState().saveSegment();
+    const grid = useEditorStore.getState().batchPropagate();
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+    finishDonor();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    expect(request.groups[0]).toMatchObject({ donor_expected_revision: 5, donor_expected_source: 'Shared',
+      targets: [{ segment_id: 's2', expected_revision: 0 }] });
+    useEditorStore.setState({ currentSegment: target, editingTarget: 'later draft', isDirty: true, selectionOwnerToken: 'target-owner' });
+    const targetSave = useEditorStore.getState().saveSegment();
+    expect(update).toHaveBeenCalledTimes(1);
+    finishGrid(appliedGridResponse(request));
+    await Promise.all([donorSave, grid, targetSave]);
+
+    expect(update.mock.calls[1]?.[4]).toBe(1);
+    expect(useEditorStore.getState()).toMatchObject({ currentSegment: { id: 's2', target: 'later draft', revision: 2 }, editingTarget: 'later draft', isDirty: false });
+  });
+
+  it('cancels the complete grid when an earlier queued save fills a planned target', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: target, editingTarget: 'manual target', isDirty: true });
+    let finishSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementationOnce(() => new Promise(resolve => {
+      finishSave = () => resolve({ ...target, target: 'manual target', revision: 1 });
+    }));
+
+    const save = useEditorStore.getState().saveSegment();
+    useEditorStore.setState({ currentSegment: donor, editingTarget: donor.target, isDirty: false, selectionOwnerToken: 'donor-owner' });
+    const grid = useEditorStore.getState().batchPropagate();
+    finishSave();
+    await save;
+    const result = await grid;
+
+    expect(result.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'context_changed' });
+    expect(batchEditApi.applyGridPropagation).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().segments.find(row => row.id === 's2')).toMatchObject({ target: 'manual target', revision: 1 });
+  });
+
+  it('keeps an uncertain grid and blocks a later same-key save without speculative publication', async () => {
     const source = { ...seg('s1', 'batch-old'), source: 'Shared' };
     const target = { ...seg('s2'), source: 'Shared' };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'batch-old', isDirty: false });
     let rejectBatch!: (error: Error) => void;
-    let resolveSave!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget')
-      .mockImplementationOnce(() => new Promise((_, reject) => { rejectBatch = reject; }))
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveSave = () => resolve(null); }));
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementation(() => new Promise((_, reject) => { rejectBatch = reject; }));
+    const update = vi.spyOn(segmentApi, 'updateTarget');
 
     const batch = useEditorStore.getState().batchPropagate();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
     useEditorStore.setState({ currentSegment: target, editingTarget: 'newer-save', isDirty: true });
     const saving = useEditorStore.getState().saveSegment();
     rejectBatch(new Error('superseded batch failure'));
-    await Promise.resolve();
-    resolveSave();
-    await Promise.all([batch, saving]);
+    await batch;
+    await expect(saving).rejects.toThrow('still uncertain');
 
-    expect(useEditorStore.getState().error).toBeNull();
-    expect(useEditorStore.getState().segments.find(s => s.id === 's2')?.target).toBe('newer-save');
+    expect(update).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ phase: 'uncertain' });
+    expect(useEditorStore.getState().segments.find(s => s.id === 's2')?.target).toBe('');
+    await expect(settleEditorWrites()).resolves.toBe(false);
   });
 
   it('reserves all propagation targets before a newer later-target save intent', async () => {
@@ -1186,25 +2060,995 @@ describe('editor store', () => {
     const laterTarget = { ...seg('s3'), source: 'Shared' };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [source, firstTarget, laterTarget], filteredSegments: [source, firstTarget, laterTarget], currentSegment: source, editingTarget: 'aggregate-old', isDirty: false });
-    let resolveFirst!: () => void;
-    let resolveLaterSave!: () => void;
-    vi.spyOn(segmentApi, 'updateTarget')
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveFirst = () => resolve(null); }))
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveLaterSave = () => resolve(null); }));
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
+    const save = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ ...laterTarget, target: 'newer-save', revision: 2 });
 
     const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
     useEditorStore.setState({ currentSegment: laterTarget, editingTarget: 'newer-save', isDirty: true });
     const saving = useEditorStore.getState().saveSegment();
     await Promise.resolve();
-    resolveLaterSave();
+    expect(save).not.toHaveBeenCalled();
+    resolvePropagation(appliedBatchResponse(request));
+    await Promise.all([propagation, saving]);
+
+    expect(save).toHaveBeenCalledWith('s3', 'newer-save', 'draft', { notification: 'interactive' }, 1);
+    expect(useEditorStore.getState().segments.find(s => s.id === 's3')?.target).toBe('newer-save');
+  });
+
+  it('orders a pending donor save, one atomic batch, and a later target save', async () => {
+    const source = { ...seg('s1', 'old donor'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared', revision: 0 };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'saved donor', isDirty: true });
+    let resolveDonorSave!: () => void;
+    const update = vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { resolveDonorSave = () => resolve({ ...source, target: 'saved donor', revision: 5 }); }))
+      .mockResolvedValueOnce({ ...target, target: 'later target draft', revision: 2 });
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
+
+    const donorSave = useEditorStore.getState().saveSegment();
+    useEditorStore.setState({ currentSegment: target, editingTarget: '', isDirty: false, selectionOwnerToken: 'target-owner' });
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    useEditorStore.getState().setEditingTarget('later target draft');
+    const targetSave = useEditorStore.getState().saveSegment();
+    await Promise.resolve();
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    resolveDonorSave();
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    expect(request).toMatchObject({
+      intent: { source_expected_revision: 5 },
+      changes: [{ expected_revision: 0, patch: { target: { set: 'saved donor' }, status: { set: 'draft' } } }],
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    resolvePropagation(appliedBatchResponse(request));
+    await Promise.all([donorSave, propagation, targetSave]);
+    expect(update.mock.calls[1]?.[4]).toBe(1);
+    expect(useEditorStore.getState()).toMatchObject({
+      editingTarget: 'later target draft',
+      isDirty: false,
+      currentSegment: { id: 's2', target: 'later target draft', revision: 2 },
+    });
+  });
+
+  it('cancels before dispatch when the donor draft changes behind a predecessor', async () => {
+    const source = { ...seg('s1', 'old donor'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'saved donor', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => {
+      resolveSave = () => resolve({ ...source, target: 'saved donor', revision: 5 });
+    }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    useEditorStore.getState().setEditingTarget('changed after propagation click');
+    resolveSave();
+    const result = await propagation;
     await saving;
-    resolveFirst();
+
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ count: 0, failed: 1 });
+    expect(useEditorStore.getState().editingTarget).toBe('changed after propagation click');
+  });
+
+  it('merges the acknowledged batch baseline without replacing a draft edited while awaiting it', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target, editingTarget: '', isDirty: false });
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
+
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    useEditorStore.getState().setEditingTarget('new draft while pending');
+    resolvePropagation(appliedBatchResponse(request));
     await propagation;
 
-    expect(segmentApi.updateTarget).toHaveBeenCalledTimes(2);
-    expect(segmentApi.updateTarget).not.toHaveBeenCalledWith('s3', 'aggregate-old', expect.anything(), expect.anything());
-    expect(useEditorStore.getState().segments.find(s => s.id === 's3')?.target).toBe('newer-save');
+    expect(useEditorStore.getState().segments[1]).toMatchObject({ target: 'shared translation', revision: 1 });
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ target: 'shared translation', revision: 1 });
+    expect(useEditorStore.getState()).toMatchObject({ editingTarget: 'new draft while pending', isDirty: true });
+  });
+
+  it('retries an uncertain propagation with the exact durable operation ID', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch)
+      .mockRejectedValueOnce(new Error('transport timeout'))
+      .mockImplementationOnce(async request => appliedBatchResponse(request));
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const firstId = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0].operation_id;
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ uncertain: true });
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const secondId = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0].operation_id;
+
+    expect(secondId).toBe(firstId);
+    expect(useEditorStore.getState().lastPropagation?.operationId).toBe(firstId);
+    expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+  });
+
+  it('does not dispatch propagation without editor write authority', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    const releaseDenied = registerEditorAuthority({ canEdit: () => false, canSave: () => false });
+    try {
+      await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+      expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    } finally {
+      releaseDenied();
+    }
+  });
+
+  it('rechecks write authority after queued predecessors before dispatch', async () => {
+    const source = { ...seg('s1', 'old donor'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: 'saved donor', isDirty: true });
+    let resolveSave!: () => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise(resolve => {
+      resolveSave = () => resolve({ ...source, target: 'saved donor', revision: 5 });
+    }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const releaseDenied = registerEditorAuthority({ canEdit: () => false, canSave: () => false });
+    try {
+      resolveSave();
+      await Promise.all([saving, propagation]);
+      expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    } finally {
+      releaseDenied();
+    }
+  });
+
+  it('retries an uncertain undo with the exact durable operation ID', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch)
+      .mockRejectedValueOnce(new Error('transport timeout'))
+      .mockImplementationOnce(async request => appliedUndoResponse(request));
+
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const firstId = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0].operation_id;
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ uncertain: true });
+    await useEditorStore.getState().undoLastPropagation();
+    const secondId = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0].operation_id;
+
+    expect(secondId).toBe(firstId);
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('does not replay a queued duplicate undo after a deterministic rejection', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    let rejectUndo!: () => void;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementation(request => new Promise(resolve => {
+      rejectUndo = () => resolve({
+        operation_id: request.operation_id,
+        outcome: { rejected: { code: 'test', message: 'undo rejected' } },
+      });
+    }));
+
+    const first = useEditorStore.getState().undoLastPropagation(propagation);
+    const duplicate = useEditorStore.getState().undoLastPropagation(propagation);
+    await vi.waitFor(() => expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1));
+    rejectUndo();
+    await Promise.all([first, duplicate]);
+
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().lastPropagation?.operationId).toBe(propagation.operationId);
+  });
+
+  it('blocks an overlapping undo while propagation outcome is unresolved', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    const olderPropagation = {
+      projectId: 'p', fileId: 'f', sourceSegmentId: 'older-source', targetSegmentIds: ['s2'],
+      targetIdentities: [{ projectId: 'p', fileId: 'f', segmentId: 's2' }],
+      translatedText: 'older', count: 1, operationId: 'older-operation',
+    };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({
+      segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false, lastPropagation: olderPropagation,
+    });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('transport timeout'));
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await useEditorStore.getState().undoLastPropagation(olderPropagation);
+
+    expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().error).toContain('already pending');
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ uncertain: true });
+  });
+
+  it('blocks overlapping propagation while an undo outcome is unresolved', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.applySegmentBatch).mockClear();
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('transport timeout'));
+
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const result = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ count: 0, failed: 1 });
+    expect(useEditorStore.getState().error).toContain('already pending');
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ uncertain: true });
+  });
+
+  it('blocks native handoff after an uncertain durable propagation settles', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('transport timeout'));
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ uncertain: true });
+    await expect(settleEditorWrites()).resolves.toBe(false);
+  });
+
+  it('keeps an accepted grid as the latest undoable operation when an overlapping direct call is rejected', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let finishGrid!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finishGrid = resolve; }));
+
+    const grid = useEditorStore.getState().batchPropagate();
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    const blocked = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(blocked).toMatchObject({ count: 0, failed: 1 });
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    finishGrid(appliedGridResponse(request));
+    const applied = await grid;
+
+    expect(useEditorStore.getState().lastPropagation).toBe(applied);
+    await useEditorStore.getState().undoLastPropagation(applied);
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ original_operation_id: request.operation_id }),
+      expect.objectContaining({ app_id: 'housecat', project_id: 'p' }),
+    );
+  });
+
+  it('deduplicates a grid click while its first request is in flight', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let finish!: (response: ReturnType<typeof appliedGridResponse>) => void;
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+
+    const first = useEditorStore.getState().batchPropagate();
+    const duplicate = await useEditorStore.getState().batchPropagate();
+    expect(duplicate.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'pending_operation' });
+    await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce());
+    const request = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    finish(appliedGridResponse(request));
+    await first;
+    expect(batchEditApi.applyGridPropagation).toHaveBeenCalledOnce();
+  });
+
+  it('blocks an overlapping undo while a grid result is uncertain', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    const older = {
+      projectId: 'p', fileId: 'f', sourceSegmentId: 'old', targetSegmentIds: ['s2'],
+      targetIdentities: [toIdentityForTest(target)], translatedText: 'old', count: 1, operationId: 'old-operation',
+    };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor,
+      editingTarget: donor.target, isDirty: false, lastPropagation: older });
+    vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+
+    await useEditorStore.getState().batchPropagate();
+    await useEditorStore.getState().undoLastPropagation(older);
+
+    expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().lastPropagation).toBe(older);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ phase: 'uncertain' });
+  });
+
+  it('deduplicates queued uncertain-grid retries and reacquires a fresh binding for the exact request', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    let generation = 0;
+    const stopBinding = registerEditorNativeBindingProvider(() => ({
+      app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: ++generation,
+    }));
+    try {
+      vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+      await useEditorStore.getState().batchPropagate();
+      const exactRequest = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+      const firstBinding = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![1];
+      useEditorStore.setState({ segments: [], filteredSegments: [] });
+      let finishRetry!: (response: ReturnType<typeof appliedGridResponse>) => void;
+      vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+
+      const firstRetry = useEditorStore.getState().batchPropagate();
+      const duplicate = await useEditorStore.getState().batchPropagate();
+      expect(duplicate.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'pending_operation' });
+      await vi.waitFor(() => expect(batchEditApi.applyGridPropagation).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![0]).toEqual(exactRequest);
+      expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![1].generation).toBeGreaterThan(firstBinding.generation);
+      finishRetry(appliedGridResponse(exactRequest, [donor, target]));
+      const retried = await firstRetry;
+      expect(retried).toMatchObject({ operationId: exactRequest.operation_id, outcome: { kind: 'applied' } });
+      expect(batchEditApi.applyGridPropagation).toHaveBeenCalledTimes(2);
+    } finally { stopBinding(); }
+  });
+
+  it('does not rewind refreshed authoritative rows when retry returns a historic applied receipt', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared', revision: 0 };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: target, editingTarget: '', isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().batchPropagate();
+    const exactRequest = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+    const refreshed = { ...target, target: 'external edit', status: 'reviewed' as const, revision: 2, modified_by: 'cli:reviewer' };
+    useEditorStore.setState({ segments: [donor, refreshed], filteredSegments: [donor, refreshed], currentSegment: refreshed,
+      editingTarget: 'live draft', isDirty: true });
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => appliedGridResponse(request, [donor, target]));
+
+    const recovered = await useEditorStore.getState().batchPropagate();
+
+    expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![0]).toEqual(exactRequest);
+    expect(recovered.outcome.kind).toBe('applied');
+    expect(useEditorStore.getState().segments[1]).toEqual(refreshed);
+    expect(useEditorStore.getState().currentSegment).toEqual(refreshed);
+    expect(useEditorStore.getState()).toMatchObject({ editingTarget: 'live draft', isDirty: true, pendingGridPropagationOperation: null });
+
+    useEditorStore.getState().setEditingTarget('next write');
+    const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ ...refreshed, target: 'next write', status: 'draft', revision: 3 });
+    await useEditorStore.getState().saveSegment();
+    expect(update).toHaveBeenCalledWith('s2', 'next write', 'draft', { notification: 'interactive' }, 2);
+  });
+
+  it('does not let recovery of an older uncertain grid replace a newer disjoint propagation record', async () => {
+    const donorA = { ...seg('s1', 'A translation'), source: 'Source A' };
+    const targetA = { ...seg('s2'), source: 'Source A' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donorA, targetA], filteredSegments: [donorA, targetA], currentSegment: donorA,
+      editingTarget: donorA.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().batchPropagate();
+    const gridRequest = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+
+    const donorB = { ...seg('s3', 'B translation'), source: 'Source B' };
+    const targetB = { ...seg('s4'), source: 'Source B' };
+    const rows = [donorA, targetA, donorB, targetB];
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: donorB,
+      editingTarget: donorB.target, isDirty: false, selectionOwnerToken: 'source-b-owner' });
+    const direct = await useEditorStore.getState().propagateTranslation('s3', ['s4']);
+    expect(useEditorStore.getState().lastPropagation).toBe(direct);
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => appliedGridResponse(request, [donorA, targetA]));
+
+    const recovered = await useEditorStore.getState().batchPropagate();
+
+    expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![0]).toEqual(gridRequest);
+    expect(recovered.outcome.kind).toBe('applied');
+    expect(useEditorStore.getState().lastPropagation).toBe(direct);
+  });
+
+  it('cancels a queued retry after same-project reopening, then explicitly retries the same request in the new session', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    let session = 1;
+    vi.spyOn(useProjectStore.getState(), 'getProjectSessionToken').mockImplementation(() => session);
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    vi.mocked(batchEditApi.applyGridPropagation).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().batchPropagate();
+    const exactRequest = vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![0];
+
+    const staleRetry = useEditorStore.getState().batchPropagate();
+    session = 2;
+    const stale = await staleRetry;
+    expect(stale.outcome).toMatchObject({ kind: 'not_dispatched', reason: 'context_changed' });
+    expect(batchEditApi.applyGridPropagation).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toMatchObject({ phase: 'uncertain', request: exactRequest });
+
+    vi.mocked(batchEditApi.applyGridPropagation).mockImplementationOnce(async request => appliedGridResponse(request, [donor, target]));
+    const recovered = await useEditorStore.getState().batchPropagate();
+    expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[1]![0]).toEqual(exactRequest);
+    expect(recovered).toMatchObject({ operationId: exactRequest.operation_id, outcome: { kind: 'applied' } });
+    expect(useEditorStore.getState().lastPropagation).toBe(recovered);
+  });
+
+  it('keeps the newer native binding when stale provider cleanup runs', async () => {
+    const donor = { ...seg('s1', 'translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [donor, target], filteredSegments: [donor, target], currentSegment: donor, editingTarget: donor.target, isDirty: false });
+    const staleCleanup = registerEditorNativeBindingProvider(() => ({ app_id: 'housecat', project_id: 'p', session_id: 'old', window_id: 'old', generation: 1 }));
+    const currentCleanup = registerEditorNativeBindingProvider(() => ({ app_id: 'housecat', project_id: 'p', session_id: 'new', window_id: 'new', generation: 2 }));
+    staleCleanup();
+    try {
+      await useEditorStore.getState().batchPropagate();
+      expect(vi.mocked(batchEditApi.applyGridPropagation).mock.calls[0]![1]).toMatchObject({ session_id: 'new', window_id: 'new', generation: 2 });
+    } finally { currentCleanup(); }
+  });
+
+  it('acquires the direct propagation binding after a deferred predecessor settles', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    let binding = { app_id: 'housecat', project_id: 'p', session_id: 'old', window_id: 'main', generation: 1 };
+    const stopBinding = registerEditorNativeBindingProvider(() => ({ ...binding }));
+    let finishLock!: () => void;
+    vi.spyOn(segmentApi, 'lock').mockImplementationOnce(() => new Promise(resolve => { finishLock = resolve; }));
+    try {
+      const locking = useEditorStore.getState().lockSegment(true);
+      const propagating = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+      await Promise.resolve();
+      expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+      binding = { ...binding, session_id: 'fresh', generation: 2 };
+      finishLock();
+      await Promise.all([locking, propagating]);
+
+      expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![1])
+        .toEqual(expect.objectContaining({ session_id: 'fresh', generation: 2 }));
+    } finally { stopBinding(); }
+  });
+
+  it('acquires the undo binding after a deferred predecessor settles', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    let binding = { app_id: 'housecat', project_id: 'p', session_id: 'old', window_id: 'main', generation: 1 };
+    const stopBinding = registerEditorNativeBindingProvider(() => ({ ...binding }));
+    try {
+      const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+      const propagatedTarget = useEditorStore.getState().segments.find(segment => segment.id === 's2')!;
+      useEditorStore.setState({ currentSegment: propagatedTarget, editingTarget: propagatedTarget.target, isDirty: false });
+      let finishLock!: () => void;
+      vi.spyOn(segmentApi, 'lock').mockImplementationOnce(() => new Promise(resolve => { finishLock = resolve; }));
+      const locking = useEditorStore.getState().lockSegment(true);
+      const undoing = useEditorStore.getState().undoLastPropagation(propagation);
+      await Promise.resolve();
+      expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+      binding = { ...binding, session_id: 'fresh', generation: 2 };
+      finishLock();
+      await Promise.all([locking, undoing]);
+
+      expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![1])
+        .toEqual(expect.objectContaining({ session_id: 'fresh', generation: 2 }));
+    } finally { stopBinding(); }
+  });
+
+  it('does not start direct propagation or undo without a live native binding', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    releaseNativeBinding();
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+
+    useEditorStore.setState({ lastPropagation: {
+      projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'], targetIdentities: [toIdentityForTest(target)],
+      changedTargetIdentities: [toIdentityForTest(target)], translatedText: source.target, count: 1,
+      operationId: 'durable-propagation', operationToken: 'durable-token',
+    } });
+    await useEditorStore.getState().undoLastPropagation();
+    expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+  });
+
+  it('retains exact uncertain direct and undo requests when a retry has no binding', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const directRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    releaseNativeBinding();
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ request: directRequest, uncertain: true });
+
+    registerEditorNativeBindingProvider(() => ({
+      app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: 2,
+    }));
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [source, target]));
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    registerEditorNativeBindingProvider(() => null);
+    await useEditorStore.getState().undoLastPropagation();
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request: undoRequest, uncertain: true });
+  });
+
+  it('retains uncertain retries when native ownership disappears after the entry check', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const directRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    let directBindingReads = 0;
+    registerEditorNativeBindingProvider(() => ++directBindingReads === 1
+      ? { app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: 2 }
+      : null);
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ request: directRequest, uncertain: true });
+
+    registerEditorNativeBindingProvider(() => ({
+      app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: 3,
+    }));
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [source, target]));
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    let undoBindingReads = 0;
+    registerEditorNativeBindingProvider(() => ++undoBindingReads === 1
+      ? { app_id: 'housecat', project_id: 'p', session_id: 'session', window_id: 'main', generation: 4 }
+      : null);
+    await useEditorStore.getState().undoLastPropagation();
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request: undoRequest, uncertain: true });
+  });
+
+  it('keeps a malformed direct receipt uncertain without publishing any prefix', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const targetB = { ...seg('s2'), source: 'Shared' };
+    const targetC = { ...seg('s3'), source: 'Shared' };
+    const rows = [source, targetB, targetC];
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: rows, filteredSegments: rows, currentSegment: source, editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => {
+      const response = appliedBatchResponse(request, rows);
+      const later = response.outcome.applied.value.changes[1]!;
+      response.outcome.applied.value.changes[1] = { ...later, after: null as never };
+      return response;
+    });
+
+    const result = await useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+
+    expect(result).toMatchObject({ count: 0, failed: 2 });
+    expect(useEditorStore.getState().segments).toEqual(rows);
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ request, uncertain: true });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('rejects a truncated two-target undo receipt without clearing pending state or history', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const targetB = { ...seg('s2'), source: 'Shared' };
+    const targetC = { ...seg('s3'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, targetB, targetC], filteredSegments: [source, targetB, targetC], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
+    const propagatedRows = useEditorStore.getState().segments;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => {
+      const response = appliedUndoResponse(request);
+      response.outcome.applied.value.changes.pop();
+      return response;
+    });
+
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const request = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+
+    expect(useEditorStore.getState().segments).toEqual(propagatedRows);
+    expect(useEditorStore.getState().lastPropagation).toMatchObject({
+      ...propagation,
+      undoOperationId: request.operation_id,
+    });
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request, uncertain: true });
+  });
+
+  it.each([
+    ['a changed-false no-op', (change: SegmentChangeReceipt) => ({ ...change, changed: false, after: change.before })],
+    ['the wrong restored target and status', (change: SegmentChangeReceipt) => ({
+      ...change,
+      after: { ...change.after, target: 'wrong restoration', status: 'approved' as const },
+    })],
+  ])('rejects undo receipt entry with %s', async (_label, corrupt) => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const propagatedRows = useEditorStore.getState().segments;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => {
+      const response = appliedUndoResponse(request);
+      response.outcome.applied.value.changes[0] = corrupt(response.outcome.applied.value.changes[0]!) as never;
+      return response;
+    });
+
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const request = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+
+    expect(useEditorStore.getState().segments).toEqual(propagatedRows);
+    expect(useEditorStore.getState().lastPropagation).toMatchObject({
+      operationId: propagation.operationId,
+      undoOperationId: request.operation_id,
+    });
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request, uncertain: true });
+  });
+
+  it('undoes exactly the changed subset of a mixed changed and no-op propagation receipt', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const changedTarget = { ...seg('s2'), source: 'Shared' };
+    const noOpTarget = { ...seg('s3', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, changedTarget, noOpTarget], filteredSegments: [source, changedTarget, noOpTarget],
+      currentSegment: source, editingTarget: source.target, isDirty: false });
+
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2', 's3']);
+    expect(propagation).toMatchObject({ count: 1, targetSegmentIds: ['s2', 's3'], changedTargetIdentities: [toIdentityForTest(changedTarget)] });
+    await useEditorStore.getState().undoLastPropagation(propagation);
+
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 's2')).toMatchObject({ target: '', revision: 2 });
+    expect(useEditorStore.getState().segments.find(segment => segment.id === 's3')).toMatchObject({ target: 'shared translation', revision: 0 });
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('deduplicates queued and in-flight retries of one uncertain direct request', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const exactRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    let finishRetry!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+
+    const retry = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const queuedDuplicate = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(queuedDuplicate).toMatchObject({ count: 0, failed: 1 });
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2));
+    const inFlightDuplicate = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(inFlightDuplicate).toMatchObject({ count: 0, failed: 1 });
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    finishRetry(appliedBatchResponse(exactRequest, [source, target]));
+    await retry;
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates queued and in-flight retries of one uncertain undo request', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const exactRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    let finishRetry!: (response: ReturnType<typeof appliedUndoResponse>) => void;
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+
+    const retry = useEditorStore.getState().undoLastPropagation(propagation);
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    await vi.waitFor(() => expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(2));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    finishRetry(appliedUndoResponse(exactRequest));
+    await retry;
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores direct and undo uncertainty when an explicit retry also loses transport', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch)
+      .mockRejectedValueOnce(new Error('lost initial response'))
+      .mockRejectedValueOnce(new Error('lost retry response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const directRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(directRequest);
+    expect(useEditorStore.getState().pendingPropagationOperation).toMatchObject({ request: directRequest, uncertain: true });
+
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [source, target]));
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch)
+      .mockRejectedValueOnce(new Error('lost initial undo response'))
+      .mockRejectedValueOnce(new Error('lost undo retry response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(undoRequest);
+    expect(useEditorStore.getState().pendingUndoOperation).toMatchObject({ request: undoRequest, uncertain: true });
+  });
+
+  it('does not rewind a refreshed row when direct retry returns a historic receipt', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared', revision: 4 };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: target,
+      editingTarget: '', isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const exactRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    const refreshed = { ...target, target: 'external edit', status: 'reviewed' as const, revision: 2, modified_by: 'cli:reviewer' };
+    useEditorStore.setState({ segments: [source, refreshed], filteredSegments: [source, refreshed], currentSegment: refreshed,
+      editingTarget: 'live draft', isDirty: true });
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [source, target]));
+
+    const recovered = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    expect(useEditorStore.getState().segments[1]).toEqual(refreshed);
+    expect(useEditorStore.getState().currentSegment).toEqual(refreshed);
+    expect(useEditorStore.getState()).toMatchObject({ editingTarget: 'live draft', isDirty: true, pendingPropagationOperation: null });
+    expect(recovered.operationId).toBe(exactRequest.operation_id);
+
+    useEditorStore.getState().setEditingTarget('next write');
+    const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ ...refreshed, target: 'next write', status: 'draft', revision: 3 });
+    await useEditorStore.getState().saveSegment();
+    expect(update).toHaveBeenCalledWith('s2', 'next write', 'draft', { notification: 'interactive' }, 2);
+  });
+
+  it('does not let recovery of an older direct propagation replace a newer disjoint grid record', async () => {
+    const sourceA = { ...seg('s1', 'A translation'), source: 'Source A' };
+    const targetA = { ...seg('s2'), source: 'Source A' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [sourceA, targetA], filteredSegments: [sourceA, targetA], currentSegment: sourceA,
+      editingTarget: sourceA.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch).mockRejectedValueOnce(new Error('lost response'));
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const directRequest = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+
+    const donorB = { ...seg('s3', 'B translation'), source: 'Source B' };
+    const targetB = { ...seg('s4'), source: 'Source B' };
+    useEditorStore.setState({ segments: [donorB, targetB], filteredSegments: [donorB, targetB], currentSegment: donorB,
+      editingTarget: donorB.target, isDirty: false, selectionOwnerToken: 'source-b-owner' });
+    const grid = await useEditorStore.getState().batchPropagate();
+    expect(useEditorStore.getState().lastPropagation).toBe(grid);
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(async request => appliedBatchResponse(request, [sourceA, targetA]));
+
+    const recovered = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(directRequest);
+    expect(recovered.operationId).toBe(directRequest.operation_id);
+    expect(useEditorStore.getState().lastPropagation).toBe(grid);
+  });
+
+  it('does not rewind a refreshed row when undo retry returns a historic receipt', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source,
+      editingTarget: source.target, isDirty: false });
+    const propagation = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    await useEditorStore.getState().undoLastPropagation(propagation);
+    const exactRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+    const propagatedTarget = useEditorStore.getState().segments.find(segment => segment.id === 's2')!;
+    const refreshed = { ...propagatedTarget, target: 'external edit', status: 'reviewed' as const, revision: 3, modified_by: 'cli:reviewer' };
+    useEditorStore.setState({ segments: [source, refreshed], filteredSegments: [source, refreshed], currentSegment: refreshed,
+      editingTarget: 'live draft', isDirty: true });
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => appliedUndoResponse(request));
+
+    await useEditorStore.getState().undoLastPropagation();
+
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(exactRequest);
+    expect(useEditorStore.getState().segments[1]).toEqual(refreshed);
+    expect(useEditorStore.getState().currentSegment).toEqual(refreshed);
+    expect(useEditorStore.getState()).toMatchObject({ editingTarget: 'live draft', isDirty: true, pendingUndoOperation: null });
+
+    useEditorStore.getState().setEditingTarget('next write');
+    const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ ...refreshed, target: 'next write', status: 'draft', revision: 4 });
+    await useEditorStore.getState().saveSegment();
+    expect(update).toHaveBeenCalledWith('s2', 'next write', 'draft', { notification: 'interactive' }, 3);
+  });
+
+  it('does not clear a newer disjoint grid record when an older undo is recovered', async () => {
+    const sourceA = { ...seg('s1', 'A translation'), source: 'Source A' };
+    const targetA = { ...seg('s2'), source: 'Source A' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [sourceA, targetA], filteredSegments: [sourceA, targetA], currentSegment: sourceA,
+      editingTarget: sourceA.target, isDirty: false });
+    const propagationA = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
+    expect(await useEditorStore.getState().undoLastPropagation(propagationA)).toBeUndefined();
+    const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
+
+    const donorB = { ...seg('s3', 'B translation'), source: 'Source B' };
+    const targetB = { ...seg('s4'), source: 'Source B' };
+    useEditorStore.setState({ segments: [donorB, targetB], filteredSegments: [donorB, targetB], currentSegment: donorB,
+      editingTarget: donorB.target, isDirty: false, selectionOwnerToken: 'source-b-owner' });
+    const gridB = await useEditorStore.getState().batchPropagate();
+    expect(useEditorStore.getState().lastPropagation).toBe(gridB);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => appliedUndoResponse(request));
+
+    const recoveredUndo = await useEditorStore.getState().undoLastPropagation(propagationA);
+
+    expect(recoveredUndo).toMatchObject({ operation_id: undoRequest.operation_id,
+      outcome: { applied: { operation_id: undoRequest.operation_id } } });
+    expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(undoRequest);
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+    expect(useEditorStore.getState().lastPropagation).toBe(gridB);
+  });
+
+  it('does not dispatch a never-started duplicate after its project session detaches', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    let session = useProjectStore.getState().getProjectSessionToken();
+    vi.spyOn(useProjectStore.getState(), 'getProjectSessionToken').mockImplementation(() => session);
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+
+    const first = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const duplicate = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    session += 1;
+    await Promise.all([first, duplicate]);
+
+    expect(batchEditApi.applySegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+  });
+
+  it('does not dispatch undo after its project session detaches', async () => {
+    const target = { ...seg('s2', 'shared translation'), source: 'Shared', revision: 1 };
+    const session = useProjectStore.getState().getProjectSessionToken();
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({
+      segments: [target], filteredSegments: [target], currentSegment: target, editingTarget: target.target,
+      lastPropagation: {
+        projectId: 'p', fileId: 'f', sourceSegmentId: 's1', targetSegmentIds: ['s2'],
+        targetIdentities: [toIdentityForTest(target)], translatedText: target.target, count: 1,
+        operationId: 'original-propagation', operationToken: 'toast', projectSessionToken: session,
+        scopeFileId: null,
+      },
+    });
+
+    const undo = useEditorStore.getState().undoLastPropagation();
+    useProjectStore.setState({ currentProject: null });
+    await undo;
+
+    expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+  });
+
+  it('does not publish a late rejection into a replacement project session', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: null });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    let finish!: () => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(request => new Promise(resolve => {
+      finish = () => resolve({
+        operation_id: request.operation_id,
+        outcome: { rejected: { code: 'test', message: 'old operation rejected' } },
+      });
+    }));
+
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    useProjectStore.setState({ currentProject: { id: 'other' } as never });
+    useEditorStore.setState({ error: 'new project message' });
+    finish();
+    await propagation;
+
+    expect(useEditorStore.getState().error).toBe('new project message');
+  });
+
+  it('replays the same uncertain ID after a project session reopens without publishing into it', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    vi.mocked(batchEditApi.applySegmentBatch)
+      .mockRejectedValueOnce(new Error('transport timeout'))
+      .mockImplementationOnce(async request => appliedBatchResponse(request));
+
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const originalId = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0].operation_id;
+    useProjectStore.getState().closeProject();
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false, selectionOwnerToken: 'reopened-owner' });
+    await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+
+    expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0].operation_id).toBe(originalId);
+    expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(useEditorStore.getState().segments[1]?.target).toBe('');
+  });
+
+  it('keeps no-op receipt targets as durable undo guards', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2', 'shared translation'), source: 'Shared', status: 'draft' as const };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+
+    const result = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    expect(result).toMatchObject({ count: 0, targetSegmentIds: ['s2'] });
+    await useEditorStore.getState().undoLastPropagation(result);
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledWith(expect.objectContaining({
+      original_operation_id: result.operationId,
+    }), expect.objectContaining({ app_id: 'housecat', project_id: 'p' }));
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+  });
+
+  it('ignores an Undo action bound to an older propagation toast', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    const first = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    const second = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    vi.mocked(batchEditApi.undoSegmentBatch).mockClear();
+
+    await useEditorStore.getState().undoLastPropagation(first);
+
+    expect(batchEditApi.undoSegmentBatch).not.toHaveBeenCalled();
+    expect(useEditorStore.getState().lastPropagation?.operationId).toBe(second.operationId);
+  });
+
+  it('does not publish an A to B to A propagation response into the reacquired selection', async () => {
+    const source = { ...seg('s1', 'shared translation'), source: 'Shared' };
+    const target = { ...seg('s2'), source: 'Shared' };
+    useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
+    useEditorStore.setState({ segments: [source, target], filteredSegments: [source, target], currentSegment: source, editingTarget: source.target, isDirty: false });
+    let resolvePropagation!: (response: ReturnType<typeof appliedBatchResponse>) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementation(() => new Promise(resolve => { resolvePropagation = resolve; }));
+    const propagation = useEditorStore.getState().propagateTranslation('s1', ['s2']);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+    useEditorStore.setState({ currentSegment: target, editingTarget: '', selectionOwnerToken: 'selection-b' });
+    useEditorStore.setState({ currentSegment: source, editingTarget: source.target, selectionOwnerToken: 'selection-a-reacquired' });
+    resolvePropagation(appliedBatchResponse(request));
+    await propagation;
+
+    expect(useEditorStore.getState().segments[1]?.target).toBe('shared translation');
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ id: 's1', target: 'shared translation' });
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
   });
 
   it('publishes save and lock independently when save starts first', async () => {
@@ -1271,19 +3115,23 @@ describe('editor store', () => {
   });
 
   it('preserves an undo baseline when a newer queued save fails', async () => {
-    const segment = seg('s1', 'v1');
+    const segment = { ...seg('s1', 'v1'), revision: 1 };
     useProjectStore.setState({ currentProject: { id: 'p' } as never, currentFile: { id: 'f', project_id: 'p' } as never });
     useEditorStore.setState({ segments: [segment], filteredSegments: [segment], currentSegment: segment, editingTarget: 'v1', isDirty: false,
-      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 'source', targetSegmentIds: ['s1'], targetIdentities: [{ projectId: 'p', fileId: 'f', segmentId: 's1' }], translatedText: 'v1', count: 1 } });
-    let resolveUndo!: () => void;
+      lastPropagation: { projectId: 'p', fileId: 'f', sourceSegmentId: 'source', targetSegmentIds: ['s1'], targetIdentities: [{ projectId: 'p', fileId: 'f', segmentId: 's1' }], translatedText: 'v1', count: 1, operationId: 'undo-baseline-original' } });
+    batchReceipts.set('undo-baseline-original', { changes: [{
+      segment_id: 's1', changed: true, before: toSnapshot({ ...segment, target: '' }, 0), after: toSnapshot(segment, 1),
+    }] });
+    let resolveUndo!: (response: ReturnType<typeof appliedUndoResponse>) => void;
     let rejectSave!: (error: Error) => void;
-    vi.spyOn(segmentApi, 'updateTarget')
-      .mockImplementationOnce(() => new Promise<Segment | null>(resolve => { resolveUndo = () => resolve(null); }))
-      .mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    vi.mocked(batchEditApi.undoSegmentBatch).mockImplementation(() => new Promise(resolve => { resolveUndo = resolve; }));
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementation(() => new Promise((_, reject) => { rejectSave = reject; }));
     const undo = useEditorStore.getState().undoLastPropagation();
+    await vi.waitFor(() => expect(batchEditApi.undoSegmentBatch).toHaveBeenCalled());
+    const request = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
     useEditorStore.getState().setEditingTarget('v2');
     const save = useEditorStore.getState().saveSegment();
-    resolveUndo();
+    resolveUndo(appliedUndoResponse(request));
     await Promise.resolve();
     await new Promise(resolve => setTimeout(resolve, 0));
     rejectSave(new Error('new save failed'));
@@ -1745,5 +3593,718 @@ describe('editor store', () => {
 
     expect(listByProject).not.toHaveBeenCalled();
     expect(useEditorStore.getState().segments).toHaveLength(1);
+  });
+
+  it('opens recovery only after an empty ledger and authoritative row refresh converge', async () => {
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(segmentApi.listByFile).toHaveBeenCalledTimes(1);
+    expect(batchEditApi.discoverBatchRecovery).toHaveBeenCalledTimes(3);
+    expect(useEditorStore.getState().batchRecovery).toEqual({
+      phase: 'ready', projectId: RECOVERY_PROJECT,
+      projectSessionToken: useProjectStore.getState().getProjectSessionToken(), notices: [], latestUndo: null,
+    });
+  });
+
+  it('resumes a discovered pending operation by ID, refreshes rows, then acknowledges it', async () => {
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const pending = { state: 'pending', operation_id: RECOVERY_OPERATION, request } as const;
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [pending], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null });
+    vi.mocked(batchEditApi.resumeBatchOperation).mockResolvedValue({ operation_id: RECOVERY_OPERATION, outcome });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(batchEditApi.resumeBatchOperation).toHaveBeenCalledWith(
+      { operation_id: RECOVERY_OPERATION, project_id: RECOVERY_PROJECT }, RECOVERY_BINDING);
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledWith(
+      { operation_id: RECOVERY_OPERATION, project_id: RECOVERY_PROJECT }, RECOVERY_BINDING);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'ready', notices: [{ operationId: RECOVERY_OPERATION, kind: 'direct', outcome,
+        acknowledgedAt: '2026-09-08T00:00:00Z' }],
+    });
+  });
+
+  it('publishes the core-selected latest receipt as the persistent exact undo candidate', async () => {
+    const latest = recoveredLatest();
+    const state: BatchRecoveryState = { unacknowledged: [], latest_propagation: latest };
+    installRecoverySelection([recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)]);
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue(state);
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(useEditorStore.getState().lastPropagation).toMatchObject({
+      recovered: true,
+      operationId: RECOVERY_OPERATION,
+      receipt: latest.receipt,
+      count: 1,
+      changedTargetIdentities: [{ projectId: RECOVERY_PROJECT, fileId: RECOVERY_FILE, segmentId: RECOVERY_TARGET }],
+    });
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'ready', latestUndo: { operationId: RECOVERY_OPERATION, undoState: { state: 'ready' } },
+    });
+    expect(getPropagationUndoCandidate()).toMatchObject({ operationId: RECOVERY_OPERATION, kind: 'undo' });
+  });
+
+  it.each([
+    ['unknown top-level key', (state: unknown) => ({ ...(state as object), extra: true })],
+    ['unsafe request revision', (state: unknown) => {
+      const copy = structuredClone(state) as BatchRecoveryState;
+      const request = copy.unacknowledged[0] as Extract<typeof copy.unacknowledged[number], { state: 'pending' }>;
+      if (request.request.kind === 'direct') request.request.request.intent.source_expected_revision = Number.MAX_SAFE_INTEGER + 1;
+      return copy;
+    }],
+    ['foreign actor', (state: unknown) => {
+      const copy = structuredClone(state) as BatchRecoveryState;
+      const request = copy.unacknowledged[0] as Extract<typeof copy.unacknowledged[number], { state: 'pending' }>;
+      if (request.request.kind === 'direct') request.request.request.actor_id = 'desktop:other';
+      return copy;
+    }],
+    ['mismatched outer ID', (state: unknown) => {
+      const copy = structuredClone(state) as BatchRecoveryState;
+      copy.unacknowledged[0]!.operation_id = RECOVERY_UNDO;
+      return copy;
+    }],
+    ['invalid nested note UUID', (state: unknown) => {
+      const copy = structuredClone(state) as BatchRecoveryState;
+      const operation = copy.unacknowledged[0] as Extract<typeof copy.unacknowledged[number], { state: 'pending' }>;
+      if (operation.request.kind === 'direct') operation.request.request.changes[0]!.patch.notes = { set: [{
+        id: 'not-a-uuid', content: 'recovered note', author: null, created_at: '2026-09-08T00:00:00Z', note_type: 'comment',
+      }] };
+      return copy;
+    }],
+  ])('fails closed for malformed recovery data: %s', async (_name, mutate) => {
+    installRecoverySelection();
+    const pending = { state: 'pending', operation_id: RECOVERY_OPERATION, request: canonicalDirectRecoveryRequest() } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue(mutate({ unacknowledged: [pending], latest_propagation: null }) as BatchRecoveryState);
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow();
+
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'malformed' });
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a latest propagation whose donor and target repeat one globally unique segment ID', async () => {
+    installRecoverySelection();
+    const latest = recoveredLatest();
+    latest.donors[0]!.segment_id = latest.targets[0]!.segment_id;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [], latest_propagation: latest,
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['negative revision', (row: Segment) => ({ ...row, revision: -1 })],
+    ['unsafe revision', (row: Segment) => ({ ...row, revision: Number.MAX_SAFE_INTEGER + 1 })],
+    ['non-string target', (row: Segment) => ({ ...row, target: 7 })],
+    ['malformed segment UUID', (row: Segment) => ({ ...row, id: 'not-a-uuid' })],
+    ['malformed file UUID', (row: Segment) => ({ ...row, file_id: 'not-a-uuid' })],
+  ])('publishes and clears nothing when an extra committed recovery row has a %s', async (_name, mutate) => {
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+    const retained = retainedDirectRecoveryOperation();
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [completed], latest_propagation: null,
+    });
+    vi.mocked(segmentApi.listByFile).mockResolvedValue([
+      ...rows,
+      mutate(recoverySegment('30000000-0000-4000-8000-000000000099')),
+    ] as Segment[]);
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+
+    expect(useEditorStore.getState().segments).toEqual(rows);
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(retained);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it('blocks an unsupported operation without advancing known records', async () => {
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({ unacknowledged: [{
+      state: 'unsupported', operation_id: RECOVERY_OPERATION, kind: 'future_batch', request_schema: 2,
+    }], latest_propagation: null });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow();
+
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'blocked', reason: 'unsupported',
+      operation: { operationId: RECOVERY_OPERATION, kind: 'future_batch', requestSchema: 2 },
+    });
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it('accepts actual core-emitted pending business rejections without re-adjudicating their requests', async () => {
+    expect(emittedRecoveryFixtures.artifact).toBe('housecat-core-recovery-fixtures');
+    for (const fixture of emittedRecoveryFixtures.cases) {
+      installRecoverySelection();
+      useEditorStore.setState({ batchRecovery: { phase: 'idle' }, lastPropagation: null });
+      vi.mocked(batchEditApi.discoverBatchRecovery).mockReset()
+        .mockResolvedValueOnce(fixture.pending_recovery)
+        .mockResolvedValueOnce(fixture.completed_recovery)
+        .mockResolvedValueOnce(fixture.after_ack_recovery);
+      vi.mocked(batchEditApi.resumeBatchOperation).mockReset().mockResolvedValue({
+        operation_id: fixture.operation_id, outcome: fixture.resumed_outcome,
+      });
+      vi.mocked(batchEditApi.acknowledgeBatchOperation).mockReset().mockResolvedValue(fixture.acknowledgement);
+
+      await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+      expect(batchEditApi.resumeBatchOperation).toHaveBeenCalledWith(
+        { operation_id: fixture.operation_id, project_id: RECOVERY_PROJECT }, RECOVERY_BINDING);
+      expect(useEditorStore.getState().batchRecovery).toMatchObject({
+        phase: 'ready', notices: [{ operationId: fixture.operation_id, outcome: fixture.resumed_outcome,
+          acknowledgedAt: fixture.acknowledgement.acknowledged_at }],
+      });
+    }
+  });
+
+  it('accepts actual core-emitted completed business rejections without resuming them', async () => {
+    for (const fixture of emittedRecoveryFixtures.cases) {
+      installRecoverySelection();
+      useEditorStore.setState({ batchRecovery: { phase: 'idle' }, lastPropagation: null });
+      vi.mocked(batchEditApi.discoverBatchRecovery).mockReset()
+        .mockResolvedValueOnce(fixture.completed_recovery)
+        .mockResolvedValueOnce(fixture.completed_recovery)
+        .mockResolvedValueOnce(fixture.after_ack_recovery);
+      vi.mocked(batchEditApi.resumeBatchOperation).mockReset();
+      vi.mocked(batchEditApi.acknowledgeBatchOperation).mockReset().mockResolvedValue(fixture.acknowledgement);
+
+      await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+      expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+      expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledWith(
+        { operation_id: fixture.operation_id, project_id: RECOVERY_PROJECT }, RECOVERY_BINDING);
+    }
+  });
+
+  it('accepts actual core lifecycle evidence for deleted legacy direct donors and non-ready targets', async () => {
+    for (const fixture of emittedRecoveryFixtures.latest_propagation_lifecycle_cases) {
+      installRecoverySelection();
+      useEditorStore.setState({ batchRecovery: { phase: 'idle' }, lastPropagation: null });
+      vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue(fixture.recovery);
+
+      await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+      const latest = fixture.recovery.latest_propagation!;
+      expect(useEditorStore.getState().batchRecovery).toMatchObject({
+        phase: 'ready', latestUndo: { operationId: latest.operation_id, undoState: latest.undo_state },
+      });
+      if (latest.undo_state.state === 'ready') {
+        expect(latest.donors[0]?.file_id).toBeNull();
+        expect(useEditorStore.getState().lastPropagation).toMatchObject({
+          recovered: true, operationId: latest.operation_id, donorIdentities: latest.donors,
+        });
+      } else {
+        expect(latest.targets[0]?.file_id).toBeNull();
+        expect(useEditorStore.getState().lastPropagation).toBeNull();
+      }
+    }
+  });
+
+  it('replays an absent retained request through its governed endpoint and clears it only after row refresh', async () => {
+    const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+    const target = recoverySegment(RECOVERY_TARGET);
+    installRecoverySelection([donor, target]);
+    const localRequest: BatchSegmentEditRequest = {
+      operation_id: RECOVERY_OPERATION,
+      project_id: RECOVERY_PROJECT,
+      intent: { kind: 'propagation', source_segment_id: RECOVERY_DONOR, source_expected_revision: 0, scope_file_id: RECOVERY_FILE },
+      changes: [{ segment_id: RECOVERY_TARGET, expected_revision: 0,
+        patch: { target: { set: 'Recovered' }, status: { set: 'draft' } } }],
+    };
+    const pending = {
+      signature: 'retained', request: localRequest, sourceSnapshot: donor, targetSnapshots: [target], affectedKeys: [],
+      selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+      sourceIdentity: toIdentityForTest(donor), targetIdentities: [toIdentityForTest(target)],
+      operationToken: 'retained-operation', uncertain: true,
+    };
+    useEditorStore.setState({ pendingPropagationOperation: pending as never });
+    const outcome = recoveryAppliedOutcome();
+    vi.mocked(batchEditApi.applySegmentBatch).mockResolvedValue({ operation_id: RECOVERY_OPERATION, outcome });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(batchEditApi.applySegmentBatch).toHaveBeenCalledWith(localRequest, RECOVERY_BINDING);
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(segmentApi.listByFile).toHaveBeenCalledBefore(vi.mocked(batchEditApi.acknowledgeBatchOperation));
+    expect(useEditorStore.getState().pendingPropagationOperation).toBeNull();
+  });
+
+  it('treats operation_id_reused from an absent retained replay as uncertain identity mismatch', async () => {
+    const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+    const target = recoverySegment(RECOVERY_TARGET);
+    installRecoverySelection([donor, target]);
+    const pending = {
+      signature: 'retained', request: {
+        operation_id: RECOVERY_OPERATION, project_id: RECOVERY_PROJECT,
+        intent: { kind: 'propagation', source_segment_id: RECOVERY_DONOR, source_expected_revision: 0, scope_file_id: RECOVERY_FILE },
+        changes: [{ segment_id: RECOVERY_TARGET, expected_revision: 0,
+          patch: { target: { set: 'different durable payload' }, status: { set: 'draft' } } }],
+      }, sourceSnapshot: donor, targetSnapshots: [target], affectedKeys: [], selectionToken: 0,
+      ownerToken: 'old-owner', projectSessionToken: 0, sourceIdentity: toIdentityForTest(donor),
+      targetIdentities: [toIdentityForTest(target)], operationToken: 'retained-operation', uncertain: true,
+    };
+    useEditorStore.setState({ pendingPropagationOperation: pending as never });
+    vi.mocked(batchEditApi.applySegmentBatch).mockResolvedValue({ operation_id: RECOVERY_OPERATION,
+      outcome: { rejected: { code: 'operation_id_reused', message: 'operation ID belongs to another request' } } });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('does not match');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(pending);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+  });
+
+  it('clears exact retained grid and undo records only after governed replay and row refresh', async () => {
+    const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+    const target = recoverySegment(RECOVERY_TARGET);
+    installRecoverySelection([donor, target]);
+    const rejected = { rejected: { code: 'already_terminal', message: 'stored terminal result' } } as const;
+    const gridRequest: GridPropagationRequest = {
+      operation_id: RECOVERY_OPERATION, project_id: RECOVERY_PROJECT, scope_file_id: RECOVERY_FILE,
+      groups: [{ donor_file_id: RECOVERY_FILE, donor_segment_id: RECOVERY_DONOR, donor_expected_revision: 0,
+        donor_expected_source: donor.source,
+        targets: [{ file_id: RECOVERY_FILE, segment_id: RECOVERY_TARGET, expected_revision: 0 }] }],
+    };
+    useEditorStore.setState({ pendingGridPropagationOperation: {
+      signature: 'grid', operationId: RECOVERY_OPERATION, request: gridRequest,
+      groups: [{ donorSnapshot: donor, donorIdentity: toIdentityForTest(donor), donorTarget: donor.target,
+        targets: [{ snapshot: target, identity: toIdentityForTest(target), targetBaseline: '' }] }],
+      donorIdentities: [toIdentityForTest(donor)], targetIdentities: [toIdentityForTest(target)], affectedKeys: [],
+      skipped: 0, selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+      scopeFileId: RECOVERY_FILE, operationToken: 'grid-retained', phase: 'uncertain',
+    } as never });
+    vi.mocked(batchEditApi.applyGridPropagation).mockResolvedValue({ operation_id: RECOVERY_OPERATION, outcome: rejected });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    expect(batchEditApi.applyGridPropagation).toHaveBeenCalledWith(gridRequest, RECOVERY_BINDING);
+    expect(useEditorStore.getState().pendingGridPropagationOperation).toBeNull();
+
+    useEditorStore.setState({ batchRecovery: { phase: 'idle' }, pendingUndoOperation: {
+      request: { operation_id: RECOVERY_UNDO, project_id: RECOVERY_PROJECT, original_operation_id: RECOVERY_OPERATION },
+      propagation: { recovered: true, kind: 'direct', projectId: RECOVERY_PROJECT, scopeFileId: RECOVERY_FILE,
+        operationId: RECOVERY_OPERATION, donorIdentities: recoveredLatest().donors,
+        targetIdentities: [toIdentityForTest(target)], changedTargetIdentities: [toIdentityForTest(target)],
+        receipt: recoveredDirectReceipt(), count: 1, operationToken: 'recovered', projectSessionToken: 0 },
+      affectedKeys: [], originalOperationId: RECOVERY_OPERATION, uncertain: true,
+      selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+    } as never });
+    vi.mocked(batchEditApi.undoSegmentBatch).mockResolvedValue({ operation_id: RECOVERY_UNDO, outcome: rejected });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledWith(
+      { operation_id: RECOVERY_UNDO, project_id: RECOVERY_PROJECT, original_operation_id: RECOVERY_OPERATION }, RECOVERY_BINDING);
+    expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
+    expect(segmentApi.listByFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a replacement retained operation installed while replay is awaiting its response', async () => {
+    const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+    const target = recoverySegment(RECOVERY_TARGET);
+    installRecoverySelection([donor, target]);
+    const original = {
+      signature: 'retained', request: {
+        operation_id: RECOVERY_OPERATION, project_id: RECOVERY_PROJECT,
+        intent: { kind: 'propagation', source_segment_id: RECOVERY_DONOR, source_expected_revision: 0, scope_file_id: RECOVERY_FILE },
+        changes: [{ segment_id: RECOVERY_TARGET, expected_revision: 0,
+          patch: { target: { set: 'Recovered' }, status: { set: 'draft' } } }],
+      }, sourceSnapshot: donor, targetSnapshots: [target], affectedKeys: [], selectionToken: 0,
+      ownerToken: 'old-owner', projectSessionToken: 0, sourceIdentity: toIdentityForTest(donor),
+      targetIdentities: [toIdentityForTest(target)], operationToken: 'retained-operation', uncertain: true,
+    };
+    const replacement = { ...original, operationToken: 'replacement', request: {
+      ...original.request, operation_id: '40000000-0000-4000-8000-000000000099',
+    } };
+    useEditorStore.setState({ pendingPropagationOperation: original as never });
+    let resolve!: (response: { operation_id: string; outcome: { rejected: { code: string; message: string } } }) => void;
+    vi.mocked(batchEditApi.applySegmentBatch).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const recovering = useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    await vi.waitFor(() => expect(batchEditApi.applySegmentBatch).toHaveBeenCalled());
+    useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+    resolve({ operation_id: RECOVERY_OPERATION, outcome: { rejected: { code: 'stored', message: 'stored' } } });
+
+    await expect(recovering).rejects.toThrow('replaced');
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it('blocks when a new pending slot owner arrives after the captured operation clears during acknowledgement', async () => {
+    installRecoverySelection();
+    const retained = retainedDirectRecoveryOperation();
+    const replacement = {
+      ...retained,
+      operationToken: 'replacement-after-clear',
+      request: { ...retained.request, operation_id: '40000000-0000-4000-8000-000000000099' },
+    };
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [completed], latest_propagation: null,
+    });
+    vi.mocked(batchEditApi.acknowledgeBatchOperation).mockImplementationOnce(async operation => {
+      useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+      return { operation_id: operation.operation_id, acknowledged_at: '2026-09-08T00:00:00Z' };
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks when a new pending slot owner arrives after acknowledgement during final discovery', async () => {
+    installRecoverySelection();
+    const retained = retainedDirectRecoveryOperation();
+    const replacement = {
+      ...retained,
+      operationToken: 'replacement-before-final',
+      request: { ...retained.request, operation_id: '40000000-0000-4000-8000-000000000099' },
+    };
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockImplementationOnce(async () => {
+        useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+        return { unacknowledged: [], latest_propagation: null };
+      });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks when an initially empty pending slot gains an operation during row refresh', async () => {
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+    const replacement = retainedDirectRecoveryOperation();
+    const request = canonicalDirectRecoveryRequest([]);
+    const outcome = { rejected: { code: 'empty_batch', message: 'batch is empty' } } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [{ state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome }],
+      latest_propagation: null,
+    });
+    vi.mocked(segmentApi.listByFile).mockImplementationOnce(async () => {
+      useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+      return rows;
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['wrong restoration', (receipt: BatchEditReceipt) => {
+      receipt.changes[0]!.after.target = 'not the original target';
+    }],
+    ['wrong target', (receipt: BatchEditReceipt) => {
+      receipt.changes[0]!.segment_id = '30000000-0000-4000-8000-000000000099';
+      receipt.changes[0]!.before.segment_id = '30000000-0000-4000-8000-000000000099';
+      receipt.changes[0]!.after.segment_id = '30000000-0000-4000-8000-000000000099';
+    }],
+    ['empty changed subset', (receipt: BatchEditReceipt) => {
+      receipt.changes = [];
+    }],
+  ])('keeps a retained undo pending when resumed applied receipt has %s', async (_name, corrupt) => {
+    const target = recoverySegment(RECOVERY_TARGET, 'Recovered', 1);
+    installRecoverySelection([recoverySegment(RECOVERY_DONOR, 'Recovered'), target]);
+    const originalReceipt = recoveredDirectReceipt();
+    const propagation = { recovered: true, kind: 'direct', projectId: RECOVERY_PROJECT, scopeFileId: RECOVERY_FILE,
+      operationId: RECOVERY_OPERATION, donorIdentities: recoveredLatest().donors,
+      targetIdentities: [toIdentityForTest(target)], changedTargetIdentities: [toIdentityForTest(target)],
+      receipt: originalReceipt, count: 1, operationToken: 'recovered', projectSessionToken: 0 } as const;
+    const retained = {
+      request: { operation_id: RECOVERY_UNDO, project_id: RECOVERY_PROJECT, original_operation_id: RECOVERY_OPERATION },
+      propagation, affectedKeys: [], originalOperationId: RECOVERY_OPERATION, uncertain: true,
+      selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+    };
+    useEditorStore.setState({ pendingUndoOperation: retained as never });
+    const request: RecoverableBatchRequest = { kind: 'undo', request: {
+      operation_id: RECOVERY_UNDO, actor_id: 'desktop:local', project_id: RECOVERY_PROJECT,
+      original_operation_id: RECOVERY_OPERATION,
+    } };
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValueOnce({
+      unacknowledged: [{ state: 'pending', operation_id: RECOVERY_UNDO, request }], latest_propagation: null,
+    });
+    const undoReceipt: BatchEditReceipt = { changes: [{
+      segment_id: RECOVERY_TARGET, changed: true, before: originalReceipt.changes[0]!.after,
+      after: { ...originalReceipt.changes[0]!.before, revision: 2, modified_by: 'desktop:local' },
+    }] };
+    corrupt(undoReceipt);
+    vi.mocked(batchEditApi.resumeBatchOperation).mockResolvedValue({ operation_id: RECOVERY_UNDO,
+      outcome: { applied: { operation_id: RECOVERY_UNDO, value: undoReceipt } } });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('exact expected receipt');
+
+    expect(useEditorStore.getState().pendingUndoOperation).toBe(retained);
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it('reprocesses an operation that arrives before final discovery', async () => {
+    const request = canonicalDirectRecoveryRequest([]);
+    const rejected = { rejected: { code: 'empty_batch', message: 'batch is empty' } } as const;
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome: rejected } as const;
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'ready', notices: [{ operationId: RECOVERY_OPERATION, outcome: rejected }],
+    });
+  });
+
+  it('blocks after three convergence passes and leaves the newest arrival unacknowledged', async () => {
+    installRecoverySelection();
+    const completed = (operationId: string) => {
+      const request = structuredClone(canonicalDirectRecoveryRequest([]));
+      request.request.operation_id = operationId;
+      return { state: 'completed', operation_id: operationId, request,
+        outcome: { rejected: { code: 'empty_batch', message: 'batch is empty' } } } as const;
+    };
+    const first = completed('40000000-0000-4000-8000-000000000011');
+    const second = completed('40000000-0000-4000-8000-000000000012');
+    const third = completed('40000000-0000-4000-8000-000000000013');
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [first], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [first], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [second], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [second], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [third], latest_propagation: null });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('three passes');
+
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(2);
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalledWith(
+      { operation_id: third.operation_id, project_id: RECOVERY_PROJECT }, expect.anything());
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+  });
+
+  it.each([
+    ['applied', canonicalDirectRecoveryRequest(), recoveryAppliedOutcome() as BatchEditOutcome],
+    ['conflict', canonicalDirectRecoveryRequest(), { conflict: { entity_ids: [RECOVERY_TARGET] } } as BatchEditOutcome],
+    ['rejected', canonicalDirectRecoveryRequest([]), {
+      rejected: { code: 'empty_batch', message: 'batch is empty' },
+    } as BatchEditOutcome],
+  ] as const)('retains a reconciled %s notice when acknowledgement commits but its response is lost', async (
+    _name, request, outcome,
+  ) => {
+    installRecoverySelection();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null });
+    vi.mocked(batchEditApi.acknowledgeBatchOperation).mockRejectedValueOnce(new Error('ack response lost'));
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('ack response lost');
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'unavailable' });
+
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue({
+      unacknowledged: [], latest_propagation: null,
+    });
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'ready', notices: [{ operationId: RECOVERY_OPERATION, kind: 'direct', outcome, acknowledgedAt: null }],
+    });
+  });
+
+  it('does not carry a retained recovery notice into a reopened project session', async () => {
+    const request = canonicalDirectRecoveryRequest([]);
+    const outcome = { rejected: { code: 'empty_batch', message: 'batch is empty' } } as const;
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null });
+    vi.mocked(batchEditApi.acknowledgeBatchOperation).mockRejectedValueOnce(new Error('ack response lost'));
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('ack response lost');
+
+    useProjectStore.getState().closeProject();
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue({
+      unacknowledged: [], latest_propagation: null,
+    });
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'ready', notices: [] });
+  });
+
+  it('rejects Ready latest propagation when a target composite identity is missing its file', async () => {
+    installRecoverySelection();
+    const state = structuredClone(emittedRecoveryFixtures.latest_propagation_lifecycle_cases
+      .find(fixture => fixture.id === 'scoped_direct_deleted_donor_ready')!.recovery);
+    state.latest_propagation!.targets[0]!.file_id = null;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue(state);
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+  });
+
+  it('refreshes rows again when latest propagation changes after the first refresh', async () => {
+    const first = recoveredLatest();
+    const second = { ...recoveredLatest(), operation_id: RECOVERY_UNDO };
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: first })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: second })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: second })
+      .mockResolvedValueOnce({ unacknowledged: [], latest_propagation: second });
+
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
+    expect(segmentApi.listByFile).toHaveBeenCalledTimes(2);
+    expect(useEditorStore.getState().lastPropagation?.operationId).toBe(RECOVERY_UNDO);
+  });
+
+  it('does not publish a late discovery into a replaced project session', async () => {
+    installRecoverySelection();
+    let resolve!: (state: BatchRecoveryState) => void;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const recovering = useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    const rejected = expect(recovering).rejects.toThrow('context changed');
+    await vi.waitFor(() => expect(batchEditApi.discoverBatchRecovery).toHaveBeenCalled());
+    useEditorStore.getState().clearSelectionOwnership();
+    useProjectStore.setState({ currentProject: { id: '10000000-0000-4000-8000-000000000099' } as never, currentFile: null });
+    resolve({ unacknowledged: [], latest_propagation: null });
+
+    await rejected;
+    expect(useEditorStore.getState().batchRecovery).toEqual({ phase: 'idle' });
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps handoff closed while recovery is active or blocked', async () => {
+    useEditorStore.setState({ batchRecovery: { phase: 'recovering', projectId: RECOVERY_PROJECT, projectSessionToken: 1 } });
+    await expect(settleEditorWrites()).resolves.toBe(false);
+    useEditorStore.setState({ batchRecovery: { phase: 'blocked', projectId: RECOVERY_PROJECT,
+      projectSessionToken: 1, reason: 'unavailable', message: 'offline' } });
+    await expect(settleEditorWrites()).resolves.toBe(false);
+  });
+
+  it('allows close settlement over durable recovery blockers without weakening handoff settlement', async () => {
+    useEditorStore.setState({ batchRecovery: {
+      phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+      reason: 'unsupported', message: 'A compatible version is required.',
+      operation: { operationId: RECOVERY_OPERATION, kind: 'future_batch', requestSchema: 2 },
+    } });
+
+    await expect(settleEditorWrites()).resolves.toBe(false);
+    await expect(settleEditorCloseWrites()).resolves.toBe(true);
+
+    useEditorStore.setState({ batchRecovery: {
+      phase: 'recovering', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+    } });
+    await expect(settleEditorWrites()).resolves.toBe(false);
+    await expect(settleEditorCloseWrites()).resolves.toBe(true);
+  });
+
+  it.each([
+    ['direct', { pendingPropagationOperation: { uncertain: true } }],
+    ['grid', { pendingGridPropagationOperation: { phase: 'uncertain' } }],
+    ['undo', { pendingUndoOperation: { uncertain: true } }],
+  ])('refuses close settlement when a local uncertain %s request would be lost', async (_name, pending) => {
+    useEditorStore.setState({
+      batchRecovery: {
+        phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+        reason: 'reconciliation', message: 'The result could not be reconciled.',
+      },
+      ...pending,
+    } as never);
+
+    await expect(settleEditorCloseWrites()).resolves.toBe(false);
+  });
+
+  it('refuses close settlement when a committed conflict would be discarded', async () => {
+    useEditorStore.setState({
+      batchRecovery: {
+        phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+        reason: 'malformed', message: 'Stored recovery data is malformed.',
+      },
+      committedConflict: 'The committed segment changed under this draft.',
+    });
+
+    await expect(settleEditorCloseWrites()).resolves.toBe(false);
+  });
+
+  it('waits for an accepted write and refuses close when that write reports an error', async () => {
+    const segment = seg('s1');
+    useProjectStore.setState({
+      currentProject: { id: 'p' } as never,
+      currentFile: { id: 'f', project_id: 'p' } as never,
+    });
+    useEditorStore.setState({
+      segments: [segment], filteredSegments: [segment], currentSegment: segment,
+      editingTarget: 'unsaved', isDirty: true, error: null,
+    });
+    let failWrite!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementationOnce(() => new Promise((_, reject) => { failWrite = reject; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    const closing = settleEditorCloseWrites();
+    await vi.waitFor(() => expect(segmentApi.updateTarget).toHaveBeenCalledOnce());
+    failWrite(new Error('disk unavailable'));
+
+    await expect(saving).resolves.toBe(false);
+    await expect(closing).resolves.toBe(false);
   });
 });

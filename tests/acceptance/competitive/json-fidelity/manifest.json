@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "literal-dot-key",
+      "input": "fixtures/literal-dot-key.input.json",
+      "noop": { "bytes_equal_input": true },
+      "edit": {
+        "selector": "/a.b",
+        "expected": "fixtures/literal-dot-key.edit.expected.json",
+        "changed_pointers": ["/a.b"]
+      }
+    },
+    {
+      "id": "pointer-escaped-keys",
+      "input": "fixtures/pointer-escaped-keys.input.json",
+      "noop": { "bytes_equal_input": true },
+      "edit": {
+        "selector": "/a~1b",
+        "expected": "fixtures/pointer-escaped-keys.edit.expected.json",
+        "changed_pointers": ["/a~1b"]
+      }
+    },
+    {
+      "id": "typed-arrays-opaque",
+      "input": "fixtures/typed-arrays-opaque.input.json",
+      "noop": { "bytes_equal_input": true },
+      "edit": {
+        "selector": "/title",
+        "expected": "fixtures/typed-arrays-opaque.edit.expected.json",
+        "changed_pointers": ["/title"]
+      }
+    },
+    {
+      "id": "chrome-message-metadata",
+      "input": "fixtures/chrome-message-metadata.input.json",
+      "noop": { "bytes_equal_input": true },
+      "edit": {
+        "selector": "/open/message",
+        "expected": "fixtures/chrome-message-metadata.edit.expected.json",
+        "changed_pointers": ["/open/message"]
+      }
+    },
+    {
+      "id": "bom-crlf-unicode-escapes",
+      "input": "fixtures/bom-crlf-unicode-escapes.input.base64",
+      "encoding": "base64",
+      "noop": { "bytes_equal_input": true },
+      "edit": {
+        "selector": "/welcome",
+        "expected": "fixtures/bom-crlf-unicode-escapes.edit.expected.base64",
+        "changed_pointers": ["/welcome"]
+      }
+    },
+    {
+      "id": "root-array",
+      "input": "fixtures/root-array.input.json",
+      "expected_error": "unsupported_root_json_shape",
+      "output_must_not_exist": true
+    },
+    {
+      "id": "root-scalar",
+      "input": "fixtures/root-scalar.input.json",
+      "expected_error": "unsupported_root_json_shape",
+      "output_must_not_exist": true
+    },
+    {
+      "id": "duplicate-decoded-key",
+      "input": "fixtures/duplicate-decoded-key.input.json",
+      "expected_error": "duplicate_decoded_key",
+      "output_must_not_exist": true
+    },
+    {
+      "id": "invalid-utf8",
+      "input": "fixtures/invalid-utf8.input.base64",
+      "encoding": "base64",
+      "expected_error": "invalid_utf8",
+      "output_must_not_exist": true
+    }
+  ]
+}

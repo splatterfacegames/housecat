@@ -360,6 +360,28 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new("tm_list", "List all translation memories", no_args()),
         Tool::new(
+            "tm_import_tmx",
+            "Import a local TMX file into a translation memory",
+            schema(
+                json!({
+                    "tm_id": p_str("Translation memory UUID"),
+                    "file_path": p_str("Path to the local TMX file"),
+                }),
+                &["tm_id", "file_path"],
+            ),
+        ),
+        Tool::new(
+            "tm_export_tmx",
+            "Export a translation memory to a local TMX file. Master memories cannot be exported.",
+            schema(
+                json!({
+                    "tm_id": p_str("Translation memory UUID"),
+                    "output_path": p_str("Path for the local TMX file"),
+                }),
+                &["tm_id", "output_path"],
+            ),
+        ),
+        Tool::new(
             "tm_find_matches",
             "Find TM matches for a source text (102/101/100/fuzzy hierarchy)",
             schema(
@@ -770,6 +792,8 @@ impl HousecatMcp {
             "segment_update" => self.segment_update(params).await,
             "segment_find" => self.segment_find(params).await,
             "tm_list" => self.tm_list().await,
+            "tm_import_tmx" => self.tm_import_tmx(params).await,
+            "tm_export_tmx" => self.tm_export_tmx(params).await,
             "tm_find_matches" => self.tm_find_matches(params).await,
             "tm_concordance" => self.tm_concordance(params).await,
             "glossary_list" => self.glossary_list().await,
@@ -1077,6 +1101,34 @@ impl HousecatMcp {
         Self::ok(tms)
     }
 
+    async fn tm_import_tmx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::tmx_io;
+
+        let tm_id = req_uuid(params, "tm_id")?;
+        let file_path = PathBuf::from(req_str(params, "file_path")?);
+        let db = Arc::clone(&self.rt.db);
+        let imported =
+            tokio::task::spawn_blocking(move || tmx_io::import_tmx(&db, tm_id, &file_path, None))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+        Self::ok(json!({ "tm_id": tm_id, "imported": imported }))
+    }
+
+    async fn tm_export_tmx(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
+        use housecat_core::services::tmx_io;
+
+        let tm_id = req_uuid(params, "tm_id")?;
+        let output_path = req_str(params, "output_path")?;
+        let path = PathBuf::from(&output_path);
+        let db = Arc::clone(&self.rt.db);
+        tokio::task::spawn_blocking(move || tmx_io::export_tmx(&db, tm_id, &path))
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+        Self::ok(json!({ "tm_id": tm_id, "exported": output_path }))
+    }
+
     async fn tm_find_matches(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
         use housecat_core::services::tm_match::{self, TmMatchQuery};
 
@@ -1148,27 +1200,27 @@ impl HousecatMcp {
     // -- QA ----------------------------------------------------------------
 
     async fn qa_check(&self, params: &JsonObject) -> Result<CallToolResponse, ErrorData> {
-        use housecat_core::core::QaEngine;
-        use housecat_core::db::SegmentRepository;
-        use housecat_core::models::QaProfile;
-
-        let repo = SegmentRepository::new(&self.rt.db);
-        let engine = QaEngine::new(QaProfile::default());
+        use housecat_core::services::qa;
 
         if let Some(raw) = opt_str(params, "segment_id") {
             let id = Uuid::parse_str(&raw).map_err(invalid)?;
-            let segment = repo
-                .get_segment(&id)
+            let db = Arc::clone(&self.rt.db);
+            let result = tokio::task::spawn_blocking(move || qa::run_segment_qa(&db, &id, None))
+                .await
                 .map_err(internal)?
-                .ok_or_else(|| invalid("Segment not found"))?;
-            return Self::ok(engine.check_segment(&segment));
+                .map_err(internal)?;
+            return Self::ok(result);
         }
 
         let project_id = self.project_id(params, &["project_id"]).await?;
-        let segments = repo
-            .list_segments_by_project(&project_id)
-            .map_err(internal)?;
-        Self::ok(engine.check_batch(&segments))
+        let db = Arc::clone(&self.rt.db);
+        let result = tokio::task::spawn_blocking(move || {
+            qa::run_project_qa(&db, &project_id, None)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Self::ok(result)
     }
 
     // -- character cards ---------------------------------------------------
@@ -1494,8 +1546,8 @@ impl HousecatMcp {
         } else {
             Default::default()
         };
-        let parsed =
-            segments_to_parsed_file(&segments, format, &file_info.filename, &template);
+        let parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
+            .map_err(internal)?;
         write_file_by_format(&output_path, &parsed).map_err(internal)?;
 
         Self::json_response(json!({
@@ -1935,6 +1987,8 @@ mod tests {
         "segment_update",
         "segment_find",
         "tm_list",
+        "tm_import_tmx",
+        "tm_export_tmx",
         "tm_find_matches",
         "tm_concordance",
         "glossary_list",
@@ -2166,6 +2220,475 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
+    fn tmx_server() -> HousecatMcp {
+        let rt = Runtime::in_memory();
+        housecat_core::db::run_migrations(&rt.db).expect("migrate test database");
+        HousecatMcp::new(rt)
+    }
+
+    fn create_memory(
+        mcp: &HousecatMcp,
+        name: &str,
+        master: bool,
+    ) -> housecat_core::models::TranslationMemory {
+        use housecat_core::db::{ProjectRepository, TmRepository};
+        use housecat_core::models::{Client, LanguageCode, TranslationMemory};
+
+        let client = Client::new(format!("{name} client"));
+        ProjectRepository::new(&mcp.rt.db)
+            .create_client(&client)
+            .expect("create memory's owning client");
+
+        let mut tm = TranslationMemory::new_project(
+            name.to_owned(),
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            client.id,
+        );
+        if master {
+            tm.tm_type = housecat_core::models::TmType::Master;
+            tm.client_id = None;
+        }
+        TmRepository::new(&mcp.rt.db)
+            .create_tm(&tm)
+            .expect("create translation memory");
+        tm
+    }
+
+    fn tmx_params(tm_id: Uuid, path_key: &str, path: &std::path::Path) -> JsonObject {
+        let mut params = JsonObject::new();
+        params.insert("tm_id".into(), json!(tm_id));
+        params.insert(path_key.into(), json!(path.to_string_lossy()));
+        params
+    }
+
+    fn successful_body(response: CallToolResponse) -> Value {
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        assert!(
+            !result.is_error.unwrap_or(false),
+            "expected successful tool response"
+        );
+        let wire = serde_json::to_value(result).expect("tool response JSON");
+        serde_json::from_str(wire["content"][0]["text"].as_str().expect("text response"))
+            .expect("response body JSON")
+    }
+
+    #[test]
+    fn tmx_tool_catalogue_declares_local_file_contracts() {
+        for (name, required) in [
+            ("tm_import_tmx", ["tm_id", "file_path"]),
+            ("tm_export_tmx", ["tm_id", "output_path"]),
+        ] {
+            let tool = tool(name);
+            let actual: Vec<&str> = tool.input_schema["required"]
+                .as_array()
+                .expect("required array")
+                .iter()
+                .map(|value| value.as_str().expect("required string"))
+                .collect();
+            assert_eq!(actual, required);
+            assert!(
+                tool.description
+                    .as_ref()
+                    .expect("description")
+                    .to_ascii_lowercase()
+                    .contains("local"),
+                "{name} must identify the filesystem operation as local"
+            );
+        }
+        assert!(
+            tool("tm_export_tmx")
+                .description
+                .expect("description")
+                .contains("Master"),
+            "export policy must be visible in the catalogue"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_tmx_round_trip_preserves_all_100001_units() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+        use housecat_core::parser::{TmParser, TmxParser};
+
+        const REGULAR_COUNT: usize = 100_000;
+        const FINAL_SOURCE: &str = "最終 & <unit> 100000";
+        const FINAL_TARGET: &str = "終端 café & <訳>";
+
+        let dir = TempDir::new("tmx-large-roundtrip");
+        let mcp = tmx_server();
+        let source_tm = create_memory(&mcp, "Large source", false);
+        let destination_tm = create_memory(&mcp, "Large destination", false);
+        let source_lang = LanguageCode::new("en").expect("source language");
+        let target_lang = LanguageCode::new("ja").expect("target language");
+        let mut units = Vec::with_capacity(REGULAR_COUNT + 1);
+        for n in 0..=REGULAR_COUNT {
+            let (source, target) = if n == REGULAR_COUNT {
+                (FINAL_SOURCE.to_owned(), FINAL_TARGET.to_owned())
+            } else {
+                (format!("source-{n}"), format!("翻訳-{n}"))
+            };
+            let mut unit = TranslationUnit::new(
+                source_tm.id,
+                source_lang.clone(),
+                target_lang.clone(),
+                source,
+                target,
+            );
+            unit.id = Uuid::from_u128((n + 1) as u128);
+            units.push(unit);
+        }
+        TmRepository::new(&mcp.rt.db)
+            .bulk_insert_tus(&units)
+            .expect("seed all units");
+        drop(units);
+
+        let output = dir.path().join("all-units.tmx");
+        let export = mcp
+            .dispatch(
+                "tm_export_tmx",
+                &tmx_params(source_tm.id, "output_path", &output),
+            )
+            .await
+            .expect("MCP export");
+        assert_eq!(
+            successful_body(export),
+            json!({
+                "tm_id": source_tm.id,
+                "exported": output.to_string_lossy(),
+            })
+        );
+
+        let raw = std::fs::read_to_string(&output).expect("exported TMX");
+        assert!(raw.contains("&amp;") && raw.contains("&lt;unit&gt;"));
+        let parsed = TmxParser::new().parse_file(&output).expect("parse export");
+        assert_eq!(parsed.units.len(), REGULAR_COUNT + 1);
+        let final_unit = parsed.units.last().expect("final exported unit");
+        assert_eq!(final_unit.source, FINAL_SOURCE);
+        assert_eq!(final_unit.target, FINAL_TARGET);
+        drop(raw);
+        drop(parsed);
+
+        let import = mcp
+            .dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination_tm.id, "file_path", &output),
+            )
+            .await
+            .expect("MCP import");
+        assert_eq!(
+            successful_body(import),
+            json!({
+                "tm_id": destination_tm.id,
+                "imported": REGULAR_COUNT + 1,
+            })
+        );
+
+        let (destination, imported) = TmRepository::new(&mcp.rt.db)
+            .export_snapshot(&destination_tm.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(destination.entry_count as usize, REGULAR_COUNT + 1);
+        assert_eq!(imported.len(), REGULAR_COUNT + 1);
+        let mut seen = vec![false; REGULAR_COUNT];
+        let mut saw_final = false;
+        for unit in imported {
+            if unit.source == FINAL_SOURCE {
+                assert_eq!(unit.target, FINAL_TARGET);
+                assert!(!saw_final, "duplicate final unit");
+                saw_final = true;
+                continue;
+            }
+            let n: usize = unit
+                .source
+                .strip_prefix("source-")
+                .expect("known source prefix")
+                .parse()
+                .expect("numeric source suffix");
+            assert!(n < REGULAR_COUNT, "unexpected unit {}", unit.source);
+            assert_eq!(unit.target, format!("翻訳-{n}"));
+            assert!(!seen[n], "duplicate unit {n}");
+            seen[n] = true;
+        }
+        assert!(saw_final);
+        assert!(seen.into_iter().all(|present| present));
+    }
+
+    #[tokio::test]
+    async fn mcp_tmx_master_export_denial_never_publishes_output() {
+        let dir = TempDir::new("tmx-master-policy");
+        let mcp = tmx_server();
+        let master = create_memory(&mcp, "Protected", true);
+        let existing = dir.path().join("existing.tmx");
+        std::fs::write(&existing, b"sentinel").expect("write sentinel");
+
+        assert!(
+            mcp.dispatch(
+                "tm_export_tmx",
+                &tmx_params(master.id, "output_path", &existing),
+            )
+            .await
+            .is_err(),
+            "Master export must be an MCP error"
+        );
+        assert_eq!(
+            std::fs::read(&existing).expect("read sentinel"),
+            b"sentinel"
+        );
+
+        let absent = dir.path().join("absent.tmx");
+        assert!(
+            mcp.dispatch(
+                "tm_export_tmx",
+                &tmx_params(master.id, "output_path", &absent),
+            )
+            .await
+            .is_err(),
+            "Master export must be an MCP error"
+        );
+        assert!(!absent.exists());
+    }
+
+    #[tokio::test]
+    async fn mcp_tmx_rejects_invalid_requests_without_output() {
+        let dir = TempDir::new("tmx-invalid-requests");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Import destination", false);
+        let input = dir.path().join("valid.tmx");
+        std::fs::write(
+            &input,
+            r#"<tmx version="1.4"><header srclang="en"/><body><tu><tuv xml:lang="en"><seg>source</seg></tuv><tuv xml:lang="ja"><seg>target</seg></tuv></tu></body></tmx>"#,
+        )
+        .expect("write valid TMX");
+
+        let unknown = Uuid::new_v4();
+        for (label, params) in [
+            (
+                "malformed export id",
+                json!({"tm_id": "not-a-uuid", "output_path": dir.path().join("bad-id.tmx").to_string_lossy()}),
+            ),
+            (
+                "unknown export id",
+                json!({"tm_id": unknown, "output_path": dir.path().join("unknown.tmx").to_string_lossy()}),
+            ),
+            (
+                "missing export id",
+                json!({"output_path": dir.path().join("missing-id.tmx").to_string_lossy()}),
+            ),
+            ("missing output path", json!({"tm_id": destination.id})),
+            (
+                "non-string output path",
+                json!({"tm_id": destination.id, "output_path": 42}),
+            ),
+        ] {
+            let params = params.as_object().expect("object").clone();
+            assert!(
+                mcp.dispatch("tm_export_tmx", &params).await.is_err(),
+                "{label} must be an MCP error"
+            );
+        }
+        for name in ["bad-id.tmx", "unknown.tmx", "missing-id.tmx"] {
+            assert!(!dir.path().join(name).exists(), "{name} was published");
+        }
+
+        for (label, params) in [
+            (
+                "malformed import id",
+                json!({"tm_id": "not-a-uuid", "file_path": input.to_string_lossy()}),
+            ),
+            (
+                "unknown import id",
+                json!({"tm_id": unknown, "file_path": input.to_string_lossy()}),
+            ),
+            (
+                "missing import id",
+                json!({"file_path": input.to_string_lossy()}),
+            ),
+            ("missing file path", json!({"tm_id": destination.id})),
+            (
+                "non-string file path",
+                json!({"tm_id": destination.id, "file_path": 42}),
+            ),
+        ] {
+            let params = params.as_object().expect("object").clone();
+            assert!(
+                mcp.dispatch("tm_import_tmx", &params).await.is_err(),
+                "{label} must be an MCP error"
+            );
+        }
+        let (_, units) = housecat_core::db::TmRepository::new(&mcp.rt.db)
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert!(units.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_empty_tmx_rejects_an_unknown_destination() {
+        let dir = TempDir::new("tmx-empty-unknown");
+        let mcp = tmx_server();
+        let input = dir.path().join("empty.tmx");
+        std::fs::write(
+            &input,
+            r#"<tmx version="1.4"><header srclang="en"/><body></body></tmx>"#,
+        )
+        .expect("write empty TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(Uuid::new_v4(), "file_path", &input),
+            )
+            .await
+            .is_err(),
+            "an empty import must not hide an unknown destination"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_truncated_tmx_after_complete_unit_preserves_destination() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+
+        let dir = TempDir::new("tmx-truncated-import");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Truncated destination", false);
+        let original = TranslationUnit::new(
+            destination.id,
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            "existing source".to_owned(),
+            "existing target".to_owned(),
+        );
+        let repo = TmRepository::new(&mcp.rt.db);
+        repo.add_tu(&original).expect("seed destination");
+
+        let truncated = dir.path().join("truncated.tmx");
+        std::fs::write(
+            &truncated,
+            r#"<tmx version="1.4"><header srclang="en"/><body>
+              <tu><tuv xml:lang="en"><seg>complete source</seg></tuv><tuv xml:lang="ja"><seg>complete target</seg></tuv></tu>"#,
+        )
+        .expect("write truncated TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination.id, "file_path", &truncated),
+            )
+            .await
+            .is_err(),
+            "truncated import must be an MCP error"
+        );
+        let (tm, units) = repo
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(tm.entry_count, 1);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, original.id);
+        assert_eq!(units[0].source, "existing source");
+        assert_eq!(units[0].target, "existing target");
+    }
+
+    #[tokio::test]
+    async fn mcp_tmx_trailing_content_is_an_error_without_writes() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+
+        let dir = TempDir::new("tmx-trailing-content");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Trailing content destination", false);
+        let original = TranslationUnit::new(
+            destination.id,
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            "existing source".to_owned(),
+            "existing target".to_owned(),
+        );
+        let repo = TmRepository::new(&mcp.rt.db);
+        repo.add_tu(&original).expect("seed destination");
+
+        let malformed = dir.path().join("trailing-content.tmx");
+        std::fs::write(
+            &malformed,
+            r#"<tmx version="1.4"><header srclang="en"/><body>
+              <tu><tuv xml:lang="en"><seg>new source</seg></tuv><tuv xml:lang="ja"><seg>new target</seg></tuv></tu>
+            </body></tmx>garbage"#,
+        )
+        .expect("write malformed TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination.id, "file_path", &malformed),
+            )
+            .await
+            .is_err(),
+            "trailing content must be an MCP error"
+        );
+        let (tm, units) = repo
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(tm.entry_count, 1);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, original.id);
+        assert_eq!(units[0].source, "existing source");
+        assert_eq!(units[0].target, "existing target");
+    }
+
+    #[tokio::test]
+    async fn mcp_malformed_tmx_import_is_atomic() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+
+        let dir = TempDir::new("tmx-atomic-import");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Atomic destination", false);
+        let original = TranslationUnit::new(
+            destination.id,
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            "existing source".to_owned(),
+            "existing target".to_owned(),
+        );
+        let repo = TmRepository::new(&mcp.rt.db);
+        repo.add_tu(&original).expect("seed destination");
+
+        let malformed = dir.path().join("malformed.tmx");
+        std::fs::write(
+            &malformed,
+            r#"<tmx version="1.4"><header srclang="en"/><body>
+              <tu><tuv xml:lang="en"><seg>first</seg></tuv><tuv xml:lang="ja"><seg>one</seg></tuv></tu>
+              <tu><prop type="x-housecat:unit-v1">not-json</prop><tuv xml:lang="en"><seg>second</seg></tuv><tuv xml:lang="ja"><seg>two</seg></tuv></tu>
+            </body></tmx>"#,
+        )
+        .expect("write malformed TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination.id, "file_path", &malformed),
+            )
+            .await
+            .is_err(),
+            "malformed import must be an MCP error"
+        );
+        let (tm, units) = repo
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(tm.entry_count, 1);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, original.id);
+        assert_eq!(units[0].source, "existing source");
+        assert_eq!(units[0].target, "existing target");
+    }
+
+    // -----------------------------------------------------------------
     // file_import: the agent-facing import must reach the same state a
     // human's does
     // -----------------------------------------------------------------
@@ -2266,6 +2789,99 @@ mod tests {
         mcp.dispatch("file_import", &import_params(&project_id, &file)).await.unwrap();
         let segment_id = imported_segments(&mcp, &project_id)[0].id;
         (dir, mcp, project_id, segment_id)
+    }
+
+    #[tokio::test]
+    async fn mcp_qa_uses_stored_profile_and_selected_glossary() {
+        use housecat_core::db::{GlossaryRepository, ProjectRepository, SegmentRepository};
+        use housecat_core::models::{
+            FileFormat, FileStats, Glossary, GlossaryEntry, LanguageCode, ProjectFile, QaCategory,
+            QaProfile, QaRule, QaRuleSettings, QaSeverity, Segment,
+        };
+
+        let dir = TempDir::new("qa-contract");
+        let (mcp, project_id) = server_with_project(dir.path());
+        let glossary_id = Uuid::new_v4();
+
+        let project_repo = ProjectRepository::new(&mcp.rt.db);
+        let mut project = project_repo
+            .get_project(&project_id)
+            .expect("read project")
+            .expect("project exists");
+        project.settings.glossary_ids = vec![glossary_id];
+        project.settings.qa_profile = QaProfile {
+            name: "Stored QA".to_owned(),
+            rules: vec![QaRule {
+                id: "missing_terminology".to_owned(),
+                name: "Stored terminology".to_owned(),
+                category: QaCategory::Terminology,
+                severity: QaSeverity::Error,
+                enabled: true,
+                settings: QaRuleSettings::default(),
+            }],
+            auto_check: true,
+            block_on_error: true,
+            block_on_warning: false,
+        };
+        project_repo
+            .update_project(&project)
+            .expect("update project");
+
+        let now = chrono::Utc::now();
+        let file = ProjectFile {
+            id: Uuid::new_v4(),
+            project_id,
+            filename: "qa.txt".to_owned(),
+            format: FileFormat::Txt,
+            relative_path: PathBuf::from("qa.txt"),
+            imported_at: now,
+            modified_at: now,
+            stats: FileStats::default(),
+            metadata: Default::default(),
+        };
+        project_repo.add_file(&file).expect("project file");
+
+        let mut segment = Segment::new(file.id, project_id, 0, "猫".to_owned());
+        segment.target = "kitten".to_owned();
+        SegmentRepository::new(&mcp.rt.db)
+            .create_segment(&segment)
+            .expect("segment");
+
+        let mut glossary = Glossary::new(
+            "Selected".to_owned(),
+            LanguageCode::new("ja").expect("source locale"),
+            LanguageCode::new("en").expect("target locale"),
+        );
+        glossary.id = glossary_id;
+        let glossary_repo = GlossaryRepository::new(&mcp.rt.db);
+        glossary_repo.create_glossary(&glossary).expect("glossary");
+        glossary_repo
+            .add_entry(&GlossaryEntry::new(
+                glossary_id,
+                "猫".to_owned(),
+                "cat".to_owned(),
+            ))
+            .expect("glossary entry");
+
+        let params = json!({"segment_id": segment.id.to_string()})
+            .as_object()
+            .expect("object")
+            .clone();
+        let response = mcp.dispatch("qa_check", &params).await.expect("MCP QA");
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected completed tool")
+        };
+        let wire = serde_json::to_value(result).expect("response JSON");
+        let body: Value = serde_json::from_str(
+            wire["content"][0]["text"]
+                .as_str()
+                .expect("text response"),
+        )
+        .expect("QA JSON");
+
+        assert_eq!(body["issues"][0]["rule_id"], "missing_terminology");
+        assert_eq!(body["issues"][0]["severity"], "error");
+        assert_eq!(body["issues"][0]["suggestion"], "cat");
     }
 
     fn edit_params(segment_id: Uuid, operation_id: Uuid) -> JsonObject {

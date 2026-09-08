@@ -1,0 +1,425 @@
+requirement_id,rival lead,proposed primary lane,supporting lanes,dependency contracts,source-based reason,decision status
+cafetran-cap-1,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-cap-2,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-cap-3,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-cap-4,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-cap-5,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-cap-6,L11,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+cafetran-cap-7,L11,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+cafetran-cap-8,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-cap-9,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-cap-10,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-cap-11,L11,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+cafetran-scenario-1-1,L11,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+cafetran-scenario-1-2,L11,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+cafetran-scenario-1-3,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-scenario-1-4,L11,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+cafetran-scenario-1-5,L11,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+cafetran-scenario-1-6,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-scenario-1-7,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-scenario-1-8,L11,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+cafetran-scenario-2-1,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-scenario-2-2,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-scenario-2-3,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-scenario-2-4,L11,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+cafetran-scenario-2-5,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-scenario-2-6,L11,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+cafetran-scenario-3-1,L11,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+cafetran-scenario-3-2,L11,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+cafetran-scenario-3-3,L11,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+cafetran-scenario-3-4,L11,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+cafetran-scenario-3-5,L11,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+cafetran-scenario-4-1,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-scenario-4-2,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-scenario-4-3,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-scenario-4-4,L11,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+cafetran-scenario-4-5,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-scenario-5-1,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+cafetran-scenario-5-2,L11,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+cafetran-scenario-5-3,L11,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+cafetran-scenario-5-4,L11,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+cafetran-scenario-5-5,L11,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-1,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-2,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-cap-3,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-4,L08,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+crowdin-cap-5,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-6,L08,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+crowdin-cap-7,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-8,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-cap-9,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-cap-10,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-cap-11,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-1-1,L08,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+crowdin-scenario-1-2,L08,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+crowdin-scenario-1-3,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-scenario-1-4,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-scenario-1-5,L08,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+crowdin-scenario-1-6,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-1-7,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-2-1,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-scenario-2-2,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-2-3,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-scenario-2-4,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-scenario-2-5,L08,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+crowdin-scenario-3-1,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-3-2,L08,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+crowdin-scenario-3-3,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-3-4,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-4-1,L08,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+crowdin-scenario-4-2,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-scenario-4-3,L08,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+crowdin-scenario-4-4,L08,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+crowdin-scenario-4-5,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-5-1,L08,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+crowdin-scenario-5-2,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-scenario-5-3,L08,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+crowdin-scenario-5-4,L08,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+crowdin-scenario-5-5,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-5-6,L08,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+crowdin-scenario-5-7,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-5-8,L08,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+crowdin-scenario-5-9,L08,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+crowdin-scenario-5-10,L08,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+crowdin-scenario-5-11,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-5-12,L08,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+crowdin-scenario-5-13,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-5-14,L08,L13,"L02,L08,L10",team and automation boundary,"Source clause concerns repository synchronization, team authority or automation.",proposal; L00 acceptance required
+crowdin-scenario-5-15,L08,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+crowdin-scenario-5-16,L08,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+crowdin-scenario-5-17,L08,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+crowdin-scenario-5-18,L08,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+crowdin-scenario-5-19,L08,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-cap-1,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+memoq-cap-2,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+memoq-cap-3,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+memoq-cap-4,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+memoq-cap-5,L06,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+memoq-cap-6,L06,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+memoq-cap-7,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+memoq-cap-8,L06,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+memoq-cap-9,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+memoq-cap-10,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+memoq-scenario-1-1,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+memoq-scenario-1-2,L06,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+memoq-scenario-1-3,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-1-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-1-5,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-2-1,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+memoq-scenario-2-2,L06,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+memoq-scenario-2-3,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+memoq-scenario-2-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-2-5,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+memoq-scenario-3-1,L06,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+memoq-scenario-3-2,L06,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+memoq-scenario-3-3,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+memoq-scenario-3-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-3-5,L06,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+memoq-scenario-3-6,L06,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+memoq-scenario-4-1,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+memoq-scenario-4-2,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-4-3,L06,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+memoq-scenario-4-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-4-5,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+memoq-scenario-5-1,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+memoq-scenario-5-2,L06,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+memoq-scenario-5-3,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+memoq-scenario-5-4,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+omegat-cap-1,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+omegat-cap-2,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+omegat-cap-3,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+omegat-cap-4,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+omegat-cap-5,L09,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+omegat-cap-6,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+omegat-cap-7,L09,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+omegat-cap-8,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+omegat-cap-9,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+omegat-cap-10,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+omegat-scenario-1-1,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+omegat-scenario-1-2,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-1-3,L09,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+omegat-scenario-1-4,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-1-5,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-2-1,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+omegat-scenario-2-2,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+omegat-scenario-2-3,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+omegat-scenario-2-4,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+omegat-scenario-2-5,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+omegat-scenario-2-6,L09,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+omegat-scenario-2-7,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+omegat-scenario-3-1,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+omegat-scenario-3-2,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-3-3,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-3-4,L09,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+omegat-scenario-3-5,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+omegat-scenario-3-6,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+omegat-scenario-3-7,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+omegat-scenario-3-8,L09,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+omegat-scenario-4-1,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+omegat-scenario-4-2,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+omegat-scenario-4-3,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+omegat-scenario-4-4,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+omegat-scenario-5-1,L09,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+omegat-scenario-5-2,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+omegat-scenario-5-3,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+omegat-scenario-5-4,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-1,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-2,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-3,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+phrase-cap-4,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+phrase-cap-5,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-6,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+phrase-cap-7,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+phrase-cap-8,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+phrase-cap-9,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+phrase-cap-10,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-11,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-cap-12,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-scenario-1-1,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+phrase-scenario-1-2,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+phrase-scenario-1-3,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+phrase-scenario-1-4,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+phrase-scenario-1-5,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+phrase-scenario-1-6,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+phrase-scenario-2-1,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+phrase-scenario-2-2,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+phrase-scenario-2-3,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+phrase-scenario-2-4,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+phrase-scenario-2-5,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+phrase-scenario-2-6,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+phrase-scenario-3-1,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+phrase-scenario-3-2,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+phrase-scenario-3-3,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+phrase-scenario-3-4,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+phrase-scenario-3-5,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+phrase-scenario-3-6,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+phrase-scenario-3-7,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+phrase-scenario-4-1,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+phrase-scenario-4-2,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+phrase-scenario-4-3,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+phrase-scenario-4-4,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+phrase-scenario-4-5,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+phrase-scenario-4-6,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+phrase-scenario-5-1,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+phrase-scenario-5-2,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+phrase-scenario-5-3,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+phrase-scenario-5-4,L10,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+phrase-scenario-5-5,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+phrase-scenario-5-6,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+smartcat-cap-1,L12,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+smartcat-cap-2,L12,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+smartcat-cap-3,L12,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+smartcat-cap-4,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-cap-5,L12,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+smartcat-cap-6,L12,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+smartcat-cap-7,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-cap-8,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-cap-9,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-cap-10,L12,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+smartcat-cap-11,L12,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+smartcat-cap-12,L12,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+smartcat-scenario-1-1,L12,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+smartcat-scenario-1-2,L12,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+smartcat-scenario-1-3,L12,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+smartcat-scenario-1-4,L12,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+smartcat-scenario-1-5,L12,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+smartcat-scenario-1-6,L12,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+smartcat-scenario-2-1,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-scenario-2-2,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-scenario-2-3,L12,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+smartcat-scenario-2-4,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+smartcat-scenario-2-5,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+smartcat-scenario-2-6,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-scenario-3-1,L12,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+smartcat-scenario-3-2,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+smartcat-scenario-3-3,L12,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+smartcat-scenario-3-4,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+smartcat-scenario-3-5,L12,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+smartcat-scenario-3-6,L12,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+smartcat-scenario-3-7,L12,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+smartcat-scenario-4-1,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-scenario-4-2,L12,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+smartcat-scenario-4-3,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-scenario-4-4,L12,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+smartcat-scenario-4-5,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+smartcat-scenario-4-6,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-scenario-5-1,L12,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+smartcat-scenario-5-2,L12,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+smartcat-scenario-5-3,L12,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+smartcat-scenario-5-4,L12,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+smartcat-scenario-5-5,L12,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+smartcat-scenario-5-6,L12,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+smartcat-scenario-5-7,L12,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+swordfish-cap-1,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+swordfish-cap-2,L06,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+swordfish-cap-3,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+swordfish-cap-4,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+swordfish-cap-5,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-cap-6,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+swordfish-cap-7,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+swordfish-cap-8,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+swordfish-cap-9,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+swordfish-cap-10,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+swordfish-cap-11,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+swordfish-scenario-1-1,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-1-2,L06,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+swordfish-scenario-1-3,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+swordfish-scenario-1-4,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-2-1,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+swordfish-scenario-2-2,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+swordfish-scenario-2-3,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+swordfish-scenario-2-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+swordfish-scenario-2-5,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+swordfish-scenario-3-1,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-3-2,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-3-3,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+swordfish-scenario-3-4,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-4-1,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+swordfish-scenario-4-2,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+swordfish-scenario-4-3,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+swordfish-scenario-4-4,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+swordfish-scenario-5-1,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+swordfish-scenario-5-2,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+swordfish-scenario-5-3,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+swordfish-scenario-5-4,L06,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+trados-cap-1,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+trados-cap-2,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+trados-cap-3,L06,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+trados-cap-4,L06,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+trados-cap-5,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+trados-cap-6,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+trados-cap-7,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+trados-cap-8,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+trados-cap-9,L06,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+trados-cap-10,L06,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+trados-cap-11,L06,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+trados-scenario-1-1,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+trados-scenario-1-2,L06,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+trados-scenario-1-3,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-1-4,L06,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+trados-scenario-2-1,L06,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+trados-scenario-2-2,L06,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+trados-scenario-2-3,L06,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+trados-scenario-2-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-2-5,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-3-1,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+trados-scenario-3-2,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-3-3,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+trados-scenario-3-4,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-3-5,L06,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+trados-scenario-4-1,L06,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+trados-scenario-4-2,L06,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+trados-scenario-4-3,L06,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+trados-scenario-4-4,L06,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+trados-scenario-5-1,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+trados-scenario-5-2,L06,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+trados-scenario-5-3,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+trados-scenario-5-4,L06,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-cap-1,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-cap-2,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-cap-3,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-cap-4,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-cap-5,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-cap-6,L09,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+transit-cap-7,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+transit-cap-8,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+transit-cap-9,L09,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+transit-cap-10,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-cap-11,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-scenario-1-1,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+transit-scenario-1-2,L09,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+transit-scenario-1-3,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+transit-scenario-1-4,L09,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+transit-scenario-2-1,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-scenario-2-2,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+transit-scenario-2-3,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-scenario-3-1,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+transit-scenario-3-2,L09,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+transit-scenario-3-3,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+transit-scenario-4-1,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+transit-scenario-4-2,L09,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+transit-scenario-4-3,L09,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+transit-scenario-4-4,L09,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+transit-scenario-5-1,L09,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+transit-scenario-5-2,L09,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+transit-scenario-5-3,L09,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+transit-scenario-5-4,L09,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+transit-scenario-5-5,L09,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-cap-1,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-cap-2,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-cap-3,L13,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+weblate-cap-4,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-cap-5,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-cap-6,L13,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+weblate-cap-7,L13,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+weblate-cap-8,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-cap-9,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-cap-10,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-cap-11,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-cap-12,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-scenario-1-1,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-scenario-1-2,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-scenario-1-3,L13,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+weblate-scenario-1-4,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-1-5,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-2-1,L13,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+weblate-scenario-2-2,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-2-3,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-scenario-2-4,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-2-5,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-scenario-3-1,L13,L13,"L02,L08,L10",team and automation boundary,"Source clause concerns repository synchronization, team authority or automation.",proposal; L00 acceptance required
+weblate-scenario-3-2,L13,L08,"L02,L03,L13",preserved document and variants,"Source clause concerns software-resource formats, plurals or schema preservation.",proposal; L00 acceptance required
+weblate-scenario-3-3,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-3-4,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-scenario-3-5,L13,L13,"L02,L08,L10",team and automation boundary,"Source clause concerns repository synchronization, team authority or automation.",proposal; L00 acceptance required
+weblate-scenario-3-6,L13,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+weblate-scenario-3-7,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+weblate-scenario-4-1,L13,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+weblate-scenario-4-2,L13,L13,"L02,L08,L10",team and automation boundary,"Source clause concerns repository synchronization, team authority or automation.",proposal; L00 acceptance required
+weblate-scenario-4-3,L13,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+weblate-scenario-4-4,L13,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+weblate-scenario-4-5,L13,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+weblate-scenario-5-1,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-scenario-5-2,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-scenario-5-3,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-scenario-5-4,L13,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+weblate-scenario-5-5,L13,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+weblate-scenario-5-6,L13,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+weblate-scenario-5-7,L13,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+wordfast-cap-1,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+wordfast-cap-2,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+wordfast-cap-3,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-cap-4,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+wordfast-cap-5,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+wordfast-cap-6,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-cap-7,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+wordfast-cap-8,L10,L04,"L02,L05,L12",resource policy and matching,"Source clause concerns TM retrieval, metadata, export or confirm-to-reuse.",proposal; L00 acceptance required
+wordfast-cap-9,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+wordfast-cap-10,L10,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+wordfast-cap-11,L10,L10,"L02,L03,L13",QA and review transition,"Source clause concerns attributed review, approval or external return.",proposal; L00 acceptance required
+wordfast-cap-12,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+wordfast-scenario-1-1,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-scenario-1-2,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+wordfast-scenario-1-3,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-scenario-1-4,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-scenario-1-5,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+wordfast-scenario-1-6,L10,L11,"L02,L09,L12",UI and session commands,"Source clause concerns desktop interaction, command ownership or editor presentation.",proposal; L00 acceptance required
+wordfast-scenario-2-1,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+wordfast-scenario-2-2,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+wordfast-scenario-2-3,L10,L07,"L06,L08,L11",preserved document and variants,Source clause concerns native document extraction or delivery fidelity.,proposal; L00 acceptance required
+wordfast-scenario-2-4,L10,needs-L00-decision,,,Source wording spans ownership boundaries or lacks a safe single-lane signal.,proposal; L00 acceptance required
+wordfast-scenario-3-1,L10,L05,"L03,L04,L12",resource policy and matching,"Source clause concerns terminology lifecycle, matching or glossary exchange.",proposal; L00 acceptance required
+wordfast-scenario-3-2,L10,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+wordfast-scenario-3-3,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+wordfast-scenario-3-4,L10,L06,"L02,L07,L10",preserved document and variants,Source clause concerns bilingual/package fidelity or client handback.,proposal; L00 acceptance required
+wordfast-scenario-3-5,L10,L14,L13,team and automation boundary,"Source clause concerns operational independence, backup or deployment.",proposal; L00 acceptance required
+wordfast-scenario-3-6,L10,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required
+wordfast-scenario-4-1,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+wordfast-scenario-4-2,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+wordfast-scenario-4-3,L10,L13,"L02,L08,L10",team and automation boundary,"Source clause concerns repository synchronization, team authority or automation.",proposal; L00 acceptance required
+wordfast-scenario-4-4,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+wordfast-scenario-5-1,L10,L02,"L03,L10",mutation and operation receipt,"Source clause concerns preservation, revision safety, conflict or exact recovery.",proposal; L00 acceptance required
+wordfast-scenario-5-2,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+wordfast-scenario-5-3,L10,L09,"L03,L07",preserved document and variants,"Source clause concerns segmentation, reference material or language-specific editing.",proposal; L00 acceptance required
+wordfast-scenario-5-4,L10,L03,"L05,L10",QA and review transition,Source clause concerns deterministic language checks or delivery gating.,proposal; L00 acceptance required
+wordfast-scenario-5-5,L10,L12,"L03,L04",resource policy and matching,Source clause concerns voice context or controlled MT/AI assistance.,proposal; L00 acceptance required

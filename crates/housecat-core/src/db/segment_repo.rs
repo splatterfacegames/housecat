@@ -508,7 +508,7 @@ impl<'a> SegmentRepository<'a> {
         Ok(count)
     }
 
-    fn row_to_segment(row: &Row) -> rusqlite::Result<Segment> {
+    pub(crate) fn row_to_segment(row: &Row) -> rusqlite::Result<Segment> {
         // Use named column access for robustness (handles both fresh DBs and migrated DBs)
         let match_info: Option<MatchInfo> = row
             .get::<_, Option<String>>("match_info")?

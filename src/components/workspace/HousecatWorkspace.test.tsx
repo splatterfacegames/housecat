@@ -60,6 +60,44 @@ describe('shared HouseCat workspace', () => {
     expect(input.closest('[inert]')).toBeNull();
   });
 
+  it('replaces the Ready footer with the current frozen recovery status', () => {
+    useProjectStore.setState({ currentProject: mockProjects[0]! });
+    render(<HousecatWorkspace theme="dark" navigation={<p>Navigation content</p>}
+      frozen frozenStatus="Batch recovery blocked"><textarea aria-label="Translation" /></HousecatWorkspace>);
+    expect(screen.getByText('Batch recovery blocked')).toBeTruthy();
+    expect(screen.queryByText(/^Ready/)).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Translation' }).closest('[inert]')).not.toBeNull();
+  });
+
+  it('lets recovery disclosure keys through the real transition guard while blocking commands elsewhere', () => {
+    const recoveryKey = vi.fn();
+    const editorKey = vi.fn();
+    useProjectStore.setState({ currentProject: mockProjects[0]!, isTransitioning: true });
+    render(<>
+      <div data-native-recovery-surface>
+        <details>
+          <summary data-native-recovery-control onKeyDown={recoveryKey}>Show technical details</summary>
+        </details>
+        <button type="button" data-native-recovery data-native-recovery-control onKeyDown={recoveryKey}>Retry recovery</button>
+      </div>
+      <HousecatWorkspace theme="dark" navigation={<p>Navigation content</p>}>
+        <button type="button" onKeyDown={editorKey}>Editor action</button>
+      </HousecatWorkspace>
+    </>);
+
+    const summary = screen.getByText('Show technical details');
+    const retry = screen.getByRole('button', { name: 'Retry recovery' });
+    fireEvent.keyDown(summary, { key: 'Enter' });
+    fireEvent.keyDown(summary, { key: ' ', code: 'Space' });
+    fireEvent.keyDown(summary, { key: 'c', ctrlKey: true });
+    expect(recoveryKey).toHaveBeenCalledTimes(3);
+
+    fireEvent.keyDown(retry, { key: 'k', ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Editor action' }), { key: 'Enter' });
+    expect(recoveryKey).toHaveBeenCalledTimes(3);
+    expect(editorKey).not.toHaveBeenCalled();
+  });
+
   it('uses the same guarded actions from shared menus', () => {
     mount();
     fireEvent.click(screen.getByRole('menuitem', { name: 'File' }));

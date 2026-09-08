@@ -1,0 +1,7 @@
+{
+  "title": "Translated title",
+  "items": ["string value", 7, true, null, {"inside": "object value"}],
+  "count": 3,
+  "enabled": false,
+  "nothing": null
+}

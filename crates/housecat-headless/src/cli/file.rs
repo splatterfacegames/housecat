@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use housecat_core::Database;
 use housecat_core::db::{ProjectRepository, SegmentRepository};
-use housecat_core::models::{Segment, SegmentStatus};
+use housecat_core::models::Segment;
 use housecat_core::parser::{
     BilingualParser, detect_format, parse_file_by_format,
     XliffParser, SdlXliffParser, JsonI18nParser,
@@ -78,21 +78,7 @@ pub(crate) fn parsed_to_segments(parsed: &ParsedFile, file_id: Uuid, project_id:
         .segments
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let mut segment = Segment::new(file_id, project_id, i as u32, s.source.clone());
-            segment.target = s.target.clone();
-            if !s.target.is_empty() {
-                segment.status = SegmentStatus::Translated;
-            }
-            if let Some(ref ctx) = s.context {
-                segment.metadata.resname = Some(ctx.clone());
-            }
-            segment.metadata.original_id = s.id.clone();
-            segment.metadata.max_length = s.max_length;
-            segment.metadata.properties = s.properties.clone();
-            segment.speaker_raw = s.speaker.clone();
-            segment
-        })
+        .map(|(i, s)| housecat_core::parser::parsed_segment_to_model(file_id, project_id, i as u32, s))
         .collect()
 }
 
@@ -216,7 +202,7 @@ impl FileArgs {
                 };
                 let parsed = housecat_core::parser::segments_to_parsed_file(
                     &segments, file_info.format, &file_info.filename, &template,
-                );
+                )?;
 
                 match format.as_str() {
                     "xliff" => XliffParser::new().write_file(&path, &parsed),
@@ -267,19 +253,35 @@ impl FileArgs {
 
                 let segment_repo = SegmentRepository::new(&rt.db);
                 let mut saved_count = 0usize;
+                let mut failed = Vec::new();
 
                 for file_info in files {
-                    let segments = segment_repo.list_segments_by_file(&file_info.id)
-                        .map_err(|e| anyhow::anyhow!("{}", e))?;
-                    let parsed = housecat_core::parser::segments_to_parsed_file(
-                        &segments, file_info.format, &file_info.filename, &file_info.metadata,
-                    );
                     let full_path = PathBuf::from(&project.path).join(&file_info.relative_path);
-                    if housecat_core::parser::write_file_by_format(&full_path, &parsed).is_ok() {
-                        saved_count += 1;
+                    let result: anyhow::Result<()> = (|| {
+                        let segments = segment_repo.list_segments_by_file(&file_info.id)
+                            .map_err(|e| anyhow::anyhow!("reading segments: {}", e))?;
+                        let parsed = housecat_core::parser::segments_to_parsed_file(
+                            &segments, file_info.format, &file_info.filename, &file_info.metadata,
+                        ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::parser::write_file_by_format(&full_path, &parsed)
+                            .map_err(|e| anyhow::anyhow!("writing file: {}", e))?;
+                        Ok(())
+                    })();
+
+                    match result {
+                        Ok(()) => saved_count += 1,
+                        Err(error) => failed.push(serde_json::json!({
+                            "file_id": file_info.id.to_string(),
+                            "path": full_path.to_string_lossy(),
+                            "error": error.to_string(),
+                        })),
                     }
                 }
-                println!("{}", serde_json::json!({ "saved": saved_count }));
+                let failed_count = failed.len();
+                println!("{}", serde_json::json!({ "saved": saved_count, "failed": failed }));
+                if failed_count > 0 {
+                    return Err(anyhow::anyhow!("save-all failed for {} file(s)", failed_count));
+                }
             }
         }
         Ok(())
@@ -656,8 +658,8 @@ mod tests {
                 id: Some("cue-1".to_string()),
                 source: "おはよう。".to_string(),
                 target: String::new(),
-                state: None,
-                notes: Vec::new(),
+                state: Some("needs-review-translation".into()),
+                notes: vec!["確認してください".into()],
                 context: Some("scene-1".to_string()),
                 max_length: Some(40),
                 speaker: Some("  Miyako  ".to_string()),
@@ -678,6 +680,12 @@ mod tests {
         assert_eq!(segments[0].metadata.resname.as_deref(), Some("scene-1"));
         assert_eq!(segments[0].metadata.original_id.as_deref(), Some("cue-1"));
         assert_eq!(segments[0].metadata.max_length, Some(40));
+        assert_eq!(segments[0].metadata.state_qualifier.as_deref(), Some("needs-review-translation"));
+        assert_eq!(segments[0].notes[0].content, "確認してください");
+        let restored = housecat_core::parser::segments_to_parsed_file(
+            &segments, parsed.format, "fixture.vtt", &Default::default()).unwrap();
+        assert_eq!(restored.segments[0].state, parsed.segments[0].state);
+        assert_eq!(restored.segments[0].notes, parsed.segments[0].notes);
     }
 
     // ---------------------------------------------------------------
@@ -802,7 +810,8 @@ SC01_0030,,ナレーション行です。,\r\n";
 
         // Back out again, through the projection export uses.
         let exported =
-            segments_to_parsed_file(&segments, FileFormat::Csv, "script.csv", &Default::default());
+            segments_to_parsed_file(&segments, FileFormat::Csv, "script.csv", &Default::default())
+                .unwrap();
         assert_eq!(
             exported
                 .segments

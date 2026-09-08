@@ -1,0 +1,248 @@
+{
+  "request": {
+    "operation_id": "60000000-0000-4000-8000-000000000001",
+    "project_id": "70000000-0000-4000-8000-000000000001",
+    "scope_file_id": null,
+    "groups": [
+      {
+        "donor_file_id": "80000000-0000-4000-8000-000000000001",
+        "donor_segment_id": "90000000-0000-4000-8000-000000000001",
+        "donor_expected_revision": 4,
+        "donor_expected_source": "ファイルを開く 🐈",
+        "targets": [
+          {
+            "file_id": "80000000-0000-4000-8000-000000000002",
+            "segment_id": "90000000-0000-4000-8000-000000000002",
+            "expected_revision": 7
+          },
+          {
+            "file_id": "80000000-0000-4000-8000-000000000003",
+            "segment_id": "90000000-0000-4000-8000-000000000003",
+            "expected_revision": 8
+          }
+        ]
+      },
+      {
+        "donor_file_id": "80000000-0000-4000-8000-000000000004",
+        "donor_segment_id": "90000000-0000-4000-8000-000000000004",
+        "donor_expected_revision": 2,
+        "donor_expected_source": "حفظ الملف café",
+        "targets": [
+          {
+            "file_id": "80000000-0000-4000-8000-000000000005",
+            "segment_id": "90000000-0000-4000-8000-000000000005",
+            "expected_revision": 3
+          }
+        ]
+      }
+    ]
+  },
+  "binding": {
+    "app_id": "housecat",
+    "project_id": "70000000-0000-4000-8000-000000000001",
+    "session_id": "grid-session-a",
+    "window_id": "main",
+    "generation": 12
+  },
+  "response": {
+    "operation_id": "60000000-0000-4000-8000-000000000001",
+    "outcome": {
+      "conflict": {
+        "entity_ids": ["90000000-0000-4000-8000-000000000005"]
+      }
+    }
+  },
+  "recovery": {
+    "unacknowledged": [
+      {
+        "state": "pending",
+        "operation_id": "61000000-0000-4000-8000-000000000001",
+        "request": {
+          "kind": "direct",
+          "request": {
+            "operation_id": "61000000-0000-4000-8000-000000000001",
+            "actor_id": "desktop:local",
+            "intent": {
+              "kind": "propagation",
+              "source_segment_id": "90000000-0000-4000-8000-000000000001",
+              "source_expected_revision": 4,
+              "scope_file_id": null
+            },
+            "project_id": "70000000-0000-4000-8000-000000000001",
+            "changes": [
+              {
+                "segment_id": "90000000-0000-4000-8000-000000000002",
+                "expected_revision": 7,
+                "patch": {
+                  "target": { "set": "共有翻訳" },
+                  "status": { "set": "draft" }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "state": "completed",
+        "operation_id": "60000000-0000-4000-8000-000000000001",
+        "request": {
+          "kind": "grid",
+          "request": {
+            "operation_id": "60000000-0000-4000-8000-000000000001",
+            "actor_id": "desktop:local",
+            "project_id": "70000000-0000-4000-8000-000000000001",
+            "scope_file_id": null,
+            "groups": [
+              {
+                "donor_file_id": "80000000-0000-4000-8000-000000000001",
+                "donor_segment_id": "90000000-0000-4000-8000-000000000001",
+                "donor_expected_revision": 4,
+                "donor_expected_source": "ファイルを開く 🐈",
+                "targets": [
+                  {
+                    "file_id": "80000000-0000-4000-8000-000000000002",
+                    "segment_id": "90000000-0000-4000-8000-000000000002",
+                    "expected_revision": 7
+                  },
+                  {
+                    "file_id": "80000000-0000-4000-8000-000000000003",
+                    "segment_id": "90000000-0000-4000-8000-000000000003",
+                    "expected_revision": 8
+                  }
+                ]
+              },
+              {
+                "donor_file_id": "80000000-0000-4000-8000-000000000004",
+                "donor_segment_id": "90000000-0000-4000-8000-000000000004",
+                "donor_expected_revision": 2,
+                "donor_expected_source": "حفظ الملف café",
+                "targets": [
+                  {
+                    "file_id": "80000000-0000-4000-8000-000000000005",
+                    "segment_id": "90000000-0000-4000-8000-000000000005",
+                    "expected_revision": 3
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "outcome": {
+          "conflict": {
+            "entity_ids": ["90000000-0000-4000-8000-000000000005"]
+          }
+        }
+      },
+      {
+        "state": "pending",
+        "operation_id": "63000000-0000-4000-8000-000000000001",
+        "request": {
+          "kind": "undo",
+          "request": {
+            "operation_id": "63000000-0000-4000-8000-000000000001",
+            "actor_id": "desktop:local",
+            "project_id": "70000000-0000-4000-8000-000000000001",
+            "original_operation_id": "60000000-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      {
+        "state": "unsupported",
+        "operation_id": "65000000-0000-4000-8000-000000000001",
+        "kind": "edit_segment_future_batch",
+        "request_schema": 2
+      }
+    ],
+    "latest_propagation": {
+      "operation_id": "64000000-0000-4000-8000-000000000001",
+      "kind": "grid",
+      "project_id": "70000000-0000-4000-8000-000000000001",
+      "scope_file_id": null,
+      "donors": [
+        {
+          "project_id": "70000000-0000-4000-8000-000000000001",
+          "file_id": "80000000-0000-4000-8000-000000000001",
+          "segment_id": "90000000-0000-4000-8000-000000000001"
+        },
+        {
+          "project_id": "70000000-0000-4000-8000-000000000001",
+          "file_id": "80000000-0000-4000-8000-000000000004",
+          "segment_id": "90000000-0000-4000-8000-000000000004"
+        }
+      ],
+      "targets": [
+        {
+          "project_id": "70000000-0000-4000-8000-000000000001",
+          "file_id": "80000000-0000-4000-8000-000000000002",
+          "segment_id": "90000000-0000-4000-8000-000000000002"
+        },
+        {
+          "project_id": "70000000-0000-4000-8000-000000000001",
+          "file_id": "80000000-0000-4000-8000-000000000003",
+          "segment_id": "90000000-0000-4000-8000-000000000003"
+        },
+        {
+          "project_id": "70000000-0000-4000-8000-000000000001",
+          "file_id": null,
+          "segment_id": "90000000-0000-4000-8000-000000000005"
+        }
+      ],
+      "receipt": {
+        "changes": [
+          {
+            "segment_id": "90000000-0000-4000-8000-000000000002",
+            "changed": true,
+            "before": {
+              "segment_id": "90000000-0000-4000-8000-000000000002",
+              "revision": 7,
+              "target": "",
+              "status": "draft",
+              "locked": false,
+              "staged": false,
+              "notes": [],
+              "match_info": null,
+              "voice": {
+                "speaker_raw": null,
+                "speaker_id": null,
+                "speaker_source": null,
+                "phase_id": null,
+                "phase_source": null
+              },
+              "modified_by": null
+            },
+            "after": {
+              "segment_id": "90000000-0000-4000-8000-000000000002",
+              "revision": 8,
+              "target": "共有翻訳",
+              "status": "draft",
+              "locked": false,
+              "staged": false,
+              "notes": [],
+              "match_info": null,
+              "voice": {
+                "speaker_raw": null,
+                "speaker_id": null,
+                "speaker_source": null,
+                "phase_id": null,
+                "phase_source": null
+              },
+              "modified_by": "desktop:local"
+            }
+          }
+        ]
+      },
+      "undo_state": { "state": "ready" }
+    }
+  },
+  "undo_state_examples": [
+    { "state": "ready" },
+    {
+      "state": "conflicted",
+      "entity_ids": ["90000000-0000-4000-8000-000000000005"]
+    },
+    {
+      "state": "undone",
+      "undo_operation_id": "63000000-0000-4000-8000-000000000001"
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+{
+  "base_commit": "30bca26",
+  "schema_version": "2.1",
+  "inventory_rows": 424,
+  "weblate_inventory_ids": [
+    "weblate-cap-1",
+    "weblate-cap-10",
+    "weblate-cap-11",
+    "weblate-cap-12",
+    "weblate-cap-2",
+    "weblate-cap-3",
+    "weblate-cap-4",
+    "weblate-cap-5",
+    "weblate-cap-6",
+    "weblate-cap-7",
+    "weblate-cap-8",
+    "weblate-cap-9",
+    "weblate-scenario-1-1",
+    "weblate-scenario-1-2",
+    "weblate-scenario-1-3",
+    "weblate-scenario-1-4",
+    "weblate-scenario-1-5",
+    "weblate-scenario-2-1",
+    "weblate-scenario-2-2",
+    "weblate-scenario-2-3",
+    "weblate-scenario-2-4",
+    "weblate-scenario-2-5",
+    "weblate-scenario-3-1",
+    "weblate-scenario-3-2",
+    "weblate-scenario-3-3",
+    "weblate-scenario-3-4",
+    "weblate-scenario-3-5",
+    "weblate-scenario-3-6",
+    "weblate-scenario-3-7",
+    "weblate-scenario-4-1",
+    "weblate-scenario-4-2",
+    "weblate-scenario-4-3",
+    "weblate-scenario-4-4",
+    "weblate-scenario-4-5",
+    "weblate-scenario-5-1",
+    "weblate-scenario-5-2",
+    "weblate-scenario-5-3",
+    "weblate-scenario-5-4",
+    "weblate-scenario-5-5",
+    "weblate-scenario-5-6",
+    "weblate-scenario-5-7"
+  ],
+  "files": {
+    "docs/competitive/weblate.md": "964d983568f77aa9730d05a0afa232b85133709469dced8c228b217a20ed079a",
+    "docs/competitive/requirements.csv": "6b2e5cdf58a1eddc4bdf1c2f04924f7b664878f597c777ebb38c81d6bfbb4984"
+  },
+  "required_matrices": {
+    "plural_initial": [
+      "populated",
+      "empty"
+    ],
+    "adapters": [
+      "desktop",
+      "CLI",
+      "MCP"
+    ],
+    "icu_formats": [
+      "ICU-generic",
+      "ARB",
+      "FormatJS"
+    ],
+    "icu_variants": [
+      "valid-nested",
+      "missing-other",
+      "argument-type-change",
+      "unbalanced-brace",
+      "valid-ja-selector-difference",
+      "valid-offset-ordinal",
+      "placeholder-missing",
+      "placeholder-extra",
+      "valid-literals"
+    ],
+    "permission_actors": [
+      "t",
+      "r",
+      "a",
+      "o"
+    ],
+    "permission_scopes": [
+      "in-ja",
+      "out-language",
+      "out-project"
+    ],
+    "permission_operations": [
+      "read",
+      "edit",
+      "export"
+    ],
+    "permission_routes": [
+      "UI",
+      "API",
+      "CLI",
+      "MCP"
+    ],
+    "native_os": [
+      "Windows",
+      "macOS",
+      "Linux"
+    ],
+    "resource_sizes": [
+      1000,
+      100000,
+      1000000
+    ],
+    "metric_sizes": [
+      1000,
+      100000,
+      1000000,
+      10000000
+    ]
+  },
+  "protocol_controls": "Protocol must be reviewed and locked by L00/L15 before comparative outcomes. Pin identical corpus/gold hashes, product/native producer versions, locale/rules, operator preparation, cache policy and selected model/provider/destination; no debug/release mismatch. Reference desktop: isolated 8-logical-core/16GiB/NVMe per native OS; on-prem pair: same 8-core/32GiB server and controlled LAN, browser and HouseCat client on same machine. Record actual models/OS/firmware before timing; separate each OS/deployment/format/route/size. 12 qualified operators, equal 30-minute preparation, counterbalanced product order, 3 reset repetitions (30 independent blocks for machine measurements). Human statistic: per-operator median of 3, median of paired ratios; bootstrap independent operators with 10000 paired resamples seed20260908 and 95% interval. Machine timings use monotonic start/stop and paired blocks, nearest-rank p50/p95/p99 within each block. Keep failed runs and zero denominators invalid. Pilot before comparative results determines sample increase for 80% power alpha0.05 with multiplicity correction; insufficient power remains unverified. Gains must exceed measured noise; never pool strata or substitute feature counts.",
+  "unresolved_scope": [
+    "WL-S01",
+    "WL-S02"
+  ],
+  "correction_gold_sha256": "1e6e6484434abe1377b1205249bda4e3867c2be39fe26b7ca4ab61546a3eaf1c"
+}

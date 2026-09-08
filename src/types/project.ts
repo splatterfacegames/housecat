@@ -1,5 +1,7 @@
 // Project-related types
 
+import type { QaProfile } from './qa';
+
 export interface Project {
   id: string;
   name: string;
@@ -57,7 +59,7 @@ export interface ProjectSettings {
   glossary_ids: string[];
   mt_enabled: boolean;
   mt_provider?: string;
-  qa_profile?: string;
+  qa_profile?: QaProfile;
   auto_propagate: boolean;
   match_threshold: number;
   /** TM penalty settings for match score adjustments */

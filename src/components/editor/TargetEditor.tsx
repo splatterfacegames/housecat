@@ -5,11 +5,12 @@
  * Supports inline tag insertion via F8 key.
  */
 
-import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
+import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import { useEditorStore } from '../../stores/editorStore';
 import { isTmMatchOwnedBy, useTmStore } from '../../stores/tmStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { getNextTagToInsert, getMissingTags, getTagStats } from '../../lib/tagUtils';
+import { isComposing } from '../../lib/composition';
 import { AutoComplete, useAutoComplete, type SuggestionOwnership } from './AutoComplete';
 import type { Segment } from '../../types';
 import { ArrowDown as ArrowDownIcon, ArrowUp as ArrowUpIcon, Check as CheckIcon, Copy as DocumentDuplicateIcon, Tag as LocalOfferOutlinedIcon, Lock as LockClosedIcon, LockOpen as LockOpenIcon, TriangleAlert as WarningAmberOutlinedIcon } from 'lucide-react';
@@ -21,6 +22,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastPushedValueRef = useRef<string | null>(null);
   const [cursorPosition, setCursorPosition] = useState(0);
+  const [compositionActive, setCompositionActive] = useState(false);
   const autoComplete = useAutoComplete();
 
   const {
@@ -80,6 +82,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   useEffect(() => {
     lastPushedValueRef.current = null;
   }, [segment.id]);
+
+  // A keyed replacement can reuse this component while an IME is active.
+  // Clear ownership before a new segment or selection receives a key event.
+  useLayoutEffect(() => {
+    setCompositionActive(false);
+  }, [segment.id, renderedSelectionToken]);
 
   // Push history only when the value differs from last pushed value
   const maybePushHistory = useCallback((previousValue: string, newValue: string) => {
@@ -190,6 +198,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   // segment navigation, copy source, TM match insertion, ...) must not be
   // repeated here: both handlers would fire and the action would run twice.
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // Candidate navigation/commit belongs to the IME. The local lifecycle
+    // state also covers browser events that report false between start/end.
+    if (compositionActive || isComposing(e)) return;
+
     // F8: Insert next missing tag
     if (e.key === 'F8') {
       e.preventDefault();
@@ -246,7 +258,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       }
       return;
     }
-  }, [currentOwnedMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
+  }, [compositionActive, currentOwnedMatches, insertNextTag, insertAllMissingTags, lockSegment, segment.locked, insertSourceAtCursor, insertMatchAtCursor, autoComplete, editingTarget]);
 
   // Word/character count (handles CJK)
   const wordCount = useMemo(() => {
@@ -294,14 +306,19 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        overflow: 'hidden',
+        minHeight: 0,
+        minWidth: 0,
+        // If a narrow dock wraps the controls, keep the confirmation footer
+        // reachable. Normal-height text still scrolls within the textarea.
+        overflowY: 'auto',
+        overflowX: 'hidden',
       }}
     >
       {/* Header */}
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '6px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderBottom: '1px solid var(--hc-border)',
           display: 'flex',
@@ -309,7 +326,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           justifyContent: 'space-between',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
           <span
             style={{
               fontSize: '14px',
@@ -357,7 +374,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             )}
           </button>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
           {/* Tag status indicator */}
           {tagStats.sourceCount > 0 && (
             <div
@@ -402,12 +419,12 @@ export function TargetEditor({ segment }: TargetEditorProps) {
       <div
         style={{
           flex: 1,
-          // Target carries a header and an action row that Source does not, so
-          // an equal flex share left its text band about 40px tall and clipped
-          // the translation mid-glyph. Two lines is the floor.
-          minHeight: '76px',
+          // Target carries a header and an action row that Source does not.
+          // With the compact 8px vertical padding, 64px still accommodates
+          // two 16px/1.625 lines while preserving the fixed footer.
+          minHeight: '64px',
           overflow: 'hidden',
-          padding: 'var(--hc-space-3)',
+          padding: '8px 12px',
           backgroundColor: isOverLimit ? 'rgba(254, 202, 202, 0.2)' : undefined,
         }}
       >
@@ -419,6 +436,9 @@ export function TargetEditor({ segment }: TargetEditorProps) {
             setEditingTarget(e.target.value);
           }}
           onKeyDown={handleKeyDown}
+          onCompositionStart={() => setCompositionActive(true)}
+          onCompositionEnd={() => setCompositionActive(false)}
+          onBlur={() => setCompositionActive(false)}
           disabled={segment.locked}
           placeholder="Enter translation..."
           style={{
@@ -488,21 +508,24 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         }}
         onClose={autoComplete.close}
         position={autoComplete.position}
+        compositionActive={compositionActive}
       />
 
       {/* Toolbar */}
       <div
         style={{
           flexShrink: 0,
-          padding: '8px 16px',
+          padding: '6px 12px',
           backgroundColor: 'var(--hc-bg-subtle)',
           borderTop: '1px solid var(--hc-border)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '6px 8px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
           {/* Copy source */}
           <button
             onClick={copySourceToTarget}
@@ -577,12 +600,15 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           {/* Navigation */}
           <button
             onClick={previousSegment}
+            aria-label="Previous segment"
             style={{
-              padding: '6px',
+              width: '32px',
+              height: '32px',
+              padding: '8px',
               color: 'var(--hc-text)',
               backgroundColor: 'transparent',
               border: 'none',
@@ -595,8 +621,11 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           </button>
           <button
             onClick={nextSegment}
+            aria-label="Next segment"
             style={{
-              padding: '6px',
+              width: '32px',
+              height: '32px',
+              padding: '8px',
               color: 'var(--hc-text)',
               backgroundColor: 'transparent',
               border: 'none',

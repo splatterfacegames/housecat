@@ -604,7 +604,44 @@ CREATE TABLE IF NOT EXISTS edit_drafts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_edit_drafts_project ON edit_drafts(project_id);
+
+-- ============================================================
+-- Operation dispatch recovery ledger (v9). Fresh schema creation
+-- deliberately leaves the provenance tables empty. Migration 9 alone
+-- publishes the installation singleton and classifies pre-v9 operations.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS operation_dispatches (
+    operation_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    request_schema INTEGER NOT NULL CHECK (request_schema > 0),
+    request_sha256 TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'completed')),
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    acknowledged_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    CHECK ((state = 'pending' AND completed_at IS NULL) OR
+           (state = 'completed' AND completed_at IS NOT NULL)),
+    CHECK (acknowledged_at IS NULL OR state = 'completed')
+);
+
+CREATE INDEX IF NOT EXISTS idx_operation_dispatches_recovery
+    ON operation_dispatches(project_id, actor_id, acknowledged_at, created_at, operation_id);
+
+CREATE TABLE IF NOT EXISTS operation_dispatch_legacy (
+    operation_id TEXT PRIMARY KEY,
+    FOREIGN KEY (operation_id) REFERENCES operations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS operation_dispatch_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    installed_schema INTEGER NOT NULL CHECK (installed_schema = 9)
+);
 "#;
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 8;
+pub const SCHEMA_VERSION: i32 = 9;

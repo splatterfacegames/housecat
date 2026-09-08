@@ -1,0 +1,22 @@
+{
+  "inconsistent_translation": {
+    "source": "Same source",
+    "first_target_recipe": {"prefix": "a", "repeat": "あ", "count": 20},
+    "second_target": "Other translation",
+    "expected": "No panic; both segments receive the configured inconsistency issue. The first target is 21 scalars, so its preview has no ellipsis.",
+    "controls": ["disabled rule produces no issue", "exactly 30 scalars has no ellipsis", "31 ASCII or supplementary-plane scalars yields 30 plus ellipsis"]
+  },
+  "terminology": {
+    "source_term": "border",
+    "source_synonym": "boundary",
+    "preferred_target": "境界",
+    "forbidden_target": "禁止訳",
+    "cases": [
+      {"source": "border", "target": "別訳", "missing": true, "forbidden": false},
+      {"source": "boundary", "target": "境界", "missing": false, "forbidden": false},
+      {"source": "border", "target": "禁止訳", "missing": true, "forbidden": true},
+      {"source": "unrelated", "target": "別訳", "missing": false, "forbidden": false}
+    ],
+    "contract_dependency": "L03/L05 must approve matching boundaries, synonym and context behavior before runtime fixture wiring. Repeat each case with the rule disabled. Include intentional voice variants in batch QA."
+  }
+}

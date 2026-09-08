@@ -1,0 +1,89 @@
+{
+  "fixture_id": "l11-ime-autocomplete-1024-150",
+  "provenance": {
+    "kind": "synthetic-housecat-acceptance-input",
+    "created_for": "L11-01 native UI baseline",
+    "source_commit": "e661f82e9ada9f43cbd478e4f362dfc41131b91d",
+    "rival_oracle": "unknown; this fixture does not claim CafeTran behavior",
+    "personal_data": false
+  },
+  "native_matrix": {
+    "logical_window": { "width": 1024, "height": 768 },
+    "display_scaling_percent": 150,
+    "themes": ["dark", "light"],
+    "follow_up_scaling_percent": [100, 200],
+    "resize_sequence": [
+      { "width": 1024, "height": 768 },
+      { "width": 1400, "height": 900 },
+      { "width": 1024, "height": 768 }
+    ]
+  },
+  "project": {
+    "id": "l11-project-ja-en",
+    "name": "長いファイル名_日本語タグ注釈_IME検証プロジェクト",
+    "source_lang": "ja",
+    "target_lang": "en",
+    "file": {
+      "id": "l11-file-long",
+      "filename": "非常に長い_日本語_ソースファイル名_with_inline_tags_and_notes_for_compact_editor_layout.xlf"
+    }
+  },
+  "segments": [
+    {
+      "id": "l11-segment-1",
+      "segment_number": 0,
+      "source": "<g id=\"1\">設定を保存</g>してから、サービスを再起動してください。{projectName}",
+      "target": "Save <g id=\"1\">the settings</g>, then restart the service for {projectName}.",
+      "notes": ["長い注釈: リリース前に用語、タグ、改行、アクセシビリティを確認してください。"],
+      "tags": ["<g id=\"1\">", "</g>", "{projectName}"],
+      "status": "draft"
+    },
+    {
+      "id": "l11-segment-2",
+      "segment_number": 1,
+      "source": "圧力逃し弁の腐食を点検し、異常があれば直ちに報告してください。",
+      "target": "Inspect the pressure relief valve for corrosion and report any abnormality immediately.",
+      "notes": ["用語を TM 候補から挿入して、IME 確定 Enter を確認する。"],
+      "tags": [],
+      "status": "translated"
+    }
+  ],
+  "tm_results": [
+    {
+      "id": "l11-tm-1",
+      "source": "圧力逃し弁",
+      "target": "pressure relief valve",
+      "match_percentage": 100,
+      "provenance": "fixture project TM"
+    },
+    {
+      "id": "l11-tm-2",
+      "source": "設定を保存してから、サービスを再起動してください。",
+      "target": "Save the settings and restart the service.",
+      "match_percentage": 92,
+      "provenance": "fixture project TM"
+    }
+  ],
+  "ime_autocomplete_case": {
+    "precondition": "Focus the target textarea for l11-segment-2, open autocomplete, and leave at least one suggestion visible.",
+    "composition": {
+      "input_method": "native Japanese IME",
+      "candidate_text": "圧力",
+      "commit_key": "Enter",
+      "event_requirement": "the native keydown observed by the WebView reports isComposing=true"
+    },
+    "expected": {
+      "target_after_commit": "圧力",
+      "autocomplete_selection": "unchanged",
+      "autocomplete_visibility": "unchanged until an explicit non-composition acceptance key",
+      "segment_navigation": "unchanged",
+      "confirmation": "not invoked",
+      "database_write": "not invoked by the composition-commit key"
+    },
+    "failure": "If the suggestion replaces the composition text, closes the popup, navigates, confirms, or persists a write, record the exact native event and artifact as a failure."
+  },
+  "independent_validation": {
+    "command": "python tests/acceptance/competitive/ui/validate_ui_fixture.py tests/acceptance/competitive/ui/ime-autocomplete-1024-150.json",
+    "expected_exit_code": 0
+  }
+}

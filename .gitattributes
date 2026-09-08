@@ -1,1 +1,6 @@
 *.sh text eol=lf
+# Ledger excerpts contain hashed multiline text; checkout must retain its LF bytes.
+tests/acceptance/competitive/rival-ledgers/**/*.csv text eol=lf
+
+# Immutable target-state fixtures are hashed as exact UTF-8/LF bytes.
+tests/fixtures/target-state/*.json text eol=lf
