@@ -740,6 +740,7 @@ mod tests {
         let direct_project = direct_request.project_id;
         let direct_db = direct_database(&wire);
         let direct = apply_desktop_batch(&direct_db, direct_request).unwrap();
+        assert!(matches!(&direct.outcome, ApplyOutcome::Applied { .. }));
         let direct_replay = resume_desktop_batch_operation(
             &direct_db,
             desktop_operation(direct_operation, direct_project),
@@ -748,6 +749,23 @@ mod tests {
         assert_eq!(
             serde_json::to_value(direct_replay).unwrap(),
             serde_json::to_value(direct).unwrap()
+        );
+        let direct_ack = acknowledge_desktop_batch_operation(
+            &direct_db,
+            desktop_operation(direct_operation, direct_project),
+        )
+        .unwrap();
+        let direct_ack_retry = acknowledge_desktop_batch_operation(
+            &direct_db,
+            desktop_operation(direct_operation, direct_project),
+        )
+        .unwrap();
+        assert_eq!(direct_ack.operation_id, direct_operation);
+        assert_eq!(direct_ack_retry.operation_id, direct_operation);
+        assert_eq!(direct_ack.acknowledged_at, direct_ack_retry.acknowledged_at);
+        assert_eq!(
+            acknowledged_at(&direct_db, direct_operation).as_deref(),
+            Some(direct_ack.acknowledged_at.as_str())
         );
 
         let grid_request = grid_request();
