@@ -28,9 +28,12 @@ No rival parity or adequately dense editor claim is made.
 
 The schema10 presence foundation is committed on its isolated branch:
 `b57299b` migration/admission, `2c3931d` exact state repositories, and `ffd9679`
-legacy callers/fixtures. Root core tests are running against `ffd9679` in
-session65766 (artifact `presence-foundation-01/core-tests.log`); independent
-source review is active. These changes are not integrated or released and remain
+legacy callers/fixtures. Root core tests against `ffd9679` finished in session65766 with742 passed
+and5 failed (artifact `presence-foundation-01/core-tests.log`). The failures
+are historical-v9 fixture/version assumptions: generic migrate now builds v10,
+so tests intended to exercise v9 recovery need exact predecessor construction.
+Correction is assigned without weakening current-v10 admission checks;
+independent source review remains active. These changes are not integrated or released and remain
 behind the combined archive/service/adapter/frontend cutover gate.
 Archive inventory proposal `46c8cd2` is integrated, but the complete archive
 contract and implementation remain open. The reviewed DOCX target contract and
