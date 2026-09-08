@@ -164,6 +164,12 @@ enum OperationState {
     Absent,
 }
 
+enum StageResult {
+    Terminal(ApplyOutcome<BatchEditReceipt>),
+    Unstaged(ApplyOutcome<BatchEditReceipt>),
+    Pending,
+}
+
 struct StoredJournalChange {
     ordinal: i64,
     entity_kind: String,
@@ -201,9 +207,8 @@ pub fn apply_segment_batch(
 
     let known = CanonicalKnownRequest::Direct(canonical.clone());
     match stage_operation(db, request.project_id, &operation, &known)? {
-        OperationState::Terminal(outcome) => return Ok(outcome),
-        OperationState::Pending => {}
-        OperationState::Absent => unreachable!("stage_operation resolves absent operations"),
+        StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::Pending => {}
     }
 
     let mut conn = db.get()?;
@@ -409,9 +414,8 @@ pub fn apply_grid_propagation_batch(
     );
     let known = CanonicalKnownRequest::Grid(canonical);
     match stage_operation(db, request.project_id, &operation, &known)? {
-        OperationState::Terminal(outcome) => return Ok(outcome),
-        OperationState::Pending => {}
-        OperationState::Absent => unreachable!("stage_operation resolves absent operations"),
+        StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::Pending => {}
     }
 
     let mut conn = db.get()?;
@@ -669,9 +673,8 @@ pub fn undo_segment_batch(
 
     let known = CanonicalKnownRequest::Undo(canonical.clone());
     match stage_operation(db, request.project_id, &operation, &known)? {
-        OperationState::Terminal(outcome) => return Ok(outcome),
-        OperationState::Pending => {}
-        OperationState::Absent => unreachable!("stage_operation resolves absent operations"),
+        StageResult::Terminal(outcome) | StageResult::Unstaged(outcome) => return Ok(outcome),
+        StageResult::Pending => {}
     }
 
     let mut conn = db.get()?;
@@ -849,19 +852,21 @@ fn stage_operation(
     project_id: Uuid,
     operation: &OperationEnvelope,
     request: &CanonicalKnownRequest,
-) -> Result<OperationState, EditServiceError> {
+) -> Result<StageResult, EditServiceError> {
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let state = match inspect_operation_state(&tx, project_id, operation, request)? {
         OperationState::Absent => {
-            if let Some(outcome) = preflight_new_v1(&tx, request)? {
-                OperationState::Terminal(outcome)
+            if let Some(outcome) = preflight_new_v1(&tx, operation, request)? {
+                StageResult::Unstaged(outcome)
             } else {
-                OperationRepository::new(&tx).insert_dispatch(&new_dispatch(project_id, operation))?;
-                OperationState::Pending
+                OperationRepository::new(&tx)
+                    .insert_dispatch(&new_dispatch(project_id, operation))?;
+                StageResult::Pending
             }
         }
-        existing => existing,
+        OperationState::Terminal(outcome) => StageResult::Terminal(outcome),
+        OperationState::Pending => StageResult::Pending,
     };
     tx.commit()?;
     Ok(state)
@@ -1046,6 +1051,7 @@ fn commit_outcome(
 
 fn preflight_new_v1(
     tx: &Transaction<'_>,
+    operation: &OperationEnvelope,
     request: &CanonicalKnownRequest,
 ) -> Result<Option<ApplyOutcome<BatchEditReceipt>>, EditServiceError> {
     if !project_exists_in_tx(tx, request.project_id())? {
@@ -1064,12 +1070,12 @@ fn preflight_new_v1(
             ),
         }));
     }
-    if !new_v1_request_is_structurally_valid(request) {
+    if !new_v1_request_is_structurally_valid(operation.operation_id, request) {
         return Ok(None);
     }
     if let CanonicalKnownRequest::Undo(request) = request {
-        if let Some(original) = OperationRepository::new(tx)
-            .find_operation(request.original_operation_id)?
+        if let Some(original) =
+            OperationRepository::new(tx).find_operation(request.original_operation_id)?
         {
             if matches!(
                 original.kind.as_str(),
@@ -1088,12 +1094,13 @@ fn preflight_new_v1(
         CanonicalKnownRequest::Direct(request) => {
             let BatchEditIntent::Propagation {
                 source_segment_id,
+                source_expected_revision,
                 scope_file_id,
-                ..
             } = &request.intent;
             let mut unrepresentable = raw_segment_is_unrepresentable_in_scope(
                 tx,
                 *source_segment_id,
+                *source_expected_revision,
                 request.project_id,
                 *scope_file_id,
                 None,
@@ -1102,6 +1109,7 @@ fn preflight_new_v1(
                 unrepresentable |= raw_segment_is_unrepresentable_in_scope(
                     tx,
                     change.segment_id,
+                    change.expected_revision,
                     request.project_id,
                     *scope_file_id,
                     None,
@@ -1115,6 +1123,7 @@ fn preflight_new_v1(
                 unrepresentable |= raw_segment_is_unrepresentable_in_scope(
                     tx,
                     group.donor_segment_id,
+                    group.donor_expected_revision,
                     request.project_id,
                     request.scope_file_id,
                     Some(group.donor_file_id),
@@ -1123,6 +1132,7 @@ fn preflight_new_v1(
                     unrepresentable |= raw_segment_is_unrepresentable_in_scope(
                         tx,
                         target.segment_id,
+                        target.expected_revision,
                         request.project_id,
                         request.scope_file_id,
                         Some(target.file_id),
@@ -1141,7 +1151,10 @@ fn preflight_new_v1(
     }))
 }
 
-fn new_v1_request_is_structurally_valid(request: &CanonicalKnownRequest) -> bool {
+fn new_v1_request_is_structurally_valid(
+    operation_id: OperationId,
+    request: &CanonicalKnownRequest,
+) -> bool {
     if !valid_scoped_actor(request.actor_id()) {
         return false;
     }
@@ -1188,14 +1201,11 @@ fn new_v1_request_is_structurally_valid(request: &CanonicalKnownRequest) -> bool
             let mut target_ids = std::collections::HashSet::new();
             request.groups.iter().all(|group| {
                 group.targets.iter().all(|target| {
-                    !donor_ids.contains(&target.segment_id)
-                        && target_ids.insert(target.segment_id)
+                    !donor_ids.contains(&target.segment_id) && target_ids.insert(target.segment_id)
                 })
             })
         }
-        CanonicalKnownRequest::Undo(request) => {
-            request.original_operation_id != OperationId(Uuid::nil())
-        }
+        CanonicalKnownRequest::Undo(request) => operation_id != request.original_operation_id,
     }
 }
 
@@ -1250,6 +1260,7 @@ fn preflight_new_v1_undo(
         unrepresentable |= raw_segment_is_unrepresentable_in_scope(
             tx,
             received.segment_id,
+            received.after.revision,
             request.project_id,
             scope_file_id,
             target_file_id,
@@ -1261,6 +1272,7 @@ fn preflight_new_v1_undo(
 fn raw_segment_is_unrepresentable_in_scope(
     tx: &Transaction<'_>,
     segment_id: Uuid,
+    expected_revision: RevisionToken,
     project_id: Uuid,
     scope_file_id: Option<Uuid>,
     exact_file_id: Option<Uuid>,
@@ -1273,7 +1285,11 @@ fn raw_segment_is_unrepresentable_in_scope(
     {
         return Ok(false);
     }
-    Ok(segment.target_present && segment.target.is_empty())
+    Ok(
+        segment.revision == expected_revision
+            && segment.target_present
+            && segment.target.is_empty(),
+    )
 }
 
 fn load_live_segment(
@@ -1428,7 +1444,8 @@ fn load_journal_changes(
 }
 
 fn project_exists(db: &Database, project_id: Uuid) -> Result<bool, EditServiceError> {
-    project_exists_in_tx(&db.get()?, project_id)
+    let conn = db.get()?;
+    project_exists_in_tx(&conn, project_id)
 }
 
 fn project_exists_in_tx(
@@ -3128,6 +3145,174 @@ mod tests {
             .unwrap()
     }
 
+    fn stage_direct_request(db: &Database, request: &BatchSegmentEditRequest) -> StageResult {
+        let canonical = CanonicalBatchRequest {
+            request_schema: BATCH_REQUEST_SCHEMA,
+            kind: BATCH_OPERATION_KIND.to_string(),
+            actor_id: request.actor_id.clone(),
+            intent: request.intent.clone(),
+            project_id: request.project_id,
+            changes: request.changes.clone(),
+        };
+        let operation = operation_envelope(
+            request.operation_id,
+            request.actor_id.clone(),
+            BATCH_OPERATION_KIND,
+            BATCH_REQUEST_SCHEMA,
+            serde_json::to_string(&canonical).unwrap(),
+        );
+        stage_operation(
+            db,
+            request.project_id,
+            &operation,
+            &CanonicalKnownRequest::Direct(canonical),
+        )
+        .unwrap()
+    }
+
+    fn stage_grid_request(db: &Database, request: &GridPropagationRequest) -> StageResult {
+        let canonical = CanonicalGridRequest {
+            request_schema: GRID_REQUEST_SCHEMA,
+            kind: GRID_OPERATION_KIND.to_string(),
+            actor_id: request.actor_id.clone(),
+            project_id: request.project_id,
+            scope_file_id: request.scope_file_id,
+            groups: request.groups.clone(),
+        };
+        let operation = operation_envelope(
+            request.operation_id,
+            request.actor_id.clone(),
+            GRID_OPERATION_KIND,
+            GRID_REQUEST_SCHEMA,
+            serde_json::to_string(&canonical).unwrap(),
+        );
+        stage_operation(
+            db,
+            request.project_id,
+            &operation,
+            &CanonicalKnownRequest::Grid(canonical),
+        )
+        .unwrap()
+    }
+
+    fn forge_present_empty_without_revision(db: &Database, segment_id: Uuid) {
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET target='', target_present=1 WHERE id=?",
+                [segment_id.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn update_v2_target_state(
+        db: &Database,
+        segment_id: Uuid,
+        present_empty: bool,
+    ) -> RevisionToken {
+        let mut conn = db.get().unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let previous_revision;
+        {
+            let repo = OperationRepository::new(&tx);
+            let mut after = repo.load_segment_snapshot_v2(segment_id).unwrap().unwrap();
+            previous_revision = after.revision;
+            if present_empty {
+                after.target.clear();
+                after.target_present = true;
+            }
+            assert!(repo
+                .update_segment_cas_v2(previous_revision, &after)
+                .unwrap());
+        }
+        tx.commit().unwrap();
+        RevisionToken(previous_revision.0 + 1)
+    }
+
+    fn table_rows(db: &Database, query: &str) -> Vec<Vec<String>> {
+        let conn = db.get().unwrap();
+        let mut statement = conn.prepare(query).unwrap();
+        let column_count = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..column_count)
+                    .map(|index| {
+                        use rusqlite::types::ValueRef;
+                        Ok(match row.get_ref(index)? {
+                            ValueRef::Null => "null".to_string(),
+                            ValueRef::Integer(value) => format!("integer:{value}"),
+                            ValueRef::Real(value) => {
+                                format!("real:{:016x}", value.to_bits())
+                            }
+                            ValueRef::Text(value) => {
+                                format!("text:{}", String::from_utf8_lossy(value))
+                            }
+                            ValueRef::Blob(value) => format!("blob:{value:?}"),
+                        })
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    fn tracked_tables(db: &Database) -> Vec<(&'static str, Vec<Vec<String>>)> {
+        [
+            ("segments", "SELECT * FROM segments ORDER BY id"),
+            (
+                "segment_revisions",
+                "SELECT * FROM segment_revisions ORDER BY id",
+            ),
+            (
+                "edit_drafts",
+                "SELECT * FROM edit_drafts ORDER BY project_id, client_id",
+            ),
+            ("operations", "SELECT * FROM operations ORDER BY id"),
+            (
+                "operation_changes",
+                "SELECT * FROM operation_changes ORDER BY operation_id, ordinal",
+            ),
+            (
+                "operation_dispatches",
+                "SELECT * FROM operation_dispatches ORDER BY operation_id",
+            ),
+            (
+                "operation_dispatch_legacy",
+                "SELECT * FROM operation_dispatch_legacy ORDER BY operation_id",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, query)| (name, table_rows(db, query)))
+        .collect()
+    }
+
+    fn segment_and_revision_tables(db: &Database) -> Vec<(&'static str, Vec<Vec<String>>)> {
+        [
+            ("segments", "SELECT * FROM segments ORDER BY id"),
+            (
+                "segment_revisions",
+                "SELECT * FROM segment_revisions ORDER BY id",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, query)| (name, table_rows(db, query)))
+        .collect()
+    }
+
+    fn dispatch_state(db: &Database, operation_id: OperationId) -> String {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM operation_dispatches WHERE operation_id=?",
+                [operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     fn assert_original_corruption_errors(mutate: impl FnOnce(&Database, OperationId, &Fixture)) {
         let db = Database::in_memory().unwrap();
         let fixture = seed(&db);
@@ -4380,14 +4565,16 @@ mod tests {
             GRID_REQUEST_SCHEMA,
             serde_json::to_string(&canonical).unwrap(),
         );
-        assert!(stage_operation(
-            &db,
-            request.project_id,
-            &operation,
-            &CanonicalKnownRequest::Grid(canonical)
-        )
-        .unwrap()
-        .is_none());
+        assert!(matches!(
+            stage_operation(
+                &db,
+                request.project_id,
+                &operation,
+                &CanonicalKnownRequest::Grid(canonical)
+            )
+            .unwrap(),
+            StageResult::Pending
+        ));
         drop(db);
         let reopened = Database::new(path.clone()).unwrap();
         let scope = DiscoverBatchRecoveryRequest {
@@ -5417,6 +5604,254 @@ mod tests {
     }
 
     #[test]
+    fn new_v1_direct_grid_and_undo_reject_present_empty_without_staging() {
+        for direct_role in ["donor", "target"] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed(&db);
+            let unrepresentable = match direct_role {
+                "donor" => fixture.donor,
+                "target" => fixture.target_b,
+                _ => unreachable!(),
+            };
+            forge_present_empty_without_revision(&db, unrepresentable);
+            let before = tracked_tables(&db);
+            let request = propagation_request(&fixture, OperationId(Uuid::new_v4()));
+
+            assert_rejected(
+                apply_segment_batch(&db, &request).unwrap(),
+                "legacy_state_unrepresentable",
+            );
+            assert_eq!(tracked_tables(&db), before, "{direct_role}");
+            assert_eq!(operation_count(&db, request.operation_id), 0);
+            assert_eq!(
+                row_count(&db, "operation_dispatches", request.operation_id),
+                0
+            );
+        }
+
+        for grid_role in ["donor", "target"] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            let unrepresentable = match grid_role {
+                "donor" => fixture.donor_x,
+                "target" => fixture.target_y,
+                _ => unreachable!(),
+            };
+            forge_present_empty_without_revision(&db, unrepresentable);
+            let before = tracked_tables(&db);
+            let request = grid_request(&fixture, OperationId(Uuid::new_v4()));
+
+            assert_rejected(
+                apply_grid_propagation_batch(&db, &request).unwrap(),
+                "legacy_state_unrepresentable",
+            );
+            assert_eq!(tracked_tables(&db), before, "{grid_role}");
+            assert_eq!(operation_count(&db, request.operation_id), 0);
+            assert_eq!(
+                row_count(&db, "operation_dispatches", request.operation_id),
+                0
+            );
+        }
+
+        {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed(&db);
+            let original_operation_id = OperationId(Uuid::new_v4());
+            applied(
+                apply_segment_batch(&db, &propagation_request(&fixture, original_operation_id))
+                    .unwrap(),
+            );
+            forge_present_empty_without_revision(&db, fixture.target_c);
+            let before = tracked_tables(&db);
+            let request = UndoSegmentBatchRequest {
+                operation_id: OperationId(Uuid::new_v4()),
+                actor_id: actor("desktop:undo"),
+                project_id: fixture.project,
+                original_operation_id,
+            };
+
+            assert_rejected(
+                undo_segment_batch(&db, &request).unwrap(),
+                "legacy_state_unrepresentable",
+            );
+            assert_eq!(tracked_tables(&db), before);
+            assert_eq!(operation_count(&db, request.operation_id), 0);
+            assert_eq!(
+                row_count(&db, "operation_dispatches", request.operation_id),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn completed_v1_retry_replays_exact_bytes_after_present_empty_live_edit() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed(&db);
+        let request = propagation_request(&fixture, OperationId(Uuid::new_v4()));
+        let first = apply_segment_batch(&db, &request).unwrap();
+        let first_bytes = serde_json::to_string(&first).unwrap();
+        let stored_before: String = db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT outcome_json FROM operations WHERE id=?",
+                [request.operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        update_v2_target_state(&db, fixture.target_b, true);
+        let before_retry = tracked_tables(&db);
+
+        let replay = apply_segment_batch(&db, &request).unwrap();
+
+        assert_eq!(serde_json::to_string(&replay).unwrap(), first_bytes);
+        assert_eq!(tracked_tables(&db), before_retry);
+        let stored_after: String = db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT outcome_json FROM operations WHERE id=?",
+                [request.operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_after, stored_before);
+    }
+
+    #[test]
+    fn new_stale_v1_request_conflicts_before_present_empty_projection() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed(&db);
+        let request = propagation_request(&fixture, OperationId(Uuid::new_v4()));
+        assert_eq!(
+            update_v2_target_state(&db, fixture.target_b, true),
+            RevisionToken(8)
+        );
+        let before = segment_and_revision_tables(&db);
+
+        let outcome = apply_segment_batch(&db, &request).unwrap();
+
+        assert!(matches!(
+            outcome,
+            ApplyOutcome::Conflict { ref entity_ids }
+                if entity_ids == &vec![fixture.target_b]
+        ));
+        assert_eq!(segment_and_revision_tables(&db), before);
+        assert_eq!(operation_count(&db, request.operation_id), 1);
+        assert_eq!(dispatch_state(&db, request.operation_id), "completed");
+    }
+
+    #[test]
+    fn pending_v1_resume_after_v2_revision_advance_completes_as_conflict() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed(&db);
+        let request = propagation_request(&fixture, OperationId(Uuid::new_v4()));
+        assert!(matches!(
+            stage_direct_request(&db, &request),
+            StageResult::Pending
+        ));
+        assert_eq!(
+            update_v2_target_state(&db, fixture.target_b, true),
+            RevisionToken(8)
+        );
+        let before_resume = segment_and_revision_tables(&db);
+
+        let outcome = resume_batch_operation(
+            &db,
+            &ResumeBatchOperationRequest {
+                operation_id: request.operation_id,
+                project_id: request.project_id,
+                actor_id: request.actor_id.clone(),
+            },
+        )
+        .unwrap();
+
+        assert!(matches!(
+            outcome,
+            ApplyOutcome::Conflict { ref entity_ids }
+                if entity_ids == &vec![fixture.target_b]
+        ));
+        assert_eq!(segment_and_revision_tables(&db), before_resume);
+        assert_eq!(operation_count(&db, request.operation_id), 1);
+        assert_eq!(dispatch_state(&db, request.operation_id), "completed");
+    }
+
+    #[test]
+    fn pending_v1_same_revision_present_empty_fails_closed_and_remains_pending() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed(&db);
+        let request = propagation_request(&fixture, OperationId(Uuid::new_v4()));
+        assert!(matches!(
+            stage_direct_request(&db, &request),
+            StageResult::Pending
+        ));
+        forge_present_empty_without_revision(&db, fixture.target_b);
+        let before_resume = tracked_tables(&db);
+
+        let error = resume_batch_operation(
+            &db,
+            &ResumeBatchOperationRequest {
+                operation_id: request.operation_id,
+                project_id: request.project_id,
+                actor_id: request.actor_id.clone(),
+            },
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:?}").contains("legacy_state_unrepresentable"));
+        assert_eq!(tracked_tables(&db), before_resume);
+        assert_eq!(operation_count(&db, request.operation_id), 0);
+        assert_eq!(dispatch_state(&db, request.operation_id), "pending");
+    }
+
+    #[test]
+    fn pending_grid_checks_all_revisions_before_donor_or_target_projection() {
+        for case in ["donor", "target"] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            let request = grid_request(&fixture, OperationId(Uuid::new_v4()));
+            assert!(matches!(
+                stage_grid_request(&db, &request),
+                StageResult::Pending
+            ));
+            let unrepresentable_segment = match case {
+                "donor" => fixture.base.donor,
+                "target" => fixture.base.target_b,
+                _ => unreachable!(),
+            };
+            forge_present_empty_without_revision(&db, unrepresentable_segment);
+            assert_eq!(
+                update_v2_target_state(&db, fixture.target_y, false),
+                RevisionToken(4),
+                "{case}"
+            );
+            let before_resume = segment_and_revision_tables(&db);
+
+            let outcome = resume_batch_operation(
+                &db,
+                &ResumeBatchOperationRequest {
+                    operation_id: request.operation_id,
+                    project_id: request.project_id,
+                    actor_id: request.actor_id.clone(),
+                },
+            )
+            .unwrap();
+
+            assert!(
+                matches!(outcome, ApplyOutcome::Conflict { ref entity_ids } if entity_ids == &vec![fixture.target_y]),
+                "{case}"
+            );
+            assert_eq!(segment_and_revision_tables(&db), before_resume, "{case}");
+            assert_eq!(operation_count(&db, request.operation_id), 1, "{case}");
+            assert_eq!(
+                dispatch_state(&db, request.operation_id),
+                "completed",
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn independent_connections_stage_one_exact_identity() {
         use std::sync::{Arc, Barrier};
 
@@ -5461,7 +5896,7 @@ mod tests {
         }
         assert!(workers
             .into_iter()
-            .all(|worker| worker.join().unwrap().is_none()));
+            .all(|worker| matches!(worker.join().unwrap(), StageResult::Pending)));
         let db = Database::new(path).unwrap();
         let count: i64 = db
             .get()
@@ -5491,16 +5926,15 @@ mod tests {
             GRID_REQUEST_SCHEMA,
             serde_json::to_string(&canonical).unwrap(),
         );
-        assert_rejected(
-            stage_operation(
-                &db,
-                changed.project_id,
-                &operation,
-                &CanonicalKnownRequest::Grid(canonical),
-            )
-            .unwrap()
-            .unwrap(),
-            "operation_id_reused",
-        );
+        let StageResult::Terminal(outcome) = stage_operation(
+            &db,
+            changed.project_id,
+            &operation,
+            &CanonicalKnownRequest::Grid(canonical),
+        )
+        .unwrap() else {
+            panic!("reused operation ID must resolve to a terminal rejection");
+        };
+        assert_rejected(outcome, "operation_id_reused");
     }
 }
