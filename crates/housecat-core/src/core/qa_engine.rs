@@ -3,9 +3,20 @@
 use regex::Regex;
 use uuid::Uuid;
 
-use crate::models::{
-    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TextSpan,
+use super::terminology::{
+    GlossarySnapshot, RecognitionError, TargetForm, TerminologyRecognition,
+    TerminologyRecognitionRequest, TerminologyRecognizer,
 };
+use crate::models::{
+    BatchQaResult, QaIssue, QaProfile, QaResult, QaRule, QaSeverity, Segment, TermStatus, TextSpan,
+};
+
+/// Immutable glossary and language context for terminology-aware QA checks.
+pub struct QaTerminologyContext<'a> {
+    pub source_locale: &'a str,
+    pub target_locale: &'a str,
+    pub snapshot: &'a GlossarySnapshot,
+}
 
 /// QA Engine for running quality checks
 pub struct QaEngine {
@@ -29,7 +40,11 @@ impl QaEngine {
         }
     }
 
-    /// Run QA checks on a segment
+    /// Run context-free QA checks on a segment.
+    ///
+    /// Terminology rules require a glossary snapshot and are therefore not
+    /// evaluated by this method. Use [`Self::check_segment_with_terminology`]
+    /// when glossary-backed terminology findings are required.
     pub fn check_segment(&self, segment: &Segment) -> QaResult {
         let mut issues = Vec::new();
 
@@ -46,7 +61,51 @@ impl QaEngine {
         QaResult::with_issues(segment.id, issues)
     }
 
-    /// Run QA checks on multiple segments
+    /// Run QA checks on a segment with one immutable terminology snapshot.
+    pub fn check_segment_with_terminology(
+        &self,
+        segment: &Segment,
+        context: &QaTerminologyContext<'_>,
+    ) -> Result<QaResult, RecognitionError> {
+        let recognition = self.recognize_terminology(segment, context)?;
+        let mut issues = Vec::new();
+
+        for rule in &self.profile.rules {
+            if !rule.enabled {
+                continue;
+            }
+
+            match rule.id.as_str() {
+                "missing_terminology" => {
+                    if let Some(recognition) = recognition.as_ref() {
+                        issues.extend(self.missing_terminology_issues(rule, recognition, context));
+                    }
+                }
+                "forbidden_terminology" => {
+                    if let Some(recognition) = recognition.as_ref() {
+                        issues.extend(self.forbidden_terminology_issues(
+                            rule,
+                            recognition,
+                            context,
+                        ));
+                    }
+                }
+                _ => {
+                    if let Some(issue) = self.check_rule(rule, segment) {
+                        issues.push(issue);
+                    }
+                }
+            }
+        }
+
+        Ok(QaResult::with_issues(segment.id, issues))
+    }
+
+    /// Run context-free QA checks on multiple segments.
+    ///
+    /// Terminology rules require a glossary snapshot and are therefore not
+    /// evaluated by this method. Use [`Self::check_batch_with_terminology`]
+    /// when glossary-backed terminology findings are required.
     pub fn check_batch(&self, segments: &[Segment]) -> BatchQaResult {
         let mut batch = BatchQaResult::new();
 
@@ -55,69 +114,223 @@ impl QaEngine {
 
         for segment in segments {
             let mut result = self.check_segment(segment);
-            
+
             // Add inconsistency issues from batch analysis
             if let Some(issue) = inconsistencies.get(&segment.id) {
                 result.issues.push(issue.clone());
                 // Recalculate max severity
                 result.max_severity = result.issues.iter().map(|i| i.severity).max();
-                result.passed = !result.issues.iter().any(|i| i.severity == QaSeverity::Error);
+                result.passed = !result
+                    .issues
+                    .iter()
+                    .any(|i| i.severity == QaSeverity::Error);
             }
-            
+
             batch.add(result);
         }
 
         batch
     }
-    
+
+    /// Run QA checks on multiple segments using one immutable terminology
+    /// snapshot and language pair shared by the supplied segments.
+    pub fn check_batch_with_terminology(
+        &self,
+        segments: &[Segment],
+        context: &QaTerminologyContext<'_>,
+    ) -> Result<BatchQaResult, RecognitionError> {
+        let mut batch = BatchQaResult::new();
+        let inconsistencies = self.find_inconsistent_translations(segments);
+
+        for segment in segments {
+            let mut result = self.check_segment_with_terminology(segment, context)?;
+
+            if let Some(issue) = inconsistencies.get(&segment.id) {
+                result.issues.push(issue.clone());
+                result = QaResult::with_issues(result.segment_id, result.issues);
+            }
+
+            batch.add(result);
+        }
+
+        Ok(batch)
+    }
+
+    fn recognize_terminology(
+        &self,
+        segment: &Segment,
+        context: &QaTerminologyContext<'_>,
+    ) -> Result<Option<TerminologyRecognition>, RecognitionError> {
+        let enabled = self.profile.rules.iter().any(|rule| {
+            rule.enabled
+                && matches!(
+                    rule.id.as_str(),
+                    "missing_terminology" | "forbidden_terminology"
+                )
+        });
+        if !enabled {
+            return Ok(None);
+        }
+
+        TerminologyRecognizer::recognize(TerminologyRecognitionRequest {
+            source: &segment.source,
+            target: Some(&segment.target),
+            source_locale: context.source_locale,
+            target_locale: context.target_locale,
+            snapshot: context.snapshot,
+        })
+        .map(Some)
+    }
+
+    fn missing_terminology_issues(
+        &self,
+        rule: &QaRule,
+        recognition: &TerminologyRecognition,
+        context: &QaTerminologyContext<'_>,
+    ) -> Vec<QaIssue> {
+        recognition
+            .source_hits
+            .iter()
+            .filter(|source_hit| {
+                !recognition.target_hits.iter().any(|target_hit| {
+                    target_hit.entry_id == source_hit.entry_id
+                        && matches!(
+                            target_hit.form,
+                            TargetForm::Preferred | TargetForm::AdmittedSynonym { .. }
+                        )
+                })
+            })
+            .map(|source_hit| {
+                let preferred = context
+                    .snapshot
+                    .entries()
+                    .iter()
+                    .find(|entry| {
+                        entry.id == source_hit.entry_id && entry.status == TermStatus::Approved
+                    })
+                    .expect("recognizer hit references an approved snapshot entry")
+                    .target_term
+                    .clone();
+                QaIssue {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    category: rule.category,
+                    severity: rule.severity,
+                    message: format!(
+                        "Source term \"{}\" requires preferred target \"{preferred}\"",
+                        source_hit.matched_text
+                    ),
+                    source_span: Some(source_hit.span.clone()),
+                    target_span: None,
+                    suggestion: Some(preferred),
+                    auto_fixable: false,
+                }
+            })
+            .collect()
+    }
+
+    fn forbidden_terminology_issues(
+        &self,
+        rule: &QaRule,
+        recognition: &TerminologyRecognition,
+        context: &QaTerminologyContext<'_>,
+    ) -> Vec<QaIssue> {
+        recognition
+            .target_hits
+            .iter()
+            .filter(|target_hit| matches!(target_hit.form, TargetForm::Forbidden { .. }))
+            .map(|target_hit| {
+                let source_span = recognition
+                    .source_hits
+                    .iter()
+                    .find(|source_hit| source_hit.entry_id == target_hit.entry_id)
+                    .expect("activated target hit has a source hit")
+                    .span
+                    .clone();
+                let preferred = context
+                    .snapshot
+                    .entries()
+                    .iter()
+                    .find(|entry| {
+                        entry.id == target_hit.entry_id && entry.status == TermStatus::Approved
+                    })
+                    .expect("recognizer hit references an approved snapshot entry")
+                    .target_term
+                    .clone();
+                QaIssue {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    category: rule.category,
+                    severity: rule.severity,
+                    message: format!(
+                        "Forbidden target term \"{}\" found; use preferred term \"{preferred}\"",
+                        target_hit.matched_text
+                    ),
+                    source_span: Some(source_span),
+                    target_span: Some(target_hit.span.clone()),
+                    suggestion: Some(preferred),
+                    auto_fixable: false,
+                }
+            })
+            .collect()
+    }
+
     /// Find segments with inconsistent translations (same source, different targets)
-    fn find_inconsistent_translations(&self, segments: &[Segment]) -> std::collections::HashMap<Uuid, QaIssue> {
+    fn find_inconsistent_translations(
+        &self,
+        segments: &[Segment],
+    ) -> std::collections::HashMap<Uuid, QaIssue> {
         use std::collections::HashMap;
-        
+
         let mut issues: HashMap<Uuid, QaIssue> = HashMap::new();
-        
+
         // Check if the rule is enabled
-        let rule = self.profile.rules.iter()
+        let rule = self
+            .profile
+            .rules
+            .iter()
             .find(|r| r.id == "inconsistent_translation" && r.enabled);
         let rule = match rule {
             Some(r) => r,
             None => return issues,
         };
-        
+
         // Group segments by normalized source text
         let mut source_groups: HashMap<String, Vec<&Segment>> = HashMap::new();
         for segment in segments {
             let normalized = segment.source.trim().to_lowercase();
             source_groups.entry(normalized).or_default().push(segment);
         }
-        
+
         // Find inconsistencies
         for (_source, group) in source_groups {
             if group.len() < 2 {
                 continue;
             }
-            
+
             // Get unique non-empty translations
-            let translations: Vec<&str> = group.iter()
+            let translations: Vec<&str> = group
+                .iter()
                 .filter(|s| !s.target.trim().is_empty())
                 .map(|s| s.target.trim())
                 .collect();
-            
+
             if translations.len() < 2 {
                 continue;
             }
-            
+
             // Check if translations are inconsistent
             let first = translations[0];
             let has_inconsistency = translations.iter().skip(1).any(|t| *t != first);
-            
+
             if has_inconsistency {
                 // Get unique translation variants for the message
                 let mut unique_translations: Vec<&str> = translations.clone();
                 unique_translations.sort();
                 unique_translations.dedup();
-                
-                let variants_preview: Vec<String> = unique_translations.iter()
+
+                let variants_preview: Vec<String> = unique_translations
+                    .iter()
                     .take(3)
                     .map(|t| {
                         let mut chars = t.chars();
@@ -126,33 +339,42 @@ impl QaEngine {
                         format!("\"{preview}{suffix}\"")
                     })
                     .collect();
-                
+
                 let message = format!(
                     "Inconsistent translation ({} variants): {}{}",
                     unique_translations.len(),
                     variants_preview.join(", "),
-                    if unique_translations.len() > 3 { ", ..." } else { "" }
+                    if unique_translations.len() > 3 {
+                        ", ..."
+                    } else {
+                        ""
+                    }
                 );
-                
+
                 // Mark all segments in this group with the issue
                 for segment in &group {
                     if !segment.target.trim().is_empty() {
-                        issues.insert(segment.id, QaIssue {
-                            rule_id: rule.id.clone(),
-                            rule_name: rule.name.clone(),
-                            category: rule.category,
-                            severity: rule.severity,
-                            message: message.clone(),
-                            source_span: None,
-                            target_span: None,
-                            suggestion: Some("Review and align translations for consistency".to_string()),
-                            auto_fixable: false,
-                        });
+                        issues.insert(
+                            segment.id,
+                            QaIssue {
+                                rule_id: rule.id.clone(),
+                                rule_name: rule.name.clone(),
+                                category: rule.category,
+                                severity: rule.severity,
+                                message: message.clone(),
+                                source_span: None,
+                                target_span: None,
+                                suggestion: Some(
+                                    "Review and align translations for consistency".to_string(),
+                                ),
+                                auto_fixable: false,
+                            },
+                        );
                     }
                 }
             }
         }
-        
+
         issues
     }
 
@@ -183,8 +405,8 @@ impl QaEngine {
             "repeated_punctuation" => self.check_repeated_punctuation(rule, segment),
             "suspicious_characters" => self.check_suspicious_characters(rule, segment),
             "inconsistent_translation" => None, // Requires batch context
-            "missing_terminology" => None, // Requires glossary context
-            "forbidden_terminology" => None, // Requires glossary context
+            "missing_terminology" => None,      // Requires glossary context
+            "forbidden_terminology" => None,    // Requires glossary context
             _ => None,
         }
     }
@@ -288,8 +510,11 @@ impl QaEngine {
                 let source_is_colon = is_colon(s);
                 let target_is_colon = is_colon(t);
 
-                if (source_is_end && !target_is_end) || (!source_is_end && target_is_end) ||
-                   (source_is_colon && !target_is_colon) || (!source_is_colon && target_is_colon) {
+                if (source_is_end && !target_is_end)
+                    || (!source_is_end && target_is_end)
+                    || (source_is_colon && !target_is_colon)
+                    || (!source_is_colon && target_is_colon)
+                {
                     Some(QaIssue {
                         rule_id: rule.id.clone(),
                         rule_name: rule.name.clone(),
@@ -310,12 +535,12 @@ impl QaEngine {
     }
 
     fn check_bracket_balance(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let default_pairs = vec![
-            ('(', ')'),
-            ('[', ']'),
-            ('{', '}'),
-        ];
-        let pairs = rule.settings.punctuation_pairs.as_ref().unwrap_or(&default_pairs);
+        let default_pairs = vec![('(', ')'), ('[', ']'), ('{', '}')];
+        let pairs = rule
+            .settings
+            .punctuation_pairs
+            .as_ref()
+            .unwrap_or(&default_pairs);
 
         for (open, close) in group_bracket_pairs(pairs) {
             let count = |text: &str, variants: &[char]| {
@@ -363,15 +588,20 @@ impl QaEngine {
     }
 
     fn check_missing_tags(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.source)
-            .map(|m| m.as_str())
-            .collect();
-        
-        let target_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.target)
+        let source_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let missing: Vec<&str> = source_tags.iter()
+        let target_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        let missing: Vec<&str> = source_tags
+            .iter()
             .filter(|t| !target_tags.contains(t))
             .copied()
             .collect();
@@ -394,15 +624,20 @@ impl QaEngine {
     }
 
     fn check_extra_tags(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.source)
-            .map(|m| m.as_str())
-            .collect();
-        
-        let target_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.target)
+        let source_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
 
-        let extra: Vec<&str> = target_tags.iter()
+        let target_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.target)
+            .map(|m| m.as_str())
+            .collect();
+
+        let extra: Vec<&str> = target_tags
+            .iter()
             .filter(|t| !source_tags.contains(t))
             .copied()
             .collect();
@@ -425,11 +660,15 @@ impl QaEngine {
     }
 
     fn check_tag_order(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.source)
+        let source_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
-        let target_tags: Vec<&str> = self.tag_pattern.find_iter(&segment.target)
+
+        let target_tags: Vec<&str> = self
+            .tag_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -450,7 +689,7 @@ impl QaEngine {
             let mut target_sorted = target_tags.clone();
             source_sorted.sort();
             target_sorted.sort();
-            
+
             if source_sorted == target_sorted {
                 return Some(QaIssue {
                     rule_id: rule.id.clone(),
@@ -472,17 +711,22 @@ impl QaEngine {
     fn check_printf_placeholders(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Printf-style: %s, %d, %f, %x, %c, %i, %u, %o, %e, %g, %p, %n
         // Also: %1$s, %2$d (positional)
-        let printf_pattern = Regex::new(r"%(?:\d+\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLzjt]*[diouxXeEfFgGaAcspn%]").unwrap();
-        
-        let source_ph: Vec<&str> = printf_pattern.find_iter(&segment.source)
+        let printf_pattern = Regex::new(
+            r"%(?:\d+\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLzjt]*[diouxXeEfFgGaAcspn%]",
+        )
+        .unwrap();
+
+        let source_ph: Vec<&str> = printf_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_ph.is_empty() {
             return None;
         }
 
-        let target_ph: Vec<&str> = printf_pattern.find_iter(&segment.target)
+        let target_ph: Vec<&str> = printf_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -493,15 +737,17 @@ impl QaEngine {
         target_sorted.sort();
 
         if source_sorted != target_sorted {
-            let missing: Vec<&str> = source_ph.iter()
+            let missing: Vec<&str> = source_ph
+                .iter()
                 .filter(|p| !target_ph.contains(p))
                 .copied()
                 .collect();
-            let extra: Vec<&str> = target_ph.iter()
+            let extra: Vec<&str> = target_ph
+                .iter()
                 .filter(|p| !source_ph.contains(p))
                 .copied()
                 .collect();
-            
+
             let mut parts = Vec::new();
             if !missing.is_empty() {
                 parts.push(format!("missing: {}", missing.join(", ")));
@@ -526,19 +772,25 @@ impl QaEngine {
         }
     }
 
-    fn check_messageformat_placeholders(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
+    fn check_messageformat_placeholders(
+        &self,
+        rule: &QaRule,
+        segment: &Segment,
+    ) -> Option<QaIssue> {
         // Java MessageFormat: {0}, {1}, {0,number}, {1,date}, etc.
         let mf_pattern = Regex::new(r"\{\d+(?:,[^}]+)?\}").unwrap();
-        
-        let source_ph: Vec<&str> = mf_pattern.find_iter(&segment.source)
+
+        let source_ph: Vec<&str> = mf_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_ph.is_empty() {
             return None;
         }
 
-        let target_ph: Vec<&str> = mf_pattern.find_iter(&segment.target)
+        let target_ph: Vec<&str> = mf_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -549,15 +801,17 @@ impl QaEngine {
         target_sorted.sort();
 
         if source_sorted != target_sorted {
-            let missing: Vec<&str> = source_ph.iter()
+            let missing: Vec<&str> = source_ph
+                .iter()
                 .filter(|p| !target_ph.contains(p))
                 .copied()
                 .collect();
-            let extra: Vec<&str> = target_ph.iter()
+            let extra: Vec<&str> = target_ph
+                .iter()
                 .filter(|p| !source_ph.contains(p))
                 .copied()
                 .collect();
-            
+
             let mut parts = Vec::new();
             if !missing.is_empty() {
                 parts.push(format!("missing: {}", missing.join(", ")));
@@ -583,11 +837,15 @@ impl QaEngine {
     }
 
     fn check_placeholder_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_ph: Vec<&str> = self.placeholder_pattern.find_iter(&segment.source)
+        let source_ph: Vec<&str> = self
+            .placeholder_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
-        let target_ph: Vec<&str> = self.placeholder_pattern.find_iter(&segment.target)
+
+        let target_ph: Vec<&str> = self
+            .placeholder_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -617,21 +875,26 @@ impl QaEngine {
     }
 
     fn check_number_mismatch(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_nums: Vec<&str> = self.number_pattern.find_iter(&segment.source)
+        let source_nums: Vec<&str> = self
+            .number_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
-        let target_nums: Vec<&str> = self.number_pattern.find_iter(&segment.target)
+
+        let target_nums: Vec<&str> = self
+            .number_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
         // Normalize numbers for comparison (remove formatting)
         let normalize = |n: &str| n.replace([',', '.'], "");
-        
+
         let source_normalized: Vec<String> = source_nums.iter().map(|n| normalize(n)).collect();
         let target_normalized: Vec<String> = target_nums.iter().map(|n| normalize(n)).collect();
 
-        let missing: Vec<&str> = source_nums.iter()
+        let missing: Vec<&str> = source_nums
+            .iter()
             .enumerate()
             .filter(|(i, _)| !target_normalized.contains(&source_normalized[*i]))
             .map(|(_, n)| *n)
@@ -677,7 +940,7 @@ impl QaEngine {
         if let Some(max_ratio) = rule.settings.max_length_ratio {
             let source_len = segment.source.chars().count() as f32;
             let target_len = segment.target.chars().count() as f32;
-            
+
             if source_len > 0.0 && target_len / source_len > max_ratio {
                 return Some(QaIssue {
                     rule_id: rule.id.clone(),
@@ -714,7 +977,7 @@ impl QaEngine {
             (Some(s), Some(t)) => {
                 let source_upper = s.is_uppercase();
                 let target_upper = t.is_uppercase();
-                
+
                 // Only flag if source starts with uppercase and the target starts
                 // with a cased character that is lowercase; caseless scripts such
                 // as Japanese cannot mismatch.
@@ -741,19 +1004,24 @@ impl QaEngine {
     }
 
     fn check_url_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_urls: Vec<&str> = self.url_pattern.find_iter(&segment.source)
+        let source_urls: Vec<&str> = self
+            .url_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_urls.is_empty() {
             return None;
         }
 
-        let target_urls: Vec<&str> = self.url_pattern.find_iter(&segment.target)
+        let target_urls: Vec<&str> = self
+            .url_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
-        let missing: Vec<&str> = source_urls.iter()
+        let missing: Vec<&str> = source_urls
+            .iter()
             .filter(|u| !target_urls.contains(u))
             .copied()
             .collect();
@@ -776,19 +1044,24 @@ impl QaEngine {
     }
 
     fn check_email_preservation(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
-        let source_emails: Vec<&str> = self.email_pattern.find_iter(&segment.source)
+        let source_emails: Vec<&str> = self
+            .email_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_emails.is_empty() {
             return None;
         }
 
-        let target_emails: Vec<&str> = self.email_pattern.find_iter(&segment.target)
+        let target_emails: Vec<&str> = self
+            .email_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
-        let missing: Vec<&str> = source_emails.iter()
+        let missing: Vec<&str> = source_emails
+            .iter()
             .filter(|e| !target_emails.contains(e))
             .copied()
             .collect();
@@ -802,7 +1075,9 @@ impl QaEngine {
                 message: format!("Missing email(s): {}", missing.join(", ")),
                 source_span: None,
                 target_span: None,
-                suggestion: Some("Ensure all email addresses from source are preserved".to_string()),
+                suggestion: Some(
+                    "Ensure all email addresses from source are preserved".to_string(),
+                ),
                 auto_fixable: false,
             })
         } else {
@@ -813,7 +1088,7 @@ impl QaEngine {
     fn check_double_word(&self, rule: &QaRule, segment: &Segment) -> Option<QaIssue> {
         // Check for repeated consecutive words in target
         let words: Vec<&str> = segment.target.split_whitespace().collect();
-        
+
         if words.len() < 2 {
             return None;
         }
@@ -821,17 +1096,17 @@ impl QaEngine {
         for i in 0..words.len() - 1 {
             let word = words[i].to_lowercase();
             let next_word = words[i + 1].to_lowercase();
-            
+
             // Skip very short words (a, I, etc.) and numbers
             if word.len() < 2 {
                 continue;
             }
-            
+
             // Skip if word is a number
             if word.chars().all(|c| c.is_numeric()) {
                 continue;
             }
-            
+
             if word == next_word {
                 return Some(QaIssue {
                     rule_id: rule.id.clone(),
@@ -846,7 +1121,7 @@ impl QaEngine {
                 });
             }
         }
-        
+
         None
     }
 
@@ -863,18 +1138,21 @@ impl QaEngine {
             (?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|
              Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)
             \s+\d{1,2},?\s+\d{4}                    # Written: January 15, 2024
-            "
-        ).unwrap();
-        
-        let source_dates: Vec<&str> = date_pattern.find_iter(&segment.source)
+            ",
+        )
+        .unwrap();
+
+        let source_dates: Vec<&str> = date_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_dates.is_empty() {
             return None;
         }
 
-        let target_dates: Vec<&str> = date_pattern.find_iter(&segment.target)
+        let target_dates: Vec<&str> = date_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -887,7 +1165,8 @@ impl QaEngine {
                 severity: rule.severity,
                 message: format!(
                     "Date count mismatch: source has {}, target has {}",
-                    source_dates.len(), target_dates.len()
+                    source_dates.len(),
+                    target_dates.len()
                 ),
                 source_span: None,
                 target_span: None,
@@ -908,16 +1187,18 @@ impl QaEngine {
             [\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|JPY|CNY|KRW|INR|RUB|BRL|CAD|AUD|CHF)  # Code after: 100 USD
             "
         ).unwrap();
-        
-        let source_currencies: Vec<&str> = currency_pattern.find_iter(&segment.source)
+
+        let source_currencies: Vec<&str> = currency_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_currencies.is_empty() {
             return None;
         }
 
-        let target_currencies: Vec<&str> = currency_pattern.find_iter(&segment.target)
+        let target_currencies: Vec<&str> = currency_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -929,7 +1210,8 @@ impl QaEngine {
                 severity: rule.severity,
                 message: format!(
                     "Currency count mismatch: source has {}, target has {}",
-                    source_currencies.len(), target_currencies.len()
+                    source_currencies.len(),
+                    target_currencies.len()
                 ),
                 source_span: None,
                 target_span: None,
@@ -952,18 +1234,21 @@ impl QaEngine {
             \d+(?:[.,]\d+)?\s*°[CF] |                              # Temperature
             \d+(?:[.,]\d+)?\s*(?:mph|km/h|m/s|kph) |               # Speed
             \d+(?:[.,]\d+)?\s*(?:MB|GB|TB|KB|kB)                   # Digital storage
-            "
-        ).unwrap();
-        
-        let source_measurements: Vec<&str> = measurement_pattern.find_iter(&segment.source)
+            ",
+        )
+        .unwrap();
+
+        let source_measurements: Vec<&str> = measurement_pattern
+            .find_iter(&segment.source)
             .map(|m| m.as_str())
             .collect();
-        
+
         if source_measurements.is_empty() {
             return None;
         }
 
-        let target_measurements: Vec<&str> = measurement_pattern.find_iter(&segment.target)
+        let target_measurements: Vec<&str> = measurement_pattern
+            .find_iter(&segment.target)
             .map(|m| m.as_str())
             .collect();
 
@@ -975,7 +1260,8 @@ impl QaEngine {
                 severity: rule.severity,
                 message: format!(
                     "Measurement count mismatch: source has {}, target has {}",
-                    source_measurements.len(), target_measurements.len()
+                    source_measurements.len(),
+                    target_measurements.len()
                 ),
                 source_span: None,
                 target_span: None,
@@ -991,29 +1277,30 @@ impl QaEngine {
         // Check for repeated punctuation like "..", "!!", "??", ",," etc.
         // These are common typos
         let repeated_punct_pattern = Regex::new(r"([.!?,;:]{2,})").unwrap();
-        
+
         // Check if source has repeated punctuation (intentional, like "...")
         let source_has_repeated = repeated_punct_pattern.is_match(&segment.source);
-        
+
         if let Some(m) = repeated_punct_pattern.find(&segment.target) {
             let repeated = m.as_str();
-            
+
             // Allow "..." (ellipsis) and "!?" or "?!" (interrobang) if source has similar
             let is_ellipsis = repeated == "..." || repeated == "。。。";
-            let is_interrobang = repeated == "!?" || repeated == "?!" || repeated == "！？" || repeated == "？！";
-            
+            let is_interrobang =
+                repeated == "!?" || repeated == "?!" || repeated == "！？" || repeated == "？！";
+
             if is_ellipsis || is_interrobang {
                 // These are often intentional
                 if source_has_repeated {
                     return None;
                 }
             }
-            
+
             // Skip if source also has the same repeated punctuation
             if segment.source.contains(repeated) {
                 return None;
             }
-            
+
             return Some(QaIssue {
                 rule_id: rule.id.clone(),
                 rule_name: rule.name.clone(),
@@ -1021,9 +1308,9 @@ impl QaEngine {
                 severity: rule.severity,
                 message: format!("Repeated punctuation: \"{repeated}\""),
                 source_span: None,
-                target_span: Some(TextSpan { 
-                    start: m.start(), 
-                    end: m.end() 
+                target_span: Some(TextSpan {
+                    start: m.start(),
+                    end: m.end(),
                 }),
                 suggestion: Some("Check for typo or intentional repetition".to_string()),
                 auto_fixable: false,
@@ -1051,15 +1338,15 @@ impl QaEngine {
             ('\u{202D}', "left-to-right override"),
             ('\u{202E}', "right-to-left override"),
         ];
-        
+
         let mut found: Vec<&str> = Vec::new();
-        
+
         for (char, desc) in &suspicious_chars {
             if segment.target.contains(*char) && !segment.source.contains(*char) {
                 found.push(*desc);
             }
         }
-        
+
         if !found.is_empty() {
             return Some(QaIssue {
                 rule_id: rule.id.clone(),
@@ -1082,7 +1369,10 @@ impl QaEngine {
 /// Japanese target using `（）` still matches an English source using `()`.
 const BRACKET_CLASSES: &[(&[char], &[char])] = &[
     (&['(', '（', '﹙', '｟'], &[')', '）', '﹚', '｠']),
-    (&['[', '［', '【', '〔', '〖'], &[']', '］', '】', '〕', '〗']),
+    (
+        &['[', '［', '【', '〔', '〖'],
+        &[']', '］', '】', '〕', '〗'],
+    ),
     (&['{', '｛'], &['}', '｝']),
     (&['<', '＜', '〈', '《'], &['>', '＞', '〉', '》']),
     (&['「', '『'], &['」', '』']),
@@ -1223,7 +1513,7 @@ mod tests {
         let segment = make_segment_with_target("There are 5 items", "5つのアイテムがあります");
         let result = engine.check_segment(&segment);
         assert!(!result.has_warnings()); // Should pass - number is present
-        
+
         let segment2 = make_segment_with_target("There are 5 items", "アイテムがあります");
         let result2 = engine.check_segment(&segment2);
         assert!(result2.has_warnings()); // Should fail - number missing
@@ -1249,7 +1539,9 @@ mod tests {
         let batch = engine.check_batch(&segments);
         let issue = inconsistency_issue(&batch.results[0]);
 
-        assert!(issue.message.contains("Inconsistent translation (2 variants):"));
+        assert!(issue
+            .message
+            .contains("Inconsistent translation (2 variants):"));
         assert!(issue.message.contains(&format!("\"{first_target}\"")));
         assert!(!issue.message.contains("..."));
         assert_eq!(batch.results.len(), 2);
@@ -1288,7 +1580,9 @@ mod tests {
             make_segment_with_target("ASCII source", &ascii),
             make_segment_with_target("ASCII source", "other"),
         ]);
-        let ascii_message = inconsistency_issue(&ascii_batch.results[0]).message.as_str();
+        let ascii_message = inconsistency_issue(&ascii_batch.results[0])
+            .message
+            .as_str();
         assert!(ascii_message.contains(&format!("\"{}...\"", "a".repeat(30))));
         assert!(!ascii_message.contains(&format!("\"{}\"", ascii)));
 
@@ -1296,7 +1590,9 @@ mod tests {
             make_segment_with_target("Exact source", &exact),
             make_segment_with_target("Exact source", "other"),
         ]);
-        let exact_message = inconsistency_issue(&exact_batch.results[0]).message.as_str();
+        let exact_message = inconsistency_issue(&exact_batch.results[0])
+            .message
+            .as_str();
         assert!(exact_message.contains(&format!("\"{exact}\"")));
         assert!(!exact_message.contains("..."));
 
@@ -1335,6 +1631,13 @@ mod tests {
         let disabled_engine = QaEngine::new(inconsistency_profile(false));
         let disabled_batch = disabled_engine.check_batch(&segments[..2]);
         assert_eq!(disabled_batch.results.len(), 2);
-        assert!(disabled_batch.results.iter().all(|result| result.issues.is_empty()));
+        assert!(disabled_batch
+            .results
+            .iter()
+            .all(|result| result.issues.is_empty()));
     }
 }
+
+#[cfg(test)]
+#[path = "qa_engine/terminology_tests.rs"]
+mod terminology_tests;
