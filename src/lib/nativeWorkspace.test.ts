@@ -123,6 +123,12 @@ describe('native workspace runtime', () => {
     const f = fixture();
     const staleRecovery = deferred<void>();
     const currentRecovery = deferred<void>();
+    vi.mocked(f.domain.hydrateSelection).mockImplementationOnce(async () => {}).mockImplementationOnce(async () => {
+      // The real hydrator clears the old selection before publishing the
+      // selected committed row. Neither notification may recursively hydrate.
+      f.change({ selection: { fileId: null, segmentId: null } });
+      f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+    });
     vi.mocked(f.domain.recoverBatchOperations)
       .mockImplementationOnce(() => staleRecovery.promise)
       .mockImplementationOnce(() => currentRecovery.promise);
@@ -139,8 +145,37 @@ describe('native workspace runtime', () => {
     expect(f.runtime.getState()).toMatchObject({ ready: false, writableWorkspace: false });
     currentRecovery.resolve();
     await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
+    expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2);
     f.runtime.dispose();
   });
+
+  it.each(['resolve', 'reject'] as const)(
+    'ignores a late hydration %s after a replacement ownership epoch is writable',
+    async outcome => {
+      const f = fixture();
+      await f.runtime.start();
+      await f.runtime.acknowledgeReady();
+      const staleHydration = deferred<void>();
+      vi.mocked(f.domain.hydrateSelection).mockImplementationOnce(() => staleHydration.promise);
+
+      f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+      await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2));
+      f.own(false);
+      (f.host.identity as { sessionId: string; generation: number }).sessionId = 's2';
+      (f.host.identity as { sessionId: string; generation: number }).generation = 2;
+      f.own(true);
+      await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
+      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2);
+
+      if (outcome === 'resolve') staleHydration.resolve();
+      else staleHydration.reject(new Error('late hydration failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2);
+      expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true, error: null });
+      f.runtime.dispose();
+    },
+  );
 
   it('keeps a late stale recovery rejection off the native connection error surface', async () => {
     const f = fixture();
