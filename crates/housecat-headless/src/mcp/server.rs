@@ -2231,14 +2231,24 @@ mod tests {
         name: &str,
         master: bool,
     ) -> housecat_core::models::TranslationMemory {
-        use housecat_core::db::TmRepository;
-        use housecat_core::models::{LanguageCode, TranslationMemory};
+        use housecat_core::db::{ProjectRepository, TmRepository};
+        use housecat_core::models::{LanguageCode, Project, TranslationMemory};
+
+        let project = Project::new(
+            format!("{name} project"),
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            PathBuf::from("tmx-test-project"),
+        );
+        ProjectRepository::new(&mcp.rt.db)
+            .create_project(&project)
+            .expect("create memory's owning project");
 
         let mut tm = TranslationMemory::new_project(
             name.to_owned(),
             LanguageCode::new("en").expect("source language"),
             LanguageCode::new("ja").expect("target language"),
-            Uuid::new_v4(),
+            project.id,
         );
         if master {
             tm.tm_type = housecat_core::models::TmType::Master;
@@ -2412,7 +2422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_master_export_denial_never_publishes_output() {
+    async fn mcp_tmx_master_export_denial_never_publishes_output() {
         let dir = TempDir::new("tmx-master-policy");
         let mcp = tmx_server();
         let master = create_memory(&mcp, "Protected", true);
