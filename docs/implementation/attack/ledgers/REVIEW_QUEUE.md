@@ -7,7 +7,7 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 
 | Rival | Initial source commit | Independent review state |
 |---|---|---|
-| memoQ | ae056b9ac92e073c09b6afb106ce602cab8e8ef0 | Trados author independently found three blockers; memoQ author correcting |
+| memoQ | ae056b9ac92e073c09b6afb106ce602cab8e8ef0 | Corrective a0cd260 independently accepted for authoring; integrated708699d/2cdba73; root self-test69702 passed254 mutations |
 | Trados | 7a1f17baa80790d03c2559798e85de6b9de72a9d | Pending |
 | OmegaT | 6f50691f1068417f2296417219b612bb66e4cee9 | Pending |
 | Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | Pending |
@@ -21,6 +21,13 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 memoQ blockers: automation metrics omit promised workflow/adapter/interruption
 cells; p95 exceed claims conflict with median-based sampling protocol; native
 XLSX/DOCX fault cases inherit a bilingual fixture without native fault recipes.
+These three findings are closed at a0cd260:60 explicit automation cells,
+360-trial pooled p95/paired operator-cluster bootstrap and required D01/D02 native
+fault recipes. Independent reviewer also checked unchanged source obligations,
+100001-inclusive matrices and the acyclic136-edge graph. This accepts authoring
+only; native acquisition and comparative execution remain unassessed. Integrated
+Windows checkout initially broke embedded excerpt hashes;21c38d6 pins rival CSVs
+to LF and a forced core.autocrlf=true filter check retained exact committed bytes.
 
 Phrase blockers: pretranslation lacks a competing TM input and exact priority
 oracle; plural exclusion uses a nonmatching source, making the check vacuous;

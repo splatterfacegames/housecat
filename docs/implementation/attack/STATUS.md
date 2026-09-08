@@ -6,6 +6,20 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 
 ## Latest integration: repository QA and report visibility
 
+Strict JSON duplicate-key correction843bd6e/4f440d2 is integrated. Terminal root
+37789 passed all14 JSON parser tests, then emitted the nine-case public probe.
+Both invalid UTF-8 and duplicate decoded-key fixtures now reject with explicit
+diagnostics and no output (`B:\housecat\artifacts\attack\json-strict-keys`).
+Oracle832b93f now rejects NaN/Infinity and compares exact decimal values with
+recursive type checks; all five oracle self-tests and nine fixture checks pass.
+Remaining JSON delivery failures are not waived.
+
+memoQ corrective authoring a0cd260 passed independent review and was integrated
+as708699d/2cdba73. Root69702 passed its validator and254 rejection mutations after
+21c38d6 fixed Git CRLF conversion inside hashed CSV fields. This is the first
+of ten follow-on rival authoring protocols integrated, not product/rival parity.
+All root processes in this update are terminal; temporary public probe removed.
+
 JSON835c9c7 rejects invalid UTF-8 before parsing instead of silently replacing
 bytes. Root51699 exited0: five JSON parser tests passed. Public diagnostic26662
 also exited0; artifacts in `B:\housecat\artifacts\attack\json-strict-utf8` show
