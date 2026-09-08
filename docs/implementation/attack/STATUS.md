@@ -4,6 +4,32 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Corrected JSON engine verified with independent output oracle
+
+JSON correction `aa3bc9b` is integrated as `f8bf59d` and independently accepted
+by the Phrase reviewer within the engine scope. Root 66480 exited 0: all 13
+focused tests passed, including exact fixture bytes and bounded pointer growth.
+The 64 MiB setting is logical retained-index accounting, not a measured RSS cap.
+
+Independent probe `e4c98b0` is integrated as `a093481`. Root 42650 exited 0 and
+removed its own temporary test source. The unchanged Python Decimal/byte oracle
+then passed 14 checks over nine emitted cases: seven exact no-op byte comparisons,
+five edited semantic-tree/pointer comparisons, and two typed-error/no-output
+checks. Root-array/scalar results describe engine admission only; they do not
+override the frozen public-route expectations. Evidence and tested commit/source
+hashes are retained under `B:\housecat\artifacts\attack\json-engine-evidence-01`,
+including `engine-provenance.json` and `oracle-results.json`. Logs:
+`json-preserved-corrected-tests.log` and `json-engine-probe.log`.
+The current public JSON parser/writer route remains unchanged; product wiring,
+target presence and complete format delivery are still required.
+
+Joint backup review found three freeze prerequisites: stable mutable-asset
+snapshots, exact DOCX unit binding/manifest verification, and portable path rules
+excluding NTFS alternate streams. L06 owns the design correction. A separate
+`attack/backup-paths` lane is fixing the existing restore path validator's concrete
+colon/ADS gap without changing schema or archive versions. E source is complete
+and finishing its final tests; root has no live Cargo/Python process.
+
 ## Programme registry verified; JSON foundation under correction
 
 Registry source `489dfcf` is integrated as `1ef204c` and independently accepted
