@@ -18,9 +18,9 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 | L14 | Operations audit returned | Clean consumer validation and supported-platform operational gates |
 | L15 | Independent baseline audit integrated; voice review assigned | Independent integrated acceptance and eventual rival certification |
 
-Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check previously stopped at missing frontend dist; rerun after the build when the Rust lease is available.
+Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: warmed `B:\housecat\target-replay` assigned to L02. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: warmed `B:\housecat\target-replay` released by L02 and root; L08 offered next lease for PO tests and must confirm acquisition. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 

@@ -17,7 +17,7 @@ Root ran eight core service tests successfully, including actual export and reim
 
 Integrated focused suites passed: 11 QA tests and 15 TMX parser tests. Parser output is also read by the independent Python ElementTree verifier. Astra independently reviewed the service draft and found two data-loss cases (mixed direction and permissive metadata decoding); both were corrected and covered before this delivery.
 
-Workspace checking compiled the core, headless and desktop library paths, then failed at the desktop binary macro because the fresh integration checkout lacked `dist`. Frontend setup/build and a subsequent full workspace check are pending at this record's creation; this is not recorded as a passing full build.
+The initial workspace check stopped because the fresh checkout lacked frontend `dist`. After clean `npm ci` and `npm run build` passed, root reran `cargo check --locked --workspace` at integration commit 68520f0: exit 0. Only the two existing headless dead-code warnings remained. This verifies compilation; native packaging and runtime/external acceptance remain separate.
 
 ## Remaining L04 gates
 
