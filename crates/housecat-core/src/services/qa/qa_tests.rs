@@ -873,11 +873,6 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
     let old_prepared = reader.join().expect("reader joins");
     assert_eq!(old_prepared.segments[0].source, "old");
     let old_identity = snapshot_id(&old_prepared).to_owned();
-    let old_result = run_prepared_project(old_prepared).expect("run old snapshot");
-    assert_eq!(
-        old_result.results[0].issues[0].suggestion.as_deref(),
-        Some("ancien")
-    );
 
     let checkpoint: (i64, i64, i64) = writer
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -885,6 +880,12 @@ fn wal_reader_observes_one_snapshot_and_releases_it_before_recognition() {
         })
         .expect("checkpoint after preparation");
     assert_eq!(checkpoint.0, 0, "read transaction remained open");
+
+    let old_result = run_prepared_project(old_prepared).expect("run old snapshot");
+    assert_eq!(
+        old_result.results[0].issues[0].suggestion.as_deref(),
+        Some("ancien")
+    );
 
     let new_prepared = prepare_project_qa(&db, &PROJECT_ID, None, || {}).expect("new snapshot");
     assert_eq!(new_prepared.segments[0].source, "new");
