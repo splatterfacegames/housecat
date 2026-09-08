@@ -26,8 +26,12 @@ grid controls. The global Tab interceptor is assigned for correction; completed
 recovery-banner dismissal is also assigned to reclaim persistent wasted space.
 No rival parity or adequately dense editor claim is made.
 
-The schema10 presence foundation is being implemented in isolation under
-L02-05B and remains behind the combined archive/adapter/frontend cutover gate.
+The schema10 presence foundation is committed on its isolated branch:
+`b57299b` migration/admission, `2c3931d` exact state repositories, and `ffd9679`
+legacy callers/fixtures. Root core tests are running against `ffd9679` in
+session65766 (artifact `presence-foundation-01/core-tests.log`); independent
+source review is active. These changes are not integrated or released and remain
+behind the combined archive/service/adapter/frontend cutover gate.
 Archive inventory proposal `46c8cd2` is integrated, but the complete archive
 contract and implementation remain open. The reviewed DOCX target contract and
 L06-04B packet are integrated through `59f37cd`; pure-engine implementation is
