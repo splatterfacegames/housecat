@@ -315,11 +315,20 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   }
   function hydrateAndRecover(selection: EditorSelectionIds | null): Promise<void> {
     invalidateRecovery();
-    return hydrate(selection).then(async () => {
+    const host = boundHost;
+    const epoch = recoveryEpoch;
+    const current = () => !disposed && !!host && boundHost === host && recoveryEpoch === epoch;
+    return (async () => {
+      try { await hydrate(selection); }
+      catch { return; } // hydrate() reports only against its own current host/version.
+      if (!current()) return;
       try { await recoverOwnedWorkspace(); }
       catch { return; }
-      if (connected() && owns()) await editorSession?.publishSelection();
-    });
+      if (current() && connected() && owns()) {
+        try { await editorSession?.publishSelection(); }
+        catch (error) { if (current()) fail(error); }
+      }
+    })();
   }
   function bind(host: WindowHostSession) {
     clearBinding(); boundHost = host;
@@ -348,8 +357,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
       wasOwner = owner;
       if (lost) invalidateRecovery();
       if (gained && !initializing) {
-        void hydrateAndRecover(session.getSelection() ?? domain.snapshot().selection)
-          .catch(error => { if (current()) fail(error); });
+        void hydrateAndRecover(session.getSelection() ?? domain.snapshot().selection);
       }
       publish();
     });
@@ -390,13 +398,15 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
       void reconcileProject().catch(fail);
     }
     const selectionChanged = !sameSelection(next.selection, previous.selection);
-    if (!recovered && selectionChanged && owns() && rendered && coordinator.getState().ready &&
+    // hydrate() closes `hydrated` before it asks the store to clear and set the
+    // selected row. Ignore those synchronous notifications; once hydration
+    // settles recoverOwnedWorkspace captures the final resulting selection.
+    if (!recovered && hydrated && selectionChanged && owns() && rendered && coordinator.getState().ready &&
       !next.transitioning && !initializing) {
       // The store intentionally rejects a recovery whose file/selection
       // context changed. Begin a fresh hydrate/recovery cycle for that current
       // context so the unchanged host cannot remain stuck in `recovering`.
-      void hydrateAndRecover(next.selection.fileId !== previous.selection.fileId ? null : next.selection)
-        .catch(error => { if (!disposed && owns()) fail(error); });
+      void hydrateAndRecover(next.selection.fileId !== previous.selection.fileId ? null : next.selection);
     } else if (connected() && owns() && !executingIntent) {
       if (next.selection.fileId !== previous.selection.fileId) void hydrate(null).catch(() => {});
       else if (selectionChanged) void editorSession?.publishSelection().catch(fail);
