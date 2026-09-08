@@ -178,8 +178,9 @@ it('restores distinct preexisting text and states through one exact durable oper
   const fields = (row: Segment) => ({ id: row.id, target: row.target, status: row.status });
   expect(useEditorStore.getState().segments.map(fields)).toEqual(original.map(fields));
   expect(useEditorStore.getState()).toMatchObject({ lastPropagation: null, pendingUndoOperation: null });
-  await useEditorStore.getState().undoLastPropagation(result);
+  await expect(useEditorStore.getState().undoLastPropagation(result)).rejects.toThrow('No propagation to undo');
   expect(batchEditApi.undoSegmentBatch).toHaveBeenCalledTimes(1);
+  expectRows(restored);
   expectPublishedOnly(original, propagated, restored);
   expect(segmentApi.updateTarget).not.toHaveBeenCalled();
 });

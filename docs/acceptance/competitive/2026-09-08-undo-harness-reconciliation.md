@@ -39,3 +39,25 @@ worker under the shared build lease. These tests cover frontend request and
 receipt handling. Core transaction durability is checked independently; this
 document claims neither database/restart execution nor native competitive
 acceptance.
+
+The integrated E/F1 run at `e38c949bbf6cbfc32614541fc907ec4489756615`
+reported six passes and six failures in
+`B:\housecat\artifacts\attack\ownership-recovery-acceptance.log` (SHA-256
+`27ac7118e600ce53c6b908498f8f012fa99501619554ae98cbbd775bb4c21663`).
+The pre-correction undo blob was `82ea1867dbc8773d9ccaa85250035610ec165ee3`;
+the batch-review blob was `834645bba8631213188106537d20382cc9269fe2`.
+Source inspection traced the undo failure to the final repeated call after
+successful restoration: the API rejects `No propagation to undo` once its record
+has cleared. The harness now asserts that exact rejection and still checks one
+dispatched undo and unchanged restored rows. The five batch-review failures
+occurred before their intended dispatch because their fixture omitted E's native
+binding provider. Their corrected setup registers/releases a live provider and
+isolates project identities, store state, timers and mocks between cases.
+
+All eight batch-review scenarios remain, with explicit second-argument binding
+checks. Reopened-session retries compare the whole request against a cloned
+pre-retry snapshot while requiring the new native session/generation. The empty
+donor retry no longer swallows exceptions. Late-response isolation, uncertain
+handoff blocking and unloaded-row replay assertions remain. No product edits or
+historical log changes were made. This follow-up is source-checked with
+`git diff --check`; execution awaits root's shared test lease and combined rerun.
