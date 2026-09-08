@@ -193,6 +193,14 @@ impl BilingualParser for JsonI18nParser {
             .map_err(|error| super::ParserError::Encoding(format!("invalid_utf8: {error}")))?;
         reject_duplicate_decoded_keys(content)?;
         let value: Value = serde_json::from_str(content)?;
+        // The current segment identity and writer only represent object roots.
+        // Reject other roots rather than exporting an empty/restructured object.
+        // Root support must be added with the preserved-document writer.
+        if !value.is_object() {
+            return Err(super::ParserError::Unsupported(
+                "unsupported_root_json_shape: expected an object root".to_owned(),
+            ));
+        }
 
         let pairs = Self::flatten_json(&value, "");
 
@@ -315,6 +323,18 @@ mod tests {
     #[test]
     fn repeated_top_level_decoded_key_is_rejected() {
         assert_duplicate_key_rejected(br#"{"same":"first","same":"last"}"#);
+    }
+
+    #[test]
+    fn unrepresentable_root_shapes_fail_before_projection() {
+        for input in [
+            "[\"first\",\"second\"]", "\"root string\"", "null", "true", "42", "3.5",
+        ] {
+            let error = JsonI18nParser::new().parse_bytes(input.as_bytes()).unwrap_err();
+            assert!(matches!(error, super::super::ParserError::Unsupported(_)), "{input}: {error}");
+            assert!(error.to_string().contains("unsupported_root_json_shape"));
+        }
+        assert!(JsonI18nParser::new().parse_bytes(b"{}").unwrap().segments.is_empty());
     }
 
     #[test]
