@@ -45,3 +45,27 @@ source hash and integration commit beside the emitted artifacts. A passing test
 means evidence was emitted, not that fidelity passed. Edit selection uses the
 fixture's unique source string and explicitly does not prove stable product
 JSON Pointer identity. Apply the independent Python oracle to the outputs.
+
+`engine_probe.rs` and `run_engine_probe.ps1 -OutputDirectory <fresh-absolute-path>`
+provide a separate **internal engine** probe for `JsonPreservedDocument`. Run it
+only with the Cargo lease, on committed tracked sources. The runner creates its
+temporary core test with create-new semantics, removes only that file, and
+records the tested commit, probe/engine hashes, Cargo result and source stability
+in `engine-provenance.json`. Prior output directories are never reused.
+
+`engine-probe-observed.json` records every manifest case under `cases`, including
+input digests, engine parse outcomes, typed parse errors, string-unit pointers,
+and emitted no-op/edit artifact hashes. Edits select exactly the manifest JSON
+Pointer and send the engine's digest/source preconditions. The expected fixture
+is decoded only to extract that pointer's replacement string; Rust floating-point
+tree equality is never used as an oracle. Apply unchanged `compare-bytes` and
+`compare-json` modes to the five valid object cases, and `expect-error` to the
+actual duplicate-key/invalid-UTF-8 error codes and absent output paths.
+
+Root-array and root-scalar entries retain their public manifest expectations in
+the observation, alongside the engine's separate actual admission and no-op
+output. Their public `unsupported_root_json_shape` expectation must not be scored
+as an engine assertion or silently rewritten. This probe invokes no public
+parser/writer route and proves no native, target-presence or rival fidelity gate.
+Passing Cargo means evidence emission completed; fidelity results require the
+independent Python Decimal/byte oracle.
