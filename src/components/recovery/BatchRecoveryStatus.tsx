@@ -1,4 +1,4 @@
-import { useMemo, useState, type Ref } from 'react';
+import { useMemo, useState, type CSSProperties, type Ref } from 'react';
 import type { BatchEditOutcome } from '../../types/batchOperation';
 import type { BatchRecoveryPhase, RecoveredBatchNotice } from '../../types/batchRecovery';
 
@@ -8,6 +8,82 @@ interface BatchRecoveryStatusProps {
   retryButtonRef?: Ref<HTMLButtonElement>;
 }
 
+const shellStyle: CSSProperties = {
+  padding: '8px 12px',
+  color: 'var(--hc-text)',
+  backgroundColor: 'var(--hc-bg-card)',
+  borderBottom: '1px solid var(--hc-border)',
+  fontSize: '13px',
+  lineHeight: 1.4,
+};
+
+const rowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  flexWrap: 'wrap',
+  gap: '6px 12px',
+};
+
+const secondaryStyle: CSSProperties = {
+  color: 'var(--hc-text-subtle)',
+  fontSize: '12px',
+};
+
+const linkButtonStyle: CSSProperties = {
+  appearance: 'none',
+  padding: 0,
+  border: 0,
+  color: 'var(--hc-text-link)',
+  background: 'transparent',
+  font: 'inherit',
+  textDecoration: 'underline',
+  cursor: 'pointer',
+};
+
+const detailSummaryStyle: CSSProperties = {
+  marginTop: '6px',
+  color: 'var(--hc-text-link)',
+  fontSize: '12px',
+  fontWeight: 600,
+  cursor: 'pointer',
+};
+
+const technicalStyle: CSSProperties = {
+  maxHeight: '144px',
+  marginTop: '6px',
+  padding: '8px 10px',
+  overflow: 'auto',
+  border: '1px solid var(--hc-border)',
+  borderRadius: '4px',
+  color: 'var(--hc-text-subtle)',
+  backgroundColor: 'var(--hc-bg-subtle)',
+  fontSize: '12px',
+};
+
+const technicalListStyle: CSSProperties = {
+  margin: 0,
+  paddingLeft: '18px',
+};
+
+const technicalItemStyle: CSSProperties = {
+  marginBottom: '6px',
+};
+
+const identityStyle: CSSProperties = {
+  overflowWrap: 'anywhere',
+  color: 'var(--hc-text)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
+};
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+function kindText(kind: RecoveredBatchNotice['kind']): string {
+  return kind === 'grid' ? 'Grid propagation' : kind === 'direct' ? 'Propagation' : 'Propagation undo';
+}
+
 function outcomeText(outcome: BatchEditOutcome): string {
   if ('applied' in outcome) {
     const changes = outcome.applied.value.changes;
@@ -15,18 +91,64 @@ function outcomeText(outcome: BatchEditOutcome): string {
     return `Applied ${changed} of ${changes.length} target changes.`;
   }
   if ('conflict' in outcome) {
-    return `Conflicted on ${outcome.conflict.entity_ids.length} segment${outcome.conflict.entity_ids.length === 1 ? '' : 's'}.`;
+    return `Conflicted on ${plural(outcome.conflict.entity_ids.length, 'segment')}.`;
   }
   return `Rejected: ${outcome.rejected.message}`;
 }
 
-function noticeText(notice: RecoveredBatchNotice): string {
-  const kind = notice.kind === 'grid' ? 'Grid propagation' :
-    notice.kind === 'direct' ? 'Propagation' : 'Propagation undo';
-  const acknowledgement = notice.acknowledgedAt
-    ? ` Acknowledged ${notice.acknowledgedAt}.`
-    : ' Acknowledgement pending.';
-  return `${kind} ${notice.operationId}: ${outcomeText(notice.outcome)}${acknowledgement}`;
+function recoverySummary(notices: RecoveredBatchNotice[]): string {
+  let applied = 0;
+  let changed = 0;
+  let totalTargets = 0;
+  let conflicts = 0;
+  let conflictedSegments = 0;
+  let rejected = 0;
+  let acknowledged = 0;
+  for (const notice of notices) {
+    if ('applied' in notice.outcome) {
+      applied++;
+      changed += notice.outcome.applied.value.changes.filter(change => change.changed).length;
+      totalTargets += notice.outcome.applied.value.changes.length;
+    } else if ('conflict' in notice.outcome) {
+      conflicts++;
+      conflictedSegments += notice.outcome.conflict.entity_ids.length;
+    }
+    else rejected++;
+    if (notice.acknowledgedAt) acknowledged++;
+  }
+  const outcomes = [
+    applied ? `${plural(applied, 'applied operation')} (${changed} changed of ${totalTargets} targets)` : null,
+    conflicts ? `${plural(conflicts, 'conflict')} (${plural(conflictedSegments, 'segment')})` : null,
+    rejected ? plural(rejected, 'rejection') : null,
+  ].filter(Boolean).join(' · ');
+  const pending = notices.length - acknowledged;
+  const acknowledgement = pending
+    ? `${acknowledged} acknowledged · ${pending} acknowledgement not confirmed`
+    : `${acknowledged} acknowledged`;
+  return `${outcomes} · ${acknowledgement}`;
+}
+
+function OutcomeDetails({ outcome }: { outcome: BatchEditOutcome }) {
+  if ('applied' in outcome) return null;
+  if ('conflict' in outcome) {
+    return <div>Conflicting segments: {outcome.conflict.entity_ids.map((id, index) => (
+      <span key={id}>{index > 0 ? ', ' : ''}<code style={identityStyle}>{id}</code></span>
+    ))}</div>;
+  }
+  return <div>Rejection code: <code style={identityStyle}>{outcome.rejected.code}</code>. Message: {outcome.rejected.message}</div>;
+}
+
+function NoticeDetails({ notice }: { notice: RecoveredBatchNotice }) {
+  return (
+    <li style={technicalItemStyle}>
+      <div><strong>{kindText(notice.kind)}</strong> — {outcomeText(notice.outcome)}</div>
+      <div>Operation: <code style={identityStyle}>{notice.operationId}</code></div>
+      <div>Acknowledgement: {notice.acknowledgedAt
+        ? <time dateTime={notice.acknowledgedAt} style={identityStyle}>{notice.acknowledgedAt}</time>
+        : 'not confirmed'}</div>
+      <OutcomeDetails outcome={notice.outcome} />
+    </li>
+  );
 }
 
 function blockedLead(recovery: Extract<BatchRecoveryPhase, { phase: 'blocked' }>): string {
@@ -42,6 +164,32 @@ function blockedLead(recovery: Extract<BatchRecoveryPhase, { phase: 'blocked' }>
   }
 }
 
+function UndoStatus({ undo }: {
+  undo: NonNullable<Extract<BatchRecoveryPhase, { phase: 'ready' }>['latestUndo']>;
+}) {
+  if (undo.undoState.state === 'ready') {
+    return <p style={{ margin: '6px 0 0' }}>The latest recovered propagation was undoable when recovery completed. Check the editor toolbar or command palette for current exact undo availability.</p>;
+  }
+  if (undo.undoState.state === 'conflicted') {
+    return <p style={{ margin: '6px 0 0' }}>The latest recovered propagation cannot be undone because {plural(undo.undoState.entity_ids.length, 'segment')} changed.</p>;
+  }
+  return <p style={{ margin: '6px 0 0' }}>The latest recovered propagation was undone.</p>;
+}
+
+function UndoDetails({ undo }: {
+  undo: NonNullable<Extract<BatchRecoveryPhase, { phase: 'ready' }>['latestUndo']>;
+}) {
+  return (
+    <div style={{ marginTop: '6px' }}>
+      Propagation operation: <code style={identityStyle}>{undo.operationId}</code>.
+      {undo.undoState.state === 'conflicted' && <div>Changed segments: {undo.undoState.entity_ids.map((id, index) => (
+        <span key={id}>{index > 0 ? ', ' : ''}<code style={identityStyle}>{id}</code></span>
+      ))}</div>}
+      {undo.undoState.state === 'undone' && <div>Undo operation: <code style={identityStyle}>{undo.undoState.undo_operation_id}</code>.</div>}
+    </div>
+  );
+}
+
 export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: BatchRecoveryStatusProps) {
   const noticeKey = useMemo(() => recovery.phase === 'ready'
     ? `${recovery.projectSessionToken}:${recovery.notices.map(notice => notice.operationId).join(',')}`
@@ -52,8 +200,7 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
 
   if (recovery.phase === 'recovering') {
     return (
-      <div role="status" aria-live="polite" className="px-3 py-2 text-sm"
-        style={{ color: 'var(--hc-text-muted)', background: 'var(--hc-bg-card)' }}>
+      <div role="status" aria-live="polite" style={{ ...shellStyle, color: 'var(--hc-text-subtle)' }}>
         Recovering durable batch operations before editing…
       </div>
     );
@@ -61,18 +208,24 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
 
   if (recovery.phase === 'blocked') {
     return (
-      <div role="alert" className="p-3 text-sm"
-        style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>
-        <span>{blockedLead(recovery)} {recovery.message}</span>
+      <div role="alert" style={{ ...shellStyle, color: 'var(--hc-error)' }}>
+        <div style={rowStyle}>
+          <div><strong>Batch recovery blocked.</strong> {blockedLead(recovery)} {recovery.message}</div>
+          <button type="button" ref={retryButtonRef} data-native-recovery className="atelier-button"
+            style={{ flex: '0 0 auto' }} onClick={() => void onRetry()}>
+            Retry batch recovery
+          </button>
+        </div>
         {recovery.operation && (
-          <span className="ml-2">
-            Operation {recovery.operation.operationId} ({recovery.operation.kind}, schema {recovery.operation.requestSchema}).
-          </span>
+          <details>
+            <summary style={detailSummaryStyle}>Show technical details</summary>
+            <div style={technicalStyle}>
+              Operation: <code style={identityStyle}>{recovery.operation.operationId}</code><br />
+              Kind: <code style={identityStyle}>{recovery.operation.kind}</code><br />
+              Request schema: {recovery.operation.requestSchema}
+            </div>
+          </details>
         )}
-        <button type="button" ref={retryButtonRef} data-native-recovery className="atelier-button ml-3"
-          onClick={() => void onRetry()}>
-          Retry batch recovery
-        </button>
       </div>
     );
   }
@@ -82,29 +235,30 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
   if (!noticesVisible && !undo) return null;
 
   return (
-    <section aria-label="Batch recovery status" aria-live="polite"
-      className="px-3 py-2 text-sm" style={{ color: 'var(--hc-text)', background: 'var(--hc-bg-card)' }}>
+    <section aria-label="Batch recovery status" aria-live="polite" style={shellStyle}>
       {noticesVisible && (
-        <div>
-          <strong>Recovered batch work</strong>
-          <ul className="mt-1 list-disc pl-5">
-            {recovery.notices.map(notice => <li key={notice.operationId}>{noticeText(notice)}</li>)}
-          </ul>
-          <button type="button" className="mt-1 text-sm underline"
-            onClick={() => setDismissedNoticeKey(noticeKey)}>
-            Dismiss recovery summary
+        <div style={rowStyle}>
+          <div>
+            <strong>Recovered {plural(recovery.notices.length, 'batch operation')}</strong>
+            <div style={secondaryStyle}>{recoverySummary(recovery.notices)}</div>
+          </div>
+          <button type="button" style={linkButtonStyle} onClick={() => setDismissedNoticeKey(noticeKey)}>
+            Dismiss summary
           </button>
         </div>
       )}
-      {undo?.undoState.state === 'ready' && (
-        <p>Recovered propagation {undo.operationId} was undoable when recovery completed. Check the editor toolbar or command palette for current exact undo availability.</p>
-      )}
-      {undo?.undoState.state === 'conflicted' && (
-        <p>Recovered propagation {undo.operationId} cannot be undone because these segments changed: {undo.undoState.entity_ids.join(', ')}.</p>
-      )}
-      {undo?.undoState.state === 'undone' && (
-        <p>Recovered propagation {undo.operationId} was undone by operation {undo.undoState.undo_operation_id}.</p>
-      )}
+      {undo && <UndoStatus undo={undo} />}
+      <details>
+        <summary style={detailSummaryStyle}>Show technical details</summary>
+        <div style={technicalStyle}>
+          {noticesVisible && (
+            <ol style={technicalListStyle}>
+              {recovery.notices.map(notice => <NoticeDetails key={notice.operationId} notice={notice} />)}
+            </ol>
+          )}
+          {undo && <UndoDetails undo={undo} />}
+        </div>
+      </details>
     </section>
   );
 }
