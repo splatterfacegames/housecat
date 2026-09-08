@@ -2232,23 +2232,18 @@ mod tests {
         master: bool,
     ) -> housecat_core::models::TranslationMemory {
         use housecat_core::db::{ProjectRepository, TmRepository};
-        use housecat_core::models::{LanguageCode, Project, TranslationMemory};
+        use housecat_core::models::{Client, LanguageCode, TranslationMemory};
 
-        let project = Project::new(
-            format!("{name} project"),
-            LanguageCode::new("en").expect("source language"),
-            LanguageCode::new("ja").expect("target language"),
-            PathBuf::from("tmx-test-project"),
-        );
+        let client = Client::new(format!("{name} client"));
         ProjectRepository::new(&mcp.rt.db)
-            .create_project(&project)
-            .expect("create memory's owning project");
+            .create_client(&client)
+            .expect("create memory's owning client");
 
         let mut tm = TranslationMemory::new_project(
             name.to_owned(),
             LanguageCode::new("en").expect("source language"),
             LanguageCode::new("ja").expect("target language"),
-            project.id,
+            client.id,
         );
         if master {
             tm.tm_type = housecat_core::models::TmType::Master;
