@@ -136,6 +136,7 @@ impl TmParser for TmxParser {
         let mut buf = Vec::new();
         let mut current_tu: Option<TempTu> = None;
         let mut current_property: Option<TempProperty> = None;
+        let mut element_stack: Vec<Vec<u8>> = Vec::new();
         let mut current_lang: Option<String> = None;
         let mut in_seg = false;
         let mut current_text = String::new();
@@ -143,122 +144,142 @@ impl TmParser for TmxParser {
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Empty(ref e)) if e.name().as_ref() == b"seg" => {
+                    reject_nested_property_markup(current_property.as_ref())?;
                     if let (Some(ref mut tu), Some(ref lang)) = (&mut current_tu, &current_lang) {
                         tu.segments.push((lang.clone(), String::new()));
                     }
                 }
-                Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                    b"header" => {
-                        parse_header(e, &mut metadata)?;
-                    }
-                    b"tu" => {
-                        let mut creation_date = None;
-                        let mut created_by = None;
-                        let mut change_date = None;
+                Ok(Event::Start(ref e)) => {
+                    reject_nested_property_markup(current_property.as_ref())?;
+                    let direct_tu_child = element_stack
+                        .last()
+                        .is_some_and(|element| element.as_slice() == b"tu");
 
-                        for attr in e.attributes() {
-                            let attr = attr.map_err(xml_error)?;
-                            let value = attribute_value(&attr)?;
-                            match attr.key.as_ref() {
-                                b"creationdate" => {
-                                    creation_date = Some(value);
-                                }
-                                b"creationid" => {
-                                    created_by = Some(value);
-                                }
-                                b"changedate" => {
-                                    change_date = Some(value);
-                                }
-                                _ => {}
-                            }
+                    match e.name().as_ref() {
+                        b"header" => {
+                            parse_header(e, &mut metadata)?;
                         }
+                        b"tu" => {
+                            let mut creation_date = None;
+                            let mut created_by = None;
+                            let mut change_date = None;
 
-                        current_tu = Some(TempTu {
-                            segments: Vec::new(),
-                            creation_date,
-                            created_by,
-                            change_date,
-                            properties: std::collections::HashMap::new(),
-                        });
-                    }
-                    b"tuv" => {
-                        for attr in e.attributes() {
-                            let attr = attr.map_err(xml_error)?;
-                            if attr.key.as_ref() == b"xml:lang"
-                                || attr.key.local_name().as_ref() == b"lang"
-                            {
-                                current_lang = Some(attribute_value(&attr)?);
+                            for attr in e.attributes() {
+                                let attr = attr.map_err(xml_error)?;
+                                let value = attribute_value(&attr)?;
+                                match attr.key.as_ref() {
+                                    b"creationdate" => {
+                                        creation_date = Some(value);
+                                    }
+                                    b"creationid" => {
+                                        created_by = Some(value);
+                                    }
+                                    b"changedate" => {
+                                        change_date = Some(value);
+                                    }
+                                    _ => {}
+                                }
+                            }
+
+                            current_tu = Some(TempTu {
+                                segments: Vec::new(),
+                                creation_date,
+                                created_by,
+                                change_date,
+                                properties: std::collections::HashMap::new(),
+                            });
+                        }
+                        b"tuv" => {
+                            for attr in e.attributes() {
+                                let attr = attr.map_err(xml_error)?;
+                                if attr.key.as_ref() == b"xml:lang"
+                                    || attr.key.local_name().as_ref() == b"lang"
+                                {
+                                    current_lang = Some(attribute_value(&attr)?);
+                                }
                             }
                         }
-                    }
-                    b"prop" if current_tu.is_some() && current_lang.is_none() => {
-                        current_property = Some(TempProperty {
-                            property_type: property_type(e)?,
-                            value: String::new(),
-                        });
-                    }
-                    b"seg" => {
-                        in_seg = true;
-                        current_text.clear();
-                    }
-                    _ => {}
-                },
-                Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                    b"header" => parse_header(e, &mut metadata)?,
-                    b"prop" if current_tu.is_some() && current_lang.is_none() => {
-                        let property_type = property_type(e)?;
-                        insert_property(
-                            current_tu.as_mut().expect("checked above"),
-                            property_type,
-                            String::new(),
-                        )?;
-                    }
-                    _ => {}
-                },
-                Ok(Event::End(ref e)) => match e.name().as_ref() {
-                    b"tu" => {
-                        if let Some(tu) = current_tu.take() {
-                            if let Some((source_idx, target_idx)) =
-                                pick_source_target(&tu.segments, metadata.src_lang.as_deref())
-                            {
-                                let (source_lang, source) = &tu.segments[source_idx];
-                                let (target_lang, target) = &tu.segments[target_idx];
-                                units.push(ParsedTu {
-                                    source: source.clone(),
-                                    target: target.clone(),
-                                    source_lang: source_lang.clone(),
-                                    target_lang: target_lang.clone(),
-                                    creation_date: tu.creation_date.clone(),
-                                    created_by: tu.created_by.clone(),
-                                    change_date: tu.change_date.clone(),
-                                    properties: tu.properties.clone(),
-                                });
-                            }
+                        b"prop" if current_tu.is_some() && direct_tu_child => {
+                            current_property = Some(TempProperty {
+                                property_type: property_type(e)?,
+                                value: String::new(),
+                            });
                         }
+                        b"seg" => {
+                            in_seg = true;
+                            current_text.clear();
+                        }
+                        _ => {}
                     }
-                    b"tuv" => {
-                        current_lang = None;
-                    }
-                    b"prop" => {
-                        if let Some(property) = current_property.take() {
+                    element_stack.push(e.name().as_ref().to_vec());
+                }
+                Ok(Event::Empty(ref e)) => {
+                    reject_nested_property_markup(current_property.as_ref())?;
+                    let direct_tu_child = element_stack
+                        .last()
+                        .is_some_and(|element| element.as_slice() == b"tu");
+
+                    match e.name().as_ref() {
+                        b"header" => parse_header(e, &mut metadata)?,
+                        b"prop" if current_tu.is_some() && direct_tu_child => {
+                            let property_type = property_type(e)?;
                             insert_property(
-                                current_tu
-                                    .as_mut()
-                                    .expect("property only starts within a TU"),
-                                property.property_type,
-                                property.value,
+                                current_tu.as_mut().expect("checked above"),
+                                property_type,
+                                String::new(),
                             )?;
                         }
+                        _ => {}
                     }
-                    b"seg" => {
-                        if let (Some(ref mut tu), Some(ref lang)) = (&mut current_tu, &current_lang)
-                        {
-                            tu.segments.push((lang.clone(), current_text.clone()));
+                }
+                Ok(Event::End(ref e)) => {
+                    match e.name().as_ref() {
+                        b"tu" => {
+                            if let Some(tu) = current_tu.take() {
+                                if let Some((source_idx, target_idx)) =
+                                    pick_source_target(&tu.segments, metadata.src_lang.as_deref())
+                                {
+                                    let (source_lang, source) = &tu.segments[source_idx];
+                                    let (target_lang, target) = &tu.segments[target_idx];
+                                    units.push(ParsedTu {
+                                        source: source.clone(),
+                                        target: target.clone(),
+                                        source_lang: source_lang.clone(),
+                                        target_lang: target_lang.clone(),
+                                        creation_date: tu.creation_date.clone(),
+                                        created_by: tu.created_by.clone(),
+                                        change_date: tu.change_date.clone(),
+                                        properties: tu.properties.clone(),
+                                    });
+                                }
+                            }
                         }
-                        in_seg = false;
+                        b"tuv" => {
+                            current_lang = None;
+                        }
+                        b"prop" => {
+                            if let Some(property) = current_property.take() {
+                                insert_property(
+                                    current_tu
+                                        .as_mut()
+                                        .expect("property only starts within a TU"),
+                                    property.property_type,
+                                    property.value,
+                                )?;
+                            }
+                        }
+                        b"seg" => {
+                            if let (Some(ref mut tu), Some(ref lang)) =
+                                (&mut current_tu, &current_lang)
+                            {
+                                tu.segments.push((lang.clone(), current_text.clone()));
+                            }
+                            in_seg = false;
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                    element_stack.pop();
+                }
                 Ok(Event::Text(ref e)) => {
                     if let Some(property) = current_property.as_mut() {
                         property.value.push_str(&e.unescape().map_err(xml_error)?);
@@ -340,6 +361,15 @@ fn insert_property(tu: &mut TempTu, property_type: String, value: String) -> Par
         )));
     }
     tu.properties.insert(property_type, value);
+    Ok(())
+}
+
+fn reject_nested_property_markup(property: Option<&TempProperty>) -> ParserResult<()> {
+    if property.is_some() {
+        return Err(ParserError::InvalidFormat(
+            "TMX TU-level prop cannot contain nested markup".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -598,6 +628,32 @@ mod tests {
     }
 
     #[test]
+    fn test_tuv_property_without_language_does_not_leak_into_tu() {
+        let tmx = r#"<tmx><body><tu>
+            <prop type="tu-property">keep</prop>
+            <tuv xml:lang="en"><seg>source</seg></tuv>
+            <tuv><prop type="tuv-property">discard</prop></tuv>
+            <tuv xml:lang="ja"><seg>target</seg></tuv>
+        </tu></body></tmx>"#;
+
+        let parsed = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.units[0].properties,
+            HashMap::from([("tu-property".to_string(), "keep".to_string())])
+        );
+    }
+
+    #[test]
+    fn test_rejects_nested_markup_in_tu_property() {
+        let tmx = r#"<tmx><body><tu><prop type="x">before<b/>after</prop><tuv xml:lang="en"><seg>A</seg></tuv><tuv xml:lang="ja"><seg>B</seg></tuv></tu></body></tmx>"#;
+
+        assert!(matches!(
+            TmxParser::new().parse_bytes(tmx.as_bytes()),
+            Err(ParserError::InvalidFormat(_))
+        ));
+    }
+
+    #[test]
     fn test_roundtrip_preserves_properties_dates_and_escaped_values() {
         let tm = ParsedTm {
             units: vec![ParsedTu {
@@ -683,10 +739,7 @@ mod tests {
     impl Write for FailingWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if self.remaining == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    "injected writer failure",
-                ));
+                return Err(io::Error::other("injected writer failure"));
             }
             let written = self.remaining.min(buf.len());
             self.remaining -= written;
