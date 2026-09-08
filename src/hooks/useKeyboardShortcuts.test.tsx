@@ -30,11 +30,13 @@ const mocks = vi.hoisted(() => ({
   previousUntranslated: vi.fn(),
   saveSegment: vi.fn(),
   openNewProjectModal: vi.fn(),
+  confirmSegment: vi.fn(),
+  toggleCommandPalette: vi.fn(),
   noop: vi.fn(),
 }));
 
 const editorState = vi.hoisted(() => ({
-  confirmSegment: mocks.noop,
+  confirmSegment: mocks.confirmSegment,
   copySourceToTarget: mocks.noop,
   nextSegment: mocks.noop,
   previousSegment: mocks.noop,
@@ -90,7 +92,7 @@ vi.mock('../stores/uiStore', () => ({
     openConcordanceSearch: mocks.noop,
     openAddGlossaryTermModal: mocks.noop,
     commandPaletteOpen: false,
-    toggleCommandPalette: mocks.noop,
+    toggleCommandPalette: mocks.toggleCommandPalette,
   }), {
     getState: () => ({ lastSearch: null, commandPaletteOpen: state.commandPaletteOpen, settingsModalOpen: state.settingsModalOpen }),
   }),
@@ -179,6 +181,8 @@ beforeEach(() => {
   mocks.previousUntranslated.mockReset();
   mocks.saveSegment.mockReset();
   mocks.openNewProjectModal.mockReset();
+  mocks.confirmSegment.mockReset();
+  mocks.toggleCommandPalette.mockReset();
 });
 
 afterEach(cleanup);
@@ -310,4 +314,81 @@ it('dispatches specific modifier chords before generic shortcuts', () => {
   expect(mocks.previousUntranslated).toHaveBeenCalledTimes(1);
   expect(mocks.saveSegment).not.toHaveBeenCalled();
   expect(mocks.openNewProjectModal).not.toHaveBeenCalled();
+});
+
+it.each([
+  { key: 'Enter', ctrlKey: true, affected: 'confirm' },
+  { key: 's', ctrlKey: true, affected: 'save' },
+  { key: '1', ctrlKey: true, affected: 'tm' },
+  { key: 'k', ctrlKey: true, affected: 'palette' },
+])('leaves composing Ctrl+$key to the IME without preventing it or invoking $affected', ({ key, ctrlKey }) => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true, isComposing: true });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+  expect(mocks.insertMatch).not.toHaveBeenCalled();
+  expect(mocks.toggleCommandPalette).not.toHaveBeenCalled();
+});
+
+it('leaves a legacy 229 event to the IME', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'keyCode', { value: 229 });
+  target.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(false);
+  expect(mocks.confirmSegment).not.toHaveBeenCalled();
+});
+
+it('keeps false-flag keys with their composing target and restores one normal shortcut after compositionend', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  const composingSave = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  target.dispatchEvent(composingSave);
+
+  expect(composingSave.defaultPrevented).toBe(false);
+  expect(mocks.saveSegment).not.toHaveBeenCalled();
+
+  fireEvent.compositionEnd(target);
+  const ordinarySave = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  target.dispatchEvent(ordinarySave);
+
+  expect(ordinarySave.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
+});
+
+it('clears composition ownership on focus departure so another input is not suppressed', () => {
+  render(<Harness />);
+  const target = screen.getByLabelText('target');
+  const other = document.createElement('textarea');
+  document.body.appendChild(other);
+  fireEvent.compositionStart(target);
+  fireEvent.focusOut(target);
+  const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  other.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
+  other.remove();
+});
+
+it('clears composition ownership when the hook is unmounted and remounted', () => {
+  const view = render(<Harness />);
+  const target = screen.getByLabelText('target');
+  fireEvent.compositionStart(target);
+  view.unmount();
+
+  render(<Harness />);
+  const replacement = screen.getByLabelText('target');
+  const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+  replacement.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(mocks.saveSegment).toHaveBeenCalledTimes(1);
 });
