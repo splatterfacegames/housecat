@@ -53,6 +53,37 @@ pub(crate) struct NewOperationChange<'a> {
     pub after: &'a SegmentSnapshot,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredOperationDispatch {
+    pub operation_id: OperationId,
+    pub project_id: String,
+    pub kind: String,
+    pub actor_id: String,
+    pub request_schema: i64,
+    pub request_sha256: String,
+    pub request_json: String,
+    pub state: String,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+    pub acknowledged_at: Option<String>,
+}
+
+pub(crate) struct NewOperationDispatch<'a> {
+    pub operation_id: OperationId,
+    pub project_id: Uuid,
+    pub kind: &'a str,
+    pub actor_id: &'a ActorId,
+    pub request_schema: i64,
+    pub request_sha256: &'a str,
+    pub request_json: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StoredOperationRecord {
+    pub operation_id: OperationId,
+    pub operation: StoredOperation,
+}
+
 /// This repository deliberately borrows one connection. A transaction can be
 /// passed through `Transaction`'s `Deref<Connection>` implementation, keeping
 /// every operation write on the same SQLite transaction.
@@ -87,6 +118,273 @@ impl<'a> OperationRepository<'a> {
                 },
             )
             .optional()?)
+    }
+
+    pub(crate) fn find_dispatch(
+        &self,
+        id: OperationId,
+    ) -> OperationRepoResult<Option<StoredOperationDispatch>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT project_id, kind, actor_id, request_schema, request_sha256,
+                        request_json, state, created_at, completed_at, acknowledged_at
+                 FROM operation_dispatches WHERE operation_id = ?",
+                [id.0.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            )| StoredOperationDispatch {
+                operation_id: id,
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            },
+        ))
+    }
+
+    pub(crate) fn insert_dispatch(
+        &self,
+        dispatch: &NewOperationDispatch<'_>,
+    ) -> OperationRepoResult<()> {
+        self.conn.execute(
+            "INSERT INTO operation_dispatches
+             (operation_id, project_id, kind, actor_id, request_schema,
+              request_sha256, request_json, state, created_at, completed_at, acknowledged_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL)",
+            params![
+                dispatch.operation_id.0.to_string(),
+                dispatch.project_id.to_string(),
+                dispatch.kind,
+                dispatch.actor_id.0,
+                dispatch.request_schema,
+                dispatch.request_sha256,
+                dispatch.request_json,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn complete_dispatch(
+        &self,
+        dispatch: &NewOperationDispatch<'_>,
+    ) -> OperationRepoResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE operation_dispatches
+             SET state = 'completed', completed_at = ?
+             WHERE operation_id = ? AND project_id = ? AND kind = ? AND actor_id = ?
+               AND request_schema = ? AND request_sha256 = ? AND request_json = ?
+               AND state = 'pending' AND completed_at IS NULL AND acknowledged_at IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM operations o
+                   WHERE o.id = operation_dispatches.operation_id
+                     AND o.kind = operation_dispatches.kind
+                     AND o.actor_id = operation_dispatches.actor_id
+                     AND o.request_schema = operation_dispatches.request_schema
+                     AND o.request_sha256 = operation_dispatches.request_sha256
+                     AND o.request_json = operation_dispatches.request_json
+               )",
+            params![
+                Utc::now().to_rfc3339(),
+                dispatch.operation_id.0.to_string(),
+                dispatch.project_id.to_string(),
+                dispatch.kind,
+                dispatch.actor_id.0,
+                dispatch.request_schema,
+                dispatch.request_sha256,
+                dispatch.request_json,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(OperationRepoError::InvalidStoredData(format!(
+                "dispatch {} did not complete exactly one matching pending row",
+                dispatch.operation_id.0
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_dispatch(
+        &self,
+        dispatch: &NewOperationDispatch<'_>,
+    ) -> OperationRepoResult<String> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn.execute(
+            "UPDATE operation_dispatches
+             SET acknowledged_at = COALESCE(acknowledged_at, ?)
+             WHERE operation_id = ? AND project_id = ? AND kind = ? AND actor_id = ?
+               AND request_schema = ? AND request_sha256 = ? AND request_json = ?
+               AND state = 'completed' AND completed_at IS NOT NULL",
+            params![
+                now,
+                dispatch.operation_id.0.to_string(),
+                dispatch.project_id.to_string(),
+                dispatch.kind,
+                dispatch.actor_id.0,
+                dispatch.request_schema,
+                dispatch.request_sha256,
+                dispatch.request_json,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(OperationRepoError::InvalidStoredData(format!(
+                "dispatch {} did not acknowledge exactly one matching completed row",
+                dispatch.operation_id.0
+            )));
+        }
+        self.conn
+            .query_row(
+                "SELECT acknowledged_at FROM operation_dispatches WHERE operation_id = ?",
+                [dispatch.operation_id.0.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn is_legacy_operation(&self, id: OperationId) -> OperationRepoResult<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM operation_dispatch_legacy WHERE operation_id = ?)",
+                [id.0.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn list_unacknowledged_dispatches(
+        &self,
+        project_id: Uuid,
+        actor_id: &ActorId,
+    ) -> OperationRepoResult<Vec<StoredOperationDispatch>> {
+        let mut statement = self.conn.prepare(
+            "SELECT operation_id, project_id, kind, actor_id, request_schema,
+                    request_sha256, request_json, state, created_at, completed_at, acknowledged_at
+             FROM operation_dispatches
+             WHERE project_id = ? AND actor_id = ? AND acknowledged_at IS NULL
+             ORDER BY created_at, operation_id",
+        )?;
+        let rows = statement.query_map(params![project_id.to_string(), actor_id.0], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+            ))
+        })?;
+        let mut dispatches = Vec::new();
+        for row in rows {
+            let (
+                operation_id,
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            ) = row?;
+            dispatches.push(StoredOperationDispatch {
+                operation_id: OperationId(parse_uuid(&operation_id, "dispatch operation_id")?),
+                project_id,
+                kind,
+                actor_id,
+                request_schema,
+                request_sha256,
+                request_json,
+                state,
+                created_at,
+                completed_at,
+                acknowledged_at,
+            });
+        }
+        Ok(dispatches)
+    }
+
+    pub(crate) fn list_known_batch_operations(
+        &self,
+        actor_id: &ActorId,
+    ) -> OperationRepoResult<Vec<StoredOperationRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, actor_id, request_schema, request_sha256, request_json,
+                    outcome_json
+             FROM operations
+             WHERE actor_id = ?
+               AND ((kind = 'edit_segment_batch' AND request_schema = 1)
+                 OR (kind = 'edit_segment_grid_batch' AND request_schema = 1)
+                 OR (kind = 'undo_segment_batch' AND request_schema = 1))
+             ORDER BY committed_at DESC, id DESC",
+        )?;
+        let rows = statement.query_map([actor_id.0.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut operations = Vec::new();
+        for row in rows {
+            let (id, kind, actor_id, request_schema, request_sha256, request_json, outcome_json) =
+                row?;
+            operations.push(StoredOperationRecord {
+                operation_id: OperationId(parse_uuid(&id, "operation id")?),
+                operation: StoredOperation {
+                    kind,
+                    actor_id,
+                    request_schema,
+                    request_sha256,
+                    request_json,
+                    outcome_json,
+                },
+            });
+        }
+        Ok(operations)
     }
 
     pub(crate) fn insert_operation(&self, operation: &NewOperation<'_>) -> OperationRepoResult<()> {
@@ -437,6 +735,12 @@ fn parse_optional_uuid(value: Option<String>, field: &str) -> OperationRepoResul
             })
         })
         .transpose()
+}
+
+fn parse_uuid(value: &str, field: &str) -> OperationRepoResult<Uuid> {
+    Uuid::parse_str(value).map_err(|error| {
+        OperationRepoError::InvalidStoredData(format!("invalid {field} UUID {value:?}: {error}"))
+    })
 }
 
 fn parse_boolean(value: i64, field: &str) -> OperationRepoResult<bool> {

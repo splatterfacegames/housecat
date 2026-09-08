@@ -5,11 +5,16 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{
-    Database, OperationRepoError, OperationRepository, RevisionSourceType, StoredOperation,
+    Database, NewOperationDispatch, OperationRepoError, OperationRepository, RevisionSourceType,
+    StoredOperation, StoredOperationDispatch,
 };
 use crate::models::{
-    ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt, BatchSegmentEditRequest,
-    BatchSegmentPatch, FieldChange, OperationId, RevisionToken, SegmentSnapshot, SegmentStatus,
+    AcknowledgeBatchOperationRequest, ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt,
+    BatchOperationAcknowledgement, BatchRecoveryState, BatchSegmentEditRequest, BatchSegmentPatch,
+    DiscoverBatchRecoveryRequest, FieldChange, GridPropagationGroup, GridPropagationRequest,
+    OperationId, RecoverableBatchOperation, RecoverableBatchRequest, RecoveredPropagation,
+    RecoveredPropagationKind, RecoveredSegmentIdentity, RecoveredUndoState,
+    ResumeBatchOperationRequest, RevisionToken, SegmentSnapshot, SegmentStatus,
     UndoSegmentBatchRequest,
 };
 
@@ -21,6 +26,8 @@ use super::edit::{
 
 const BATCH_REQUEST_SCHEMA: i64 = 1;
 const BATCH_OPERATION_KIND: &str = "edit_segment_batch";
+const GRID_REQUEST_SCHEMA: i64 = 1;
+const GRID_OPERATION_KIND: &str = "edit_segment_grid_batch";
 const UNDO_REQUEST_SCHEMA: i64 = 1;
 const UNDO_OPERATION_KIND: &str = "undo_segment_batch";
 const MAX_ID_BYTES: usize = 255;
@@ -44,6 +51,69 @@ struct CanonicalUndoRequest {
     actor_id: ActorId,
     project_id: Uuid,
     original_operation_id: OperationId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanonicalGridRequest {
+    request_schema: i64,
+    kind: String,
+    actor_id: ActorId,
+    project_id: Uuid,
+    scope_file_id: Option<Uuid>,
+    groups: Vec<GridPropagationGroup>,
+}
+
+#[derive(Debug, Clone)]
+enum CanonicalKnownRequest {
+    Direct(CanonicalBatchRequest),
+    Grid(CanonicalGridRequest),
+    Undo(CanonicalUndoRequest),
+}
+
+impl CanonicalKnownRequest {
+    fn actor_id(&self) -> &ActorId {
+        known_actor(self)
+    }
+
+    fn project_id(&self) -> Uuid {
+        match self {
+            Self::Direct(request) => request.project_id,
+            Self::Grid(request) => request.project_id,
+            Self::Undo(request) => request.project_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CanonicalPropagationRequest {
+    Direct(CanonicalBatchRequest),
+    Grid(CanonicalGridRequest),
+}
+
+impl CanonicalPropagationRequest {
+    fn actor_id(&self) -> &ActorId {
+        match self {
+            Self::Direct(request) => &request.actor_id,
+            Self::Grid(request) => &request.actor_id,
+        }
+    }
+
+    fn project_id(&self) -> Uuid {
+        match self {
+            Self::Direct(request) => request.project_id,
+            Self::Grid(request) => request.project_id,
+        }
+    }
+
+    fn scope_file_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Direct(request) => match &request.intent {
+                BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
+            },
+            Self::Grid(request) => request.scope_file_id,
+        }
+    }
 }
 
 struct LiveSegment {
@@ -89,9 +159,20 @@ pub fn apply_segment_batch(
         request_json,
     );
 
+    if !project_exists(db, request.project_id)? {
+        return Ok(rejected(
+            "source_scope_mismatch",
+            "propagation donor is outside the declared project or file scope",
+        ));
+    }
+    let known = CanonicalKnownRequest::Direct(canonical.clone());
+    if let Some(outcome) = stage_operation(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(outcome) = replay_if_present(&tx, &operation, Some(&canonical))? {
+    if let Some(outcome) = terminal_or_pending(&tx, request.project_id, &operation, &known)? {
         tx.commit()?;
         return Ok(outcome);
     }
@@ -255,6 +336,256 @@ pub fn apply_segment_batch(
         })
         .collect::<Vec<_>>();
     let outcome = apply_planned_changes(&tx, &operation, &planned)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// Apply every donor group as one durable operation and one SQLite transaction.
+pub fn apply_grid_propagation_batch(
+    db: &Database,
+    request: &GridPropagationRequest,
+) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
+    let canonical = CanonicalGridRequest {
+        request_schema: GRID_REQUEST_SCHEMA,
+        kind: GRID_OPERATION_KIND.to_string(),
+        actor_id: request.actor_id.clone(),
+        project_id: request.project_id,
+        scope_file_id: request.scope_file_id,
+        groups: request.groups.clone(),
+    };
+    let operation = operation_envelope(
+        request.operation_id,
+        request.actor_id.clone(),
+        GRID_OPERATION_KIND,
+        GRID_REQUEST_SCHEMA,
+        serde_json::to_string(&canonical)?,
+    );
+    if !project_exists(db, request.project_id)? {
+        return Ok(rejected(
+            "donor_scope_mismatch",
+            "grid propagation donors are outside the declared project",
+        ));
+    }
+    let known = CanonicalKnownRequest::Grid(canonical);
+    if let Some(outcome) = stage_operation(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(outcome) = terminal_or_pending(&tx, request.project_id, &operation, &known)? {
+        tx.commit()?;
+        return Ok(outcome);
+    }
+    if !valid_scoped_actor(&request.actor_id) {
+        return commit_rejection(
+            tx,
+            &operation,
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        );
+    }
+    if request.groups.is_empty() {
+        return commit_rejection(
+            tx,
+            &operation,
+            "empty_grid",
+            "grid propagation must contain at least one donor group",
+        );
+    }
+
+    let mut donor_ids = std::collections::HashSet::with_capacity(request.groups.len());
+    let mut normalized_sources = std::collections::HashSet::with_capacity(request.groups.len());
+    for group in &request.groups {
+        if group.targets.is_empty() {
+            return commit_rejection(
+                tx,
+                &operation,
+                "empty_group",
+                "each grid donor group must contain at least one target",
+            );
+        }
+        if group.donor_expected_revision.0 < 0
+            || group
+                .targets
+                .iter()
+                .any(|target| target.expected_revision.0 < 0)
+        {
+            return commit_rejection(
+                tx,
+                &operation,
+                "invalid_revision",
+                "expected revisions cannot be negative",
+            );
+        }
+        if !donor_ids.insert(group.donor_segment_id) {
+            return commit_rejection(
+                tx,
+                &operation,
+                "duplicate_donor",
+                "grid propagation donor IDs must be unique",
+            );
+        }
+        if !normalized_sources.insert(normalize_source(&group.donor_expected_source)) {
+            return commit_rejection(
+                tx,
+                &operation,
+                "duplicate_source_group",
+                "grid propagation has more than one donor for a normalized source",
+            );
+        }
+    }
+    let target_count = request.groups.iter().map(|group| group.targets.len()).sum();
+    let mut target_ids = std::collections::HashSet::with_capacity(target_count);
+    for group in &request.groups {
+        for target in &group.targets {
+            if donor_ids.contains(&target.segment_id) {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "donor_is_target",
+                    "a grid donor cannot also be any grid target",
+                );
+            }
+            if !target_ids.insert(target.segment_id) {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "duplicate_target",
+                    "grid propagation target IDs must be unique",
+                );
+            }
+        }
+    }
+
+    let mut loaded_groups = Vec::with_capacity(request.groups.len());
+    for group in &request.groups {
+        let Some(donor) = load_live_segment(&tx, group.donor_segment_id)? else {
+            return commit_rejection(
+                tx,
+                &operation,
+                "donor_not_found",
+                "grid propagation donor does not exist",
+            );
+        };
+        if donor.file_id != group.donor_file_id
+            || !is_in_scope(&donor, request.project_id, request.scope_file_id)
+        {
+            return commit_rejection(
+                tx,
+                &operation,
+                "donor_scope_mismatch",
+                "grid propagation donor is outside the declared project or file scope",
+            );
+        }
+        let mut targets = Vec::with_capacity(group.targets.len());
+        for expected in &group.targets {
+            let Some(target) = load_live_segment(&tx, expected.segment_id)? else {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "target_not_found",
+                    "grid propagation target does not exist",
+                );
+            };
+            if target.file_id != expected.file_id
+                || !is_in_scope(&target, request.project_id, request.scope_file_id)
+            {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "target_scope_mismatch",
+                    "grid propagation target is outside the declared project or file scope",
+                );
+            }
+            targets.push((expected, target));
+        }
+        loaded_groups.push((group, donor, targets));
+    }
+
+    let mut conflicts = Vec::new();
+    for (group, donor, targets) in &loaded_groups {
+        if donor.snapshot.revision != group.donor_expected_revision {
+            conflicts.push(group.donor_segment_id);
+        }
+        conflicts.extend(targets.iter().filter_map(|(expected, target)| {
+            (target.snapshot.revision != expected.expected_revision).then_some(expected.segment_id)
+        }));
+    }
+    if !conflicts.is_empty() {
+        return commit_outcome(
+            tx,
+            &operation,
+            ApplyOutcome::Conflict {
+                entity_ids: conflicts,
+            },
+        );
+    }
+
+    let mut planned = Vec::with_capacity(target_count);
+    for (group, donor, targets) in loaded_groups {
+        if donor.source != group.donor_expected_source {
+            return commit_rejection(
+                tx,
+                &operation,
+                "donor_source_changed",
+                "grid donor source changed after the request was captured",
+            );
+        }
+        if donor.snapshot.locked {
+            return commit_rejection(
+                tx,
+                &operation,
+                "donor_locked",
+                "locked grid donors cannot supply propagation",
+            );
+        }
+        if donor.snapshot.target.is_empty() || donor.snapshot.target.contains('\0') {
+            return commit_rejection(
+                tx,
+                &operation,
+                "invalid_donor_target",
+                "grid donor must have a nonempty valid target",
+            );
+        }
+        let normalized = normalize_source(&donor.source);
+        for (expected, target) in targets {
+            if target.snapshot.locked {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "segment_locked",
+                    "locked grid propagation targets cannot be changed",
+                );
+            }
+            if !target.snapshot.target.is_empty() {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "target_not_empty",
+                    "grid propagation only fills empty targets",
+                );
+            }
+            if normalize_source(&target.source) != normalized {
+                return commit_rejection(
+                    tx,
+                    &operation,
+                    "source_mismatch",
+                    "grid target source does not match its donor after core normalization",
+                );
+            }
+            let mut after = target.snapshot;
+            after.target = donor.snapshot.target.clone();
+            after.status = SegmentStatus::Draft;
+            planned.push(PlannedSegmentChange {
+                expected_revision: expected.expected_revision,
+                after,
+            });
+        }
+    }
+    let outcome = apply_planned_changes(&tx, &operation, &planned)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
     tx.commit()?;
     Ok(outcome)
 }
@@ -280,9 +611,20 @@ pub fn undo_segment_batch(
         request_json,
     );
 
+    if !project_exists(db, request.project_id)? {
+        return Ok(rejected(
+            "original_project_mismatch",
+            "original propagation belongs to a different project",
+        ));
+    }
+    let known = CanonicalKnownRequest::Undo(canonical.clone());
+    if let Some(outcome) = stage_operation(db, request.project_id, &operation, &known)? {
+        return Ok(outcome);
+    }
+
     let mut conn = db.get()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(outcome) = replay_if_present(&tx, &operation, None)? {
+    if let Some(outcome) = terminal_or_pending(&tx, request.project_id, &operation, &known)? {
         tx.commit()?;
         return Ok(outcome);
     }
@@ -312,10 +654,14 @@ pub fn undo_segment_batch(
             "original propagation operation does not exist",
         );
     };
-    verify_stored_operation(&original)?;
-    let original_request: CanonicalBatchRequest = decode_canonical(&original.request_json)?;
-    verify_original_metadata(&original, &original_request)?;
-    if original_request.project_id != request.project_id {
+    let original_request = decode_known_propagation(&original)?;
+    verify_terminal_provenance(
+        &repo,
+        request.original_operation_id,
+        &original,
+        &original_request,
+    )?;
+    if original_request.project_id() != request.project_id {
         return commit_rejection(
             tx,
             &operation,
@@ -348,16 +694,16 @@ pub fn undo_segment_batch(
     let journal = load_journal_changes(&tx, request.original_operation_id)?;
     verify_operation_history(
         request.original_operation_id,
-        &original_request.actor_id,
+        original_request.actor_id(),
         &ApplyOutcome::Applied {
             operation_id: request.original_operation_id,
             value: original_receipt.clone(),
         },
         &journal,
     )?;
-    verify_original_history(&original_request, &original_receipt, &journal)?;
+    verify_original_history_any(&original_request, &original_receipt, &journal)?;
 
-    let BatchEditIntent::Propagation { scope_file_id, .. } = &original_request.intent;
+    let scope_file_id = original_request.scope_file_id();
     let mut conflicts = Vec::new();
     let mut planned = Vec::with_capacity(journal.len());
     for received in &original_receipt.changes {
@@ -369,7 +715,7 @@ pub fn undo_segment_batch(
                 "an original propagation target no longer exists",
             );
         };
-        if !is_in_scope(&current, request.project_id, *scope_file_id) {
+        if !is_in_scope(&current, request.project_id, scope_file_id) {
             return commit_rejection(
                 tx,
                 &operation,
@@ -400,6 +746,7 @@ pub fn undo_segment_batch(
     }
 
     let outcome = apply_planned_changes(&tx, &operation, &planned)?;
+    complete_dispatch(&tx, request.project_id, &operation)?;
     tx.commit()?;
     Ok(outcome)
 }
@@ -422,41 +769,176 @@ fn operation_envelope(
     }
 }
 
-fn replay_if_present(
-    tx: &Transaction<'_>,
+fn stage_operation(
+    db: &Database,
+    project_id: Uuid,
     operation: &OperationEnvelope,
-    batch_request: Option<&CanonicalBatchRequest>,
+    request: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceipt>>, EditServiceError> {
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = inspect_operation_state(&tx, project_id, operation, request, true)?;
+    if existing.is_none() {
+        let dispatch = new_dispatch(project_id, operation);
+        let repo = OperationRepository::new(&tx);
+        if let Err(error) = repo.insert_dispatch(&dispatch) {
+            let duplicate = matches!(
+                &error,
+                OperationRepoError::Sqlite(rusqlite::Error::SqliteFailure(code, _))
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation
+            );
+            if !duplicate {
+                return Err(error.into());
+            }
+            let stored = repo.find_dispatch(operation.operation_id)?.ok_or(error)?;
+            verify_dispatch(&stored, project_id, operation, "pending")?;
+        }
+    }
+    tx.commit()?;
+    Ok(existing)
+}
+
+fn terminal_or_pending(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    request: &CanonicalKnownRequest,
+) -> Result<Option<ApplyOutcome<BatchEditReceipt>>, EditServiceError> {
+    inspect_operation_state(tx, project_id, operation, request, false)
+}
+
+fn inspect_operation_state(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    request: &CanonicalKnownRequest,
+    allow_absent_dispatch: bool,
 ) -> Result<Option<ApplyOutcome<BatchEditReceipt>>, EditServiceError> {
     let repo = OperationRepository::new(tx);
-    let Some(stored) = repo.find_operation(operation.operation_id)? else {
-        return Ok(None);
+    let stored_operation = repo.find_operation(operation.operation_id)?;
+    let stored_dispatch = repo.find_dispatch(operation.operation_id)?;
+    let legacy = repo.is_legacy_operation(operation.operation_id)?;
+
+    if let Some(stored) = stored_operation {
+        verify_stored_operation(&stored)?;
+        if stored.request_json != operation.request_json {
+            return Ok(Some(rejected(
+                "operation_id_reused",
+                "operation ID is already bound to a different canonical request",
+            )));
+        }
+        verify_stored_metadata(
+            &stored,
+            &operation.kind,
+            operation.request_schema,
+            &operation.actor_id,
+        )?;
+        match (stored_dispatch.as_ref(), legacy) {
+            (Some(dispatch), false) => {
+                verify_dispatch(dispatch, project_id, operation, "completed")?
+            }
+            (None, true) => {}
+            (Some(_), true) => {
+                return Err(invalid_stored(
+                    "operation is marked as both dispatched and pre-v9 legacy",
+                ));
+            }
+            (None, false) => {
+                return Err(invalid_stored(
+                    "known terminal operation has no dispatch or pre-v9 provenance",
+                ));
+            }
+        }
+        return Ok(Some(verify_terminal_operation(
+            tx,
+            operation.operation_id,
+            &stored,
+            request,
+        )?));
+    }
+
+    if legacy {
+        return Err(invalid_stored(
+            "pre-v9 operation marker references a missing terminal operation",
+        ));
+    }
+    match stored_dispatch {
+        Some(dispatch) => {
+            if !dispatch_identity_matches(&dispatch, project_id, operation) {
+                return Ok(Some(rejected(
+                    "operation_id_reused",
+                    "operation ID is already bound to a different canonical request",
+                )));
+            }
+            verify_dispatch(&dispatch, project_id, operation, "pending")?;
+            Ok(None)
+        }
+        None if allow_absent_dispatch => Ok(None),
+        None => Err(invalid_stored(
+            "batch data transaction has no matching staged dispatch",
+        )),
+    }
+}
+
+fn verify_dispatch(
+    stored: &StoredOperationDispatch,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+    expected_state: &str,
+) -> Result<(), EditServiceError> {
+    verify_dispatch_storage(stored, project_id, &operation.actor_id)?;
+    let exact =
+        dispatch_identity_matches(stored, project_id, operation) && stored.state == expected_state;
+    let valid_times = match expected_state {
+        "pending" => stored.completed_at.is_none() && stored.acknowledged_at.is_none(),
+        "completed" => stored.completed_at.is_some(),
+        _ => false,
     };
-    verify_stored_operation(&stored)?;
-    if stored.request_json != operation.request_json {
-        return Ok(Some(rejected(
-            "operation_id_reused",
-            "operation ID is already bound to a different canonical request",
-        )));
+    if !exact || !valid_times {
+        return Err(invalid_stored(
+            "dispatch row disagrees with canonical operation identity or state",
+        ));
     }
-    verify_stored_metadata(
-        &stored,
-        &operation.kind,
-        operation.request_schema,
-        &operation.actor_id,
-    )?;
-    let outcome: ApplyOutcome<BatchEditReceipt> = decode_canonical(&stored.outcome_json)?;
-    let journal = load_journal_changes(tx, operation.operation_id)?;
-    verify_operation_history(
-        operation.operation_id,
-        &operation.actor_id,
-        &outcome,
-        &journal,
-    )?;
-    if let (Some(request), ApplyOutcome::Applied { value: receipt, .. }) = (batch_request, &outcome)
-    {
-        verify_original_history(request, receipt, &journal)?;
+    Ok(())
+}
+
+fn dispatch_identity_matches(
+    stored: &StoredOperationDispatch,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+) -> bool {
+    stored.operation_id == operation.operation_id
+        && stored.project_id == project_id.to_string()
+        && stored.kind == operation.kind
+        && stored.actor_id == operation.actor_id.0
+        && stored.request_schema == operation.request_schema
+        && stored.request_sha256 == operation.request_sha256
+        && stored.request_json == operation.request_json
+}
+
+fn new_dispatch<'a>(
+    project_id: Uuid,
+    operation: &'a OperationEnvelope,
+) -> NewOperationDispatch<'a> {
+    NewOperationDispatch {
+        operation_id: operation.operation_id,
+        project_id,
+        kind: &operation.kind,
+        actor_id: &operation.actor_id,
+        request_schema: operation.request_schema,
+        request_sha256: &operation.request_sha256,
+        request_json: &operation.request_json,
     }
-    Ok(Some(outcome))
+}
+
+fn complete_dispatch(
+    tx: &Transaction<'_>,
+    project_id: Uuid,
+    operation: &OperationEnvelope,
+) -> Result<(), EditServiceError> {
+    OperationRepository::new(tx)
+        .complete_dispatch(&new_dispatch(project_id, operation))
+        .map_err(Into::into)
 }
 
 fn commit_rejection(
@@ -485,6 +967,8 @@ fn commit_outcome(
             &operation.request_json,
             &outcome,
         )?;
+        let project_id = canonical_project_id(&operation.request_json)?;
+        repo.complete_dispatch(&new_dispatch(project_id, operation))?;
     }
     tx.commit()?;
     Ok(outcome)
@@ -581,6 +1065,698 @@ fn load_journal_changes(
     Ok(changes)
 }
 
+fn project_exists(db: &Database, project_id: Uuid) -> Result<bool, EditServiceError> {
+    Ok(db.get()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+fn canonical_project_id(request_json: &str) -> Result<Uuid, EditServiceError> {
+    let value: serde_json::Value = serde_json::from_str(request_json)?;
+    let project_id = value
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| invalid_stored("canonical batch request has no project_id"))?;
+    parse_stored_uuid(project_id, "canonical request project_id")
+}
+
+fn verify_terminal_operation(
+    tx: &Transaction<'_>,
+    operation_id: OperationId,
+    stored: &StoredOperation,
+    request: &CanonicalKnownRequest,
+) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
+    verify_known_metadata(stored, request)?;
+    let outcome: ApplyOutcome<BatchEditReceipt> = decode_canonical(&stored.outcome_json)?;
+    let journal = load_journal_changes(tx, operation_id)?;
+    verify_operation_history(operation_id, known_actor(request), &outcome, &journal)?;
+    if let ApplyOutcome::Applied { value, .. } = &outcome {
+        match request {
+            CanonicalKnownRequest::Direct(request) => {
+                verify_original_history(request, value, &journal)?
+            }
+            CanonicalKnownRequest::Grid(request) => verify_grid_history(request, value, &journal)?,
+            CanonicalKnownRequest::Undo(_) => {}
+        }
+    }
+    Ok(outcome)
+}
+
+/// Return exact unacknowledged dispatches and the newest durable propagation.
+/// This API is read-only; native ownership is enforced by the later adapter.
+pub fn discover_batch_recovery(
+    db: &Database,
+    request: &DiscoverBatchRecoveryRequest,
+) -> Result<BatchRecoveryState, EditServiceError> {
+    validate_recovery_scope(db, request.project_id, &request.actor_id)?;
+    let mut conn = db.get()?;
+    let tx = conn.transaction()?;
+    let repo = OperationRepository::new(&tx);
+    let mut unacknowledged = Vec::new();
+    for dispatch in repo.list_unacknowledged_dispatches(request.project_id, &request.actor_id)? {
+        verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
+        let known = match decode_dispatch_request(&dispatch)? {
+            Some(known) => known,
+            None => {
+                verify_unsupported_dispatch_pair(&repo, &dispatch)?;
+                unacknowledged.push(RecoverableBatchOperation::Unsupported {
+                    operation_id: dispatch.operation_id,
+                    kind: dispatch.kind,
+                    request_schema: dispatch.request_schema,
+                });
+                continue;
+            }
+        };
+        let public = public_recovery_request(dispatch.operation_id, &known);
+        match dispatch.state.as_str() {
+            "pending" => {
+                if repo.find_operation(dispatch.operation_id)?.is_some()
+                    || repo.is_legacy_operation(dispatch.operation_id)?
+                {
+                    return Err(invalid_stored(
+                        "pending dispatch has terminal or legacy operation state",
+                    ));
+                }
+                unacknowledged.push(RecoverableBatchOperation::Pending {
+                    operation_id: dispatch.operation_id,
+                    request: public,
+                });
+            }
+            "completed" => {
+                let stored = repo.find_operation(dispatch.operation_id)?.ok_or_else(|| {
+                    invalid_stored("completed dispatch has no terminal operation")
+                })?;
+                if repo.is_legacy_operation(dispatch.operation_id)? {
+                    return Err(invalid_stored(
+                        "completed dispatch is also marked pre-v9 legacy",
+                    ));
+                }
+                verify_operation_matches_dispatch(&stored, &dispatch)?;
+                let outcome =
+                    verify_terminal_operation(&tx, dispatch.operation_id, &stored, &known)?;
+                unacknowledged.push(RecoverableBatchOperation::Completed {
+                    operation_id: dispatch.operation_id,
+                    request: public,
+                    outcome,
+                });
+            }
+            _ => return Err(invalid_stored("dispatch has an unsupported state")),
+        }
+    }
+
+    let latest_propagation =
+        discover_latest_propagation(&tx, &repo, request.project_id, &request.actor_id)?;
+    tx.commit()?;
+    Ok(BatchRecoveryState {
+        unacknowledged,
+        latest_propagation,
+    })
+}
+
+/// Retry only the immutable request already held by a known dispatch.
+pub fn resume_batch_operation(
+    db: &Database,
+    request: &ResumeBatchOperationRequest,
+) -> Result<ApplyOutcome<BatchEditReceipt>, EditServiceError> {
+    validate_recovery_scope(db, request.project_id, &request.actor_id)?;
+    let known = {
+        let conn = db.get()?;
+        let repo = OperationRepository::new(&conn);
+        let dispatch = repo
+            .find_dispatch(request.operation_id)?
+            .ok_or_else(|| invalid_stored("batch recovery dispatch does not exist"))?;
+        verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
+        let known = decode_dispatch_request(&dispatch)?.ok_or_else(|| {
+            invalid_stored("operation kind or schema is unsupported for batch replay")
+        })?;
+        match dispatch.state.as_str() {
+            "pending" => {
+                if repo.find_operation(request.operation_id)?.is_some()
+                    || repo.is_legacy_operation(request.operation_id)?
+                {
+                    return Err(invalid_stored(
+                        "pending dispatch has terminal or legacy operation state",
+                    ));
+                }
+            }
+            "completed" => {
+                let terminal = repo.find_operation(request.operation_id)?.ok_or_else(|| {
+                    invalid_stored("completed dispatch has no terminal operation")
+                })?;
+                if repo.is_legacy_operation(request.operation_id)? {
+                    return Err(invalid_stored(
+                        "completed dispatch is also marked pre-v9 legacy",
+                    ));
+                }
+                verify_operation_matches_dispatch(&terminal, &dispatch)?;
+            }
+            _ => return Err(invalid_stored("dispatch has an unsupported state")),
+        }
+        known
+    };
+    match known {
+        CanonicalKnownRequest::Direct(canonical) => apply_segment_batch(
+            db,
+            &BatchSegmentEditRequest {
+                operation_id: request.operation_id,
+                actor_id: canonical.actor_id,
+                intent: canonical.intent,
+                project_id: canonical.project_id,
+                changes: canonical.changes,
+            },
+        ),
+        CanonicalKnownRequest::Grid(canonical) => apply_grid_propagation_batch(
+            db,
+            &GridPropagationRequest {
+                operation_id: request.operation_id,
+                actor_id: canonical.actor_id,
+                project_id: canonical.project_id,
+                scope_file_id: canonical.scope_file_id,
+                groups: canonical.groups,
+            },
+        ),
+        CanonicalKnownRequest::Undo(canonical) => undo_segment_batch(
+            db,
+            &UndoSegmentBatchRequest {
+                operation_id: request.operation_id,
+                actor_id: canonical.actor_id,
+                project_id: canonical.project_id,
+                original_operation_id: canonical.original_operation_id,
+            },
+        ),
+    }
+}
+
+/// Mark one strictly verified terminal response as reconciled by its caller.
+pub fn acknowledge_batch_operation(
+    db: &Database,
+    request: &AcknowledgeBatchOperationRequest,
+) -> Result<BatchOperationAcknowledgement, EditServiceError> {
+    validate_recovery_scope(db, request.project_id, &request.actor_id)?;
+    let mut conn = db.get()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let repo = OperationRepository::new(&tx);
+    let dispatch = repo
+        .find_dispatch(request.operation_id)?
+        .ok_or_else(|| invalid_stored("batch acknowledgement dispatch does not exist"))?;
+    verify_dispatch_storage(&dispatch, request.project_id, &request.actor_id)?;
+    if dispatch.state != "completed" || dispatch.completed_at.is_none() {
+        return Err(invalid_stored(
+            "only a completed dispatch can be acknowledged",
+        ));
+    }
+    let known = decode_dispatch_request(&dispatch)?.ok_or_else(|| {
+        invalid_stored("unknown operation kinds cannot be acknowledged as batch operations")
+    })?;
+    let stored = repo
+        .find_operation(request.operation_id)?
+        .ok_or_else(|| invalid_stored("completed dispatch has no terminal operation"))?;
+    if repo.is_legacy_operation(request.operation_id)? {
+        return Err(invalid_stored(
+            "legacy-only operations cannot be acknowledged through the dispatch ledger",
+        ));
+    }
+    verify_operation_matches_dispatch(&stored, &dispatch)?;
+    verify_terminal_operation(&tx, request.operation_id, &stored, &known)?;
+    let operation = operation_envelope(
+        request.operation_id,
+        request.actor_id.clone(),
+        &dispatch.kind,
+        dispatch.request_schema,
+        dispatch.request_json.clone(),
+    );
+    let acknowledged_at =
+        repo.acknowledge_dispatch(&new_dispatch(request.project_id, &operation))?;
+    tx.commit()?;
+    Ok(BatchOperationAcknowledgement {
+        operation_id: request.operation_id,
+        acknowledged_at,
+    })
+}
+
+fn validate_recovery_scope(
+    db: &Database,
+    project_id: Uuid,
+    actor_id: &ActorId,
+) -> Result<(), EditServiceError> {
+    if !valid_scoped_actor(actor_id) {
+        return Err(invalid_stored("invalid batch recovery actor scope"));
+    }
+    if !project_exists(db, project_id)? {
+        return Err(invalid_stored("batch recovery project does not exist"));
+    }
+    Ok(())
+}
+
+fn verify_dispatch_storage(
+    dispatch: &StoredOperationDispatch,
+    project_id: Uuid,
+    actor_id: &ActorId,
+) -> Result<(), EditServiceError> {
+    if dispatch.project_id != project_id.to_string() || dispatch.actor_id != actor_id.0 {
+        return Err(invalid_stored(
+            "dispatch is outside the declared project or actor scope",
+        ));
+    }
+    serde_json::from_str::<serde_json::Value>(&dispatch.request_json)
+        .map_err(|error| invalid_stored(format!("dispatch request JSON is invalid: {error}")))?;
+    if dispatch.request_sha256 != sha256(&dispatch.request_json) {
+        return Err(invalid_stored("dispatch request checksum is invalid"));
+    }
+    if dispatch.request_schema <= 0
+        || chrono::DateTime::parse_from_rfc3339(&dispatch.created_at).is_err()
+    {
+        return Err(invalid_stored(
+            "dispatch schema or creation timestamp is invalid",
+        ));
+    }
+    match dispatch.state.as_str() {
+        "pending" if dispatch.completed_at.is_none() && dispatch.acknowledged_at.is_none() => {}
+        "completed"
+            if dispatch
+                .completed_at
+                .as_deref()
+                .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
+                && dispatch
+                    .acknowledged_at
+                    .as_deref()
+                    .is_none_or(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()) => {}
+        _ => return Err(invalid_stored("dispatch state timestamps are inconsistent")),
+    }
+    Ok(())
+}
+
+fn decode_dispatch_request(
+    dispatch: &StoredOperationDispatch,
+) -> Result<Option<CanonicalKnownRequest>, EditServiceError> {
+    let known = match (dispatch.kind.as_str(), dispatch.request_schema) {
+        (BATCH_OPERATION_KIND, BATCH_REQUEST_SCHEMA) => {
+            CanonicalKnownRequest::Direct(decode_canonical(&dispatch.request_json)?)
+        }
+        (GRID_OPERATION_KIND, GRID_REQUEST_SCHEMA) => {
+            CanonicalKnownRequest::Grid(decode_canonical(&dispatch.request_json)?)
+        }
+        (UNDO_OPERATION_KIND, UNDO_REQUEST_SCHEMA) => {
+            CanonicalKnownRequest::Undo(decode_canonical(&dispatch.request_json)?)
+        }
+        _ => return Ok(None),
+    };
+    if known.project_id().to_string() != dispatch.project_id
+        || known.actor_id().0 != dispatch.actor_id
+    {
+        return Err(invalid_stored(
+            "dispatch columns disagree with its canonical request",
+        ));
+    }
+    let synthetic = StoredOperation {
+        kind: dispatch.kind.clone(),
+        actor_id: dispatch.actor_id.clone(),
+        request_schema: dispatch.request_schema,
+        request_sha256: dispatch.request_sha256.clone(),
+        request_json: dispatch.request_json.clone(),
+        outcome_json: "null".to_string(),
+    };
+    verify_known_metadata(&synthetic, &known)?;
+    Ok(Some(known))
+}
+
+fn public_recovery_request(
+    operation_id: OperationId,
+    request: &CanonicalKnownRequest,
+) -> RecoverableBatchRequest {
+    match request {
+        CanonicalKnownRequest::Direct(request) => {
+            RecoverableBatchRequest::Direct(BatchSegmentEditRequest {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                intent: request.intent.clone(),
+                project_id: request.project_id,
+                changes: request.changes.clone(),
+            })
+        }
+        CanonicalKnownRequest::Grid(request) => {
+            RecoverableBatchRequest::Grid(GridPropagationRequest {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                project_id: request.project_id,
+                scope_file_id: request.scope_file_id,
+                groups: request.groups.clone(),
+            })
+        }
+        CanonicalKnownRequest::Undo(request) => {
+            RecoverableBatchRequest::Undo(UndoSegmentBatchRequest {
+                operation_id,
+                actor_id: request.actor_id.clone(),
+                project_id: request.project_id,
+                original_operation_id: request.original_operation_id,
+            })
+        }
+    }
+}
+
+fn verify_operation_matches_dispatch(
+    operation: &StoredOperation,
+    dispatch: &StoredOperationDispatch,
+) -> Result<(), EditServiceError> {
+    verify_stored_operation(operation)?;
+    if operation.kind != dispatch.kind
+        || operation.actor_id != dispatch.actor_id
+        || operation.request_schema != dispatch.request_schema
+        || operation.request_sha256 != dispatch.request_sha256
+        || operation.request_json != dispatch.request_json
+    {
+        return Err(invalid_stored(
+            "terminal operation disagrees with its completed dispatch",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_unsupported_dispatch_pair(
+    repo: &OperationRepository<'_>,
+    dispatch: &StoredOperationDispatch,
+) -> Result<(), EditServiceError> {
+    match dispatch.state.as_str() {
+        "pending" => {
+            if repo.find_operation(dispatch.operation_id)?.is_some()
+                || repo.is_legacy_operation(dispatch.operation_id)?
+            {
+                return Err(invalid_stored(
+                    "unsupported pending dispatch has terminal or legacy state",
+                ));
+            }
+        }
+        "completed" => {
+            let operation = repo
+                .find_operation(dispatch.operation_id)?
+                .ok_or_else(|| invalid_stored("unsupported completed dispatch has no terminal"))?;
+            if repo.is_legacy_operation(dispatch.operation_id)? {
+                return Err(invalid_stored(
+                    "unsupported completed dispatch is also marked legacy",
+                ));
+            }
+            verify_operation_matches_dispatch(&operation, dispatch)?;
+            serde_json::from_str::<serde_json::Value>(&operation.outcome_json).map_err(
+                |error| {
+                    invalid_stored(format!(
+                        "unsupported terminal outcome JSON is invalid: {error}"
+                    ))
+                },
+            )?;
+        }
+        _ => return Err(invalid_stored("unsupported dispatch has invalid state")),
+    }
+    Ok(())
+}
+
+fn discover_latest_propagation(
+    tx: &Transaction<'_>,
+    repo: &OperationRepository<'_>,
+    project_id: Uuid,
+    actor_id: &ActorId,
+) -> Result<Option<RecoveredPropagation>, EditServiceError> {
+    struct Verified {
+        operation_id: OperationId,
+        request: CanonicalKnownRequest,
+        outcome: ApplyOutcome<BatchEditReceipt>,
+    }
+    let mut verified = Vec::new();
+    for record in repo.list_known_batch_operations(actor_id)? {
+        let request = decode_known_request(&record.operation)?;
+        if request.project_id() != project_id || request.actor_id() != actor_id {
+            continue;
+        }
+        verify_known_terminal_provenance(repo, record.operation_id, &record.operation, &request)?;
+        let outcome =
+            verify_terminal_operation(tx, record.operation_id, &record.operation, &request)?;
+        verified.push(Verified {
+            operation_id: record.operation_id,
+            request,
+            outcome,
+        });
+    }
+
+    let Some(propagation) = verified.iter().find(|record| {
+        matches!(
+            (&record.request, &record.outcome),
+            (
+                CanonicalKnownRequest::Direct(_) | CanonicalKnownRequest::Grid(_),
+                ApplyOutcome::Applied { .. }
+            )
+        )
+    }) else {
+        return Ok(None);
+    };
+    let receipt = match &propagation.outcome {
+        ApplyOutcome::Applied { value, .. } => value.clone(),
+        _ => unreachable!(),
+    };
+    let successful_undo =
+        verified
+            .iter()
+            .find_map(|record| match (&record.request, &record.outcome) {
+                (CanonicalKnownRequest::Undo(request), ApplyOutcome::Applied { .. })
+                    if request.original_operation_id == propagation.operation_id =>
+                {
+                    Some(record.operation_id)
+                }
+                _ => None,
+            });
+
+    let (kind, scope_file_id, donors, targets) = match &propagation.request {
+        CanonicalKnownRequest::Direct(request) => {
+            let BatchEditIntent::Propagation {
+                source_segment_id,
+                scope_file_id,
+                ..
+            } = &request.intent;
+            let donor_file = load_live_segment(tx, *source_segment_id)?
+                .filter(|segment| is_in_scope(segment, project_id, *scope_file_id))
+                .map(|segment| segment.file_id);
+            let donors = vec![RecoveredSegmentIdentity {
+                project_id,
+                file_id: donor_file,
+                segment_id: *source_segment_id,
+            }];
+            let targets = receipt
+                .changes
+                .iter()
+                .map(|change| {
+                    let file_id = load_live_segment(tx, change.segment_id)?
+                        .filter(|segment| is_in_scope(segment, project_id, *scope_file_id))
+                        .map(|segment| segment.file_id);
+                    Ok(RecoveredSegmentIdentity {
+                        project_id,
+                        file_id,
+                        segment_id: change.segment_id,
+                    })
+                })
+                .collect::<Result<Vec<_>, EditServiceError>>()?;
+            (
+                RecoveredPropagationKind::Direct,
+                *scope_file_id,
+                donors,
+                targets,
+            )
+        }
+        CanonicalKnownRequest::Grid(request) => {
+            let donors = request
+                .groups
+                .iter()
+                .map(|group| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(group.donor_file_id),
+                    segment_id: group.donor_segment_id,
+                })
+                .collect();
+            let targets = request
+                .groups
+                .iter()
+                .flat_map(|group| &group.targets)
+                .map(|target| RecoveredSegmentIdentity {
+                    project_id,
+                    file_id: Some(target.file_id),
+                    segment_id: target.segment_id,
+                })
+                .collect();
+            (
+                RecoveredPropagationKind::Grid,
+                request.scope_file_id,
+                donors,
+                targets,
+            )
+        }
+        CanonicalKnownRequest::Undo(_) => unreachable!(),
+    };
+    let undo_state = if let Some(undo_operation_id) = successful_undo {
+        RecoveredUndoState::Undone { undo_operation_id }
+    } else {
+        let mut conflicts = Vec::new();
+        for change in &receipt.changes {
+            let Some(current) = load_live_segment(tx, change.segment_id)? else {
+                conflicts.push(change.segment_id);
+                continue;
+            };
+            if !is_in_scope(&current, project_id, scope_file_id)
+                || current.snapshot.revision != change.after.revision
+                || !same_editable_state(&current.snapshot, &change.after)?
+            {
+                conflicts.push(change.segment_id);
+            }
+        }
+        if conflicts.is_empty() {
+            RecoveredUndoState::Ready
+        } else {
+            RecoveredUndoState::Conflicted {
+                entity_ids: conflicts,
+            }
+        }
+    };
+    Ok(Some(RecoveredPropagation {
+        operation_id: propagation.operation_id,
+        kind,
+        project_id,
+        scope_file_id,
+        donors,
+        targets,
+        receipt,
+        undo_state,
+    }))
+}
+
+fn verify_known_terminal_provenance(
+    repo: &OperationRepository<'_>,
+    operation_id: OperationId,
+    stored: &StoredOperation,
+    request: &CanonicalKnownRequest,
+) -> Result<(), EditServiceError> {
+    let operation = operation_envelope(
+        operation_id,
+        request.actor_id().clone(),
+        &stored.kind,
+        stored.request_schema,
+        stored.request_json.clone(),
+    );
+    match (
+        repo.find_dispatch(operation_id)?,
+        repo.is_legacy_operation(operation_id)?,
+    ) {
+        (Some(dispatch), false) => {
+            verify_dispatch(&dispatch, request.project_id(), &operation, "completed")?;
+            verify_operation_matches_dispatch(stored, &dispatch)
+        }
+        (None, true) => Ok(()),
+        (Some(_), true) => Err(invalid_stored(
+            "known operation has both dispatch and legacy provenance",
+        )),
+        (None, false) => Err(invalid_stored(
+            "known terminal operation has no dispatch or legacy provenance",
+        )),
+    }
+}
+
+fn verify_known_metadata(
+    stored: &StoredOperation,
+    request: &CanonicalKnownRequest,
+) -> Result<(), EditServiceError> {
+    match request {
+        CanonicalKnownRequest::Direct(request) => verify_original_metadata(stored, request),
+        CanonicalKnownRequest::Grid(request) => verify_grid_metadata(stored, request),
+        CanonicalKnownRequest::Undo(request) => {
+            if request.request_schema != UNDO_REQUEST_SCHEMA || request.kind != UNDO_OPERATION_KIND
+            {
+                return Err(invalid_stored(
+                    "canonical undo request has an unsupported schema or kind",
+                ));
+            }
+            verify_stored_metadata(
+                stored,
+                UNDO_OPERATION_KIND,
+                UNDO_REQUEST_SCHEMA,
+                &request.actor_id,
+            )
+        }
+    }
+}
+
+fn known_actor(request: &CanonicalKnownRequest) -> &ActorId {
+    match request {
+        CanonicalKnownRequest::Direct(request) => &request.actor_id,
+        CanonicalKnownRequest::Grid(request) => &request.actor_id,
+        CanonicalKnownRequest::Undo(request) => &request.actor_id,
+    }
+}
+
+fn decode_known_request(
+    stored: &StoredOperation,
+) -> Result<CanonicalKnownRequest, EditServiceError> {
+    verify_stored_operation(stored)?;
+    match (stored.kind.as_str(), stored.request_schema) {
+        (BATCH_OPERATION_KIND, BATCH_REQUEST_SCHEMA) => {
+            let request: CanonicalBatchRequest = decode_canonical(&stored.request_json)?;
+            verify_original_metadata(stored, &request)?;
+            Ok(CanonicalKnownRequest::Direct(request))
+        }
+        (GRID_OPERATION_KIND, GRID_REQUEST_SCHEMA) => {
+            let request: CanonicalGridRequest = decode_canonical(&stored.request_json)?;
+            verify_grid_metadata(stored, &request)?;
+            Ok(CanonicalKnownRequest::Grid(request))
+        }
+        (UNDO_OPERATION_KIND, UNDO_REQUEST_SCHEMA) => {
+            let request: CanonicalUndoRequest = decode_canonical(&stored.request_json)?;
+            verify_known_metadata(stored, &CanonicalKnownRequest::Undo(request.clone()))?;
+            Ok(CanonicalKnownRequest::Undo(request))
+        }
+        _ => Err(invalid_stored(
+            "operation kind or schema is not supported by batch recovery",
+        )),
+    }
+}
+
+fn decode_known_propagation(
+    stored: &StoredOperation,
+) -> Result<CanonicalPropagationRequest, EditServiceError> {
+    match decode_known_request(stored)? {
+        CanonicalKnownRequest::Direct(request) => Ok(CanonicalPropagationRequest::Direct(request)),
+        CanonicalKnownRequest::Grid(request) => Ok(CanonicalPropagationRequest::Grid(request)),
+        CanonicalKnownRequest::Undo(_) => Err(invalid_stored(
+            "original undo target is not a propagation operation",
+        )),
+    }
+}
+
+fn verify_terminal_provenance(
+    repo: &OperationRepository<'_>,
+    operation_id: OperationId,
+    stored: &StoredOperation,
+    request: &CanonicalPropagationRequest,
+) -> Result<(), EditServiceError> {
+    let operation = operation_envelope(
+        operation_id,
+        request.actor_id().clone(),
+        &stored.kind,
+        stored.request_schema,
+        stored.request_json.clone(),
+    );
+    match (
+        repo.find_dispatch(operation_id)?,
+        repo.is_legacy_operation(operation_id)?,
+    ) {
+        (Some(dispatch), false) => {
+            verify_dispatch(&dispatch, request.project_id(), &operation, "completed")
+        }
+        (None, true) => Ok(()),
+        (Some(_), true) => Err(invalid_stored(
+            "original operation has both dispatch and legacy provenance",
+        )),
+        (None, false) => Err(invalid_stored(
+            "original terminal operation has no dispatch or legacy provenance",
+        )),
+    }
+}
+
 fn verify_original_metadata(
     stored: &StoredOperation,
     request: &CanonicalBatchRequest,
@@ -594,6 +1770,23 @@ fn verify_original_metadata(
         stored,
         BATCH_OPERATION_KIND,
         BATCH_REQUEST_SCHEMA,
+        &request.actor_id,
+    )
+}
+
+fn verify_grid_metadata(
+    stored: &StoredOperation,
+    request: &CanonicalGridRequest,
+) -> Result<(), EditServiceError> {
+    if request.request_schema != GRID_REQUEST_SCHEMA || request.kind != GRID_OPERATION_KIND {
+        return Err(invalid_stored(
+            "grid canonical request has an unsupported schema or kind",
+        ));
+    }
+    verify_stored_metadata(
+        stored,
+        GRID_OPERATION_KIND,
+        GRID_REQUEST_SCHEMA,
         &request.actor_id,
     )
 }
@@ -783,6 +1976,115 @@ fn verify_original_history(
         ));
     }
     Ok(())
+}
+
+fn verify_grid_history(
+    request: &CanonicalGridRequest,
+    receipt: &BatchEditReceipt,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    let expected_len: usize = request.groups.iter().map(|group| group.targets.len()).sum();
+    if receipt.changes.len() != expected_len {
+        return Err(invalid_stored(
+            "grid receipt does not cover every requested target",
+        ));
+    }
+    let mut receipt_index = 0usize;
+    let mut journal_index = 0usize;
+    for group in &request.groups {
+        let mut group_target: Option<&str> = None;
+        for requested in &group.targets {
+            let received = &receipt.changes[receipt_index];
+            receipt_index += 1;
+            if requested.segment_id != received.segment_id
+                || received.before.segment_id != received.segment_id
+                || received.after.segment_id != received.segment_id
+                || received.before.revision != requested.expected_revision
+                || !received.before.target.is_empty()
+                || !received.changed
+            {
+                return Err(invalid_stored(
+                    "grid receipt identity, before revision, or changed state disagrees with its request",
+                ));
+            }
+            let mut expected_after = received.before.clone();
+            expected_after.target = received.after.target.clone();
+            expected_after.status = SegmentStatus::Draft;
+            expected_after.revision = RevisionToken(
+                received
+                    .before
+                    .revision
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| invalid_stored("grid receipt revision overflow"))?,
+            );
+            expected_after.modified_by = Some(request.actor_id.0.clone());
+            if received.after.target.is_empty()
+                || received.after.target.contains('\0')
+                || json_value(&expected_after)? != json_value(&received.after)?
+            {
+                return Err(invalid_stored(
+                    "grid receipt after snapshot is not the service-derived propagation state",
+                ));
+            }
+            match group_target {
+                Some(target) if target != received.after.target => {
+                    return Err(invalid_stored(
+                        "grid receipt targets in one donor group contain different translations",
+                    ));
+                }
+                None => group_target = Some(&received.after.target),
+                _ => {}
+            }
+            let Some(stored) = journal.get(journal_index) else {
+                return Err(invalid_stored(
+                    "grid operation is missing changed-row history",
+                ));
+            };
+            let before = decode_required_snapshot(
+                stored.before_json.as_deref(),
+                "operation change before_json",
+            )?;
+            let after = decode_required_snapshot(
+                stored.after_json.as_deref(),
+                "operation change after_json",
+            )?;
+            if stored.ordinal != journal_index as i64
+                || stored.entity_kind != "segment"
+                || stored.entity_id != received.segment_id
+                || stored.before_revision != Some(before.revision.0)
+                || stored.after_revision != Some(after.revision.0)
+                || json_value(&before)? != json_value(&received.before)?
+                || json_value(&after)? != json_value(&received.after)?
+            {
+                return Err(invalid_stored(
+                    "grid operation history disagrees with its public receipt",
+                ));
+            }
+            journal_index += 1;
+        }
+    }
+    if journal_index != journal.len() {
+        return Err(invalid_stored(
+            "grid operation contains unclaimed changed-row history",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_original_history_any(
+    request: &CanonicalPropagationRequest,
+    receipt: &BatchEditReceipt,
+    journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    match request {
+        CanonicalPropagationRequest::Direct(request) => {
+            verify_original_history(request, receipt, journal)
+        }
+        CanonicalPropagationRequest::Grid(request) => {
+            verify_grid_history(request, receipt, journal)
+        }
+    }
 }
 
 fn valid_propagation_patch(patch: &crate::models::SegmentPatch, target: &str) -> bool {
@@ -983,6 +2285,100 @@ mod tests {
                     segment_id: fixture.target_c,
                     expected_revision: RevisionToken(11),
                     patch: propagation_patch(),
+                },
+            ],
+        }
+    }
+
+    struct GridFixture {
+        base: Fixture,
+        other_file: Uuid,
+        donor_x: Uuid,
+        target_y: Uuid,
+    }
+
+    fn seed_grid(db: &Database) -> GridFixture {
+        let base = seed(db);
+        let other_file = Uuid::new_v4();
+        let donor_x = Uuid::new_v4();
+        let target_y = Uuid::new_v4();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "UPDATE segments SET target = '' WHERE id IN (?, ?)",
+            params![base.target_b.to_string(), base.target_c.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files (id,project_id,filename,format,relative_path)
+             VALUES (?,?,'other.xlf','xliff','other.xlf')",
+            params![other_file.to_string(), base.project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,3,'Save file','enregistrer','reviewed','[]','{}',2)",
+            params![
+                donor_x.to_string(),
+                other_file.to_string(),
+                base.project.to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,4,'Save file','','approved','[]','{}',3)",
+            params![
+                target_y.to_string(),
+                other_file.to_string(),
+                base.project.to_string()
+            ],
+        )
+        .unwrap();
+        GridFixture {
+            base,
+            other_file,
+            donor_x,
+            target_y,
+        }
+    }
+
+    fn grid_request(fixture: &GridFixture, operation_id: OperationId) -> GridPropagationRequest {
+        GridPropagationRequest {
+            operation_id,
+            actor_id: actor("desktop:local"),
+            project_id: fixture.base.project,
+            scope_file_id: None,
+            groups: vec![
+                GridPropagationGroup {
+                    donor_file_id: fixture.base.file,
+                    donor_segment_id: fixture.base.donor,
+                    donor_expected_revision: RevisionToken(4),
+                    donor_expected_source: "Repeated source".to_string(),
+                    targets: vec![
+                        crate::models::GridPropagationTarget {
+                            file_id: fixture.base.file,
+                            segment_id: fixture.base.target_b,
+                            expected_revision: RevisionToken(7),
+                        },
+                        crate::models::GridPropagationTarget {
+                            file_id: fixture.base.file,
+                            segment_id: fixture.base.target_c,
+                            expected_revision: RevisionToken(11),
+                        },
+                    ],
+                },
+                GridPropagationGroup {
+                    donor_file_id: fixture.other_file,
+                    donor_segment_id: fixture.donor_x,
+                    donor_expected_revision: RevisionToken(2),
+                    donor_expected_source: "Save file".to_string(),
+                    targets: vec![crate::models::GridPropagationTarget {
+                        file_id: fixture.other_file,
+                        segment_id: fixture.target_y,
+                        expected_revision: RevisionToken(3),
+                    }],
                 },
             ],
         }
@@ -1892,5 +3288,1032 @@ mod tests {
         let mut undo_json = serde_json::to_value(&undo).unwrap();
         undo_json["unknown"] = serde_json::json!(true);
         assert!(serde_json::from_value::<UndoSegmentBatchRequest>(undo_json).is_err());
+    }
+
+    #[test]
+    fn grid_applies_two_donors_once_and_undo_restores_all_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("grid-exact-undo.db");
+        let db = Database::new(path.clone()).unwrap();
+        let fixture = seed_grid(&db);
+        let donor_a = snapshot(&db, fixture.base.donor);
+        let donor_x = snapshot(&db, fixture.donor_x);
+        let before = [
+            snapshot(&db, fixture.base.target_b),
+            snapshot(&db, fixture.base.target_c),
+            snapshot(&db, fixture.target_y),
+        ];
+        let operation_id = OperationId(Uuid::new_v4());
+        let receipt = applied(
+            apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id)).unwrap(),
+        );
+        assert_eq!(
+            receipt
+                .changes
+                .iter()
+                .map(|change| change.segment_id)
+                .collect::<Vec<_>>(),
+            vec![
+                fixture.base.target_b,
+                fixture.base.target_c,
+                fixture.target_y
+            ]
+        );
+        assert!(receipt.changes.iter().all(|change| change.changed));
+        assert_eq!(
+            snapshot(&db, fixture.base.target_b).target,
+            "shared translation"
+        );
+        assert_eq!(
+            snapshot(&db, fixture.base.target_c).target,
+            "shared translation"
+        );
+        assert_eq!(snapshot(&db, fixture.target_y).target, "enregistrer");
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.base.donor)).unwrap(),
+            json_value(&donor_a).unwrap()
+        );
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.donor_x)).unwrap(),
+            json_value(&donor_x).unwrap()
+        );
+        assert_eq!(row_count(&db, "operation_changes", operation_id), 3);
+
+        drop(db);
+        let reopened = Database::new(path).unwrap();
+        reopened
+            .get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET target='donor changed', edit_revision=edit_revision+1 WHERE id=?",
+                [fixture.donor_x.to_string()],
+            )
+            .unwrap();
+        let undo_id = OperationId(Uuid::new_v4());
+        let undo = applied(
+            undo_segment_batch(
+                &reopened,
+                &UndoSegmentBatchRequest {
+                    operation_id: undo_id,
+                    actor_id: actor("desktop:local"),
+                    project_id: fixture.base.project,
+                    original_operation_id: operation_id,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(undo.changes.len(), 3);
+        for (expected, id) in before.iter().zip([
+            fixture.base.target_b,
+            fixture.base.target_c,
+            fixture.target_y,
+        ]) {
+            let restored = snapshot(&reopened, id);
+            assert_eq!(
+                json_value(&SegmentSnapshot {
+                    revision: expected.revision,
+                    modified_by: expected.modified_by.clone(),
+                    ..restored.clone()
+                })
+                .unwrap(),
+                json_value(expected).unwrap()
+            );
+            assert!(restored.revision.0 > expected.revision.0);
+        }
+        let recovery = discover_batch_recovery(
+            &reopened,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            recovery.latest_propagation.unwrap().undo_state,
+            RecoveredUndoState::Undone { undo_operation_id } if undo_operation_id == undo_id
+        ));
+    }
+
+    #[test]
+    fn grid_preflights_later_group_conflicts_and_raw_donor_source() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let request = grid_request(&fixture, OperationId(Uuid::new_v4()));
+        let before_b = snapshot(&db, fixture.base.target_b);
+        let before_y = snapshot(&db, fixture.target_y);
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET edit_revision=4 WHERE id=?",
+                [fixture.target_y.to_string()],
+            )
+            .unwrap();
+        match apply_grid_propagation_batch(&db, &request).unwrap() {
+            ApplyOutcome::Conflict { entity_ids } => assert_eq!(entity_ids, vec![fixture.target_y]),
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.base.target_b)).unwrap(),
+            json_value(&before_b).unwrap()
+        );
+        assert_eq!(snapshot(&db, fixture.target_y).target, before_y.target);
+
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET edit_revision=3 WHERE id=?",
+                [fixture.donor_x.to_string()],
+            )
+            .unwrap();
+        match apply_grid_propagation_batch(
+            &db,
+            &grid_request(&fixture, OperationId(Uuid::new_v4())),
+        )
+        .unwrap()
+        {
+            ApplyOutcome::Conflict { entity_ids } => assert_eq!(entity_ids, vec![fixture.donor_x]),
+            other => panic!("expected donor conflict, got {other:?}"),
+        }
+        assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+        assert!(snapshot(&db, fixture.target_y).target.is_empty());
+
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET source='Repeated source changed' WHERE id=?",
+                [fixture.base.donor.to_string()],
+            )
+            .unwrap();
+        let operation_id = OperationId(Uuid::new_v4());
+        assert_rejected(
+            apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id)).unwrap(),
+            "donor_source_changed",
+        );
+        assert_eq!(row_count(&db, "operation_changes", operation_id), 0);
+        assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+        assert!(snapshot(&db, fixture.target_y).target.is_empty());
+    }
+
+    #[test]
+    fn grid_rejects_duplicate_cross_role_lock_nonempty_and_scope_inputs() {
+        let cases: Vec<(
+            &str,
+            Box<dyn Fn(&mut GridPropagationRequest, &GridFixture, &Database)>,
+        )> = vec![
+            (
+                "empty_grid",
+                Box::new(|request, _, _| request.groups.clear()),
+            ),
+            (
+                "empty_group",
+                Box::new(|request, _, _| request.groups[0].targets.clear()),
+            ),
+            (
+                "duplicate_donor",
+                Box::new(|request, _, _| {
+                    request.groups[1].donor_segment_id = request.groups[0].donor_segment_id
+                }),
+            ),
+            (
+                "duplicate_source_group",
+                Box::new(|request, _, _| {
+                    request.groups[1].donor_expected_source = " repeated SOURCE ".to_string()
+                }),
+            ),
+            (
+                "duplicate_target",
+                Box::new(|request, _, _| {
+                    request.groups[1].targets[0].segment_id =
+                        request.groups[0].targets[0].segment_id
+                }),
+            ),
+            (
+                "donor_is_target",
+                Box::new(|request, fixture, _| {
+                    request.groups[1].targets[0].segment_id = fixture.base.donor
+                }),
+            ),
+            (
+                "donor_locked",
+                Box::new(|_, fixture, db| {
+                    db.get()
+                        .unwrap()
+                        .execute(
+                            "UPDATE segments SET locked=1 WHERE id=?",
+                            [fixture.donor_x.to_string()],
+                        )
+                        .unwrap();
+                }),
+            ),
+            (
+                "segment_locked",
+                Box::new(|_, fixture, db| {
+                    db.get()
+                        .unwrap()
+                        .execute(
+                            "UPDATE segments SET locked=1 WHERE id=?",
+                            [fixture.target_y.to_string()],
+                        )
+                        .unwrap();
+                }),
+            ),
+            (
+                "target_not_empty",
+                Box::new(|_, fixture, db| {
+                    db.get()
+                        .unwrap()
+                        .execute(
+                            "UPDATE segments SET target='late' WHERE id=?",
+                            [fixture.target_y.to_string()],
+                        )
+                        .unwrap();
+                }),
+            ),
+            (
+                "target_scope_mismatch",
+                Box::new(|request, _, _| request.groups[1].targets[0].file_id = Uuid::new_v4()),
+            ),
+        ];
+        for (code, mutate) in cases {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            let operation_id = OperationId(Uuid::new_v4());
+            let mut request = grid_request(&fixture, operation_id);
+            mutate(&mut request, &fixture, &db);
+            assert_rejected(apply_grid_propagation_batch(&db, &request).unwrap(), code);
+            assert_eq!(
+                row_count(&db, "operation_changes", operation_id),
+                0,
+                "{code}"
+            );
+            assert!(
+                snapshot(&db, fixture.base.target_b).target.is_empty(),
+                "{code}"
+            );
+            if code != "target_not_empty" {
+                assert!(snapshot(&db, fixture.target_y).target.is_empty(), "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_schema_one_normalization_preserves_unicode_mismatch_boundaries() {
+        for (donor_source, target_source) in [("Straße", "STRASSE"), ("é", "e\u{301}")] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            db.get()
+                .unwrap()
+                .execute(
+                    "UPDATE segments SET source=? WHERE id=?",
+                    params![donor_source, fixture.base.donor.to_string()],
+                )
+                .unwrap();
+            db.get()
+                .unwrap()
+                .execute(
+                    "UPDATE segments SET source=? WHERE id=?",
+                    params![target_source, fixture.base.target_b.to_string()],
+                )
+                .unwrap();
+            let operation_id = OperationId(Uuid::new_v4());
+            let mut request = grid_request(&fixture, operation_id);
+            request.groups[0].donor_expected_source = donor_source.to_string();
+            assert_rejected(
+                apply_grid_propagation_batch(&db, &request).unwrap(),
+                "source_mismatch",
+            );
+            assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+            assert!(snapshot(&db, fixture.target_y).target.is_empty());
+            assert_eq!(row_count(&db, "operation_changes", operation_id), 0);
+        }
+    }
+
+    #[test]
+    fn grid_rejects_forged_file_parent_identity_without_writes() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let other_project = Uuid::new_v4();
+        let forged_file = Uuid::new_v4();
+        let before_y = snapshot(&db, fixture.target_y);
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Other','en','fr','.','{}')",
+            [other_project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files (id,project_id,filename,format,relative_path)
+             VALUES (?,?,'forged.xlf','xliff','forged.xlf')",
+            params![forged_file.to_string(), other_project.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE segments SET file_id=? WHERE id=?",
+            params![forged_file.to_string(), fixture.target_y.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let operation_id = OperationId(Uuid::new_v4());
+        let mut request = grid_request(&fixture, operation_id);
+        request.groups[1].targets[0].file_id = forged_file;
+        assert_rejected(
+            apply_grid_propagation_batch(&db, &request).unwrap(),
+            "target_scope_mismatch",
+        );
+        assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.target_y)).unwrap(),
+            json_value(&before_y).unwrap()
+        );
+        assert_eq!(row_count(&db, "operation_changes", operation_id), 0);
+    }
+
+    #[test]
+    fn completion_failure_rolls_back_grid_and_leaves_exact_pending_dispatch() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request = grid_request(&fixture, operation_id);
+        db.get().unwrap().execute_batch(
+            "CREATE TRIGGER fail_dispatch_completion BEFORE UPDATE OF state ON operation_dispatches
+             WHEN OLD.operation_id = NEW.operation_id BEGIN SELECT RAISE(ABORT, 'completion failure'); END;",
+        ).unwrap();
+        assert!(apply_grid_propagation_batch(&db, &request).is_err());
+        assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+        assert!(snapshot(&db, fixture.base.target_c).target.is_empty());
+        assert!(snapshot(&db, fixture.target_y).target.is_empty());
+        assert_eq!(operation_count(&db, operation_id), 0);
+        assert_eq!(row_count(&db, "operation_changes", operation_id), 0);
+        let dispatch = OperationRepository::new(&db.get().unwrap())
+            .find_dispatch(operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatch.state, "pending");
+        assert!(dispatch.completed_at.is_none());
+    }
+
+    #[test]
+    fn discovery_resume_and_ack_use_exact_durable_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("grid-recovery.db");
+        let db = Database::new(path.clone()).unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request = grid_request(&fixture, operation_id);
+        let canonical = CanonicalGridRequest {
+            request_schema: GRID_REQUEST_SCHEMA,
+            kind: GRID_OPERATION_KIND.to_string(),
+            actor_id: request.actor_id.clone(),
+            project_id: request.project_id,
+            scope_file_id: request.scope_file_id,
+            groups: request.groups.clone(),
+        };
+        let operation = operation_envelope(
+            operation_id,
+            request.actor_id.clone(),
+            GRID_OPERATION_KIND,
+            GRID_REQUEST_SCHEMA,
+            serde_json::to_string(&canonical).unwrap(),
+        );
+        assert!(stage_operation(
+            &db,
+            request.project_id,
+            &operation,
+            &CanonicalKnownRequest::Grid(canonical)
+        )
+        .unwrap()
+        .is_none());
+        drop(db);
+        let reopened = Database::new(path.clone()).unwrap();
+        let scope = DiscoverBatchRecoveryRequest {
+            project_id: fixture.base.project,
+            actor_id: actor("desktop:local"),
+        };
+        let pending = discover_batch_recovery(&reopened, &scope).unwrap();
+        assert!(
+            matches!(pending.unacknowledged.as_slice(), [RecoverableBatchOperation::Pending { operation_id: id, .. }] if *id == operation_id)
+        );
+
+        let first = resume_batch_operation(
+            &reopened,
+            &ResumeBatchOperationRequest {
+                operation_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        drop(reopened);
+        let after_lost_response = Database::new(path).unwrap();
+        let completed = discover_batch_recovery(&after_lost_response, &scope).unwrap();
+        assert!(
+            matches!(completed.unacknowledged.as_slice(), [RecoverableBatchOperation::Completed { operation_id: id, outcome, .. }] if *id == operation_id && json_value(outcome).unwrap() == json_value(&first).unwrap())
+        );
+        let ack_request = AcknowledgeBatchOperationRequest {
+            operation_id,
+            project_id: fixture.base.project,
+            actor_id: actor("desktop:local"),
+        };
+        let first_ack = acknowledge_batch_operation(&after_lost_response, &ack_request).unwrap();
+        let second_ack = acknowledge_batch_operation(&after_lost_response, &ack_request).unwrap();
+        assert_eq!(first_ack.acknowledged_at, second_ack.acknowledged_at);
+        assert!(discover_batch_recovery(&after_lost_response, &scope)
+            .unwrap()
+            .unacknowledged
+            .is_empty());
+    }
+
+    #[test]
+    fn grid_reorder_changes_canonical_identity_and_target_edit_blocks_whole_undo() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request = grid_request(&fixture, operation_id);
+        applied(apply_grid_propagation_batch(&db, &request).unwrap());
+        let mut reordered = request.clone();
+        reordered.groups.reverse();
+        assert_rejected(
+            apply_grid_propagation_batch(&db, &reordered).unwrap(),
+            "operation_id_reused",
+        );
+        let mut target_reordered = request.clone();
+        target_reordered.groups[0].targets.reverse();
+        assert_rejected(
+            apply_grid_propagation_batch(&db, &target_reordered).unwrap(),
+            "operation_id_reused",
+        );
+
+        let b_after = snapshot(&db, fixture.base.target_b);
+        let y_after = snapshot(&db, fixture.target_y);
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET target='later', edit_revision=edit_revision+1 WHERE id=?",
+                [fixture.target_y.to_string()],
+            )
+            .unwrap();
+        let outcome = undo_segment_batch(
+            &db,
+            &UndoSegmentBatchRequest {
+                operation_id: OperationId(Uuid::new_v4()),
+                actor_id: actor("desktop:local"),
+                project_id: fixture.base.project,
+                original_operation_id: operation_id,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(outcome, ApplyOutcome::Conflict { ref entity_ids } if entity_ids == &vec![fixture.target_y])
+        );
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.base.target_b)).unwrap(),
+            json_value(&b_after).unwrap()
+        );
+        assert_ne!(
+            json_value(&snapshot(&db, fixture.target_y)).unwrap(),
+            json_value(&y_after).unwrap()
+        );
+    }
+
+    #[test]
+    fn grid_history_failure_and_zero_row_completion_leave_no_prefix() {
+        for trigger in [
+            "CREATE TRIGGER fail_grid_history BEFORE INSERT ON operation_changes
+             WHEN NEW.ordinal=2 BEGIN SELECT RAISE(ABORT, 'history failure'); END;",
+            "CREATE TRIGGER remove_pending_before_completion BEFORE UPDATE OF state ON operation_dispatches
+             WHEN OLD.state='pending' BEGIN DELETE FROM operation_dispatches WHERE operation_id=OLD.operation_id; END;",
+            "CREATE TRIGGER remove_terminal_before_completion AFTER INSERT ON operations
+             BEGIN DELETE FROM operations WHERE id=NEW.id; END;",
+        ] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            let operation_id = OperationId(Uuid::new_v4());
+            db.get().unwrap().execute_batch(trigger).unwrap();
+            assert!(apply_grid_propagation_batch(
+                &db,
+                &grid_request(&fixture, operation_id)
+            )
+            .is_err());
+            assert!(snapshot(&db, fixture.base.target_b).target.is_empty());
+            assert!(snapshot(&db, fixture.base.target_c).target.is_empty());
+            assert!(snapshot(&db, fixture.target_y).target.is_empty());
+            assert_eq!(operation_count(&db, operation_id), 0);
+            assert_eq!(row_count(&db, "operation_changes", operation_id), 0);
+            assert_eq!(
+                OperationRepository::new(&db.get().unwrap())
+                    .find_dispatch(operation_id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                "pending"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_outcomes_complete_dispatch_and_pending_ack_is_denied() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let applied_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&fixture, applied_id)).unwrap());
+
+        let rejected_id = OperationId(Uuid::new_v4());
+        let mut rejected_request = grid_request(&fixture, rejected_id);
+        rejected_request.groups.clear();
+        assert_rejected(
+            apply_grid_propagation_batch(&db, &rejected_request).unwrap(),
+            "empty_grid",
+        );
+
+        let conflict_id = OperationId(Uuid::new_v4());
+        let mut conflict_request = grid_request(&fixture, conflict_id);
+        conflict_request.groups[0].targets[0].expected_revision = RevisionToken(999);
+        assert!(matches!(
+            apply_grid_propagation_batch(&db, &conflict_request).unwrap(),
+            ApplyOutcome::Conflict { .. }
+        ));
+
+        let pending_id = OperationId(Uuid::new_v4());
+        let pending_request = grid_request(&fixture, pending_id);
+        let canonical = CanonicalGridRequest {
+            request_schema: GRID_REQUEST_SCHEMA,
+            kind: GRID_OPERATION_KIND.to_string(),
+            actor_id: pending_request.actor_id.clone(),
+            project_id: pending_request.project_id,
+            scope_file_id: pending_request.scope_file_id,
+            groups: pending_request.groups.clone(),
+        };
+        let operation = operation_envelope(
+            pending_id,
+            pending_request.actor_id.clone(),
+            GRID_OPERATION_KIND,
+            GRID_REQUEST_SCHEMA,
+            serde_json::to_string(&canonical).unwrap(),
+        );
+        stage_operation(
+            &db,
+            pending_request.project_id,
+            &operation,
+            &CanonicalKnownRequest::Grid(canonical),
+        )
+        .unwrap();
+
+        let conn = db.get().unwrap();
+        let repo = OperationRepository::new(&conn);
+        assert_eq!(
+            repo.find_dispatch(applied_id).unwrap().unwrap().state,
+            "completed"
+        );
+        assert_eq!(
+            repo.find_dispatch(rejected_id).unwrap().unwrap().state,
+            "completed"
+        );
+        assert_eq!(
+            repo.find_dispatch(conflict_id).unwrap().unwrap().state,
+            "completed"
+        );
+        assert_eq!(
+            repo.find_dispatch(pending_id).unwrap().unwrap().state,
+            "pending"
+        );
+        drop(conn);
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id: pending_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn explicit_legacy_marker_allows_exact_replay_and_undo_but_not_ack() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request = grid_request(&fixture, operation_id);
+        let first = apply_grid_propagation_batch(&db, &request).unwrap();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "DELETE FROM operation_dispatches WHERE operation_id=?",
+            [operation_id.0.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operation_dispatch_legacy(operation_id) VALUES(?)",
+            [operation_id.0.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        let replay = apply_grid_propagation_batch(&db, &request).unwrap();
+        assert_eq!(json_value(&replay).unwrap(), json_value(&first).unwrap());
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        let discovered = discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        assert!(discovered.unacknowledged.is_empty());
+        assert_eq!(
+            discovered.latest_propagation.unwrap().operation_id,
+            operation_id
+        );
+        applied(
+            undo_segment_batch(
+                &db,
+                &UndoSegmentBatchRequest {
+                    operation_id: OperationId(Uuid::new_v4()),
+                    actor_id: actor("desktop:local"),
+                    project_id: fixture.base.project,
+                    original_operation_id: operation_id,
+                },
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn unknown_dispatch_is_visible_but_never_resumed_or_acknowledged() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let completed_id = OperationId(Uuid::new_v4());
+        let json = r#"{"project_id":"opaque"}"#;
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO operation_dispatches
+                 (operation_id,project_id,kind,actor_id,request_schema,request_sha256,
+                  request_json,state,created_at,completed_at,acknowledged_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL)",
+                params![
+                    operation_id.0.to_string(),
+                    fixture.base.project.to_string(),
+                    "future_batch_kind",
+                    "desktop:local",
+                    7,
+                    sha256(json),
+                    json,
+                    "pending",
+                    chrono::Utc::now().to_rfc3339(),
+                ],
+            )
+            .unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let future_hash = sha256(json);
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO operation_dispatches
+             (operation_id,project_id,kind,actor_id,request_schema,request_sha256,
+              request_json,state,created_at,completed_at,acknowledged_at)
+             VALUES (?,?,?,?,?,?,?,'completed',?,?,NULL)",
+            params![
+                completed_id.0.to_string(),
+                fixture.base.project.to_string(),
+                GRID_OPERATION_KIND,
+                "desktop:local",
+                2,
+                future_hash,
+                json,
+                now,
+                now,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operations
+             (id,kind,actor_id,request_schema,request_sha256,request_json,outcome_json,
+              created_at,committed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![
+                completed_id.0.to_string(),
+                GRID_OPERATION_KIND,
+                "desktop:local",
+                2,
+                future_hash,
+                json,
+                r#"{"future":true}"#,
+                now,
+                now,
+            ],
+        )
+        .unwrap();
+        drop(conn);
+        let discovered = discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        assert_eq!(discovered.unacknowledged.len(), 2);
+        assert!(discovered.unacknowledged.iter().any(|record| matches!(
+            record,
+            RecoverableBatchOperation::Unsupported {
+                operation_id: id,
+                kind,
+                request_schema: 7
+            } if *id == operation_id && kind == "future_batch_kind"
+        )));
+        assert!(discovered.unacknowledged.iter().any(|record| matches!(
+            record,
+            RecoverableBatchOperation::Unsupported {
+                operation_id: id,
+                kind,
+                request_schema: 2
+            } if *id == completed_id && kind == GRID_OPERATION_KIND
+        )));
+        let replay = ResumeBatchOperationRequest {
+            operation_id,
+            project_id: fixture.base.project,
+            actor_id: actor("desktop:local"),
+        };
+        assert!(resume_batch_operation(&db, &replay).is_err());
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        assert!(resume_batch_operation(
+            &db,
+            &ResumeBatchOperationRequest {
+                operation_id: completed_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id: completed_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        assert_eq!(operation_count(&db, operation_id), 0);
+    }
+
+    #[test]
+    fn acknowledgement_rejects_corrupt_terminal_receipt_history_and_dispatch() {
+        for mutation in ["receipt", "history", "dispatch"] {
+            let db = Database::in_memory().unwrap();
+            let fixture = seed_grid(&db);
+            let operation_id = OperationId(Uuid::new_v4());
+            applied(
+                apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id)).unwrap(),
+            );
+            match mutation {
+                "receipt" => rewrite_outcome(&db, operation_id, |value| {
+                    value["applied"]["value"]["changes"][0]["after"]["target"] =
+                        serde_json::json!("corrupt");
+                }),
+                "history" => {
+                    db.get()
+                        .unwrap()
+                        .execute(
+                            "DELETE FROM operation_changes WHERE operation_id=? AND ordinal=1",
+                            [operation_id.0.to_string()],
+                        )
+                        .unwrap();
+                }
+                "dispatch" => {
+                    db.get()
+                        .unwrap()
+                        .execute(
+                            "UPDATE operation_dispatches SET request_sha256='corrupt' WHERE operation_id=?",
+                            [operation_id.0.to_string()],
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                acknowledge_batch_operation(
+                    &db,
+                    &AcknowledgeBatchOperationRequest {
+                        operation_id,
+                        project_id: fixture.base.project,
+                        actor_id: actor("desktop:local"),
+                    },
+                )
+                .is_err(),
+                "{mutation}"
+            );
+            let acknowledged: Option<String> = db
+                .get()
+                .unwrap()
+                .query_row(
+                    "SELECT acknowledged_at FROM operation_dispatches WHERE operation_id=?",
+                    [operation_id.0.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(acknowledged.is_none(), "{mutation}");
+        }
+    }
+
+    #[test]
+    fn post_v9_missing_dispatch_fails_replay_discovery_ack_and_undo() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        let request = grid_request(&fixture, operation_id);
+        applied(apply_grid_propagation_batch(&db, &request).unwrap());
+        let propagated = snapshot(&db, fixture.base.target_b);
+        db.get()
+            .unwrap()
+            .execute(
+                "DELETE FROM operation_dispatches WHERE operation_id=?",
+                [operation_id.0.to_string()],
+            )
+            .unwrap();
+
+        assert!(apply_grid_propagation_batch(&db, &request).is_err());
+        let scope = DiscoverBatchRecoveryRequest {
+            project_id: fixture.base.project,
+            actor_id: actor("desktop:local"),
+        };
+        assert!(discover_batch_recovery(&db, &scope).is_err());
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        assert!(undo_segment_batch(
+            &db,
+            &UndoSegmentBatchRequest {
+                operation_id: OperationId(Uuid::new_v4()),
+                actor_id: actor("desktop:local"),
+                project_id: fixture.base.project,
+                original_operation_id: operation_id,
+            }
+        )
+        .is_err());
+        assert_eq!(
+            json_value(&snapshot(&db, fixture.base.target_b)).unwrap(),
+            json_value(&propagated).unwrap()
+        );
+    }
+
+    #[test]
+    fn discovery_isolates_other_actor_and_project_history() {
+        let db = Database::in_memory().unwrap();
+        let local = seed_grid(&db);
+        let local_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&local, local_id)).unwrap());
+
+        let other_project = seed_grid(&db);
+        let other_project_id = OperationId(Uuid::new_v4());
+        applied(
+            apply_grid_propagation_batch(&db, &grid_request(&other_project, other_project_id))
+                .unwrap(),
+        );
+
+        let foreign = seed_grid(&db);
+        let foreign_id = OperationId(Uuid::new_v4());
+        let mut foreign_request = grid_request(&foreign, foreign_id);
+        foreign_request.actor_id = actor("desktop:foreign");
+        applied(apply_grid_propagation_batch(&db, &foreign_request).unwrap());
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE operations SET request_json='not json' WHERE id=?",
+                [foreign_id.0.to_string()],
+            )
+            .unwrap();
+
+        let recovery = discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: local.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        assert_eq!(recovery.latest_propagation.unwrap().operation_id, local_id);
+        assert!(recovery.unacknowledged.iter().all(|record| match record {
+            RecoverableBatchOperation::Pending { operation_id, .. }
+            | RecoverableBatchOperation::Completed { operation_id, .. }
+            | RecoverableBatchOperation::Unsupported { operation_id, .. } => {
+                *operation_id != foreign_id && *operation_id != other_project_id
+            }
+        }));
+    }
+
+    #[test]
+    fn independent_connections_stage_one_exact_identity() {
+        use std::sync::{Arc, Barrier};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("concurrent-dispatch.db");
+        let db = Database::new(path.clone()).unwrap();
+        let fixture = seed_grid(&db);
+        let request = grid_request(&fixture, OperationId(Uuid::new_v4()));
+        drop(db);
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let path = path.clone();
+            let request = request.clone();
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                let db = Database::new(path).unwrap();
+                let canonical = CanonicalGridRequest {
+                    request_schema: GRID_REQUEST_SCHEMA,
+                    kind: GRID_OPERATION_KIND.to_string(),
+                    actor_id: request.actor_id.clone(),
+                    project_id: request.project_id,
+                    scope_file_id: request.scope_file_id,
+                    groups: request.groups.clone(),
+                };
+                let operation = operation_envelope(
+                    request.operation_id,
+                    request.actor_id.clone(),
+                    GRID_OPERATION_KIND,
+                    GRID_REQUEST_SCHEMA,
+                    serde_json::to_string(&canonical).unwrap(),
+                );
+                barrier.wait();
+                stage_operation(
+                    &db,
+                    request.project_id,
+                    &operation,
+                    &CanonicalKnownRequest::Grid(canonical),
+                )
+                .unwrap()
+            }));
+        }
+        assert!(workers
+            .into_iter()
+            .all(|worker| worker.join().unwrap().is_none()));
+        let db = Database::new(path).unwrap();
+        let count: i64 = db
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM operation_dispatches WHERE operation_id=?",
+                [request.operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let mut changed = request.clone();
+        changed.groups.reverse();
+        let canonical = CanonicalGridRequest {
+            request_schema: GRID_REQUEST_SCHEMA,
+            kind: GRID_OPERATION_KIND.to_string(),
+            actor_id: changed.actor_id.clone(),
+            project_id: changed.project_id,
+            scope_file_id: changed.scope_file_id,
+            groups: changed.groups.clone(),
+        };
+        let operation = operation_envelope(
+            changed.operation_id,
+            changed.actor_id.clone(),
+            GRID_OPERATION_KIND,
+            GRID_REQUEST_SCHEMA,
+            serde_json::to_string(&canonical).unwrap(),
+        );
+        assert_rejected(
+            stage_operation(
+                &db,
+                changed.project_id,
+                &operation,
+                &CanonicalKnownRequest::Grid(canonical),
+            )
+            .unwrap()
+            .unwrap(),
+            "operation_id_reused",
+        );
     }
 }
