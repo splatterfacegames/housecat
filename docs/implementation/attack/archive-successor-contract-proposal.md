@@ -134,7 +134,8 @@ files or manifest-driven arbitrary table/column names are allowed.
 
 The successor includes the inventory's **29 project-content tables**, plus
 candidate logical archive relations `preserved_documents`, `asset_versions`,
-and `operation_project_provenance`. These logical member names do not allocate
+`operation_project_provenance`, `draft_source_contexts`, `asset_owner_events`,
+and `asset_retention_references`. These logical member names do not allocate
 physical DB tables. Root must freeze a lossless storage-to-archive mapping for
 them; an implementation cannot serialize a partial in-memory approximation.
 
@@ -230,6 +231,9 @@ history, source epoch, draft, read lease or backup lease still requires it.
 The final storage packet must implement these retention references, not merely
 add a `historical` boolean to orphan paths. Existing history without preserved
 artifact references remains exact existing history; never fabricate old epochs.
+For ordinary source/avatar generations, the source manifest requirement means
+their exact retained owner event and catalog proof below; do not require a DOCX
+manifest for a PNG or plain source file.
 
 Provenance `classification` is exactly `{kind:"project",project_id:UUID}` or
 `{kind:"workspace_unscoped"}`; the latter is not a P project member. Origins are
@@ -384,6 +388,222 @@ fixtures and an independent expected inventory before the public preservation
 cutover. This proposal does not claim that the currently missing historical
 reference sidecars or retained-manifest verifier already exist.
 
+### Draft identity and generation are independent source witnesses
+
+An operation sidecar cannot bind a draft. `pending_operation_id` may be NULL,
+and a pending operation for generation 7 does not bind the latest generation 8.
+Proposed exact additional archive relation:
+
+```text
+draft_source_contexts row {
+  client_id, project_id, segment_id, generation,
+  file_id, base_revision, latest_target, latest_target_present,
+  binding, captured_at
+}
+binding =
+  { kind: "plain", source: AssetKey }
+  | { kind: "preserved", reference: PreservedReference }
+  | { kind: "legacy_unbound", evidence: [EvidenceReference] }
+AssetKey = { owner_table, owner_row_id, kind, generation }
+```
+
+The primary identity is exactly `(client_id,project_id,segment_id,generation)`;
+`client_id` uses the existing draft client's exact codec, not a newly invented
+UUID conversion. Other IDs are canonical UUIDs; generation/base revision use
+the draft model's nonnegative integer domain; text/presence use the successor
+pair codec. Every field is required, with no NULL defaults. `captured_at` is an
+RFC3339 UTC provenance timestamp, never binding evidence by itself.
+`EvidenceReference` is the evidence-reference object already defined above;
+legacy evidence must be nonempty and meet the same proven-lineage requirement.
+A plain binding's asset must be that file's positively owned ordinary source
+generation; a preserved reference must identify exactly this project/file/unit,
+with `phase:"before"` and exactly `[segment_id]`. No operation/outcome hash is
+required to express a draft that has never been staged as an operation.
+
+This immutable row is written atomically with initial draft persistence and
+every new generation, after checking the actual segment/file binding in that
+transaction. For the current draft, compare all four key components,
+`base_revision`, exact latest target bytes and presence to its context. Changing
+any of those values requires a new generation/context; a state/error/pending
+acknowledgement update alone does not rewrite the existing context. Existing
+V1/V2 request, outcome and pending-request strings remain byte-identical.
+Retained keys cannot be recycled after deletion: recreating a draft under the
+same client/project/segment uses a generation greater than every retained one,
+or the existing client lifecycle supplies a fresh client identity. Equal keys
+are accepted only as exact idempotent context replays. Never overwrite an old
+context to accommodate a reset generation counter.
+
+Retain each context while it is the latest persisted draft generation, a pending
+generation, or referenced by retained operation/conversion/deletion history.
+The corresponding asset references and owner evidence are retained for the same
+lifetime. A draft may therefore need two contexts: the current generation and
+the older pending generation. Check the latter against `pending_generation` and
+the exact decoded pending request, and, when present, its operation provenance;
+compare target/base/source witnesses using that request kind's typed decoder.
+Do not demand the current draft text match the older pending request. A dangling
+pending ID remains an unresolved draft under the existing recovery contract;
+it still needs its independently captured source context, without synthesizing
+an operation or dispatch.
+
+Source conversion retains the old context and writes any rebased replacement
+as a new generation under the new epoch. It must never rebind old target bytes
+silently. An unrebasable old draft remains retained and explicitly unavailable
+for application until the format's conversion/recovery workflow resolves it.
+Deleting its file/segment must preserve every retained context and its source
+asset/owner evidence before the live FK cascade runs. If current draft rows are
+removed by existing deletion semantics, retained conversion/deletion history
+still selects the immutable contexts; restore does not invent live draft or
+segment rows for those historical contexts. New retention records must not have
+cascade-to-live-owner foreign keys that erase this evidence.
+
+Extraction unions (a) the latest key of every selected live draft, (b) each
+non-NULL pending-generation key, and (c) keys positively referenced by selected
+retained histories. It resolves each exact key once, then joins its binding to
+the exact catalog version/source manifest. A current-file lookup is only a
+consistency check for a still-current binding, never a replacement for a missing
+context. Missing, duplicate, cross-project, wrong-generation or conflicting
+context fails `archive_draft_context_unavailable`. Pre-cutover drafts require
+verified migration/adoption evidence; no implicit `legacy_unbound` default.
+
+Executable counterexamples use client C, project P, file F and unit S: persist
+generation 7 under E1/G1, then retain pending operation O7 and persist generation
+8 under E2/G2. Archive must include both exact contexts and both originals.
+Run separately with no pending operation at all on generation 8: E2/G2 remains
+mandatory. Remove context 8, substitute context 7, change only generation 8's
+presence, or replace its source reference with current E3/G3: each must fail
+before publication even when all target strings are empty. Convert/delete F
+after retaining context 7 in history: it and E1/G1 must survive without a live F.
+Restore/reopen compares the exact contexts, pending request bytes and independent
+expected asset set, then asserts no old draft was silently applied to E2/E3.
+
+### Ordinary historical source/avatar retention has a concrete proof codec
+
+An `asset_versions.role` or `owner_project_id` alone is not ownership/retention
+proof. The following two additional proposed logical relations retain the
+actual source of that claim, including deleted ordinary file/card owners:
+
+```text
+asset_owner_events row {
+  event_id, project_id, owner_table, owner_row_id, sequence, previous_event_id,
+  action, before_row, after_row, before_asset, after_asset,
+  project_witness, retained_draft_keys, recorded_at, evidence_origin, evidence
+}
+asset_retention_references row {
+  reference_id, project_id, asset, owner_event_id, anchor
+}
+anchor =
+  { kind: "owner_event", event_id, phase: "before" | "after" }
+  | { kind: "draft", client_id, project_id, segment_id, generation }
+```
+
+`asset` is exactly `AssetKey`. `before_asset`/`after_asset` are AssetKey or NULL
+for actual nonexistence. `owner_table` is exactly `project_files` or
+`character_cards`; kind is respectively `project_file_source` or
+`character_card_avatar`. UUID IDs and nonnegative integer `sequence` are strict.
+`previous_event_id` is NULL only for the initial event. `action` is exactly
+`adopt`, `attach`, `replace`, `remove_asset`, `delete`, `share`, or `update`;
+`recorded_at` is RFC3339 UTC.
+`before_row`/`after_row` are exact typed row objects from the fixed column appendix
+or NULL for actual nonexistence; embedded JSON fields remain raw TEXT strings.
+No minimal `{id,project_id}` pseudo-row substitutes for the captured owner row.
+`retained_draft_keys` contains duplicate-free exact draft context keys; `evidence`
+contains the existing exact evidence-reference objects. `evidence_origin` is
+`service`, `verified_legacy_evidence`, or `operator_attestation`, with empty
+evidence permitted only for a verified service transaction. Legacy repair must
+meet the existing evidence/attestation rules; an attestation is never described
+as independently recovered source identity. All fields are present.
+
+`project_witness` is exactly one of:
+`{kind:"direct",project_id}` or
+`{kind:"shared_card",project_id,link:{project_id,character_card_id},
+before_present:bool,after_present:bool}`.
+A direct witness must equal the captured non-NULL owner row's `project_id`.
+A shared-card witness must match a captured actual `project_character_cards`
+membership in the same transaction; it is invalid for project files. Its project
+must equal this event's `project_id`. Events are per project/owner, so P's member
+contains its actual P witness and no other projects' membership lists. The share
+row proves historical P access to this card, not
+ownership of Q's other rows. Current shared-card reconciliation retains the
+existing inventory rules. Historical owner snapshots are evidence members,
+never instructions to insert a phantom live owner or Q project.
+Membership booleans record the actual before/after link state, with at least
+one true. A new share is false/true, revocation true/false, and continuing access
+true/true. After revocation, retain P's prior evidence/assets but capture no
+new private card changes for P unless a later actual grant starts a new share
+event. Such a later grant records the newly visible state without importing
+the intervening Q-only history; it is the only allowed discontinuity of that
+project's owner-row chain and must follow a recorded revocation.
+
+Under the asset catalog exclusive lease and one DB transaction, a producer
+checks the live owner and its current committed asset, captures the complete
+before row, performs the owner/version switch or deletion, captures the after
+row, and appends the event and its retention references. `replace` requires
+distinct old/new generations and non-NULL before/after rows; `delete` requires
+the actual before row and NULL after row/asset; `adopt` records the actual initial
+owner and stable adopted bytes; `share` records the validated membership change
+without inventing a new asset generation. Capture before evidence prior to any
+ON DELETE cascade. `attach` has an existing owner, NULL before asset and a new
+after generation; `remove_asset` retains the owner, has a real before asset and
+NULL after asset (for example clearing an avatar). Both record complete before/
+after owner rows. `adopt` may initialize a pre-catalog live owner's first chain
+only with verified stable-read evidence; it never invents a deleted predecessor.
+`previous_event_id` forms the single per-project/owner acyclic chain;
+consecutive before/after states agree exactly except for explicitly recorded
+non-asset owner edits, which must be represented by an intervening `update`
+event. An `update` keeps the asset identity fixed and records only the actual
+changed owner row. A newly shared P chain starts from the actual authorized
+card/source state at sharing; do not pull Q's pre-share event chain into P.
+
+Every current ordinary asset needs a retained adoption/transition event and a
+reference anchored to its `after` phase, validated also against its live owner.
+Every replaced or deleted generation is retained by a `before` reference to that
+event for each proved project, with the full prior event chain. This contract
+retains those historical events/assets for complete history; no implicit GC or
+role change drops them. An additional ordinary-asset draft anchor must resolve
+the exact immutable plain draft context and select its same AssetKey. These are
+the only two admitted anchor variants for this relation. Preserved originals
+remain selected by their separately defined document/draft/operation contexts.
+All ordinary generations retained by owner transitions remain in full project
+closure regardless of whether a generic V1/V2 receipt names a source generation;
+do not invent an operation or document association to justify including them.
+Adding another reference-bearing producer requires an explicit codec extension
+before use, while every existing ordinary generation stays retained here.
+Relation identity is `reference_id`, with an alternate unique key over the full
+`(project_id,asset,owner_event_id,anchor)` typed tuple. Derive required owner-event
+references independently from every non-NULL before/after asset in each retained
+event; require exactly one matching reference for each such phase. An asset's
+old `after` reference cannot hide a missing deletion `before` reference. Extra
+references require one of the explicitly validated typed anchors above.
+Sequence starts at zero, increments by one and has exactly one predecessor/
+successor per project/owner; no missing middle event can be normalized away.
+
+Validation starts with selected live owners and retained events whose verified
+project witness is P, traverses previous events and all retained draft/anchor
+keys, and requires the exact keyed catalog version for every referenced asset.
+Compare full owner IDs/kinds/generations, event states, digest/length and project
+witnesses. Each catalog historical version must have at least one validated
+reference; each validated reference must resolve to one asset, including after
+deletion. Reject cycles, forks, missing predecessor/anchor, impossible transitions,
+unwitnessed P membership, and missing bytes. Digests detect inconsistency, not
+authorship; ordinary untrusted archives still undergo the full structural/scope
+validator. Legacy orphan files or catalog entries without events cannot be
+adopted by guessed UUID/path/current owner. Complete project archive fails
+`archive_history_asset_unavailable` until explicit evidence-based repair; the
+lossless workspace path retains their bytes and diagnostics in the meantime.
+
+Concrete ordinary-asset oracle: adopt P's file F with A1 containing literal UTF-8
+`old source`, replace it with A2 containing `new source`, then delete F. Retain
+all three events and both catalog generations, with no live F. P's archive must
+contain both asset members and both before-reference proofs; restore/reopen must
+retain them without recreating F. Repeat for P's card K with two independently
+valid fixture PNG byte arrays, then deletion; preserve both avatars and full
+card rows in the event chain. Repeat with Q's shared card and a witnessed P link:
+include only that card evidence/assets and P witness, never Q's project/history.
+Delete one predecessor, change the source/card ID, forge P membership, drop the
+historical reference, or keep only a role flag: each mutation rejects. Removing
+one old file/PNG while leaving a current equal-hash generation also rejects;
+no content-identity substitution and no directory sweep repairs it implicitly.
+
 ## Project history classification and V1 bytes
 
 Run inventory SQL H1-H12 inside the same pinned read snapshot as all content,
@@ -477,8 +697,9 @@ restore-plan projection, not mutation of the original archive.
 
 Backup algorithm:
 
-1. Acquire the cross-process asset catalog shared snapshot lease, then start the
-   DB read snapshot; use this order for every participating writer. Settle or
+1. Acquire/check the shared workspace admission lease defined below, then the
+   cross-process asset catalog shared snapshot lease, then start the DB read
+   snapshot; use this order for every participating writer. Settle or
    reject active restore/adoption journals that affect the captured project.
 2. Compute full content/history/reference closure and capture committed exact
    asset-version descriptors. No mutation or legacy adoption occurs implicitly
@@ -496,8 +717,9 @@ Backup algorithm:
 6. Fsync and publish no-replace, then fsync the destination parent. On failure
    clean only owned temporaries; an existing destination remains byte-identical.
 
-Catalog writers stage create-new generations, fsync/reopen/verify, acquire the
-exclusive catalog lease, and journal the atomic DB-owner/version switch. Keep
+Catalog writers hold admission through their work, stage create-new generations,
+fsync/reopen/verify, acquire the exclusive catalog lease, and journal the atomic
+DB-owner/version switch. Keep
 old generations until all retention/reader leases end. No compliant writer
 rewrites committed bytes in place. External adoption must obtain an enforceable
 stable-read provider lease and same-handle identity/version checks; unavailable
@@ -565,6 +787,116 @@ projection. No renumbering or history merge. Extend composite-key row tracking
 and fingerprint-safe rollback for every included table; reconciled shared rows
 are never rollback-owned rows.
 
+### Cross-process admission and cascade-aware recovery
+
+The preceding transaction is permitted only under a workspace-wide native
+admission barrier. Proposed first implementation deliberately uses one coarse
+cross-process gate for the installation, including shared resources; it does
+not infer that unrelated-project operations are safe during restore. This is
+an implementation boundary to freeze, not a new public command or schema.
+Every supported process, background worker and service entry point must use it.
+An in-process mutex, UI disabled state, or a startup-only journal check is
+insufficient. The packet must implement a crash-released OS lock keyed to the
+canonical installation identity, plus a durable local admission record containing
+`workspace_id`, opaque UUID `ready_epoch`, and a pending restore ID or NULL.
+The record and journal have one transactional durability boundary; their physical
+storage and migration remain root-owned and unallocated here.
+Initial admission-record creation is an explicit installation migration under
+the exclusive gate after checking all pre-existing recovery journals; a normal
+entry point never invents a ready record to bypass missing evidence. The record
+is installation-owned: exclude it from project archive content, preserve it in
+workspace snapshots, and map it through destination-owned recovery rather than
+executing an archived installation's pending/ready state.
+
+Ordinary operations take a shared admission lease **before** reading any project,
+resource, operation ledger, draft or asset, check the durable pending state while
+holding it, and keep the lease through their complete DB/asset use. This includes
+project listing/opening, hydration, search/preview/export/backup, draft save,
+mutation, resume/replay, acknowledgement and shared-card/TM writes. No DB pool or
+cached session grants an exemption. A streaming read retains its lease through
+the stream, or copies all required immutable bytes into independently owned
+memory/staging before releasing it. New user work carries the ready epoch under
+which its owner/selection was admitted; a changed epoch requires rehydration and
+normal ownership/binding checks before retry, never silent acknowledgement.
+
+Restore takes the exclusive admission lease, drains earlier shared leases, then
+the exclusive asset-catalog lease, then the DB transaction. The universal order
+is admission gate, asset catalog lease, DB snapshot/transaction. Update the
+backup/writer ordering above accordingly. No queued acknowledgement or active
+hydration may cross that boundary. In the insertion transaction persist the
+destination-owned journal and pending admission state along with all imported
+rows. Keep both exclusive leases after DB commit, across staging promotion,
+file/parent fsync and complete reopened row/asset verification. Only after that
+verification may a final durable transaction mark the journal complete, clear
+pending admission and replace `ready_epoch` with a fresh UUID. Release leases
+after the final durability barrier. Pending state is never cleared merely because
+the owner process exits or a rename succeeds.
+
+If a process crashes, the OS lock releases but the durable pending state remains.
+Every new or already-running process must check that state inside its admission
+lease, refuse ordinary reads/writes/acks, release the shared lease and route to
+exclusive recovery. It may not read imported rows first and then discover the
+journal. Exactly one recovery owner takes the same exclusive gate/catalog locks,
+validates the journal and staged/promoted bytes, and completes publication or
+safe rollback before publishing a new ready epoch. Missing/malformed/conflicting
+admission/journal evidence fails closed. Only minimal recovery status and explicit
+retry/repair controls are available while blocked; these cannot expose imported
+content or bypass the exclusive recovery path. Do not indefinitely hold a shared
+lease while waiting for recovery, which would deadlock its exclusive acquisition.
+Opening a second window/process, pooled connection or restored provider worker
+does not make partially published data observable or actionable. Recovery status
+and the actual blocked reason remain accessible; a crashed owner is not a
+permanent unrecoverable lock.
+
+Rollback is **graph ownership**, not just a fingerprint on the row being
+deleted. The journal records exact composite identities and complete inserted
+row fingerprints, reconciled/non-owned rows, and the actual FK/trigger cascade
+graph for every registered table. Under the exclusive gate and one IMMEDIATE
+transaction, enumerate the transitive effects of each planned DELETE, including
+ON DELETE CASCADE, SET NULL/DEFAULT and trigger writes. Every affected row must
+be journal-owned, still match its inserted fingerprint, and have no new inbound
+dependent row outside the journal. Recheck the full graph in that transaction
+before any deletion. Reconciled shared rows are never delete/update-owned.
+Delete owned children explicitly in dependency order and recheck parents before
+deletion; do not rely on a parent cascade to dispose of unchecked children.
+Unknown triggers/dependencies or a changed/new dependent cause
+`restore_rollback_conflict`: roll back the cleanup transaction, retain all rows,
+assets and the journal, keep admission blocked, and expose the explicit repair
+path. Partial deletion followed by discovering a conflict is forbidden.
+
+The asset cleanup graph follows the same rule: remove only owned staged/promoted
+generations with unchanged fingerprints and no surviving references/read leases;
+never remove a current or historical asset needed by a preserved conflicting row.
+Restoring an unchanged project_file fingerprint does not authorize deleting a
+changed segment beneath it. This conflict rule is required even though compliant
+writers cannot run through the gate: it covers prior interrupted implementations,
+external damage and fault-injection evidence. No unsupported bypass write is
+silently discarded as an assumed impossible event.
+
+Executable barrier fixture: restore a project with file F, child segment S,
+pending dispatch D and an original asset absent from its final path. Pause after
+the insertion/journal/admission commit, before promotion. From a second process
+and an already-open first-process pool, attempt project list/open, S read/search,
+asset export, target write, draft save, D replay and D acknowledgement. Every
+attempt must wait or return the explicit recovery-blocked result; no restored
+row/text is returned, no request is sent and no DB field or ack timestamp changes.
+Resume promotion and verify files plus row hashes; only after the final ready
+epoch commit may new hydrated work succeed. Repeat with a crash at the pause and
+between rename/fsync/final commit: a second process must recover under exclusive
+admission before exposing any rows. Crash after the final commit is already
+published and must not replay operations during journal housekeeping.
+
+For rollback, inject a promotion failure while paused. First run with unchanged
+insertions: recovery removes exactly its complete inserted graph and owned files,
+preserving shared sentinels, then reopens admission. In separate deliberately
+bypassed fixtures mutate S only (leave F byte-identical), insert a new child of F,
+or add a non-owned dependent through an allowed FK. Recovery must return
+`restore_rollback_conflict`, preserve F and every dependent's exact bytes, perform
+no partial cleanup, retain assets/journal, and keep ordinary admission closed.
+Repeat with a SET NULL dependency and registered trigger effect. These cases
+must inspect DB rows, dispatch timestamps and filesystem bytes independently;
+checking a journal boolean or successful rename alone is insufficient.
+
 Insert terminal operations and complete history, exact legacy markers and exact
 pending/completed/acknowledged dispatches together. Validate every supported
 operation/dispatch pair, including acknowledged work, at both predecessor and
@@ -572,11 +904,13 @@ current supported DB schema. Never turn missing dispatches into newly classified
 legacy operations. Pending rows remain pending; completed/ack times remain exact;
 no restored draft is acknowledged because its text happens to match.
 
-The same transaction records the destination-owned restore journal. After the
+The insertion transaction records the destination-owned restore journal. After the
 database durability barrier, promote staging with no-replace semantics, fsync,
 and retire markers only when completion is durable. Startup recovery ends in
 either complete validated rows/assets, no inserted rows/owned destination, or a
-durable marker/journal that deterministically reaches one of those states.
+durable marker/journal for safe automatic completion or an explicit rollback
+conflict requiring repair under the closed admission barrier. Conflicted bytes
+are retained; the contract does not promise automatic deletion of later edits.
 Fingerprint checks protect later edits; no archive-controlled path authorizes
 deleting an unrelated live file. Restoring history is not execution permission:
 normal exact-ID, actor/project and actual native-owner checks still govern later
@@ -608,6 +942,11 @@ with their bytes preserved until an explicit owned-path recovery step is valid.
 Do not enable credentials/providers or replay operations merely by opening a
 backup. Full bytes and usable recovery each require evidence. The ambiguous-V1
 repair workflow above depends on this real fallback, not an unimplemented offer.
+When ordinary admission is blocked, an explicit recovery-owned workspace
+snapshot may run under the exclusive admission/catalog leases and capture the
+pending journal, DB and all owned staged/promoted bytes coherently. This is the
+repair evidence path, not an ordinary backup call bypassing the barrier; it
+does not clear pending state or execute restored operations.
 
 ## Failure and roundtrip oracles for the implementation packet
 
@@ -627,6 +966,10 @@ restart outcome rather than pretending no transaction ever committed.
 | Current source and preserved original have identical bytes | Two logical assets/members/catalog entries remain. Missing either is rejected. |
 | Different generation with same bytes; same generation with changed bytes; epoch kind changed | Correct distinct identities retained; illegal generation reuse/hash or profile epoch mismatch rejected. Numeric epoch is never compared to UUID by coercion. |
 | Required historical generation after current source replacement/deletion | Historical bytes/source manifest retained via positive catalog/history ownership; no directory sweep or phantom current owner. Missing proof/asset is explicit failure. |
+| Draft latest generation 8, pending generation 7, or NULL pending ID | Resolve exact independent contexts; archive every bound generation. Missing/substituted context or presence-only mismatch rejects; conversion/deletion retains old evidence. |
+| Ordinary source/avatar replacement, removal and owner deletion | Exact owner-event chain and per-phase retention references retain all old bytes. Missing tombstone/reference, forged sharing or reused generation rejects. |
+| Pause after restore DB commit; second process reads/writes/replays/acks | Durable admission prevents all ordinary access through asset promotion and recovery; dispatch timestamps and provider-send count stay unchanged. |
+| Rollback with unchanged file parent but changed/new segment child | Full cascade graph detects conflict before any deletion; rows/assets/journal survive and admission remains blocked for explicit repair. |
 | Writer pauses before catalog switch; backup pauses halfway through copy; bypass rewrite | Entire committed old/new generation or explicit failure, never a self-hashed mixed version. Independent expected precommitted hashes decide. |
 | Bound DOCX reordered valid target vs malformed present graph; legacy plain text resembling grammar | Registered target verifier accepts the valid graph, rejects malformed bound content, and preserves legacy plain text exactly. Full source coverage precedes both. |
 | Missing prompt/card/voice dependency; foreign semantic reference; master-resource denial | No removal from settings/arrays, no unrelated project inclusion, explicit dependency failure. Workspace fallback preserves the complete authorized graph. |
@@ -643,7 +986,7 @@ cases, not observed product outcomes or newly accepted public API signatures.
 These are proposed exact successor columns for the 29 current project-content
 tables, based on current schema 9 plus L02-05B's three presence additions.
 They are field sets, not physical SQLite column order. Root must freeze the
-three new relation codecs above alongside them. Runtime `SELECT *`/PRAGMA must
+six new relation codecs above/below alongside them. Runtime `SELECT *`/PRAGMA must
 not silently change this version's archive contract when later DB fields arrive.
 
 | Table | Exact fields |
@@ -683,6 +1026,10 @@ not silently change this version's archive contract when later DB fields arrive.
 Approve or amend the generation-aware manifest/catalog refinement, the tagged
 epoch/profile rule, retained source-manifest relationship, exact successor row
 sets, allowed reversible projections and additive scope decisions. Assign the
+exact draft-context/ordinary-asset event and reference codecs, and the shared
+admission/exclusive-publication plus cascade-ownership protocol to their storage
+and recovery owners in the same freeze. These are acceptance prerequisites, not
+optional later hardening. Assign the
 archive number and physical asset/provenance storage only in root's packet;
 schema 10 remains L02-05B's reserved presence migration.
 
