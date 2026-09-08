@@ -4,6 +4,29 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Programme metrics crosswalk integrated
+
+L01-04B `9e9fe6c` is integrated as `5f33fe9`. The independent reviewer checked
+all eighteen MATCH_PLAN predicates against their pinned source cells, all 198
+complete rival metric gates, 207 candidate relationships and 16,051 metric
+cohorts. Mixed Weblate Git/native and Smartcat vendor/native scopes remain
+separate and exhaustive. All 753 registry gates and 44 wider plan obligations
+remain retained. Thirty focused tests and six additional independent mutation
+probes passed in review. Root's integrated `python -B scripts/match_metrics.py`
+exited 0; log `metric-crosswalk-integrated-validation.log` under the attack
+artifact directory.
+
+Acceptance is for definitions and candidate-crosswalk authoring. The catalogue
+is reviewed code, not an equivalence solver: workload comparability, obligation
+discharge, complete denominator, dispatch and competitive certification remain
+unresolved. Successful observations remain zero. Do not reinterpret candidate
+relationships as achieved metric coverage.
+
+Root undo return contract `bf43d63` also passed independent source review.
+Persistent Undo lane's first focused run passed 216 tests, but its initial
+typecheck found fixture typing issues; corrected final checks remain pending.
+No final UI acceptance is claimed from that partial run.
+
 ## Persistent undo and recovery implementation follow-ups
 
 Native evidence in `2026-09-08-native-grid-ownership.md` now includes ordinary
