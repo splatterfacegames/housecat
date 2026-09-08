@@ -2,8 +2,8 @@
 
 This is a fixture and source audit at baseline `10c3f34`. It makes no
 production, schema, shared-parser, metadata, desktop, or headless change.
-`validate_json_fidelity.py` checks the fixtures only; none of the proposed
-outcomes below claims a product round trip has been executed.
+The fixture table defines desired acceptance behavior. The separate baseline
+probe results below describe observed failures, never desired behavior.
 
 ## Acceptance corpus
 
@@ -63,6 +63,32 @@ metadata for formats that retain a text template. That is useful precedent but
 is insufficient by itself for JSON delivery: it cannot distinguish lossless raw
 bytes from decoded text and the desktop route currently never enables it for
 JSON.
+
+## Observed public parser/writer baseline
+
+The temporary `json_fidelity_probe` integration test invoked only public core
+`parse_file_by_format` and `write_file_by_format` with `FileFormat::Json`.
+It completed after a clean, locked, offline `housecat-core` test build and left
+the exact input/output artifacts under the ignored `artifacts/observed/`
+directory. The temporary Rust test was then removed. The following input and
+output SHA-256 values are copied from that probe report.
+
+| Case | Input SHA-256 | Observed result | Output SHA-256 |
+|---|---|---|---|
+| literal dotted key | `b9444a3d01b9135c23e30334a35d5a8aaec5ba58978f1bffd720722dc705ecc1` | Parses two `a.b` segments (`nested source`, `literal source`); no-op and edit both emit only nested `a.b: literal source`. No-op byte and edit semantic oracle fail. | `7f81c97a6310b1ec5a447d7c0e56ce14840ba504699d9b710ee9a7a5496ff211` |
+| escaped pointer keys | `5c1b11634c1c5a7c5f28cff73353ad81ffe57cc6a9ddee90e8d5265617611fc4` | No-op bytes fail because writer reformats. The `/a~1b` desired single edit is semantically correct by coincidence; this does not establish stable pointer identity. | no-op `95c0d5e1d1b66f39a6cbb153771d0dbd3858dfa423286cc47887ff000f03d999`; edit `94dafb87e02e990590b6ec7415e2cea8a83b8ec2dc5477fedd575b9a054fb7d3` |
+| typed arrays | `0ac153fcce2946beb19a2510144e2d3384bc18f50424f8a7ab791c0987816b20` | No-op and edit turn `count`, `enabled`, `items`, and `nothing` into strings. Both independent oracles fail. | no-op `21ac1b6e522683aab8dfc517c494ac2a044ac80bb1ae26c5f5a9272035862b09`; edit `6d98503ac917b50557ad3ab34ae36c132145808522cfb98b66cdf3fe94da4a47` |
+| Chrome message | `f42aae40159b4aebf6e67e3e9f999073e63ef2e3456a2052f92393507744a413` | No-op and edit discard `description` and `placeholders`; both independent oracles fail. | no-op `9144a595ceb0a9e01d5c519e0868f1de644f99ad5bf193a31c31c88554ad76b8`; edit `d2062ae3e7b68dc41f83053f5935bd67188b1d27192381028d03605261d38b7a` |
+| BOM / CRLF / escapes | `7f12d88cde0169f159e55808ffa686105fefe1651fee3b31c1f7b94b5ae4ba89` | Parse rejects the UTF-8 BOM with `JSON error: expected value at line 1 column 1`; no output is produced. | none |
+| root array | `05531be142caa9672ac47ab48ec666c2474bc6507e841e46059a16e92236bd6e` | Incorrectly accepts then writes `{}` instead of rejecting without output. | `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` |
+| root scalar | `6a3f0a2b999a6c67f97ebe9c03ad4d1e7f0f9b589f01c80e3481a497d260c741` | Incorrectly accepts then writes `{ "": "root string" }` instead of rejecting without output. | `e0d1398c569dad0e5f42edb1107de2eafb294e7dcf3b13f7f03880d55a537c7d` |
+| duplicate decoded key | `4e3457e300e1cb895c1ba3f44524934b289d557618f328c003f3d156fa4d281c` | Incorrectly accepts, retains only `last`, and emits output rather than `duplicate_decoded_key`. | `635cd1b511b5d4bea226efa7864223a3dc65ea7e54ac4aca6050bf85389f0a21` |
+| invalid UTF-8 | `682d82e5468b7378eb29dbc7ad9ba9814f4ec3d55590d078804007ae8962778e` | Incorrectly accepts after replacement and emits the replacement character instead of `invalid_utf8`. | `a8f5f946b5a1495b492871710e0d7408cb6210b71d38a41038f5d297be0c3aa2` |
+
+The independent runner reported no-op byte mismatches for every generated
+output. For single edits it reported failures for literal dotted key, typed
+arrays, and Chrome metadata; only the slash-key edit happened to match its
+semantic expected tree. The BOM case generated no output because parse failed.
 
 ## Contract request for L00/L06
 
