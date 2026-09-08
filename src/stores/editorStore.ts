@@ -50,6 +50,11 @@ let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
 let committedRefreshRequest = 0;
 let batchRecoveryAttemptToken = 0;
+let retainedRecoveryNotices: {
+  projectId: string;
+  projectSessionToken: number;
+  notices: Map<string, RecoveredBatchNotice>;
+} | null = null;
 const mutationTails = new Map<string, Promise<unknown>>();
 const pendingWrites = createPendingWrites();
 export type EditorNativeBindingProvider = () => NativeWindowHostBinding | null;
@@ -294,6 +299,58 @@ function validFieldChange(value: unknown, setValue: (entry: unknown) => boolean)
   return value === 'keep' || (exactRecord(value, ['set']) && setValue(value.set));
 }
 
+function validRecoveryNote(value: unknown): boolean {
+  return validOperationNote(value) && canonicalUuid((value as UnknownRecord).id);
+}
+
+function validRecoveryMatch(value: unknown): boolean {
+  return validMatchInfo(value) && (value === null ||
+    (canonicalUuid((value as UnknownRecord).tu_id) && canonicalUuid((value as UnknownRecord).tm_id)));
+}
+
+function validRecoveryVoice(value: unknown): boolean {
+  return validVoice(value) && exactRecord(value, ['speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source']) &&
+    (value.speaker_id === null || canonicalUuid(value.speaker_id)) &&
+    (value.phase_id === null || canonicalUuid(value.phase_id));
+}
+
+function validRecoverySnapshot(value: unknown): value is SegmentSnapshot {
+  return validSegmentSnapshot(value) && canonicalUuid(value.segment_id) && value.notes.every(validRecoveryNote) &&
+    validRecoveryMatch(value.match_info) && validRecoveryVoice(value.voice);
+}
+
+function validRecoveryMetadata(value: unknown): boolean {
+  if (!exactRecord(value,
+    ['original_id', 'context_group', 'resname', 'max_length', 'size_unit', 'state_qualifier', 'properties']) ||
+    !nullableString(value.original_id) || !nullableString(value.context_group) || !nullableString(value.resname) ||
+    !(value.max_length === null || (Number.isSafeInteger(value.max_length) && Number(value.max_length) >= 0)) ||
+    !nullableString(value.size_unit) || !nullableString(value.state_qualifier) ||
+    typeof value.properties !== 'object' || value.properties === null || Array.isArray(value.properties)) return false;
+  return Object.values(value.properties).every(entry => typeof entry === 'string');
+}
+
+function validRecoveryRow(value: unknown, projectId: string, fileId: string | null): value is Segment {
+  if (!exactRecord(value, [
+    'id', 'file_id', 'project_id', 'segment_number', 'source', 'target', 'status', 'locked', 'staged',
+    'match_info', 'metadata', 'notes', 'created_at', 'modified_at', 'modified_by', 'revision',
+    'speaker_raw', 'speaker_id', 'speaker_source', 'phase_id', 'phase_source',
+  ])) return false;
+  return canonicalUuid(value.id) && canonicalUuid(value.file_id) && canonicalUuid(value.project_id) &&
+    value.project_id === projectId && (fileId === null || value.file_id === fileId) &&
+    Number.isSafeInteger(value.segment_number) && Number(value.segment_number) >= 0 &&
+    typeof value.source === 'string' && typeof value.target === 'string' &&
+    typeof value.status === 'string' && SEGMENT_STATUSES.has(value.status) &&
+    typeof value.locked === 'boolean' && typeof value.staged === 'boolean' &&
+    validRecoveryMatch(value.match_info) && validRecoveryMetadata(value.metadata) &&
+    Array.isArray(value.notes) && value.notes.every(validRecoveryNote) &&
+    typeof value.created_at === 'string' && typeof value.modified_at === 'string' && nullableString(value.modified_by) &&
+    Number.isSafeInteger(value.revision) && Number(value.revision) >= 0 && nullableString(value.speaker_raw) &&
+    (value.speaker_id === null || canonicalUuid(value.speaker_id)) &&
+    (value.speaker_source === null || (typeof value.speaker_source === 'string' && ATTRIBUTION_SOURCES.has(value.speaker_source))) &&
+    (value.phase_id === null || canonicalUuid(value.phase_id)) &&
+    (value.phase_source === null || (typeof value.phase_source === 'string' && PHASE_SOURCES.has(value.phase_source)));
+}
+
 function validCanonicalPatch(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const keys = Object.keys(value);
@@ -303,9 +360,9 @@ function validCanonicalPatch(value: unknown): boolean {
   const patch = value as UnknownRecord;
   return validFieldChange(patch.target, entry => typeof entry === 'string') &&
     validFieldChange(patch.status, entry => typeof entry === 'string' && SEGMENT_STATUSES.has(entry)) &&
-    validFieldChange(patch.notes, entry => Array.isArray(entry) && entry.every(validOperationNote)) &&
+    validFieldChange(patch.notes, entry => Array.isArray(entry) && entry.every(validRecoveryNote)) &&
     validFieldChange(patch.locked, entry => typeof entry === 'boolean') &&
-    validFieldChange(patch.match_info, validMatchInfo) && validFieldChange(patch.voice, validVoice) &&
+    validFieldChange(patch.match_info, validRecoveryMatch) && validFieldChange(patch.voice, validRecoveryVoice) &&
     (!keys.includes('append_note') || (exactRecord(patch.append_note, ['content', 'note_type']) &&
       typeof patch.append_note.content === 'string' && typeof patch.append_note.note_type === 'string' &&
       NOTE_TYPES.has(patch.append_note.note_type)));
@@ -388,7 +445,7 @@ function retainedUndoCanonical(request: UndoSegmentBatchRequest, projectId: stri
 
 function validRecoveryGridChange(value: unknown, target: { segment_id: string; expected_revision: number }): boolean {
   if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== target.segment_id ||
-    typeof value.changed !== 'boolean' || !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after)) return false;
+    typeof value.changed !== 'boolean' || !validRecoverySnapshot(value.before) || !validRecoverySnapshot(value.after)) return false;
   if (value.before.revision !== target.expected_revision || value.before.target !== '' || value.after.status !== 'draft' ||
     value.before.segment_id !== value.segment_id || value.after.segment_id !== value.segment_id ||
     !sameStableSnapshotFields(value.before, value.after)) return false;
@@ -440,6 +497,8 @@ function validateRecoveryOutcome(value: unknown, operationId: string, request: R
     !Array.isArray(outcome.applied.value.changes)) return null;
   const changes = outcome.applied.value.changes;
   if (request.kind === 'direct') {
+    if (!changes.every(change => exactRecord(change, ['segment_id', 'changed', 'before', 'after']) &&
+      canonicalUuid(change.segment_id) && validRecoverySnapshot(change.before) && validRecoverySnapshot(change.after))) return null;
     const response = validateDirectBatchResponse({ operation_id: operationId, outcome: value }, directWithoutActor(request.request));
     return response?.outcome ?? null;
   }
@@ -450,7 +509,8 @@ function validateRecoveryOutcome(value: unknown, operationId: string, request: R
   }
   const seen = new Set<string>();
   if (!changes.every(change => {
-    if (!validUndoChange(change) || !canonicalUuid(change.segment_id) || seen.has(change.segment_id)) return false;
+    if (!validUndoChange(change) || !canonicalUuid(change.segment_id) || !validRecoverySnapshot(change.before) ||
+      !validRecoverySnapshot(change.after) || seen.has(change.segment_id)) return false;
     seen.add(change.segment_id);
     return true;
   })) return null;
@@ -470,7 +530,7 @@ function validRecoveredIdentity(value: unknown, projectId: string): value is Rec
 
 function validLatestReceiptChange(value: unknown, expectedId: string): value is SegmentChangeReceipt {
   if (!exactRecord(value, ['segment_id', 'changed', 'before', 'after']) || value.segment_id !== expectedId ||
-    typeof value.changed !== 'boolean' || !validSegmentSnapshot(value.before) || !validSegmentSnapshot(value.after) ||
+    typeof value.changed !== 'boolean' || !validRecoverySnapshot(value.before) || !validRecoverySnapshot(value.after) ||
     value.before.segment_id !== expectedId || value.after.segment_id !== expectedId ||
     !sameStableSnapshotFields(value.before, value.after)) return false;
   return value.changed
@@ -504,9 +564,8 @@ function validateRecoveredPropagation(value: unknown, projectId: string): Recove
     (value.kind === 'grid' && [...donors, ...targets].some(identity => identity.file_id === null)) ||
     (value.scope_file_id !== null && [...donors, ...targets].some(identity =>
       identity.file_id !== null && identity.file_id !== value.scope_file_id))) return null;
-  const donorKeys = donors.map(identity => `${identity.file_id ?? ''}\u0000${identity.segment_id}`);
-  const targetKeys = targets.map(identity => `${identity.file_id ?? ''}\u0000${identity.segment_id}`);
-  if (new Set(donorKeys).size !== donorKeys.length || new Set(targetKeys).size !== targetKeys.length ||
+  const segmentIds = [...donors, ...targets].map(identity => identity.segment_id);
+  if (new Set(segmentIds).size !== segmentIds.length ||
     value.receipt.changes.length !== targets.length ||
     !value.receipt.changes.every((change, index) => validLatestReceiptChange(change, targets[index]!.segment_id))) return null;
   const targetIds = new Set(targets.map(identity => identity.segment_id));
@@ -1284,9 +1343,9 @@ async function loadRecoveryRows(
     throw new BatchRecoveryFailure('unavailable', errorText(error));
   }
   if (!isCurrent()) throw new StaleBatchRecovery();
-  if (!Array.isArray(rows) || rows.some(row => row.project_id !== projectId || (fileId !== null && row.file_id !== fileId)) ||
+  if (!Array.isArray(rows) || rows.some(row => !validRecoveryRow(row, projectId, fileId)) ||
     new Set(rows.map(compositeKey)).size !== rows.length) throw new BatchRecoveryFailure(
-      'reconciliation', 'Committed recovery rows did not belong to the captured project selection.');
+      'malformed', 'Committed recovery rows were malformed or did not belong to the captured project selection.');
   const state = get();
   if (state.isDirty || state.committedConflict || state.editingTarget !== initialEditingTarget ||
     (state.currentSegment ? compositeKey(state.currentSegment) : null) !== currentIdentity) throw new BatchRecoveryFailure(
@@ -1371,7 +1430,10 @@ export const useEditorStore = create<EditorState>()(
           selectionGeneration,
           selectionOwnerToken: get().selectionToken,
         });
-        if (!preservePropagation) latestPropagationOperationToken = null;
+        if (!preservePropagation) {
+          latestPropagationOperationToken = null;
+          retainedRecoveryNotices = null;
+        }
       },
 
       refreshContext: async (segment, selectionGeneration) => {
@@ -1606,12 +1668,21 @@ export const useEditorStore = create<EditorState>()(
         const attempt = ++batchRecoveryAttemptToken;
         const project = useProjectStore.getState();
         const projectSessionToken = project.getProjectSessionToken();
+        const previousRecovery = get().batchRecovery;
         const fileId = project.currentFile?.id ?? null;
         const selectionToken = selectionRequestToken;
         const selectionGeneration = get().selectionGeneration;
         const selectionOwnerToken = get().selectionOwnerToken;
         const currentIdentity = get().currentSegment ? compositeKey(get().currentSegment!) : null;
         let retainedForGuard: RetainedRecovery[] | null = null;
+        let retainedSlotsForGuard: {
+          direct: PendingPropagationOperation | null;
+          grid: PendingGridPropagationOperation | null;
+          undo: PendingUndoOperation | null;
+        } | null = null;
+        let noticeSession: typeof retainedRecoveryNotices = null;
+        let noticeBaseline = new Map<string, RecoveredBatchNotice>();
+        let notices = new Map<string, RecoveredBatchNotice>();
         const clearedRetained = new Set<string>();
         const safeCurrent = (): boolean => {
           try { return current(); } catch { return false; }
@@ -1636,9 +1707,14 @@ export const useEditorStore = create<EditorState>()(
           if (!isCurrent()) throw new StaleBatchRecovery();
         };
         const requireRetainedStable = (): void => {
-          if (retainedForGuard?.some(retained => !clearedRetained.has(retained.request.request.operation_id) &&
-            !retainedStillExact(retained, get(), projectId))) throw new BatchRecoveryFailure(
-              'reconciliation', 'Retained batch state was replaced while recovery was running.');
+          if (!retainedSlotsForGuard) return;
+          const state = get();
+          if (state.pendingPropagationOperation !== retainedSlotsForGuard.direct ||
+            state.pendingGridPropagationOperation !== retainedSlotsForGuard.grid ||
+            state.pendingUndoOperation !== retainedSlotsForGuard.undo ||
+            retainedForGuard?.some(retained => !clearedRetained.has(retained.request.request.operation_id) &&
+              !retainedStillExact(retained, state, projectId))) throw new BatchRecoveryFailure(
+            'reconciliation', 'Retained batch state was replaced while recovery was running.');
         };
         const checkpoint = (): void => {
           requireCurrent();
@@ -1724,16 +1800,33 @@ export const useEditorStore = create<EditorState>()(
             !Number.isInteger(binding.generation) || binding.generation < 0 || binding.generation > 0xffff_ffff ||
             get().isLoading || get().isDirty || Boolean(get().committedConflict)) throw new BatchRecoveryFailure(
               'reconciliation', 'The accepted editor context is not safe for batch recovery.');
+          const reuseNotices = (previousRecovery.phase === 'blocked' || previousRecovery.phase === 'ready') &&
+            previousRecovery.projectId === projectId && previousRecovery.projectSessionToken === projectSessionToken &&
+            retainedRecoveryNotices?.projectId === projectId &&
+            retainedRecoveryNotices.projectSessionToken === projectSessionToken;
+          noticeSession = {
+            projectId,
+            projectSessionToken,
+            notices: new Map(reuseNotices ? retainedRecoveryNotices!.notices : []),
+          };
+          retainedRecoveryNotices = noticeSession;
+          notices = new Map(noticeSession.notices);
+          noticeBaseline = new Map(noticeSession.notices);
           await get().awaitProjectMutations(projectId);
           checkpoint();
 
           let retained: RetainedRecovery[] | null = null;
           let nextInitial: BatchRecoveryState | null = null;
-          const notices = new Map<string, RecoveredBatchNotice>();
           for (let pass = 0; pass < 3; pass += 1) {
             const initial = nextInitial ?? await discover();
             nextInitial = null;
             if (!retained) {
+              const capturedState = get();
+              retainedSlotsForGuard = {
+                direct: capturedState.pendingPropagationOperation,
+                grid: capturedState.pendingGridPropagationOperation,
+                undo: capturedState.pendingUndoOperation,
+              };
               retained = captureRetainedRecovery(get(), projectId);
               retainedForGuard = retained;
               const retainedIds = retained.map(entry => entry.request.request.operation_id);
@@ -1789,6 +1882,11 @@ export const useEditorStore = create<EditorState>()(
               if (clearedRetained.has(local.request.request.operation_id)) continue;
               const terminal = terminals.get(local.request.request.operation_id);
               if (terminal && retainedMatchesRecovered(local, terminal.request)) {
+                if (!retainedSlotsForGuard) throw new BatchRecoveryFailure(
+                  'reconciliation', 'Retained batch slot ownership was unavailable during recovery.');
+                if (local.kind === 'direct') retainedSlotsForGuard.direct = null;
+                else if (local.kind === 'grid') retainedSlotsForGuard.grid = null;
+                else retainedSlotsForGuard.undo = null;
                 clearExactRetained(local, set, get, projectId);
                 clearedRetained.add(local.request.request.operation_id);
               }
@@ -1817,10 +1915,20 @@ export const useEditorStore = create<EditorState>()(
               }
             }
 
+            if (!noticeSession || retainedRecoveryNotices !== noticeSession) throw new StaleBatchRecovery();
+            for (const operationId of terminals.keys()) {
+              const notice = notices.get(operationId);
+              if (notice) noticeSession.notices.set(operationId, notice);
+            }
+
             for (const operationId of terminals.keys()) {
               const acknowledgedAt = await acknowledge(operationId);
               const notice = notices.get(operationId);
-              if (notice) notices.set(operationId, { ...notice, acknowledgedAt });
+              if (notice) {
+                const acknowledged = { ...notice, acknowledgedAt };
+                notices.set(operationId, acknowledged);
+                noticeSession.notices.set(operationId, acknowledged);
+              }
             }
             const finalState = await discover();
             if (finalState.unacknowledged.length > 0 ||
@@ -1842,7 +1950,7 @@ export const useEditorStore = create<EditorState>()(
                 phase: 'ready',
                 projectId,
                 projectSessionToken,
-                notices: Array.from(notices.values()),
+                notices: Array.from(noticeSession.notices.values()),
                 latestUndo: latest ? { operationId: latest.operation_id, undoState: latest.undo_state } : null,
               },
             });
@@ -1851,9 +1959,14 @@ export const useEditorStore = create<EditorState>()(
           throw new BatchRecoveryFailure(
             'reconciliation', 'Batch recovery did not reach a stable ledger and row snapshot after three passes.');
         } catch (error) {
-          if (error instanceof StaleBatchRecovery || !isCurrent()) throw error instanceof StaleBatchRecovery
-            ? error
-            : new StaleBatchRecovery();
+          if (error instanceof StaleBatchRecovery || !isCurrent()) {
+            if (noticeSession && retainedRecoveryNotices === noticeSession) retainedRecoveryNotices = {
+              projectId: noticeSession.projectId,
+              projectSessionToken: noticeSession.projectSessionToken,
+              notices: noticeBaseline,
+            };
+            throw error instanceof StaleBatchRecovery ? error : new StaleBatchRecovery();
+          }
           const failure = error instanceof BatchRecoveryFailure
             ? error
             : new BatchRecoveryFailure('unavailable', errorText(error));

@@ -211,6 +211,19 @@ function installRecoverySelection(rows = [recoverySegment(RECOVERY_DONOR, 'Recov
   vi.spyOn(segmentApi, 'listByFile').mockResolvedValue(rows);
 }
 
+function retainedDirectRecoveryOperation() {
+  const donor = recoverySegment(RECOVERY_DONOR, 'Recovered');
+  const target = recoverySegment(RECOVERY_TARGET);
+  const canonical = canonicalDirectRecoveryRequest();
+  const { actor_id: _actorId, ...request } = canonical.request;
+  return {
+    signature: 'retained', request, sourceSnapshot: donor, targetSnapshots: [target], affectedKeys: [],
+    selectionToken: 0, ownerToken: 'old-owner', projectSessionToken: 0,
+    sourceIdentity: toIdentityForTest(donor), targetIdentities: [toIdentityForTest(target)],
+    operationToken: 'retained-operation', uncertain: true,
+  };
+}
+
 describe('editor store', () => {
   let releaseAuthority: () => void;
   let releaseNativeBinding: () => void;
@@ -3661,6 +3674,14 @@ describe('editor store', () => {
       copy.unacknowledged[0]!.operation_id = RECOVERY_UNDO;
       return copy;
     }],
+    ['invalid nested note UUID', (state: unknown) => {
+      const copy = structuredClone(state) as BatchRecoveryState;
+      const operation = copy.unacknowledged[0] as Extract<typeof copy.unacknowledged[number], { state: 'pending' }>;
+      if (operation.request.kind === 'direct') operation.request.request.changes[0]!.patch.notes = { set: [{
+        id: 'not-a-uuid', content: 'recovered note', author: null, created_at: '2026-09-08T00:00:00Z', note_type: 'comment',
+      }] };
+      return copy;
+    }],
   ])('fails closed for malformed recovery data: %s', async (_name, mutate) => {
     installRecoverySelection();
     const pending = { state: 'pending', operation_id: RECOVERY_OPERATION, request: canonicalDirectRecoveryRequest() } as const;
@@ -3673,6 +3694,54 @@ describe('editor store', () => {
     expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
     expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
     expect(segmentApi.listByFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a latest propagation whose donor and target repeat one globally unique segment ID', async () => {
+    installRecoverySelection();
+    const latest = recoveredLatest();
+    latest.donors[0]!.segment_id = latest.targets[0]!.segment_id;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [], latest_propagation: latest,
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+
+    expect(segmentApi.listByFile).not.toHaveBeenCalled();
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['negative revision', (row: Segment) => ({ ...row, revision: -1 })],
+    ['unsafe revision', (row: Segment) => ({ ...row, revision: Number.MAX_SAFE_INTEGER + 1 })],
+    ['non-string target', (row: Segment) => ({ ...row, target: 7 })],
+    ['malformed segment UUID', (row: Segment) => ({ ...row, id: 'not-a-uuid' })],
+    ['malformed file UUID', (row: Segment) => ({ ...row, file_id: 'not-a-uuid' })],
+  ])('publishes and clears nothing when an extra committed recovery row has a %s', async (_name, mutate) => {
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+    const retained = retainedDirectRecoveryOperation();
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [completed], latest_propagation: null,
+    });
+    vi.mocked(segmentApi.listByFile).mockResolvedValue([
+      ...rows,
+      mutate(recoverySegment('30000000-0000-4000-8000-000000000099')),
+    ] as Segment[]);
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('malformed');
+
+    expect(useEditorStore.getState().segments).toEqual(rows);
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(retained);
+    expect(useEditorStore.getState().lastPropagation).toBeNull();
+    expect(batchEditApi.resumeBatchOperation).not.toHaveBeenCalled();
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
   });
 
   it('blocks an unsupported operation without advancing known records', async () => {
@@ -3891,6 +3960,85 @@ describe('editor store', () => {
     expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
   });
 
+  it('blocks when a new pending slot owner arrives after the captured operation clears during acknowledgement', async () => {
+    installRecoverySelection();
+    const retained = retainedDirectRecoveryOperation();
+    const replacement = {
+      ...retained,
+      operationToken: 'replacement-after-clear',
+      request: { ...retained.request, operation_id: '40000000-0000-4000-8000-000000000099' },
+    };
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [completed], latest_propagation: null,
+    });
+    vi.mocked(batchEditApi.acknowledgeBatchOperation).mockImplementationOnce(async operation => {
+      useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+      return { operation_id: operation.operation_id, acknowledged_at: '2026-09-08T00:00:00Z' };
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks when a new pending slot owner arrives after acknowledgement during final discovery', async () => {
+    installRecoverySelection();
+    const retained = retainedDirectRecoveryOperation();
+    const replacement = {
+      ...retained,
+      operationToken: 'replacement-before-final',
+      request: { ...retained.request, operation_id: '40000000-0000-4000-8000-000000000099' },
+    };
+    useEditorStore.setState({ pendingPropagationOperation: retained as never });
+    const request = canonicalDirectRecoveryRequest();
+    const outcome = recoveryAppliedOutcome();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockImplementationOnce(async () => {
+        useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+        return { unacknowledged: [], latest_propagation: null };
+      });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks when an initially empty pending slot gains an operation during row refresh', async () => {
+    const rows = [recoverySegment(RECOVERY_DONOR, 'Recovered'), recoverySegment(RECOVERY_TARGET, 'Recovered', 1)];
+    installRecoverySelection(rows);
+    const replacement = retainedDirectRecoveryOperation();
+    const request = canonicalDirectRecoveryRequest([]);
+    const outcome = { rejected: { code: 'empty_batch', message: 'batch is empty' } } as const;
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockResolvedValue({
+      unacknowledged: [{ state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome }],
+      latest_propagation: null,
+    });
+    vi.mocked(segmentApi.listByFile).mockImplementationOnce(async () => {
+      useEditorStore.setState({ pendingPropagationOperation: replacement as never });
+      return rows;
+    });
+
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('replaced');
+
+    expect(useEditorStore.getState().pendingPropagationOperation).toBe(replacement);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
+    expect(batchEditApi.acknowledgeBatchOperation).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['wrong restoration', (receipt: BatchEditReceipt) => {
       receipt.changes[0]!.after.target = 'not the original target';
@@ -3989,20 +4137,52 @@ describe('editor store', () => {
     expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'reconciliation' });
   });
 
-  it('keeps acknowledgement loss blocked and accepts disappearance on explicit retry', async () => {
-    const fixture = emittedRecoveryFixtures.cases[0]!;
+  it.each([
+    ['applied', canonicalDirectRecoveryRequest(), recoveryAppliedOutcome()],
+    ['conflict', canonicalDirectRecoveryRequest(), { conflict: { entity_ids: [RECOVERY_TARGET] } }],
+    ['rejected', canonicalDirectRecoveryRequest([]), { rejected: { code: 'empty_batch', message: 'batch is empty' } }],
+  ] as const)('retains a reconciled %s notice when acknowledgement commits but its response is lost', async (
+    _name, request, outcome,
+  ) => {
     installRecoverySelection();
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
     vi.mocked(batchEditApi.discoverBatchRecovery)
-      .mockResolvedValueOnce(fixture.completed_recovery)
-      .mockResolvedValueOnce(fixture.completed_recovery);
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null });
     vi.mocked(batchEditApi.acknowledgeBatchOperation).mockRejectedValueOnce(new Error('ack response lost'));
 
     await expect(useEditorStore.getState().recoverBatchOperations(
       RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('ack response lost');
     expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'blocked', reason: 'unavailable' });
 
-    vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue(fixture.after_ack_recovery);
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue({
+      unacknowledged: [], latest_propagation: null,
+    });
     await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+    expect(useEditorStore.getState().batchRecovery).toMatchObject({
+      phase: 'ready', notices: [{ operationId: RECOVERY_OPERATION, kind: 'direct', outcome, acknowledgedAt: null }],
+    });
+  });
+
+  it('does not carry a retained recovery notice into a reopened project session', async () => {
+    const request = canonicalDirectRecoveryRequest([]);
+    const outcome = { rejected: { code: 'empty_batch', message: 'batch is empty' } } as const;
+    const completed = { state: 'completed', operation_id: RECOVERY_OPERATION, request, outcome } as const;
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery)
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null })
+      .mockResolvedValueOnce({ unacknowledged: [completed], latest_propagation: null });
+    vi.mocked(batchEditApi.acknowledgeBatchOperation).mockRejectedValueOnce(new Error('ack response lost'));
+    await expect(useEditorStore.getState().recoverBatchOperations(
+      RECOVERY_PROJECT, RECOVERY_BINDING, () => true)).rejects.toThrow('ack response lost');
+
+    useProjectStore.getState().closeProject();
+    installRecoverySelection();
+    vi.mocked(batchEditApi.discoverBatchRecovery).mockReset().mockResolvedValue({
+      unacknowledged: [], latest_propagation: null,
+    });
+    await useEditorStore.getState().recoverBatchOperations(RECOVERY_PROJECT, RECOVERY_BINDING, () => true);
+
     expect(useEditorStore.getState().batchRecovery).toMatchObject({ phase: 'ready', notices: [] });
   });
 
