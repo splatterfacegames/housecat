@@ -10,9 +10,9 @@ Schema9 and grid/recovery series are now integrated together as32bd6c6,
 550190c,4eb124d,d88fa2d,32e894c,b370e0a after independent source acceptance of
 608f91a. Root full core58624 exited0: **700 passed, zero failed/ignored/filtered**
 (`B:\housecat\artifacts\attack\core-schema9-integration.log`). This supersedes
-earlier held/rejected descriptions of that series. Root11024 workspace check
-passed; its chained existing desktop batch regression is still running and must
-be polled to terminal. Sol is implementing L02-04C in attack-grid-wire from
+earlier held/rejected descriptions of that series. Root11024 exited0: workspace
+check and all three existing desktop batch regressions passed. Sol is
+implementing L02-04C in attack-grid-wire from
 b370e0a; root retains Cargo, worker holds frontend test lease. Current UI grid
 still uses the legacy per-target loop; no native restart/grid delivery claim.
 
