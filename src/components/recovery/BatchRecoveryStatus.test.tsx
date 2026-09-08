@@ -127,7 +127,7 @@ describe('BatchRecoveryStatus', () => {
     expect(status.textContent).not.toContain('0 acknowledged');
   });
 
-  it('dismisses only the summary and keeps historical exact undo context available', () => {
+  it('dismisses the complete ready presentation without mutating recovered notices or undo state', () => {
     const recovery: BatchRecoveryPhase = {
       phase: 'ready', projectId: 'p1', projectSessionToken: 5,
       notices: [notice('original-operation', 'grid', {
@@ -135,13 +135,17 @@ describe('BatchRecoveryStatus', () => {
       }, '2026-09-08T12:00:00Z')],
       latestUndo: { operationId: 'original-operation', undoState: { state: 'ready' } },
     };
-    render(<BatchRecoveryStatus recovery={recovery} onRetry={vi.fn()} />);
+    const before = structuredClone(recovery);
+    const retry = vi.fn();
+    render(<BatchRecoveryStatus recovery={recovery} onRetry={retry} />);
     expect(screen.getByText(/was undoable when recovery completed/)).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
     expect(screen.queryByText(/Recovered 1 batch operation/)).toBeNull();
-    expect(screen.getByText(/was undoable when recovery completed/)).not.toBeNull();
-    const disclosure = screen.getByText('Show technical details').closest('details')!;
-    expect(disclosure.textContent).toContain('original-operation');
+    expect(screen.queryByRole('region', { name: 'Batch recovery status' })).toBeNull();
+    expect(screen.queryByText(/was undoable when recovery completed/)).toBeNull();
+    expect(screen.queryByText('Show technical details')).toBeNull();
+    expect(recovery).toEqual(before);
+    expect(retry).not.toHaveBeenCalled();
   });
 
   it.each<[RecoveredUndoState, string, string]>([
@@ -155,5 +159,75 @@ describe('BatchRecoveryStatus', () => {
     const disclosure = within(status).getByText('Show technical details').closest('details')!;
     expect(disclosure.textContent).toContain('original-operation');
     expect(disclosure.textContent).toContain(identity);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
+    expect(screen.queryByRole('region', { name: 'Batch recovery status' })).toBeNull();
+  });
+
+  it('allows an undo-only ready presentation to be dismissed', () => {
+    render(<BatchRecoveryStatus recovery={{ phase: 'ready', projectId: 'p1', projectSessionToken: 5,
+      notices: [], latestUndo: { operationId: 'original-operation', undoState: { state: 'ready' } },
+    }} onRetry={vi.fn()} />);
+    expect(screen.getByText('Batch recovery complete')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
+    expect(screen.queryByRole('region', { name: 'Batch recovery status' })).toBeNull();
+  });
+
+  it('keeps the same presentation dismissed across object, ordering, and timestamp changes', () => {
+    const recovery: Extract<BatchRecoveryPhase, { phase: 'ready' }> = {
+      phase: 'ready', projectId: 'p1', projectSessionToken: 5,
+      notices: [notice('a', 'grid', { conflict: { entity_ids: ['s1', 's2'] } }, null),
+        notice('b', 'direct', { rejected: { code: 'scope', message: 'Scope changed' } }, null)],
+      latestUndo: { operationId: 'original', undoState: { state: 'conflicted', entity_ids: ['s1', 's2'] } },
+    };
+    const view = render(<BatchRecoveryStatus recovery={recovery} onRetry={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
+    view.rerender(<BatchRecoveryStatus recovery={{ ...recovery,
+      notices: [...recovery.notices].reverse().map(value => ({ ...value, acknowledgedAt: '2026-09-09T00:00:00Z' })),
+      latestUndo: { undoState: { entity_ids: ['s2', 's1'], state: 'conflicted' }, operationId: 'original' },
+    }} onRetry={vi.fn()} />);
+    expect(screen.queryByRole('region', { name: 'Batch recovery status' })).toBeNull();
+  });
+
+  it.each(['project', 'session', 'notice', 'undo identity', 'undo state', 'conflict identities', 'undo receipt identity'])('shows new recovery context after dismissal when %s changes', (change) => {
+    const recovery: Extract<BatchRecoveryPhase, { phase: 'ready' }> = {
+      phase: 'ready', projectId: 'p1', projectSessionToken: 5,
+      notices: [notice('a', 'grid', { conflict: { entity_ids: ['s1'] } }, null)],
+      latestUndo: { operationId: 'original', undoState: change === 'undo receipt identity'
+        ? { state: 'undone', undo_operation_id: 'undo-a' } : { state: 'conflicted', entity_ids: ['s1'] } },
+    };
+    const view = render(<BatchRecoveryStatus recovery={recovery} onRetry={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
+    const next = structuredClone(recovery);
+    if (change === 'project') next.projectId = 'p2';
+    if (change === 'session') next.projectSessionToken++;
+    if (change === 'notice') next.notices.push(notice('b', 'undo', { rejected: { code: 'scope', message: 'Scope changed' } }, null));
+    if (change === 'undo identity') next.latestUndo!.operationId = 'new-original';
+    if (change === 'undo state') next.latestUndo!.undoState = { state: 'ready' };
+    if (change === 'conflict identities') next.latestUndo!.undoState = { state: 'conflicted', entity_ids: ['s2'] };
+    if (change === 'undo receipt identity') next.latestUndo!.undoState = { state: 'undone', undo_operation_id: 'undo-b' };
+    view.rerender(<BatchRecoveryStatus recovery={next} onRetry={vi.fn()} />);
+    expect(screen.getByRole('region', { name: 'Batch recovery status' })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Dismiss summary' })).not.toBeNull();
+  });
+
+  it('never suppresses recovering or blocked controls after a completed summary is dismissed', () => {
+    const context = { projectId: 'p1', projectSessionToken: 5 };
+    const retry = vi.fn();
+    const view = render(<BatchRecoveryStatus recovery={{ phase: 'ready', ...context,
+      notices: [], latestUndo: { operationId: 'original', undoState: { state: 'ready' } },
+    }} onRetry={retry} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss summary' }));
+    view.rerender(<BatchRecoveryStatus recovery={{ phase: 'recovering', ...context }} onRetry={retry} />);
+    expect(screen.getByRole('status').textContent).toContain('before editing');
+    expect(screen.queryByRole('button', { name: 'Dismiss summary' })).toBeNull();
+    view.rerender(<BatchRecoveryStatus recovery={{ phase: 'blocked', ...context, reason: 'unsupported', message: 'Upgrade required',
+      operation: { operationId: 'unknown', kind: 'future', requestSchema: 2 },
+    }} onRetry={retry} />);
+    expect(screen.getByRole('alert')).not.toBeNull();
+    fireEvent.click(screen.getByText('Show technical details'));
+    expect(screen.getByText('Show technical details').closest('details')!.open).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry batch recovery' }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Dismiss summary' })).toBeNull();
   });
 });

@@ -191,11 +191,26 @@ function UndoDetails({ undo }: {
   );
 }
 
+function readyPresentationKey(recovery: Extract<BatchRecoveryPhase, { phase: 'ready' }>): string {
+  const undo = recovery.latestUndo;
+  // Canonical terminal notices are immutable by operation ID. Acknowledgement
+  // timestamp enrichment and collection order do not constitute new recovery.
+  // Keep the latest undo adjudication in the key even when there are no notices.
+  return JSON.stringify([
+    recovery.projectId,
+    recovery.projectSessionToken,
+    recovery.notices.map(notice => notice.operationId).sort(),
+    undo ? [undo.operationId, undo.undoState.state,
+      undo.undoState.state === 'conflicted' ? [...undo.undoState.entity_ids].sort()
+        : undo.undoState.state === 'undone' ? undo.undoState.undo_operation_id : null] : null,
+  ]);
+}
+
 export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: BatchRecoveryStatusProps) {
-  const noticeKey = useMemo(() => recovery.phase === 'ready'
-    ? `${recovery.projectSessionToken}:${recovery.notices.map(notice => notice.operationId).join(',')}`
+  const presentationKey = useMemo(() => recovery.phase === 'ready'
+    ? readyPresentationKey(recovery)
     : '', [recovery]);
-  const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string | null>(null);
+  const [dismissedPresentationKey, setDismissedPresentationKey] = useState<string | null>(null);
 
   if (recovery.phase === 'idle') return null;
 
@@ -234,28 +249,30 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
     );
   }
 
-  const noticesVisible = recovery.notices.length > 0 && dismissedNoticeKey !== noticeKey;
+  const hasNotices = recovery.notices.length > 0;
   const undo = recovery.latestUndo;
-  if (!noticesVisible && !undo) return null;
+  // Dismiss only completed presentation, never critical recovery or durable
+  // undo state. The toolbar and command palette retain their exact live action.
+  if ((!hasNotices && !undo) || dismissedPresentationKey === presentationKey) return null;
 
   return (
     <section aria-label="Batch recovery status" aria-live="polite" style={shellStyle}>
-      {noticesVisible && (
-        <div style={rowStyle}>
-          <div>
-            <strong>Recovered {plural(recovery.notices.length, 'batch operation')}</strong>
+      <div style={rowStyle}>
+        <div>
+          <strong>{hasNotices ? `Recovered ${plural(recovery.notices.length, 'batch operation')}` : 'Batch recovery complete'}</strong>
+          {hasNotices && (
             <div style={secondaryStyle}>{recoverySummary(recovery.notices)}</div>
-          </div>
-          <button type="button" style={linkButtonStyle} onClick={() => setDismissedNoticeKey(noticeKey)}>
-            Dismiss summary
-          </button>
+          )}
         </div>
-      )}
+        <button type="button" style={linkButtonStyle} onClick={() => setDismissedPresentationKey(presentationKey)}>
+          Dismiss summary
+        </button>
+      </div>
       {undo && <UndoStatus undo={undo} />}
       <details>
         <summary style={detailSummaryStyle}>Show technical details</summary>
         <div style={technicalStyle}>
-          {noticesVisible && (
+          {hasNotices && (
             <ol style={technicalListStyle}>
               {recovery.notices.map(notice => <NoticeDetails key={notice.operationId} notice={notice} />)}
             </ol>
