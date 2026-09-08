@@ -572,10 +572,10 @@ Every active worker starts from a committed packet below, plus the pinned source
 | L05 | [L05-01](docs/implementation/attack/packets/L05-01.md) | New packet required before dependent implementation |
 | L06 | [L06-01](docs/implementation/attack/packets/L06-01.md) | New packet required before dependent implementation |
 | L07 | [L07-01](docs/implementation/attack/packets/L07-01.md) | New packet required before dependent implementation |
-| L08 | [L08-01](docs/implementation/attack/packets/L08-01.md) | New packet required before dependent implementation |
+| L08 | [L08-01](docs/implementation/attack/packets/L08-01.md) | [L08-02](docs/implementation/attack/packets/L08-02.md) |
 | L09 | [L09-01](docs/implementation/attack/packets/L09-01.md) | New packet required before dependent implementation |
 | L10 | [L10-01](docs/implementation/attack/packets/L10-01.md) | New packet required before dependent implementation |
-| L11 | [L11-01](docs/implementation/attack/packets/L11-01.md) | New packet required before dependent implementation |
+| L11 | [L11-01](docs/implementation/attack/packets/L11-01.md) | [L11-02](docs/implementation/attack/packets/L11-02.md) |
 | L12 | [L12-01](docs/implementation/attack/packets/L12-01.md) | [L12-02](docs/implementation/attack/packets/L12-02.md) |
 | L13 | [L13-01](docs/implementation/attack/packets/L13-01.md) | New packet required before dependent implementation |
 | L14 | [L14-01](docs/implementation/attack/packets/L14-01.md) | New packet required before dependent implementation |
