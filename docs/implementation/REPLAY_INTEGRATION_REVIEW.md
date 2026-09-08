@@ -102,11 +102,16 @@ A fixture test verifies that missing credentials fail clearly and that the
 configured header does not apply to another repository. No personal credential
 was copied into Actions.
 
-The owner must supply that secret before remote CI can complete. The external
+The initial missing-secret blocker was resolved during the shared-library
+extraction: a dedicated read-only deploy key was registered on the library and
+stored in HouseCat as `HOUSECAT_SHARED_STACK_DEPLOY_KEY`. The runner uses a
+pinned GitHub host key and strict verification. No personal token was used.
+Remote CI must validate this credential path before merge. The external
 Devin Review status also reported failure with only “Completed analysis in 3s”;
 it posted no review or inline findings to GitHub. Its linked review page was
 not accessible through the available unauthenticated web reader. This record
 does not interpret that status as either a code finding or a passed review.
 
-The branch is pushed; master is not merged while these remote gates remain
-unresolved. The old #19 has been left intact for history.
+The branch is pushed; the owner has authorized merging the shared extraction,
+updating HouseCat to the merged pin, and then merging the replay. The old #19
+has been left intact for history.

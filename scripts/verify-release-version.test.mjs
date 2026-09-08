@@ -21,6 +21,7 @@ test('CI authentication is required and scoped only to the private shared-stack 
   const bash = process.platform === 'win32' ? path.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
   const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(fixture, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   delete env.HOUSECAT_SHARED_STACK_READ_TOKEN;
+  delete env.HOUSECAT_SHARED_STACK_DEPLOY_KEY;
   try {
     const missing = spawnSync(bash, [script], { cwd: fixture, env, encoding: 'utf8' });
     assert.equal(missing.status, 1);
@@ -34,6 +35,18 @@ test('CI authentication is required and scoped only to the private shared-stack 
     const unrelated = spawnSync('git', ['config', '--get-urlmatch', 'http.extraheader', 'https://github.com/another/repository'], { cwd: fixture, env, encoding: 'utf8' });
     assert.equal(unrelated.status, 1);
     assert.equal(unrelated.stdout, '');
+    delete env.HOUSECAT_SHARED_STACK_READ_TOKEN;
+    env.HOUSECAT_SHARED_STACK_DEPLOY_KEY = 'fixture-private-key';
+    env.RUNNER_TEMP = fixture;
+    env.GITHUB_ENV = path.join(fixture, 'github-env');
+    execFileSync(bash, [script], { cwd: fixture, env, stdio: 'pipe' });
+    const sshConfig = fs.readFileSync(env.GITHUB_ENV, 'utf8');
+    assert.match(sshConfig, /StrictHostKeyChecking=yes/);
+    assert.match(sshConfig, /IdentitiesOnly=yes/);
+    assert.doesNotMatch(sshConfig, /fixture-private-key/);
+    assert.equal(fs.readFileSync(path.join(fixture, 'housecat-shared-stack', 'id_ed25519'), 'utf8'), 'fixture-private-key\n');
+    const rewritten = execFileSync('git', ['config', '--global', '--get', 'url.ssh://git@github.com/jethac/tools-frontend-stack.insteadOf'], { cwd: fixture, env, encoding: 'utf8' });
+    assert.equal(rewritten.trim(), 'https://github.com/jethac/tools-frontend-stack');
   } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
 });
 

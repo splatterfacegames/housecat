@@ -3,7 +3,14 @@
 ## Tagged release
 
 CI and installer builds fetch the private `jethac/tools-frontend-stack`
-repository. Configure the `HOUSECAT_SHARED_STACK_READ_TOKEN` Actions secret
+repository. HouseCat uses the `HOUSECAT_SHARED_STACK_DEPLOY_KEY` Actions secret,
+whose public key is registered as a read-only deploy key on that repository.
+The helper writes it to the runner's temporary directory, pins GitHub's
+published Ed25519 host key and uses strict host verification. Cargo's HTTPS
+URL is rewritten to SSH for this repository. Rotate the deploy key and the
+Actions secret together.
+
+Alternatively, configure the `HOUSECAT_SHARED_STACK_READ_TOKEN` Actions secret
 with a fine-grained token restricted to that repository and `Contents: read`.
 The ordinary repository `GITHUB_TOKEN` cannot read this other private repository.
 The authentication helper scopes its HTTP header to the shared-stack repository;
