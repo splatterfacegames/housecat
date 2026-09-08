@@ -5,6 +5,17 @@ production, schema, shared-parser, metadata, desktop, or headless change.
 The fixture table defines desired acceptance behavior. The separate baseline
 probe results below describe observed failures, never desired behavior.
 
+Reconstructed reproducibility check at `bb1a535592d03231120b84edc12fcac7c3efa926`:
+root Cargo session12010 completed successfully and emitted all nine cases into
+`B:\housecat\artifacts\attack\json-reconstructed-bb1a535`. Retained probe SHA-256:
+`0245f985a7decda395b183a0d51f9202562330b8e2a11b9cee8547bd0edc3c6b`.
+The independent Python oracle confirmed all five no-op requirements unmet
+(including the rejected BOM input), three of four emitted single edits wrong,
+and all four required malformed/unsupported-input rejections absent. Only the
+escaped-key edit passed semantic comparison. The original temporary probe source
+was not retained; this rerun deliberately records a reconstructed harness,
+including its fixture-unique source selection limitation.
+
 ## Acceptance corpus
 
 | Case | One allowed edit | No-op / failure oracle | Current adapter risk established by source review |

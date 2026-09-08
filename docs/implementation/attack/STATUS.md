@@ -4,6 +4,18 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Latest integration: repository QA and report visibility
+
+Service series e5555e2/8820f0f/47475e8/2098089 adds strict project-selected terminology snapshots, stored profile selection and one-transaction database preparation. Root session37658 exited0: **20 service tests passed**, including the corrected WAL checkpoint before recognition. The pooled connection is explicitly released before preparation. Desktop/CLI/MCP adapter work is authorized with qa_terminology and remains pending; this service acceptance alone does not prove product delivery.
+
+QA UI ba2e166/be97111 preserves warning/note findings even when passed=true, keeps unloaded-file batch findings visible, counts all issue-bearing segments, preserves native string error details, and suppresses stale results/errors. Root integrated run47957 exited0: **11 component tests and frontend typecheck passed**. Cross-file navigation remains limited to loaded, verified segment identities. No visual/native acceptance is implied.
+
+The accepted CafeTran authoring template494fb5f and independent acceptance0e80c98 preserve the full source scope; ten independent Astra rival planners now execute L01-03 at30bca26. Their drafts remain unassessed proposals, not rival match/exceed evidence. Migration9 remains held for atomic integration with L02 dispatch writers; L02 owns its separate migration target.
+
+JSON diagnostic bb1a535 retains the reconstructed public probe and safe PowerShell runner. Root session12010 exited0 and emitted nine cases at `B:\housecat\artifacts\attack\json-reconstructed-bb1a535`. Independent oracle comparison found all five no-op requirements unmet (BOM input rejected), three of four emitted edits structurally wrong, and none of the four required error cases rejected. Only the escaped-key edit passed its semantic oracle. Probe emission is not fidelity acceptance. Production JSON repair remains outstanding; original probe source was not retained, so this rerun is explicitly a reconstruction.
+
+Earlier sections below retain historical evidence; this latest section supersedes their pending descriptions for the same work.
+
 ## Terminal integration results through03ad147
 
 Follow-on work: L03-03 at21ece2d freezes the real repository-backed QA service and adapter delivery. The QA worker now owns services/qa.rs plus strict snapshot tests; actual caller wiring remains required after core integration. Root10c3f34 corrects the frontend project qa_profile type from string to QaProfile; typecheck61763 exited0. Independent L10 source review found no blocker in the context-aware QA engine itself. Independent L13 source review accepted migration459748f within L02-04A; it remains held for atomic integration with the dispatch writers. L08 is auditing JSON round-trip loss before a preserved-writer contract is frozen.
