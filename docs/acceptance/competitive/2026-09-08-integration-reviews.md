@@ -121,3 +121,26 @@ gate; no frontend/native durable-undo acceptance is inferred from this core revi
 All remaining rival capabilities, scenarios, edition caveats and acceptance gates
 stay in the full ATTACK_PLAN denominator. These initial deliveries do not replace
 the broader ledger with a six-category subset.
+
+## Final correction review
+
+L12 correction `85e6db401f4212eb007097c9ce36de7131df9945` is accepted for initial
+six-route restoration integration. Independently reran all four focused files:
+26 tests passed, exit 0. The two original cross-worktree reproducers also passed
+unchanged, exit 0. Source review confirms committed-only additive overlays retain
+initially loaded characters alongside new creations, per-character request
+sequence prevents unrelated creates from suppressing phases, and a durable phase
+receipt remains visible when refresh fails. Async operations capture the actual
+project session token; a same-ID new session resets overlays and local generation
+when the view opens. This resolves the three earlier findings at `36b59e2`.
+Overlays rely on this surface's additive-only contract and need revision before
+adding update/delete behavior. Central registration, core policy-test execution
+and native create/restart remain separate gates.
+
+L02 immutable `b07935cbb9723f37919197e618fd44c88c941476` is accepted for initial
+core batch/undo integration after reviewing the final committed source. Confirmed
+the first undo runs after closing/reopening the database, and all three reviewed
+production corrections remain present. Implementer reports `services::batch_edit`
+14/14 passed and `cli_segment_edit` 5/5 passed. The `services::edit` filter selected
+zero tests and is not counted as test coverage. L15 ran no Cargo. Frontend/native
+operation wiring and full L02 acceptance remain open.
