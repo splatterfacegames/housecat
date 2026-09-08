@@ -144,28 +144,101 @@ impl TmParser for TmxParser {
         let mut tmx_root_closed = false;
 
         loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Empty(ref e)) if e.name().as_ref() == b"seg" => {
+            let event = match reader.read_event_into(&mut buf) {
+                Ok(event) => event,
+                Err(error) => return Err(ParserError::Xml(format!("XML error: {error:?}"))),
+            };
+
+            // Validate the XML document envelope before any semantic shortcut.
+            // In particular, an empty <seg/> must not bypass root validation.
+            match &event {
+                Event::Start(e) if element_stack.is_empty() => {
+                    if saw_tmx_root {
+                        return Err(ParserError::InvalidFormat(
+                            "TMX document contains content after its root element".to_string(),
+                        ));
+                    }
+                    if e.name().as_ref() != b"tmx" {
+                        return Err(ParserError::InvalidFormat(
+                            "TMX document root must be <tmx>".to_string(),
+                        ));
+                    }
+                    saw_tmx_root = true;
+                }
+                Event::Empty(e) if element_stack.is_empty() => {
+                    if saw_tmx_root {
+                        return Err(ParserError::InvalidFormat(
+                            "TMX document contains content after its root element".to_string(),
+                        ));
+                    }
+                    if e.name().as_ref() != b"tmx" {
+                        return Err(ParserError::InvalidFormat(
+                            "TMX document root must be <tmx>".to_string(),
+                        ));
+                    }
+                    saw_tmx_root = true;
+                    tmx_root_closed = true;
+                }
+                Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"tmx" => {
+                    return Err(ParserError::InvalidFormat(
+                        "TMX document contains a nested <tmx> element".to_string(),
+                    ));
+                }
+                Event::End(e) => {
+                    let opened = element_stack.last().ok_or_else(|| {
+                        ParserError::Xml(
+                            "TMX document contains an unexpected closing tag".to_string(),
+                        )
+                    })?;
+                    if opened.as_slice() != e.name().as_ref() {
+                        return Err(ParserError::Xml(
+                            "TMX document contains mismatched closing tags".to_string(),
+                        ));
+                    }
+                    if element_stack.len() == 1 {
+                        tmx_root_closed = true;
+                    }
+                }
+                Event::Text(e)
+                    if element_stack.is_empty()
+                        && !e
+                            .as_ref()
+                            .iter()
+                            .all(|byte| matches!(*byte, b' ' | b'\t' | b'\r' | b'\n')) =>
+                {
+                    return Err(ParserError::InvalidFormat(
+                        "TMX document contains text outside its root element".to_string(),
+                    ));
+                }
+                Event::CData(_) if element_stack.is_empty() => {
+                    return Err(ParserError::InvalidFormat(
+                        "TMX document contains CDATA outside its root element".to_string(),
+                    ));
+                }
+                Event::Decl(_) if saw_tmx_root => {
+                    return Err(ParserError::InvalidFormat(
+                        "TMX document contains an XML declaration after content".to_string(),
+                    ));
+                }
+                Event::Eof => {
+                    if !saw_tmx_root || !tmx_root_closed || !element_stack.is_empty() {
+                        return Err(ParserError::Xml(
+                            "TMX document ended before its root element was closed".to_string(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+
+            match event {
+                Event::Empty(ref e) if e.name().as_ref() == b"seg" => {
                     reject_nested_property_markup(current_property.as_ref())?;
                     if let (Some(ref mut tu), Some(ref lang)) = (&mut current_tu, &current_lang) {
                         tu.segments.push((lang.clone(), String::new()));
                     }
                 }
-                Ok(Event::Start(ref e)) => {
+                Event::Start(ref e) => {
                     reject_nested_property_markup(current_property.as_ref())?;
-                    if element_stack.is_empty() {
-                        if saw_tmx_root {
-                            return Err(ParserError::InvalidFormat(
-                                "TMX document contains content after its root element".to_string(),
-                            ));
-                        }
-                        if e.name().as_ref() != b"tmx" {
-                            return Err(ParserError::InvalidFormat(
-                                "TMX document root must be <tmx>".to_string(),
-                            ));
-                        }
-                        saw_tmx_root = true;
-                    }
                     let direct_tu_child = element_stack
                         .last()
                         .is_some_and(|element| element.as_slice() == b"tu");
@@ -228,22 +301,8 @@ impl TmParser for TmxParser {
                     }
                     element_stack.push(e.name().as_ref().to_vec());
                 }
-                Ok(Event::Empty(ref e)) => {
+                Event::Empty(ref e) => {
                     reject_nested_property_markup(current_property.as_ref())?;
-                    if element_stack.is_empty() {
-                        if saw_tmx_root {
-                            return Err(ParserError::InvalidFormat(
-                                "TMX document contains content after its root element".to_string(),
-                            ));
-                        }
-                        if e.name().as_ref() != b"tmx" {
-                            return Err(ParserError::InvalidFormat(
-                                "TMX document root must be <tmx>".to_string(),
-                            ));
-                        }
-                        saw_tmx_root = true;
-                        tmx_root_closed = true;
-                    }
                     let direct_tu_child = element_stack
                         .last()
                         .is_some_and(|element| element.as_slice() == b"tu");
@@ -261,7 +320,7 @@ impl TmParser for TmxParser {
                         _ => {}
                     }
                 }
-                Ok(Event::End(ref e)) => {
+                Event::End(ref e) => {
                     match e.name().as_ref() {
                         b"tu" => {
                             if let Some(tu) = current_tu.take() {
@@ -307,49 +366,25 @@ impl TmParser for TmxParser {
                         }
                         _ => {}
                     }
-                    let opened = element_stack.pop().ok_or_else(|| {
-                        ParserError::Xml(
-                            "TMX document contains an unexpected closing tag".to_string(),
-                        )
-                    })?;
-                    if opened.as_slice() != e.name().as_ref() {
-                        return Err(ParserError::Xml(
-                            "TMX document contains mismatched closing tags".to_string(),
-                        ));
-                    }
-                    if element_stack.is_empty() {
-                        if opened.as_slice() != b"tmx" {
-                            return Err(ParserError::InvalidFormat(
-                                "TMX document root must be <tmx>".to_string(),
-                            ));
-                        }
-                        tmx_root_closed = true;
-                    }
+                    element_stack.pop();
                 }
-                Ok(Event::Text(ref e)) => {
+                Event::Text(ref e) => {
                     if let Some(property) = current_property.as_mut() {
                         property.value.push_str(&e.unescape().map_err(xml_error)?);
                     } else if in_seg {
                         current_text.push_str(&e.unescape().map_err(xml_error)?);
                     }
                 }
-                Ok(Event::CData(ref e)) => {
+                Event::CData(ref e) => {
+                    let text = std::str::from_utf8(e.as_ref())
+                        .map_err(|error| ParserError::Encoding(error.to_string()))?;
                     if let Some(property) = current_property.as_mut() {
-                        property.value.push_str(
-                            std::str::from_utf8(e.as_ref())
-                                .map_err(|error| ParserError::Encoding(error.to_string()))?,
-                        );
+                        property.value.push_str(text);
+                    } else if in_seg {
+                        current_text.push_str(text);
                     }
                 }
-                Ok(Event::Eof) => {
-                    if !saw_tmx_root || !tmx_root_closed || !element_stack.is_empty() {
-                        return Err(ParserError::Xml(
-                            "TMX document ended before its root element was closed".to_string(),
-                        ));
-                    }
-                    break;
-                }
-                Err(e) => return Err(ParserError::Xml(format!("XML error: {e:?}"))),
+                Event::Eof => break,
                 _ => {}
             }
             buf.clear();
@@ -569,6 +604,49 @@ mod tests {
             TmxParser::new().parse_bytes(b"<body></body>"),
             Err(ParserError::InvalidFormat(_))
         ));
+    }
+
+    #[test]
+    fn test_rejects_structural_content_outside_or_inside_the_tmx_root() {
+        for malformed in [
+            "<seg/><tmx/>",
+            "<tmx/><seg/>",
+            "garbage<tmx/>",
+            "<tmx/>garbage",
+            "<tmx/><![CDATA[garbage]]>",
+            "<tmx><tmx/></tmx>",
+        ] {
+            assert!(
+                TmxParser::new().parse_bytes(malformed.as_bytes()).is_err(),
+                "accepted malformed document: {malformed}"
+            );
+        }
+
+        let valid = r#"<?xml version="1.0"?><!-- before -->
+          <tmx version="1.4"><header srclang="en"/><body></body></tmx>
+          <!-- after -->"#;
+        assert!(TmxParser::new().parse_bytes(valid.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn test_segment_cdata_preserves_mixed_unicode_and_escaped_text_on_roundtrip() {
+        let input = r#"<tmx version="1.4"><header srclang="en"/><body><tu>
+          <tuv xml:lang="en"><seg>before &amp; <![CDATA[<日本語&>]]> after</seg></tuv>
+          <tuv xml:lang="ja"><seg><![CDATA[訳<&>]]></seg></tuv>
+        </tu></body></tmx>"#;
+        let parsed = TmxParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.units[0].source, "before & <日本語&> after");
+        assert_eq!(parsed.units[0].target, "訳<&>");
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("cdata-roundtrip.tmx");
+        TmxParser::new().write_file(&output, &parsed).unwrap();
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.contains("before &amp; &lt;日本語&amp;&gt; after"));
+        assert!(written.contains("訳&lt;&amp;&gt;"));
+        let reparsed = TmxParser::new().parse_file(&output).unwrap();
+        assert_eq!(reparsed.units[0].source, parsed.units[0].source);
+        assert_eq!(reparsed.units[0].target, parsed.units[0].target);
     }
 
     #[test]

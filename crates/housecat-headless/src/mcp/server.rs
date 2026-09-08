@@ -2594,6 +2594,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_tmx_trailing_content_is_an_error_without_writes() {
+        use housecat_core::db::TmRepository;
+        use housecat_core::models::{LanguageCode, TranslationUnit};
+
+        let dir = TempDir::new("tmx-trailing-content");
+        let mcp = tmx_server();
+        let destination = create_memory(&mcp, "Trailing content destination", false);
+        let original = TranslationUnit::new(
+            destination.id,
+            LanguageCode::new("en").expect("source language"),
+            LanguageCode::new("ja").expect("target language"),
+            "existing source".to_owned(),
+            "existing target".to_owned(),
+        );
+        let repo = TmRepository::new(&mcp.rt.db);
+        repo.add_tu(&original).expect("seed destination");
+
+        let malformed = dir.path().join("trailing-content.tmx");
+        std::fs::write(
+            &malformed,
+            r#"<tmx version="1.4"><header srclang="en"/><body>
+              <tu><tuv xml:lang="en"><seg>new source</seg></tuv><tuv xml:lang="ja"><seg>new target</seg></tuv></tu>
+            </body></tmx>garbage"#,
+        )
+        .expect("write malformed TMX");
+
+        assert!(
+            mcp.dispatch(
+                "tm_import_tmx",
+                &tmx_params(destination.id, "file_path", &malformed),
+            )
+            .await
+            .is_err(),
+            "trailing content must be an MCP error"
+        );
+        let (tm, units) = repo
+            .export_snapshot(&destination.id)
+            .expect("destination snapshot")
+            .expect("destination memory");
+        assert_eq!(tm.entry_count, 1);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, original.id);
+        assert_eq!(units[0].source, "existing source");
+        assert_eq!(units[0].target, "existing target");
+    }
+
+    #[tokio::test]
     async fn mcp_malformed_tmx_import_is_atomic() {
         use housecat_core::db::TmRepository;
         use housecat_core::models::{LanguageCode, TranslationUnit};
