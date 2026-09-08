@@ -229,7 +229,7 @@ impl TerminologyRecognizer {
     }
 }
 
-fn parse_locale(side: &'static str, value: &str) -> Result<LanguageCode, RecognitionError> {
+pub(super) fn parse_locale(side: &'static str, value: &str) -> Result<LanguageCode, RecognitionError> {
     // ICU4X validates and canonicalizes the Unicode locale identifier grammar. This deliberately
     // does not claim universal RFC 5646 registry or grandfathered/extlang validation.
     let locale =
@@ -577,7 +577,7 @@ fn japanese_token_boundaries(text: &str, span: &TextSpan) -> Result<bool, Recogn
         && token_spans.iter().any(|token| token.end == span.end))
 }
 
-fn validate_japanese_token_spans<'a>(
+pub(super) fn validate_japanese_token_spans<'a>(
     text: &str,
     tokens: impl IntoIterator<Item = (usize, usize, &'a str)>,
 ) -> Result<Vec<TextSpan>, RecognitionError> {
@@ -589,7 +589,7 @@ fn validate_japanese_token_spans<'a>(
             || !text.is_char_boundary(start)
             || !text.is_char_boundary(end)
             || start < previous_end
-            || text[start..end] != surface
+            || &text[start..end] != surface
         {
             return Err(RecognitionError::JapaneseTokenization(
                 "token offsets or surface are inconsistent with the source text".to_owned(),
