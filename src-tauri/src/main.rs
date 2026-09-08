@@ -114,6 +114,8 @@ fn main() {
             housecat_lib::commands::undo_segment_batch,
             housecat_lib::commands::apply_grid_propagation_batch,
             housecat_lib::commands::discover_batch_recovery,
+            housecat_lib::commands::resume_batch_operation,
+            housecat_lib::commands::acknowledge_batch_operation,
             // Git commands
             housecat_lib::commands::git_init,
             housecat_lib::commands::git_is_repo,
