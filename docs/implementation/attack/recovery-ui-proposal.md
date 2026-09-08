@@ -15,11 +15,13 @@ contracts.
 When a native window becomes the current owner of `housecat.workspace`, it must
 finish durable batch recovery before HouseCat grants editor write or save
 authority. Recovery discovers the exact ledger state, resumes only persisted
-known requests by operation ID, validates every response, reloads committed
-rows, publishes the core-selected latest propagation and its exact receipt, and
-then explicitly acknowledges each reconciled terminal dispatch. A failed,
-malformed, corrupt, or unsupported result keeps editing closed and presents a
-persistent recovery action.
+known pending requests by operation ID, validates every response, reloads
+committed rows, publishes the core-selected latest propagation and its exact
+receipt, and then explicitly acknowledges each reconciled terminal dispatch.
+The sole fallback for an older retained local request absent from discovery is
+an exact replay through its original governed endpoint so the core can prove
+canonical identity. A failed, malformed, corrupt, or unsupported result keeps
+editing closed and presents a persistent recovery action.
 
 Endpoint availability alone is not this outcome. The current F1 commands and
 TypeScript methods are necessary inputs; F2 must join them to the native owner
@@ -49,10 +51,11 @@ The following source is already present at the reference commit:
   `housecat.workspace` throughout the blocking core call. Read-only
   `discover_batch_recovery` remains project-scoped and actor-injected but has
   no ownership binding.
-- `src/lib/batchEditApi.ts` exposes `discoverBatchRecovery`,
-  `resumeBatchOperation`, and `acknowledgeBatchOperation`. Resume and
-  acknowledgement require a validated explicit native binding. Discovery has
-  no acknowledgement side effect.
+- `src/lib/batchEditApi.ts` exposes the governed direct, grid, and undo
+  endpoints plus `discoverBatchRecovery`, `resumeBatchOperation`, and
+  `acknowledgeBatchOperation`. Every mutation/recovery mutation requires a
+  validated explicit native binding. Discovery has no acknowledgement side
+  effect.
 - `src/types/batchOperation.ts` already has the complete discovery, resume, and
   acknowledgement wire types. The recovery request variants intentionally
   retain descriptive `actor_id`; the two mutation request interfaces exclude
@@ -241,7 +244,10 @@ rules:
    even when it violates those successful-operation rules. Applied undo
    receipts require unique, changed-only, structurally valid reversal entries;
    the core has already verified their original journal in the discovery
-   transaction.
+   transaction. One branch is deliberately stricter: an absent-retained exact
+   replay returning `Rejected { code: 'operation_id_reused', ... }` is proof of
+   canonical identity mismatch, not a reconciled historical rejection. It must
+   block, preserve the pending record, and remain unacknowledged.
 4. `Unsupported` has exactly state, operation ID, kind, and request schema. It
    is never structurally decoded as a known request, resumed, acknowledged, or
    hidden.
@@ -301,8 +307,8 @@ For one captured project session and accepted owner:
    belong to the captured project, contain the exact dispatched operation ID,
    and contain its retained canonical request; grid therefore cannot have a
    null request. If discovery contains that ID, require its kind and actor-free
-   canonical request to match. If discovery omits it, retain it for the ID-only
-   lookup in step 6. A queued/in-flight, foreign, malformed, replaced, or
+   canonical request to match. If discovery omits it, retain it for the exact
+   replay in step 6. A queued/in-flight, foreign, malformed, replaced, or
    mismatching record is preserved and blocks this recovery attempt; recovery
    never performs a blanket pending-state reset.
 5. Visit known unacknowledged records in the returned oldest-first order. For
@@ -314,11 +320,21 @@ For one captured project session and accepted owner:
 6. A captured current-project uncertain local record may be absent from both
    `unacknowledged` and `latest_propagation` because an earlier acknowledgement
    committed before its response was lost, or because it is older than the
-   reported latest propagation. Absence is not zero-write evidence. Call the F1
-   ID-only `resumeBatchOperation({operation_id, project_id}, binding)` for that
-   known local ID, validate the stored terminal response against the retained
-   canonical request, and include it in reconciliation. A missing, malformed,
-   or mismatching result blocks and preserves the local record.
+   reported latest propagation. Absence is not zero-write evidence, and F1's
+   ID-only response cannot prove the stored request equals the retained one.
+   Replay the exact immutable actor-free retained request, unchanged and with
+   the same operation ID, through its original governed `applySegmentBatch`,
+   `applyGridPropagation`, or `undoSegmentBatch` endpoint with a freshly
+   rechecked accepted binding. Do not reconstruct it, mint an ID, or use an
+   actor from discovery. The core's canonical request-identity check now proves
+   the retained request names that durable dispatch before returning its stored
+   terminal outcome. A missing, malformed, or identity-mismatch result blocks
+   and preserves the local record. In particular,
+   `Rejected { code: 'operation_id_reused', ... }` from this fallback is the
+   identity-mismatch sentinel: do not feed it through ordinary durable-Rejected
+   reconciliation, clear the pending slot, or acknowledge it. This exception
+   applies only to a retained local request absent from discovery; every newly
+   discovered `Pending` record continues to use F1 ID-only resume in step 5.
 7. After every known record has a validated terminal outcome, perform one
    authoritative committed-row refresh for the captured current file/project
    selection while edit/save authority is still closed. Reject rows belonging
@@ -539,10 +555,16 @@ the view model even if App uses the same visual container.
   project, malformed state, queued/in-flight state, and a replacement installed
   during an await remain intact and keep the gate blocked.
 - An already acknowledged older retained local operation absent from both
-  discovery and `latest_propagation` is resumed by exact ID through F1. Its
-  stored terminal response is verified against the retained request and rows
-  are refreshed before the slot clears; absence alone causes no clear and no
-  success claim.
+  discovery and `latest_propagation` replays its exact immutable request and
+  operation ID through the matching governed direct/grid/undo endpoint. Its
+  stored terminal response is accepted only after the core identity check and
+  rows are refreshed before the slot clears; absence alone causes no clear and
+  no success claim. A retained request with the same ID but a different donor,
+  scope, target, patch, or original undo ID receives the core identity-mismatch
+  rejection with exact code `operation_id_reused`, remains pending, keeps
+  recovery blocked, and is not acknowledged or published as an ordinary
+  durable rejection. The test also proves this fallback makes no F1 ID-only
+  resume call.
 - Unsupported and corrupt discovery block edit/save and make zero resume/ack
   calls. `settleEditorWrites` refuses handoff while recovery is active or
   blocked.
@@ -621,8 +643,10 @@ The coordinator should freeze these points before implementation:
    the undo record.
 6. Retained local uncertain direct, grid, and undo records are cleared only by
    exact ID and canonical-request match after verified terminal evidence and an
-   authoritative row refresh. Discovery absence, acknowledgement, or a blanket
-   hydration reset is insufficient.
+   authoritative row refresh. For an older record absent from discovery, only
+   an exact replay of the retained immutable request through its original
+   governed endpoint supplies that identity proof; F1 ID-only outcome, discovery
+   absence, acknowledgement, or a blanket hydration reset is insufficient.
 
 Stop and return to L00 if implementation would require a new operation kind,
 schema change, canonical-request reconstruction, actor supplied by the
