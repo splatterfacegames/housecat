@@ -69,6 +69,7 @@
     "source_inheritance": {
       "task-time": [
         "R01",
+        "R04",
         "R05",
         "R06",
         "R07",
@@ -141,12 +142,68 @@
         "U01",
         "U02"
       ]
-    }
+    },
+    "recovery_faults": [
+      "crash",
+      "disk-full",
+      "disconnect",
+      "delayed-result"
+    ],
+    "recovery_boundaries": [
+      "before-durable-commit",
+      "after-commit-before-ack",
+      "after-ack"
+    ],
+    "concept_sizes": [
+      10000,
+      100000
+    ],
+    "xml_bytes": 10000000,
+    "xml_units": 100000,
+    "native_input_vectors": [
+      {
+        "vector": "RTL-Latin-selection",
+        "initial": "فتح valve 42",
+        "caret_utf8": 12,
+        "start_utf8": 7,
+        "end_utf8": 12,
+        "selected": "valve",
+        "after_delete": "فتح  42",
+        "after_undo": "فتح valve 42"
+      },
+      {
+        "vector": "combining-grapheme",
+        "initial": "AéB",
+        "caret_utf8": 4,
+        "start_utf8": 1,
+        "end_utf8": 4,
+        "selected": "é",
+        "after_delete": "AB",
+        "after_undo": "AéB"
+      },
+      {
+        "vector": "ZWJ-grapheme",
+        "initial": "A👩‍🔧B",
+        "caret_utf8": 12,
+        "start_utf8": 1,
+        "end_utf8": 12,
+        "selected": "👩‍🔧",
+        "after_delete": "AB",
+        "after_undo": "A👩‍🔧B"
+      }
+    ]
   },
   "metric_protocol_controls": {
     "terminology": "Expand V1 to100 independent positive/negative sentences per en→ja,en→de,de→ja stratum, balanced positives/negatives across singular/plural/synonym/forbidden/preferred/missing/case policies and three languages. Two linguists adjudicate gold before outcomes, equivalent configured rules,10k/100k concept resource sizes. ",
     "qa": "Use200 independent balanced defect/clean units per en→ja,en→de,de→ja language stratum; tags,numbers,consistency,spelling,terminology,Japanese,RTL and combining-character units; freeze rule/dictionary versions and exact enabled scope. Two reviewers independently label then resolve disagreements before any outputs. ",
-    "cost": "Meter fixed100000 source-word monthly technical-manual workload,10 projects,2 users in desktop-only,LAN-TM,local-MT,consented-cloud-MT separately. Record dated license/edition/filter/server entitlements and prices, API tokens including observed0, measured kWh, backup storage and administration minutes at predeclared hourly rate; hardware amortized36 months. Publish all quantity/unit-price inputs before runs, compare complete3-year cost and energy/labor sensitivity+/-20%. 12 qualified operators, equal30-minute preparation per product, counterbalanced order and3 reset repeats per case; measure first task command through final independent oracle including dialogs/repair/validation, seconds, input count and errors. Per operator median of3 then median12 paired HouseCat/Transit ratios; bootstrap operators with10000 paired resamples seed20260908,95% percentile CI. New users perform unaided install→reference import→translation→QA→review→native export→restore; measure onboarding from installer launch through independent restored-project verification."
+    "cost": "Meter fixed100000 source-word monthly technical-manual workload,10 projects,2 users in desktop-only,LAN-TM,local-MT,consented-cloud-MT separately. Record dated license/edition/filter/server entitlements and prices, API tokens including observed0, measured kWh, backup storage and administration minutes at predeclared hourly rate; hardware amortized36 months. Publish all quantity/unit-price inputs before runs, compare complete3-year cost and energy/labor sensitivity+/-20%. 12 qualified operators, equal30-minute preparation per product, counterbalanced order and3 reset repeats per case; measure first task command through final independent oracle including dialogs/repair/validation, seconds, input count and errors. Per operator median of3 then median12 paired HouseCat/Transit ratios; bootstrap operators with10000 paired resamples seed20260908,95% percentile CI. New users perform unaided install→reference import→translation→QA→review→native export→restore; measure onboarding from installer launch through independent restored-project verification.",
+    "p95": "Tail timing protocol, separate from operator medians: within one complete case stratum the raw population is all36 completion durations (12 paired operators x3 reset repetitions per product). Nearest-rank p95=sorted durations[ceil(0.95*36)-1], the35th value; p95 ratio=HouseCat raw-population p95/Transit raw-population p95. Resample the12 paired operator blocks with replacement10000 times, seed20260908; each selected block carries all3 product-paired repetitions, and recompute both36-value p95s and their ratio for each resample. Report percentile95% interval; repetitions are not independent operators. Preserve the existing operator-median estimator and its bootstrap separately. Task-time match/exceed retains median rules and p95 ratio<=1; recovery exceed applies p95 ratio<=0.75 and upper95% p95-ratioCI<1. Any failed/incomplete duration stays right-censored at the declared deadline with failure flag; a censored observation prevents matched/exceeded certification, cannot be dropped or replaced by the timeout as a successful duration. ",
+    "quality": "Quality uncertainty uses paired gold sentence/unit resampling, not operator timing resampling: for each fixed language/concept-size/rule stratum record both products findings on each of the same100 terminology sentences or200 QA units, with gold critical/category/positive-negative label. Independently resample gold units within frozen positive/negative and defect-category strata10000 times, seed20260908, retaining each products paired findings; preserve original stratum weights and recompute TP/FP/FN, recall, precision,F1 and false-positive rate and paired differences/ratios in every resample. Report percentile95% quality intervals and use upper95% FP-rate ratioCI<1 for an ordinary25%-fewer-FP claim; if rival FP=0 only the declared zero-FP ceiling branch is available. Empty quality denominators or unsupported rule/locale block the result. Repeated observations of a unit never create extra gold samples. Operator corpus-time bootstrap remains separate. ",
+    "correction": "Correction completion requires the operator submits the final target/clean acceptance, receives durable acknowledgement, then an independent reader verifies that persisted target and accepted state and an independent gold reviewer records residual and introduced errors. Timer stops only at this verified accepted correction; saving a draft or merely dismissing a finding is not completion. At300 seconds per unit mark timeout/incomplete, retain elapsed/right-censored time, failed receipts, original draft and all errors; failed/denied save or adjudication failure cannot count as corrected and blocks matched/exceeded until a newly preregistered complete trial. Both ordinary and ceiling branches require residual-error and introduced-error rates separately no worse than rival (point differences<=0 and upper95% paired differenceCI<=0, bootstrap the paired gold units with operator blocks kept intact), plus every original critical recall and false-positive guardrail. Do not replace residual/introduced-error evidence by aggregate timing or QA recall. ",
+    "recovery": "For each source_case_id x fault x boundary row, prepare and independently snapshot the source workflow before its tested mutation; case recovery protocol supplies the sole injected fault/boundary (do not also run the source fixtures default interruption). Bind the actual versioned commit/publication/receipt hook and operation ID before either product run. Missing hook or unobservable boundary blocks that cell and cannot be inferred from another cell. For J03 protect the original100-file/100000-source-segment/three-language/1m-TU manifest; P07 uses reviewer-return reconciliation; O02 uses authenticated project/shared-TM change; O03 uses installer/data publication or rollback; A04 uses accepted MT suggestion through revision-checked persistence. Fault injection and deterministic10-second release are literal in each case JSON. Capture t_inject,t_release,operation/receipt ID, pre/committed/acknowledged manifests and all errors. If boundary is not reached within120s record blocked acquisition; never move the fault to an easier point. Run1000 paired seeded integrity cycles per exact source/fault/boundary cell; seeds20260908+i for i=0..999, preserving failures. Human recovery timing separately uses12 operators x3 reset repetitions per cell with the same injection/release policy. Timing t0=t_release (outage duration separately reported); perform visible restart/reconnect/retry/rollback/conflict-resolution route, compare all persisted fields/counts to the boundary-specific expected manifest, then open a dedicated unlocked scratch unit RECOVERY-NEXT with empty target, enter \"recovery verified\", obtain durable receipt, restart and independently read the exact target and one receipt. Stop t1 only after both source-state verification and this next-edit/readback succeed; screenshot of an open window alone cannot stop the clock. Release all test faults before the next edit. If complete verification is not achieved within120s after release, or next edit fails/is duplicated, record censored/incomplete recovery, preserve draft/artifacts and open failure; no successful recovery sample or gate result may be inferred. ",
+    "concepts": "Full-cardinality glossary recipe: K=10000 or100000 as literal case parameter concepts. Include exactly the declared V1 and V2 unchanged; for i=3..K generate concept G plus six-digit i, language nodes en/ja/de, preferred terms zxterm{i:06d}/語{i:06d}/Begriff{i:06d}, synonyms zxalias{i:06d}/別名{i:06d}/Alias{i:06d}, forbidden forms zxbad{i:06d}/禁止{i:06d}/Verbot{i:06d}; definition=\"Definition {i:06d}\", subject=\"mechanical\", approval_owner=\"reviewer-R\", status=\"approved\", image absent. No generated term collides with V1/V2 or the fixed gold sentences. V1 has9 term strings, V2 has3; generated concepts each9: total K unique concept IDs,3*K language nodes,9*K-6 term strings, exactly1 image on V1 and all generated metadata equal recipe. Enumerate and hash the entire canonical ordered UTF8 JSON manifest before import and after restart/export; independently parse counts and every value, never infer cardinality from filename or requested import size. ",
+    "xml": "Exact10MB XML recipe uses decimal10000000 bytes, ASCII/UTF8 without BOM or newline. head=b\"<manual>\", tail=b\"</manual>\"; body is concatenation for i=1..100000 of ASCII f'<p id=\"U{i:06d}\">Text {i:06d}</p>'. pad=10000000-len(head+body+tail)-7, nonnegative; bytes=head+body+b\"<!--\"+b\"x\"*pad+b\"-->\"+tail. Independent byte length must equal10000000, XML parser counts exactly100000 p elements with unique IDs U000001..U100000 and text Text000001..Text100000 with a space between Text and digits. Comment is nontranslatable and creates0 units. Import-only timing starts opening these bytes and ends when exactly100000 editable source units and matching ID/text manifest are persisted and visible; no TM/glossary is preloaded for this separate XML-only cohort. ",
+    "reference_preparation": "Preparation before the observed action: execute R01 correction, verify P1↔P1ja and E1↔E1ja with wrong P1↔E1ja absent, execute R02 attachment of both folder trees, save/restart and independently verify document IDs, full bilingual paragraphs and alignment provenance. This corrected attached snapshot replaces REF initial empty/wrong-link state for this consumer; reset to this snapshot before each alternative. Failure to prepare blocks the observation, never an empty-result success. "
   },
   "schemas": {
     "gates": [

@@ -25,7 +25,7 @@ REQUIRED_MAP={
  'scenario-4-1':['G01'],'scenario-4-2':['G04','Q01'],'scenario-4-3':['W01','P07'],
  'scenario-5-1':['J01'],'scenario-5-2':['J03','M-resources','M-latency','M-recovery'],'scenario-5-3':['J01','J02','M-latency','M-file-correctness'],'scenario-5-4':['O02']}
 INHERIT={
- 'task-time':['R01','R05','R06','R07','R08','R09','T01','G01','G02','G03','Q02','P06','P07','W01','J01','U01','U02'],
+ 'task-time':['R01','R04','R05','R06','R07','R08','R09','T01','G01','G02','G03','Q02','P06','P07','W01','J01','U01','U02'],
  'file-correctness':[x[3:] for x in FILES]+['T01','J01'], 'interoperability':[x[3:] for x in FILES],
  'resource-fidelity':['R01','R02','R07','R08','T01','T02','G01','G03'],
  'recovery':['J03','P07','O02','O03','A04'],'installation':['O01','O03'],'accessibility':['U01','U02']}
@@ -116,8 +116,8 @@ def check(gates,cases,profiles,mapping,lock):
             if original:
                 req(c['source_gate_id']==original['gate_id'],c['case_id']+' wrong inherited gate')
                 for k in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','cache_mode','segment_count','edit_variation','expected_target','replacement_start_utf8','replacement_end_utf8']:req(c[k]==original[k],c['case_id']+' inherited tuple drift '+k)
-    def matrix(gid,fields,expected):
-        actual=Counter(tuple(c[f] for f in fields) for c in cases if c['gate_id']=='ST-'+gid)
+    def matrix(gid,fields,expected,predicate=lambda c:True):
+        actual=Counter(tuple(c[f] for f in fields) for c in cases if c['gate_id']=='ST-'+gid and predicate(c))
         req(actual==Counter(tuple(str(v) for v in row) for row in expected),gid+' required matrix collapsed/replaced')
     matrix('T01',['corpus_size','adapter'],itertools.product(SIZES,ADAPTERS))
     matrix('J01',['corpus_size','segment_count'],itertools.product(SIZES,[1000,10000,100000]))
@@ -130,18 +130,59 @@ def check(gates,cases,profiles,mapping,lock):
     matrix('W02',['variation_setup','adapter'],[(f'actor={a}; QA={q}',r) for a,q,r in itertools.product(['T','X','R'],['defect','clean'],ADAPTERS)])
     matrix('O02',['applicability_id','variation_setup'],itertools.product(['lan-resources','host-client','terminal-server'],['denied write','stale write','disconnect retry','service restart']))
     matrix('O03',['os','variation_setup'],itertools.product(OS,['clean-install','upgrade','interrupted-upgrade','backup-restore']))
-    matrix('U01',['os','variation_setup'],itertools.product(OS,['Japanese IME; popup open','Japanese IME; popup closed']))
+    vectors=[dict(vector='RTL-Latin-selection',initial='فتح valve 42',caret_utf8=12,start_utf8=7,end_utf8=12,selected='valve',after_delete='فتح  42',after_undo='فتح valve 42'),dict(vector='combining-grapheme',initial='Ae\u0301B',caret_utf8=4,start_utf8=1,end_utf8=4,selected='e\u0301',after_delete='AB',after_undo='Ae\u0301B'),dict(vector='ZWJ-grapheme',initial='A👩‍🔧B',caret_utf8=12,start_utf8=1,end_utf8=12,selected='👩‍🔧',after_delete='AB',after_undo='A👩‍🔧B')]
+    matrix('U01',['os','variation_setup'],itertools.product(OS,['Japanese IME; popup open','Japanese IME; popup closed']+[json.dumps(v,ensure_ascii=False,sort_keys=True) for v in vectors]))
+    for c in cases:
+        if c['gate_id']=='ST-U01' and c['variation_setup'].startswith('{'):
+            v=json.loads(c['variation_setup'])
+            req(c['expected_target']==v['after_undo'] and c['replacement_start_utf8']==str(v['start_utf8']) and c['replacement_end_utf8']==str(v['end_utf8']),c['case_id']+' native range/oracle mismatch')
     matrix('U02',['os','variation_setup'],[(o,f'{s} / {t} / {l} / {m}') for o,s,t,l,m in itertools.product(OS,['100%','150%','200%'],['light','dark','high-contrast'],['small1024x768','dual1920x1080'],['keyboard','native-screen-reader'])])
     for name,ops in [('retrieval',['exact-context','fuzzy','fragment']),('latency',['exact-context','fuzzy','filter','edit','cancel'])]:matrix('M-'+name,['corpus_size','cache_mode','measurement'],itertools.product(SIZES,['cold','warm'],ops))
-    matrix('M-resources',['corpus_size','segment_count','cache_mode'],itertools.product(SIZES,[1000,10000,100000],['cold','warm']))
+    matrix('M-resources',['corpus_size','segment_count','cache_mode','variation_setup'],[(n,s,cache,json.dumps(dict(files=100,languages=['ja','de','fr'],concepts=k),sort_keys=True)) for n,s,cache,k in itertools.product(SIZES,[1000,10000,100000],['cold','warm'],[10000,100000])],lambda c:c['measurement']=='memory-disk-import-startup')
+    matrix('M-resources',['variation_setup','cache_mode','segment_count','expected_cardinality'],[(json.dumps(dict(bytes=10000000,units=100000,concepts=0,TM=0),sort_keys=True),cache,100000,100000) for cache in ['cold','warm']],lambda c:c['measurement']=='xml-import-10000000-bytes')
+    req(all(c['measurement'] in ['memory-disk-import-startup','xml-import-10000000-bytes'] for c in cases if c['gate_id']=='ST-M-resources'),'undeclared resource cohort')
     matrix('M-cost',['cost_stratum','applicability_id'],[('desktop-only','solo-pro'),('LAN-TM','host-client'),('local-MT','local-ai'),('consented-cloud-MT','ai')])
     for name in ['terminology','qa']:
         matrix('M-'+name,['variation_setup','measurement'],[(f'language={l}; concepts={n}',m) for l,m,n in itertools.product(['en-ja','en-de','de-ja'],['quality','operator-correction-time'],[10000,100000] if name=='terminology' else [0])])
     matrix('M-team',['applicability_id','variation_setup'],[(p,f'actors={n}; schedule={s}; 100 files; ja,de,fr') for p,n,s in itertools.product(['lan-resources','host-client','terminal-server'],[2,5,25],['denied','stale','disconnect-retry'])])
     for name,deps in INHERIT.items():
         expect=Counter(c['case_id'] for c in cases if c['gate_id'] in {'ST-'+d for d in deps})
+        if name=='recovery':expect=Counter({cid:n*12 for cid,n in expect.items()})
         actual=Counter(c['source_case_id'] for c in cases if c['gate_id']=='ST-M-'+name)
         req(actual==expect,name+' measured source-case matrix incomplete')
+    faults=['crash','disk-full','disconnect','delayed-result'];boundaries=['before-durable-commit','after-commit-before-ack','after-ack']
+    original_recovery={c['case_id'] for c in cases if c['gate_id'] in {'ST-J03','ST-P07','ST-O02','ST-O03','ST-A04'}}
+    actual=[]
+    for c in cases:
+        if c['gate_id']!='ST-M-recovery':continue
+        try:v=json.loads(c['variation_setup'])
+        except ValueError:errors.append('recovery tuple not explicit JSON');continue
+        required={'workflow','source_case_id','source_variation','fault','boundary','expected_state','inject','release','release_seconds','timeout_seconds','next_edit'}
+        req(set(v)==required,c['case_id']+' recovery protocol fields lost')
+        if not required<=set(v):continue
+        actual.append((c['source_case_id'],v['fault'],v['boundary']))
+        req(v['source_case_id']==c['source_case_id'] and v['workflow']==c['source_gate_id'],c['case_id']+' wrong recovery workflow')
+        req(v['release_seconds']==10 and v['timeout_seconds']==120,c['case_id']+' fault duration/deadline drift')
+        req('RECOVERY-NEXT' in v['next_edit'] and 'restart/readback' in v['next_edit'],c['case_id']+' missing next-edit endpoint')
+        for field in ['inject','release','expected_state']:req(len(v[field])>70,c['case_id']+' nonconcrete '+field)
+        if v['fault']=='disk-full':req('ENOSPC' in v['inject'] and 'filler' in v['release'],c['case_id']+' missing disk fault/release')
+        if v['fault']=='crash':req('terminate' in v['inject'] and 'launch' in v['release'],c['case_id']+' missing crash/restart')
+        if v['fault']=='disconnect':req('transport' in v['inject'] and 'restore' in v['release'],c['case_id']+' missing disconnect/restore')
+        if v['fault']=='delayed-result':req('hold' in v['inject'] and 'release' in v['release'],c['case_id']+' missing held response/release')
+    req(Counter(actual)==Counter(itertools.product(original_recovery,faults,boundaries)),'recovery workflow x fault x boundary matrix collapsed')
+    for gid in ['ST-R03','ST-R04','ST-R05','ST-R06','ST-R07','ST-R08','ST-R09']:
+        req({'ST-R01','ST-R02'}<=set(bg[gid]['gate_dependencies'].split(';')),gid+' corrected attached preparation dependencies missing')
+        for token in ['Preparation before the observed action','wrong P1↔E1ja absent','reset to this snapshot']:req(token in bg[gid]['fixture_setup'],gid+' missing prepared reference state')
+    for gid in ['ST-M-task-time','ST-M-recovery']:
+        for token in ['all36 completion durations','35th value','paired operator blocks','both36-value p95s','right-censored','operator-median estimator']:req(token in bg[gid]['action'],gid+' missing p95 protocol '+token)
+    for gid in ['ST-M-terminology','ST-M-qa']:
+        for token in ['paired gold sentence/unit resampling','positive/negative and defect-category','TP/FP/FN','upper95% FP-rate ratioCI','durable acknowledgement','persisted target and accepted state','residual-error and introduced-error','At300 seconds','Both ordinary and ceiling']:req(token in bg[gid]['action'],gid+' quality/correction controls lost '+token)
+        for field in ['match_criterion','exceed_criterion']:req('residual' in bg[gid][field] and 'introduced-error' in bg[gid][field],gid+' missing error guardrail '+field)
+    for gid in ['ST-M-terminology','ST-M-resources']:
+        for token in ['i=3..K','G plus six-digit','K unique concept IDs','3*K language nodes','9*K-6 term strings','exactly1 image','canonical ordered UTF8 JSON']:req(token in bg[gid]['fixture_setup'],gid+' missing cardinality recipe '+token)
+    for token in ['decimal10000000 bytes','i=1..100000','pad=10000000-len(head+body+tail)-7','pad=6899976','100000 p elements','creates0 units']:req(token in bg['ST-M-resources']['fixture_setup'],'exact XML recipe lost '+token)
+    for token in ['source_case_id x fault x boundary','Run1000 paired','t0=t_release','Stop t1 only','RECOVERY-NEXT','within120s after release','Missing hook']:req(token in bg['ST-M-recovery']['action'],'recovery endpoint/failure rule lost '+token)
+    for token in ['Shift+Left five times','Left moves from end_utf8 to start_utf8','Press Delete once','Undo once','save/restart']:req(token in bg['ST-U01']['action'],'native vector procedure lost '+token)
     req(all(c['expected_target']=='前蓋を開く後' and c['replacement_start_utf8']==c['replacement_end_utf8']=='3' for c in cases if c['gate_id']=='ST-R06'),'concordance insertion oracle drift')
     for gid,tokens in {
       'ST-D01':['footnote','image','Word'], 'ST-R02':['folder','server container'], 'ST-P03':['memoQ','return'],
@@ -236,6 +277,33 @@ def main():
         reject('real state cycle',lambda x:change_edge(x,'ST-M-interoperability','ST-M-file-correctness',lambda es,e:e.update(required_state='exceeded')))
         reject('unrelated resource timing',lambda x:change_edge(x,'ST-M-resource-fidelity','ST-M-task-time',lambda es,e:e.update(case_ids=[next(c['case_id'] for c in x[1] if c['gate_id']=='ST-M-task-time' and c['source_gate_id']=='ST-U01')])))
         reject('missing native all-text metric observation',lambda x:x[1].__setitem__(slice(None),[c for c in x[1] if not(c['gate_id']=='ST-M-file-correctness' and c['source_gate_id']=='ST-D01' and c['edit_variation']=='all-text')]))
+        seen=set()
+        for c in data[1]:
+            if c['gate_id']!='ST-M-recovery':continue
+            v=json.loads(c['variation_setup']);key=(v['workflow'],v['fault'],v['boundary'])
+            if key in seen:continue
+            seen.add(key);cid=c['case_id']
+            reject('missing recovery workflow/fault/boundary '+cid,lambda x,cid=cid:x[1].__setitem__(slice(None),[c for c in x[1] if c['case_id']!=cid]))
+        def modify_recovery(x,**kw):
+            c=next(c for c in x[1] if c['gate_id']=='ST-M-recovery');v=json.loads(c['variation_setup']);v.update(kw);c['variation_setup']=json.dumps(v,ensure_ascii=False,sort_keys=True)
+        reject('missing fault injection',lambda x:modify_recovery(x,inject='Run fault.'))
+        reject('missing fault release',lambda x:modify_recovery(x,release='Continue.'))
+        reject('missing recovery next edit',lambda x:modify_recovery(x,next_edit='Window is visible'))
+        reject('changed recovery timeout',lambda x:modify_recovery(x,timeout_seconds=0))
+        for gid,field,token in [
+            ('ST-M-task-time','action','all36 completion durations'),('ST-M-recovery','action','both36-value p95s'),
+            ('ST-M-recovery','action','Stop t1 only'),('ST-M-recovery','action','within120s after release'),
+            ('ST-M-terminology','action','paired gold sentence/unit resampling'),('ST-M-qa','action','positive/negative and defect-category'),
+            ('ST-M-terminology','action','residual-error and introduced-error'),('ST-M-qa','action','Both ordinary and ceiling'),
+            ('ST-M-qa','action','persisted target and accepted state'),('ST-M-terminology','action','At300 seconds'),
+            ('ST-M-terminology','fixture_setup','9*K-6 term strings'),('ST-M-resources','fixture_setup','pad=6899976'),
+            ('ST-U01','action','Shift+Left five times'),('ST-U01','action','Left moves from end_utf8 to start_utf8')]:
+            reject('lost correction protocol '+gid+' '+token,lambda x,gid=gid,field=field,token=token:next(g for g in x[0] if g['gate_id']==gid).__setitem__(field,next(g for g in x[0] if g['gate_id']==gid)[field].replace(token,'REMOVED')))
+        for gid in ['ST-R04','ST-R07','ST-R08','ST-R09']:
+            reject('missing reference preparation '+gid,lambda x,gid=gid:next(g for g in x[0] if g['gate_id']==gid).update(gate_dependencies='none'))
+        reject('wrong concept-size resource tuple',lambda x:next(c for c in x[1] if c['gate_id']=='ST-M-resources' and c['measurement']=='memory-disk-import-startup').update(variation_setup=json.dumps(dict(files=100,languages=['ja','de','fr'],concepts=2),sort_keys=True)))
+        reject('missing exact XML cohort',lambda x:x[1].__setitem__(slice(None),[c for c in x[1] if not(c['gate_id']=='ST-M-resources' and c['measurement']=='xml-import-10000000-bytes' and c['cache_mode']=='cold')]))
+        reject('wrong XML cardinality',lambda x:next(c for c in x[1] if c['gate_id']=='ST-M-resources' and c['measurement']=='xml-import-10000000-bytes').update(expected_cardinality='99999'))
     g,c,p,m,_=data
     print(json.dumps(dict(validation='PASS: structural proposal only; semantic/runtime acceptance not certified',original_inventory_rows=424,original_transit_source_ids=len({r['source_id'] for r in m if r['source_kind']=='immutable-inventory'}),gates_by_kind=dict(Counter(r['gate_kind'] for r in g)),declared_cases=len(c),profiles=len(p),source_edges=len(m),typed_prerequisite_edges=sum(len(json.loads(r['prerequisites_json'])) for r in g),successful_observations=0,dispatch_review='pending-L00-L15',unresolved_scope=[r['gate_id'] for r in g if r['gate_kind']=='scope-resolution'],rejected_mutation_count=len(mutations)),indent=2))
 
