@@ -44,3 +44,20 @@ and failed; explicitly reading UTF-8 then passed the retained menu assertion.
 
 Native keyboard focus/reveal, populated match badges, QA-marker behavior and
 broader adversarial layout/IME/zoom checks remain open.
+
+## Populated badges and keyboard follow-up
+
+The same executable was opened against `badges`, copied using SQLite backup
+from the closed markers fixture with synthetic102% andMT metadata on rows1/2.
+`badge-oracle.json` verifies both fit48px compact cells without overflow:
+102% width36.25px, MT width41.719px. This is presentation evidence only.
+No recovery summary appeared in this already acknowledged fixture; an attempted
+Dismiss summary lookup correctly found zero buttons and performed no click.
+
+`tab-to-row.mjs` sent up to100 actual Tab key pairs without direct DOM focus or
+store mutation. It failed to reach the second row bookmark: `row-keyboard.json`
+records focus alternating only between target textarea and Copy source button.
+The global Tab branch in useKeyboardShortcuts intercepts standard navigation.
+Native keyboard acceptance is therefore failed, not pending-with-no-evidence;
+a separate correction is assigned. The diagnostic deliberately stopped after
+the bounded100-event traversal and did not activate any control.

@@ -20,6 +20,10 @@ the source-review hypothesis; pointer pass-through is verified, and native
 button input opens the status menu. See
 `docs/acceptance/competitive/2026-09-09-native-compact-columns.md` for evidence,
 diagnostic corrections and remaining keyboard/badge/QA/zoom acceptance.
+Native102% andMT badges fit their48px columns. Native Tab traversal fails:
+100 actual key pairs alternate between target and Copy source, never reaching
+grid controls. The global Tab interceptor is assigned for correction; completed
+recovery-banner dismissal is also assigned to reclaim persistent wasted space.
 No rival parity or adequately dense editor claim is made.
 
 The schema10 presence foundation is being implemented in isolation under
