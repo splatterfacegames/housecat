@@ -4,6 +4,22 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Grid outcome UI prepared, awaiting store integration
+
+Root UI branch attack/grid-ui at78636ae (53a5f7b,c51ff0b,78636ae) replaces partial
+success messaging with L02-04D's explicit outcomes. Applied receipts expose
+exact-operation Undo; uncertain results expose persistent same-operation Retry.
+Synchronous in-flight protection prevents repeated Retry from superseding its
+own eventual result. Stale project/session/selection/unmount and newer-operation
+guards protect callbacks and undo errors. Independent source review accepted
+throughc51ff0b provisionally;78636ae additionally applies the reviewer's undo
+wording/error-ownership corrections. Component tests are being authored separately.
+
+This UI branch is not integrated or compiled: it depends on the active grid-store
+worker's frozen result types. Do not count source review as runtime/UI acceptance.
+Root has no live test process; the store worker retains the frontend lease. The
+next integration must take the store plus UI and run both existing adversarial
+store/runtime tests and actual component notification/undo/retry regressions.
 ## Active grid store and target-state contracts
 
 L02-04D is frozen in9dd5808/a15d6c3 and assigned to the Sol execution worker in
