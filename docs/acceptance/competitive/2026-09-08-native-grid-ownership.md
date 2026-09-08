@@ -51,3 +51,36 @@ target disappeared from the subsequent target list. Evidence:
 This observes ordinary UI detach/return and state hydration. It does not prove
 late-owner mutation rejection, in-flight transfer races, native undo or crash
 recovery. Those adversarial cases remain required.
+
+## Native ownership rejection and exact replay
+
+Root subsequently captured the main window's actual binding using the shared
+host codec and its idempotent bootstrap response for the existing project,
+then detached Workspace again through the visible UI. Diagnostic IPC calls
+were made from the two actual WebViews; these are adapter/ownership probes,
+not substitute UI workflow observations.
+
+With the exact original grid operation ID and stored request content:
+
+- The old main window using its own binding was rejected with
+  `panel is not owned by the host window`.
+- The new secondary owner using its own native binding returned the original
+  applied receipt. Independent JSON comparison matched its outcome exactly to
+  the persisted operation outcome.
+- The main window supplying the secondary window's binding was rejected with
+  `host binding does not match the live window`.
+
+Read-only database comparison confirmed all four segment snapshots and the
+single operation's canonical request/outcome bytes remained unchanged after
+the probes. Evidence: `old-owner-replay-corrected.json`,
+`new-owner-replay-corrected.json`, `forged-window-replay.json`, and
+`lease-probe-database-check.json`. The earlier replay artifacts without the
+`corrected` suffix contain DTO rejection from incorrectly including persisted
+envelope fields; they do not prove ownership rejection. The corrected probe
+explicitly projects the desktop DTO and preserves the stored operation ID.
+
+Root returned the workspace to main through the secondary UI afterward.
+This verifies post-transfer ownership rejection and idempotent native replay
+for a completed grid operation. In-flight transaction/transfer interleavings,
+direct/undo/recovery endpoint native races, crash recovery and persistent Undo
+UI remain open.
