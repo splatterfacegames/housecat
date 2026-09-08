@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-SPACE_ONLY_SEPARATOR = b"@@SPACE_ONLY_SEPARATOR@@\n"
+SPACE_ONLY_SEPARATOR = b"@@SPACE_ONLY_SEPARATOR@@"
 
 
 def fail(message: str) -> None:
@@ -89,7 +89,7 @@ def json_tree(path: Path) -> object:
 
 
 def materialized_po_fixture(path: Path) -> bytes:
-    return path.read_bytes().replace(SPACE_ONLY_SEPARATOR, b" \n")
+    return path.read_bytes().replace(SPACE_ONLY_SEPARATOR, b" ")
 
 
 def assert_po_noop(actual: Path) -> None:
