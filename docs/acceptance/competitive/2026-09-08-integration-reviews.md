@@ -214,3 +214,20 @@ Two additional tests fail, so store acceptance remains withheld:
 
 Updated independent command result: seven tests selected, five passed, two
 failed, exit 1. Root and L02 received both concrete reproducers.
+
+Final root correction `da5a6679754bed91b4ab94746cc5c8fd90fd4c6b` is accepted for
+the narrow dialog propagation/undo slice. Source review confirms retained inputs
+are selected only for an uncertain operation matching the original project,
+scope, donor and target set. The exact stored request is replayed under current
+invocation authority/session checks; new requests still validate live rows.
+Retained rows are not published as speculative editor state. Successful stale
+undo completion cleans up its operation record without clearing a detached
+project's error.
+
+Independent verification in the isolated review checkout: 118 focused tests
+passed, eight review tests passed (including root's all-rows-unloaded recovery
+case), and `npm run typecheck` exited 0. The tested editor store blob was
+`c29a876fed0cd52900a00c0e3cc8ceddc14de91f`, exactly matching the final commit.
+No Cargo or native interaction was run by L15. Grid batch propagation migration,
+restart-safe operation discovery and native workflow acceptance remain mandatory
+separate gates.
