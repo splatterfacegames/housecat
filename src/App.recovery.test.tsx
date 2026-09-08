@@ -1,0 +1,110 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BatchRecoveryPhase } from './types/batchRecovery';
+
+const mocks = vi.hoisted(() => ({
+  recovery: null as BatchRecoveryPhase | null,
+  retryRecovery: vi.fn(async () => {}),
+  retryConnection: vi.fn(async () => {}),
+  acknowledgeReady: vi.fn(async () => {}),
+}));
+
+vi.mock('./hooks/useAppTheme', () => ({ useAppTheme: () => 'dark' }));
+vi.mock('./hooks/useNativeWorkspace', () => ({
+  useNativeWorkspace: () => ({
+    native: true,
+    runtime: {},
+    state: {
+      host: { identity: { secondary: false } },
+      ready: false,
+      busy: false,
+      error: null,
+      ownsWorkspace: true,
+      acceptedWorkspace: true,
+      writableWorkspace: false,
+    },
+    acknowledgeReady: mocks.acknowledgeReady,
+    retryRecovery: mocks.retryRecovery,
+    retry: mocks.retryConnection,
+    clearError: vi.fn(),
+    returnToMain: vi.fn(),
+    onLayoutChange: vi.fn(),
+    readinessRevision: 0,
+  }),
+}));
+vi.mock('./hooks/useEditorWorkspaceData', () => ({ useEditorWorkspaceData: vi.fn() }));
+vi.mock('./lib/windowHost', () => ({ isSecondaryHostRoute: () => false }));
+vi.mock('./hooks', () => ({ useKeyboardShortcuts: vi.fn() }));
+vi.mock('./stores/uiStore', () => ({ useUIStore: () => ({
+  currentView: 'editor', settingsModalOpen: false, newProjectModalOpen: false,
+  newTmModalOpen: false, newTmInitialType: null, newGlossaryModalOpen: false,
+  importFileModalOpen: false, exportFileModalOpen: false, exportFileContext: null,
+  closeExportFileModal: vi.fn(),
+}) }));
+vi.mock('./stores/settingsStore', () => ({ useSettingsStore: () => ({ loadSettings: vi.fn() }) }));
+vi.mock('./stores/projectStore', () => ({ useProjectStore: () => ({
+  currentProject: { id: 'p1' }, loadProjects: vi.fn(),
+}) }));
+vi.mock('./stores/editorStore', () => ({ useEditorStore: (selector: (state: unknown) => unknown) =>
+  selector({ batchRecovery: mocks.recovery }) }));
+vi.mock('./stores/authStore', () => ({ useAuthStore: () => ({
+  isAuthenticated: true, isLoading: false, checkAuth: vi.fn(),
+}) }));
+vi.mock('./components/ui/Button', () => ({ Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} /> }));
+vi.mock('./components/layout/HousecatWorkspace', () => ({
+  HousecatWorkspace: ({ frozen, children }: { frozen: boolean; children: ReactNode }) => (
+    <div data-testid="workspace" inert={frozen}>
+      <button type="button">Editor action</button>
+      {children}
+    </div>
+  ),
+}));
+vi.mock('./components/layout/Sidebar', () => ({ Sidebar: () => null }));
+vi.mock('./components/views/WelcomeView', () => ({ WelcomeView: () => null }));
+vi.mock('./components/views/EditorView', () => ({ EditorView: () => null }));
+vi.mock('./components/views/ProjectSettingsView', () => ({ ProjectSettingsView: () => null }));
+vi.mock('./components/views/TMView', () => ({ TMView: () => null }));
+vi.mock('./components/views/GlossaryView', () => ({ GlossaryView: () => null }));
+vi.mock('./components/views/CharactersView', () => ({ CharactersView: () => null }));
+vi.mock('./components/views/GitView', () => ({ GitView: () => null }));
+vi.mock('./components/auth/AuthModal', () => ({ AuthModal: () => null }));
+vi.mock('./components/modals/SettingsModal', () => ({ SettingsModal: () => null }));
+vi.mock('./components/modals/NewProjectModal', () => ({ NewProjectModal: () => null }));
+vi.mock('./components/modals/NewTmModal', () => ({ NewTmModal: () => null }));
+vi.mock('./components/modals/NewGlossaryModal', () => ({ NewGlossaryModal: () => null }));
+vi.mock('./components/modals/ImportFileModal', () => ({ ImportFileModal: () => null }));
+vi.mock('./components/modals/ExportFileModal', () => ({ ExportFileModal: () => null }));
+vi.mock('./components/notifications/NewFilesNotification', () => ({ NewFilesNotification: () => null }));
+vi.mock('./components/notifications/StoreNotifications', () => ({ StoreNotifications: () => null }));
+vi.mock('./components/layout/GlobalDialogs', () => ({ GlobalDialogs: () => null }));
+
+import App from './App';
+
+describe('App batch recovery freeze', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.recovery = {
+      phase: 'blocked', projectId: 'p1', projectSessionToken: 7,
+      reason: 'unsupported', message: 'Schema 2 is unsupported.',
+      operation: { operationId: 'operation-1', kind: 'edit_segment_batch', requestSchema: 2 },
+    };
+  });
+
+  it('keeps the persistent retry outside the inert workspace and redirects Tab to it', async () => {
+    render(<App />);
+    const workspace = screen.getByTestId('workspace');
+    const retry = screen.getByRole('button', { name: 'Retry batch recovery' });
+    expect(workspace).toHaveAttribute('inert');
+    expect(workspace).not.toContainElement(retry);
+    await waitFor(() => expect(retry).toHaveFocus());
+
+    const editorAction = screen.getByRole('button', { name: 'Editor action' });
+    editorAction.focus();
+    fireEvent.keyDown(editorAction, { key: 'Tab' });
+    expect(retry).toHaveFocus();
+    fireEvent.click(retry);
+    expect(mocks.retryRecovery).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert')).toHaveTextContent('unsupported');
+  });
+});

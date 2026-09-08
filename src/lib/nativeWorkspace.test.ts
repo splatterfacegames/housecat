@@ -7,7 +7,12 @@ import { useEditorStore } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { segmentApi } from './api';
 
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
 function fixture(secondary = false, owns = true) {
   const callbacks = new Set<(ids: readonly string[]) => void>();
   let ids: readonly string[] = owns ? ['housecat.workspace'] : [];
@@ -24,6 +29,7 @@ function fixture(secondary = false, owns = true) {
     snapshot: () => snapshot, subscribe: listener => { subscribers.add(listener); return () => { subscribers.delete(listener); }; },
     connectProject: vi.fn(async id => { snapshot = { ...snapshot, projectId: id }; }),
     hydrateSelection: vi.fn(async () => {}), refreshCommitted: vi.fn(async () => {}), executeIntent: vi.fn(async () => {}),
+    recoverBatchOperations: vi.fn(async () => {}),
     flushDraft: vi.fn(async () => true), isDirty: () => false,
     registerBeforeTransition: vi.fn(() => () => {}), registerAuthority: vi.fn(() => () => {}),
     registerNativeBindingProvider: vi.fn(() => () => {}),
@@ -40,6 +46,143 @@ function fixture(secondary = false, owns = true) {
   };
 }
 describe('native workspace runtime', () => {
+  it('accepts the native owner before recovery and grants write authority only after convergence', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => recovered.promise);
+    await f.runtime.start();
+    const authority = vi.mocked(f.domain.registerAuthority).mock.calls[0]![0];
+    const provider = vi.mocked(f.domain.registerNativeBindingProvider).mock.calls[0]![0];
+
+    const accepted = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+    expect(f.host.acceptPanels).toHaveBeenCalledOnce();
+    expect(vi.mocked(f.host.acceptPanels).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(f.domain.recoverBatchOperations).mock.invocationCallOrder[0]!,
+    );
+    expect(f.runtime.getState()).toMatchObject({
+      acceptedWorkspace: true, writableWorkspace: false, ready: false,
+    });
+    expect(authority.canEdit()).toBe(false);
+    expect(authority.canSave()).toBe(false);
+    expect(provider()).toBeNull();
+
+    const [projectId, binding, current] = vi.mocked(f.domain.recoverBatchOperations).mock.calls[0]!;
+    expect(projectId).toBe('p1');
+    expect(binding).toEqual({
+      app_id: 'housecat', project_id: 'p1', session_id: 's1', window_id: 'main', generation: 1,
+    });
+    expect(Object.isFrozen(binding)).toBe(true);
+    expect(current()).toBe(true);
+
+    recovered.resolve();
+    await accepted;
+    expect(f.runtime.getState()).toMatchObject({
+      acceptedWorkspace: true, writableWorkspace: true, ready: true,
+    });
+    expect(authority.canEdit()).toBe(true);
+    expect(authority.canSave()).toBe(true);
+    expect(provider()).toEqual(binding);
+    f.runtime.dispose();
+  });
+
+  it('rehydrates and recovers when ownership returns on the unchanged host', async () => {
+    const f = fixture();
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce();
+
+    f.own(false);
+    expect(f.runtime.getState()).toMatchObject({ ownsWorkspace: false, writableWorkspace: false });
+    f.own(true);
+    expect(f.runtime.getState()).toMatchObject({ ownsWorkspace: true, ready: false, writableWorkspace: false });
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
+    expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2);
+    f.runtime.dispose();
+  });
+
+  it('does not unlock or publish a late recovery result after ownership loss', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => recovered.promise);
+    await f.runtime.start();
+    const accepted = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+    const current = vi.mocked(f.domain.recoverBatchOperations).mock.calls[0]![2];
+
+    f.own(false);
+    expect(current()).toBe(false);
+    recovered.resolve();
+    await accepted;
+    expect(f.runtime.getState()).toMatchObject({ ownsWorkspace: false, writableWorkspace: false });
+    f.runtime.dispose();
+  });
+
+  it('does not infer convergence when the frozen selection changes during recovery', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => recovered.promise);
+    await f.runtime.start();
+    const accepted = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+    const current = vi.mocked(f.domain.recoverBatchOperations).mock.calls[0]![2];
+
+    f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+    expect(current()).toBe(false);
+    recovered.resolve();
+    await accepted;
+    expect(f.runtime.getState()).toMatchObject({ ready: false, writableWorkspace: false });
+    f.runtime.dispose();
+  });
+
+  it('keeps a late stale recovery rejection off the native connection error surface', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => recovered.promise);
+    await f.runtime.start();
+    const accepted = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+
+    f.own(false);
+    recovered.reject(new Error('stored operation is malformed'));
+    await accepted;
+    expect(f.runtime.getState()).toMatchObject({ error: null, writableWorkspace: false });
+    f.runtime.dispose();
+  });
+
+  it('coalesces recovery retries in the same ownership epoch', async () => {
+    const f = fixture();
+    vi.mocked(f.domain.recoverBatchOperations).mockRejectedValueOnce(new Error('temporarily unavailable'));
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    expect(f.runtime.getState()).toMatchObject({ acceptedWorkspace: true, writableWorkspace: false });
+
+    const retried = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => retried.promise);
+    const first = f.runtime.retryRecovery();
+    const second = f.runtime.retryRecovery();
+    expect(first).toBe(second);
+    expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2);
+    retried.resolve();
+    await Promise.all([first, second]);
+    expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true });
+    f.runtime.dispose();
+  });
+
+  it('refuses handoff while recovery is blocked', async () => {
+    const f = fixture();
+    vi.mocked(f.domain.recoverBatchOperations).mockRejectedValue(new Error('unsupported durable operation'));
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    vi.mocked(f.domain.flushDraft).mockResolvedValue(false);
+
+    await expect(f.runtime.detachPanel('housecat.workspace')).rejects.toThrow('draft');
+    expect(f.host.detachPanel).not.toHaveBeenCalled();
+    expect(f.runtime.getState()).toMatchObject({ acceptedWorkspace: true, writableWorkspace: false });
+    f.runtime.dispose();
+  });
+
   it('installs listeners and hydrates committed rows before accepting rendered ownership', async () => {
     const f = fixture(); const hydrated = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => hydrated.promise);
     const started = f.runtime.start();
@@ -171,7 +314,8 @@ it('reconnects the same project after a create/delete failure released the previ
   f.change({ transitioning: false });
   await vi.waitFor(() => expect(f.runtime.getState().host).not.toBeNull());
   await f.runtime.acknowledgeReady();
-  expect(f.runtime.getState().ready).toBe(true); expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2); f.runtime.dispose();
+  expect(f.runtime.getState().ready).toBe(true); expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2);
+  expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2); f.runtime.dispose();
 });
 
 it('keeps ownership unwritable when committed hydration fails on return', async () => {
