@@ -1,13 +1,17 @@
 //! JSON i18n parser (various formats)
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::fmt;
 use std::fs::File;
 use std::io::Write;
+use std::path::Path;
 
-use serde_json::{Value, Map};
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::Deserializer as _;
+use serde_json::{Map, Value};
 
-use crate::models::FileFormat;
 use super::{BilingualParser, FileMetadata, ParsedFile, ParsedSegment, ParserResult};
+use crate::models::FileFormat;
 
 /// JSON i18n parser supporting multiple formats
 pub struct JsonI18nParser {
@@ -27,6 +31,96 @@ pub enum JsonI18nFormat {
     I18next,
     /// Chrome extension format: {"key": {"message": "value"}}
     ChromeExtension,
+}
+
+struct StrictJsonSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictJsonSeed {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StrictJsonVisitor)
+    }
+}
+
+struct StrictJsonVisitor;
+
+impl<'de> Visitor<'de> for StrictJsonVisitor {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a valid JSON value")
+    }
+
+    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_string<E>(self, _value: String) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while sequence.next_element_seed(StrictJsonSeed)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut object: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut decoded_keys = HashSet::new();
+        while let Some(key) = object.next_key::<String>()? {
+            if !decoded_keys.insert(key) {
+                return Err(A::Error::custom("duplicate_decoded_key"));
+            }
+            object.next_value_seed(StrictJsonSeed)?;
+        }
+        Ok(())
+    }
+}
+
+fn reject_duplicate_decoded_keys(content: &str) -> Result<(), serde_json::Error> {
+    let mut deserializer = serde_json::Deserializer::from_str(content);
+    StrictJsonSeed.deserialize(&mut deserializer)?;
+    deserializer.end()
 }
 
 impl JsonI18nParser {
@@ -96,9 +190,9 @@ impl BilingualParser for JsonI18nParser {
     }
 
     fn parse_bytes(&self, data: &[u8]) -> ParserResult<ParsedFile> {
-        let content = std::str::from_utf8(data).map_err(|error| {
-            super::ParserError::Encoding(format!("invalid_utf8: {error}"))
-        })?;
+        let content = std::str::from_utf8(data)
+            .map_err(|error| super::ParserError::Encoding(format!("invalid_utf8: {error}")))?;
+        reject_duplicate_decoded_keys(content)?;
         let value: Value = serde_json::from_str(content)?;
 
         let pairs = Self::flatten_json(&value, "");
@@ -131,7 +225,10 @@ impl BilingualParser for JsonI18nParser {
         let mut root = Value::Object(Map::new());
 
         for segment in &file.segments {
-            let key = segment.id.clone().unwrap_or_else(|| segment.context.clone().unwrap_or_default());
+            let key = segment
+                .id
+                .clone()
+                .unwrap_or_else(|| segment.context.clone().unwrap_or_default());
             let text = if segment.target.is_empty() {
                 segment.source.clone()
             } else {
@@ -210,12 +307,80 @@ mod tests {
         assert_eq!(parsed.segments[0].source, "猫 🐈 café �");
     }
 
+    fn assert_duplicate_key_rejected(input: &[u8]) {
+        let error = JsonI18nParser::new().parse_bytes(input).unwrap_err();
+        assert!(matches!(error, super::super::ParserError::Json(_)));
+        assert!(error.to_string().contains("duplicate_decoded_key"));
+    }
+
+    #[test]
+    fn repeated_top_level_decoded_key_is_rejected() {
+        assert_duplicate_key_rejected(br#"{"same":"first","same":"last"}"#);
+    }
+
+    #[test]
+    fn escaped_duplicate_key_fixture_is_rejected() {
+        let input = include_bytes!(
+            "../../../../tests/acceptance/competitive/json-fidelity/fixtures/duplicate-decoded-key.input.json"
+        );
+        assert_duplicate_key_rejected(input);
+    }
+
+    #[test]
+    fn nested_duplicate_key_is_rejected() {
+        assert_duplicate_key_rejected(br#"{"outer":{"same":1,"same":2}}"#);
+    }
+
+    #[test]
+    fn array_contained_duplicate_key_is_rejected() {
+        assert_duplicate_key_rejected(br#"{"items":[{"same":1,"same":2}]}"#);
+    }
+
+    #[test]
+    fn repeated_key_names_in_separate_objects_are_allowed() {
+        let input = br#"{"first":{"same":"one"},"second":{"same":"two"}}"#;
+        let parsed = JsonI18nParser::new().parse_bytes(input).unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+    }
+
+    #[test]
+    fn key_syntax_inside_string_values_is_allowed() {
+        let input = br#"{"text":"\"same\": 1, \"same\": 2"}"#;
+        let parsed = JsonI18nParser::new().parse_bytes(input).unwrap();
+        assert_eq!(parsed.segments[0].source, "\"same\": 1, \"same\": 2");
+    }
+
+    #[test]
+    fn case_and_unicode_normalization_distinct_keys_are_allowed() {
+        let input = "{\"Key\":\"upper\",\"key\":\"lower\",\"é\":\"nfc\",\"e\\u0301\":\"nfd\"}";
+        let parsed = JsonI18nParser::new().parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.segments.len(), 4);
+    }
+
+    #[test]
+    fn malformed_trailing_input_is_rejected() {
+        let error = JsonI18nParser::new()
+            .parse_bytes(br#"{"valid":"object"} trailing"#)
+            .unwrap_err();
+        assert!(matches!(error, super::super::ParserError::Json(_)));
+    }
+
+    #[test]
+    fn maintained_deserializer_rejects_excessive_nesting() {
+        let input = format!("{}0{}", "[".repeat(256), "]".repeat(256));
+        let error = JsonI18nParser::new()
+            .parse_bytes(input.as_bytes())
+            .unwrap_err();
+        assert!(matches!(error, super::super::ParserError::Json(_)));
+        assert!(!error.to_string().contains("duplicate_decoded_key"));
+    }
+
     #[test]
     fn test_simple_json() {
         let json = r#"{"hello": "Hello", "world": "World"}"#;
         let parser = JsonI18nParser::new();
         let result = parser.parse_bytes(json.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 2);
     }
 
@@ -224,9 +389,12 @@ mod tests {
         let json = r#"{"messages": {"hello": "Hello", "world": "World"}}"#;
         let parser = JsonI18nParser::new();
         let result = parser.parse_bytes(json.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 2);
-        assert!(result.segments.iter().any(|s| s.id.as_deref() == Some("messages.hello")));
+        assert!(result
+            .segments
+            .iter()
+            .any(|s| s.id.as_deref() == Some("messages.hello")));
     }
 
     #[test]
@@ -234,7 +402,7 @@ mod tests {
         let json = r#"{"hello": {"message": "Hello World"}}"#;
         let parser = JsonI18nParser::new();
         let result = parser.parse_bytes(json.as_bytes()).unwrap();
-        
+
         assert_eq!(result.segments.len(), 1);
         assert_eq!(result.segments[0].source, "Hello World");
     }
