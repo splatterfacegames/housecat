@@ -19,6 +19,15 @@
     "frontend": "the adapter derives half-open UTF-16 code-unit offsets from native byte spans before String.slice or DOM selection",
     "normalisation": "Unicode NFC plus case folding is used only to compare; every emitted span addresses original input"
   },
+  "case_inputs": {
+    "default-casefold-dotted-i-rejection": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-default-fold"]},
+    "default-casefold-dotted-i-hit": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-dotted-i"]}
+    ,"japanese-predicate-boundary-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["cat-ja"]}
+    ,"japanese-compound-boundary-rejection": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["cat-ja"]}
+    ,"japanese-multi-token-term-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["dog-copula-ja"]}
+    ,"latin-identifier-in-japanese-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
+    ,"latin-identifier-in-japanese-longer-rejection": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["api"]}
+  },
   "entries": [
     {
       "id": "border",

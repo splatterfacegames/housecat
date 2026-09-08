@@ -187,21 +187,26 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 18);
     for case in cases {
+        let case_id = case["id"].as_str().unwrap();
         let expected = case["expected"]["highlighting"]["source_hits"]
             .as_array()
             .unwrap();
-        let locale = expected
-            .first()
-            .and_then(|hit| {
-                entries
-                    .iter()
-                    .find(|(id, _, _)| id == hit["entry_id"].as_str().unwrap())
-                    .map(|(_, locale, _)| locale.as_str())
-            })
+        let config = fixture["case_inputs"].get(case_id);
+        let locale = config
+            .and_then(|value| value["source_locale"].as_str())
             .unwrap_or("en");
+        let active = config.and_then(|value| value["active_entry_ids"].as_array());
         let snapshot = GlossarySnapshot::new(
             "fixture-v1.1",
-            entries.iter().map(|(_, _, entry)| entry.clone()).collect(),
+            entries
+                .iter()
+                .filter(|(id, _, _)| {
+                    active.map_or(true, |ids| {
+                        ids.iter().any(|value| value.as_str() == Some(id))
+                    })
+                })
+                .map(|(_, _, entry)| entry.clone())
+                .collect(),
         )
         .unwrap();
         let result = TerminologyRecognizer::recognize(TerminologyRecognitionRequest {
@@ -212,18 +217,13 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
             snapshot: &snapshot,
         })
         .unwrap();
-        assert_eq!(
-            result.source_hits.len(),
-            expected.len(),
-            "{}",
-            case["id"].as_str().unwrap()
-        );
+        assert_eq!(result.source_hits.len(), expected.len(), "{case_id}");
         for (hit, expected) in result.source_hits.iter().zip(expected) {
             let (_, _, entry) = entries
                 .iter()
                 .find(|(id, _, _)| id == expected["entry_id"].as_str().unwrap())
                 .unwrap();
-            assert_eq!(hit.entry_id, entry.id, "{}", case["id"].as_str().unwrap());
+            assert_eq!(hit.entry_id, entry.id, "{case_id}");
             assert_eq!(hit.matched_text, expected["text"].as_str().unwrap());
             assert_eq!(
                 [hit.span.start, hit.span.end],
