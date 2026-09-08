@@ -181,6 +181,25 @@ def check(gates, cases, profiles, mapping, lock):
     for gid,words in guards.items():
         text=get(gid).get('observable_oracle','')
         for word in words: require(word in text,gid+' missing source control '+word)
+    # These counterexamples are pinned independently of mutable protocol hashes.
+    for gid in ['T01','T04','M-retrieval','M-latency','M-resource-fidelity','M-resources']:
+        fixture=get(gid).get('fixture_setup','')
+        for word in ['Replace exactly four existing entries within N, never append','TRU(N-3) source=Close door','TRU(N-2) source=Ready now?','late_id=TRU(N-1)','last_id=TRU(N)']:
+            require(word in fixture,gid+' missing within-N candidate '+word)
+    for word in ['Two mandatory sequential phases','full-N phase only, never the four-entry diagnostic','T1=TRU(N-1), T2=TRU(N), T3=TRU(N-2), T4=TRU(N-3)','neither phase substitutes for the other']:
+        require(word in get('T01').get('fixture_setup',''),'T01 missing phase/cardinality binding '+word)
+    for gid in ['M-task-time','M-review-time','M-team']:
+        action=get(gid).get('action','')
+        for word in ['3 reset repeats per exact case','per-operator median of3','Tail-statistic procedure overrides median aggregation only for p95','30 separately reset paired raw tail durations','Never reduce tail trials to operator medians','ceil(0.95*360)=342','Bootstrap12 paired operator clusters','all30 raw paired trials','Recompute both product p95 values and their ratio','ceil(0.95*30*n)','Failed or unrecovered trials block acceptance']:
+            require(word in action,gid+' missing exact tail/median control '+word)
+        require('operator-median aggregation applies only to median measures' in get(gid).get('aggregation_rule',''),gid+' ambiguous median/tail aggregation')
+    endpoint_guards={
+      'M-task-time':['first workflow command','independent complete source oracle','active seconds and end-to-end seconds separately','Both task-p95 ratios must be<=1 and their upper95% bounds<=1','every block<=50ms'],
+      'M-review-time':['R04 retain-local and accept-reviewer','R05 stale-restore','S04 concurrent-review/reconnect','base/local/reviewer conflict is visibly presented','independent restart/replay verifies no duplicates','stale restore rejection','record two separate subtrials','p95 ratio<=0.75 and upper95% CI<1'],
+      'M-team':['original30 seeded authority schedules','each2/5/25-user x unauthorized/stale/disconnect tuple','clock starts at visible denial','Eve remains denied','clock starts at visible conflict','explicitly keep Taylor committed target','after durable server commit before client receipt','clock starts at disconnect detection','exactly one durable effect and editable state','p95 ratio<=0.75 and upper95% CI<1'],
+    }
+    for gid,words in endpoint_guards.items():
+        for word in words:require(word in get(gid).get('action',''),gid+' missing recovery endpoint '+word)
     owners={'D01':'L07','D02':'L01','P01':'L06','P02':'L06','P03':'L06','P04':'L07','P05':'L06','P06':'L04','R01':'L06','R02':'L10','R03':'L10','R04':'L10','R05':'L02','T01':'L04','T02':'L09','T03':'L04','T04':'L04','T05':'L04','T06':'L04','G01':'L05','G02':'L05','G03':'L05','Q01':'L03','Q02':'L11','Q03':'L03','E01':'L11','E02':'L11','E03':'L11','E04':'L11','E05':'L11','O01':'L14','O02':'L14','O03':'L02','S01':'L13','S02':'L13','S03':'L13','S04':'L10','X01':'L01','A01':'L12','A02':'L12','A03':'L12'}
     for gid,owner in owners.items(): require(get(gid).get('primary_owner')==owner,gid+' wrong accountable owner')
     for gid in ['S01','S02','S03','S04']: require(get(gid).get('applicability_id')=='groupshare',gid+' server collapsed to Studio')
@@ -257,7 +276,7 @@ def main():
         def change(x,gid,target,fn):
             g=gate(x,gid); es=json.loads(g['prerequisites_json']); e=next(e for e in es if e['gate_id']=='TR-'+target); fn(es,e); g['prerequisites_json']=json.dumps(es)
         for c in data[1]:
-            if c['gate_id'] in {'TR-T04','TR-T05','TR-T06','TR-A03','TR-Q01','TR-E03','TR-E04','TR-S02','TR-P04','TR-G02'}:
+            if c['gate_id'] in {'TR-T01','TR-T04','TR-T05','TR-T06','TR-A03','TR-Q01','TR-E03','TR-E04','TR-S02','TR-P04','TR-G02'}:
                 cid=c['case_id']; reject('missing required cell '+cid,lambda x,cid=cid:x[1].__setitem__(slice(None),[c for c in x[1] if c['case_id']!=cid]))
         for c in [c for c in data[1] if c['gate_id']=='TR-S02']:
             cid=c['case_id']
@@ -280,6 +299,24 @@ def main():
         reject('missing cloud Enterprise cost',lambda x:x[1].__setitem__(slice(None),[c for c in x[1] if c['cost_stratum']!='Enterprise-cloud']))
         for gid in ['terminology','qa','cost','retrieval','recovery']:
             reject('lost protocol controls '+gid,lambda x,gid=gid:gate(x,'M-'+gid).update(action='Measure once using a small sample.'))
+        def revise(x,gid,field,before,after):
+            g=gate(x,gid); g[field]=g[field].replace(before,after)
+            if g['gate_kind']=='metric':
+                x[4]['metric_protocol_sha256'][g['gate_id']]=digest(g['action']+'\n'+g['match_criterion']+'\n'+g['exceed_criterion'])
+        for gid in ['T01','T04','M-retrieval','M-latency','M-resource-fidelity','M-resources']:
+            reject('missing full-N fuzzy candidate '+gid,lambda x,gid=gid:revise(x,gid,'fixture_setup','TRU(N-2) source=Ready now?','TRU(N-2) source=Unrelated'))
+        reject('small TM substitutes for full N',lambda x:revise(x,'T01','fixture_setup','full-N phase only, never the four-entry diagnostic','four-entry diagnostic only'))
+        reject('wrong full-N fuzzy alias',lambda x:revise(x,'T01','fixture_setup','T3=TRU(N-2)','T3=TRU(N)'))
+        reject('N expanded instead of replaced',lambda x:revise(x,'T04','fixture_setup','Replace exactly four existing entries within N, never append','Append four new entries beyond N'))
+        for gid in ['M-task-time','M-review-time','M-team']:
+            reject('tail collapsed to medians with updated lock '+gid,lambda x,gid=gid:revise(x,gid,'action','ceil(0.95*360)=342','median of12 operator medians'))
+            reject('tail bootstrap treats trials as operators '+gid,lambda x,gid=gid:revise(x,gid,'action','Bootstrap12 paired operator clusters','Bootstrap360 independent individual trials'))
+            reject('original median controls removed '+gid,lambda x,gid=gid:revise(x,gid,'action','3 reset repeats per exact case','one trial per case'))
+        reject('task p95 nonregression removed',lambda x:revise(x,'M-task-time','action','Both task-p95 ratios must be<=1 and their upper95% bounds<=1','median time only'))
+        reject('review conflict endpoint omitted',lambda x:revise(x,'M-review-time','action','base/local/reviewer conflict is visibly presented','arbitrary timer start'))
+        reject('team denied schedule recovery omitted',lambda x:revise(x,'M-team','action','clock starts at visible denial','no recovery measurement on denial'))
+        reject('team stale recovery endpoint omitted',lambda x:revise(x,'M-team','action','explicitly keep Taylor committed target','pick any target'))
+        reject('team disconnect completion omitted',lambda x:revise(x,'M-team','action','exactly one durable effect and editable state','first reconnect packet'))
         reject('missing typed edge',lambda x:change(x,'M-file-correctness','M-interoperability',lambda es,e:es.remove(e)))
         reject('untyped edge',lambda x:change(x,'M-file-correctness','M-interoperability',lambda es,e:e.pop('required_state')))
         reject('invalid state',lambda x:change(x,'M-file-correctness','M-interoperability',lambda es,e:e.update(required_state='partial')))
