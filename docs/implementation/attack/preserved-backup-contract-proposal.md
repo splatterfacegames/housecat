@@ -108,6 +108,7 @@ ManifestAssetNext {
     row_id: nonempty canonical row identity,
     kind: ProjectFileSource | CharacterCardAvatar |
           PreservedDocumentOriginal,
+    generation: non-nil canonical UUID,
     member: canonical member name,
     restored_path: canonical project-relative path,
     bytes: non-negative integer,
@@ -116,16 +117,17 @@ ManifestAssetNext {
 ```
 
 The serialized representation uses explicit stable string values for `kind`.
-Unknown kinds fail closed. `bytes` is the exact uncompressed byte count and
-`sha256` is the digest of the exact uncompressed member bytes. The manifest is
-not self-hashed.
+Unknown kinds fail closed. `generation` identifies the immutable asset version.
+`bytes` is the exact uncompressed byte count and `sha256` is the digest of the
+exact uncompressed member bytes. The manifest is not self-hashed.
 
 The table inventory is present so the decoder does not trust ZIP lookup or a
 manifest claim alone. The version owns a fixed ordered set of tables. Every
 required table occurs exactly once, no other table occurs, and each table has
 its canonical member name `<table>.json`. The successor set is the format-2
-set plus the root-frozen preserved-document identity table. An empty required
-table is still represented by one table member and one inventory entry.
+set plus the root-frozen preserved-document identity table and stable-asset
+catalog table. An empty required table is still represented by one table member
+and one inventory entry.
 Each successor table row must also have exactly the root-frozen column set for
 that table; required or unknown columns cannot be hidden by the runtime
 database's defaults or ignored by a permissive row decoder.
@@ -192,6 +194,12 @@ a legacy project file; restore must not manufacture an import-time package
 identity, unit manifest, or editable preserved binding from its visible input
 asset.
 
+Format 2 also has no stable-asset catalog table. Its extracted assets may be
+measured into the in-memory restore plan, but restore does not invent durable
+catalog rows or immutable generations. A restored legacy project remains
+legacy until the separately journaled adoption protocol creates owned versions;
+successor backup fails with `asset_snapshot_unavailable` until that completes.
+
 The conversion creates no segment revisions, drafts, operations, operation
 changes, or dispatches. It only lifts the archived current segment row into the
 current target-state representation.
@@ -203,7 +211,7 @@ combinations are the only valid ones:
 
 | Owning table | Kind | Required relationship |
 | --- | --- | --- |
-| `project_files` | `ProjectFileSource` | Exactly one for every archived project-file row; `restored_path` equals that row's normalized `relative_path`. |
+| `project_files` | `ProjectFileSource` | Exactly one for every archived project-file row; `restored_path` equals the archive projection of that row's `relative_path`. |
 | `character_cards` | `CharacterCardAvatar` | Exactly one when the archived row has an avatar and none when it does not. |
 | preserved-document table | `PreservedDocumentOriginal` | Exactly one for every archived preserved-document row and none without such a row. |
 
@@ -219,6 +227,7 @@ remain present.
 For a preserved DOCX asset:
 
 - `bytes` and `sha256` equal the preserved-document row;
+- `generation` equals the document epoch;
 - `restored_path` equals the row's generated artifact-relative path, such as
   `.housecat/preserved/docx/<file-id>/<document-epoch>.docx`;
 - `member` is the canonical archive namespace
@@ -232,14 +241,352 @@ project ownership graph, or a row of an incompatible format. Every row that
 requires an asset must have exactly one matching identity. Asset members,
 restored paths, and identity triples are independently unique.
 
+Every successor manifest asset also has exactly one row in the archived stable-
+asset catalog table with the same identity triple, generation, storage path,
+byte length, and digest; every archived catalog row has exactly one manifest
+asset. The manifest is the ZIP inventory and the catalog row is the durable
+application version. A disagreement is corruption, not a precedence choice.
+
+## Stable asset versions
+
+A database read transaction freezes database rows only. It does not freeze the
+bytes of a ProjectFile input or avatar, and hashing the bytes produced by one
+concurrent read would merely authenticate a possibly torn read to itself. The
+successor format therefore depends on a shared stable-asset service; backup may
+not read mutable application or external paths directly.
+
+Every successor asset identity `(table, row_id, kind)` resolves to one committed
+asset version with these typed values:
+
+```text
+AssetVersion {
+    identity: (table, row_id, kind),
+    generation: UUID,
+    storage_relative_path: canonical project-owned relative path,
+    bytes: u64,
+    sha256: 32-byte digest,
+}
+```
+
+The eventual schema location and migration number are deliberately unassigned,
+but these values are required inputs to successor backup. A path, modification
+time, or manifest hash computed during backup is not an asset version.
+
+HouseCat writers use copy-on-write publication only:
+
+1. write a create-new file at a new generation path, bounded by the asset
+   profile while computing length and SHA-256;
+2. fsync and reopen that file, verify the committed bytes, length, and digest;
+3. take the asset catalog's exclusive mutation lease;
+4. journal and atomically switch the owning row and `AssetVersion` to the new
+   generation; and
+5. retain the old immutable generation until every backup/read lease that can
+   reference it has ended, then retire only the owned generation path.
+
+No application export, avatar update, import replacement, or other writer may
+truncate or rewrite a committed generation in place. A visible ProjectFile path
+may be replaced atomically for user workflows, but its backup identity resolves
+to the committed immutable generation. The initially imported ProjectFile
+source remains a first-class `ProjectFileSource` version even after a preserved
+DOCX original is added.
+
+External inputs and avatars are adopted before they become successor assets.
+Adoption opens the source under a platform or provider lease that excludes
+writes for the complete read, records the same-handle file identity/version
+before and after, copies into a create-new owned generation, and commits that
+generation only after reopen verification. If the source provider cannot offer
+an enforceable stable-read lease, if another writer already holds an
+incompatible handle, or if identity/version changes, adoption returns
+`asset_snapshot_unavailable`; it does not fall back to a one-pass self-hash.
+The original external path may be retained as provenance, but archive identity
+and bytes come only from the adopted owned version. Existing legacy assets must
+complete this adoption step before a successor backup can be created.
+
+Backup takes the asset catalog's shared snapshot lease, starts the database read
+transaction, and captures every required `AssetVersion`. It opens the exact
+generation paths while both are held. Each generation is copied into backup-
+owned staging while hashing, and that hash and length must equal the values
+committed before the backup began. Only those staged verified bytes feed the
+manifest and ZIP. App writers either finish before this snapshot and expose the
+new complete generation or wait until the snapshot releases; they cannot switch
+the catalog midway. An external or bypass write to a committed generation is
+tampering: the precommitted digest comparison aborts the backup. The archive
+must never replace the expected version with the hash of bytes it happened to
+read.
+
+This protocol gives the backup a specific version of every asset rather than a
+best-effort simultaneous wall-clock view. The database rows and captured asset
+generation IDs form the snapshot boundary. Writers that affect both DB content
+and an asset publish both through the same catalog/journal boundary.
+
+Deterministic interleaving tests must include:
+
+- pause backup after it has copied the first half of a source, attempt a
+  same-length in-place rewrite, then resume: a compliant writer is blocked by
+  the snapshot lease; a bypass writer changes the bytes from the precommitted
+  digest and the backup fails without publication;
+- pause an app writer after its new generation is durable but before the
+  catalog switch: backup contains the complete old generation;
+- pause backup after it captures the catalog and then complete an app writer:
+  the writer waits, and a later backup contains the complete new generation;
+  and
+- attempt external adoption while a same-size external rewrite is active:
+  stable-read lease acquisition or the same-handle version check fails, and no
+  asset version or archive is published.
+
+The oracle compares the archived bytes with the precommitted old or new digest.
+It must never accept a third, self-consistent digest assembled by the
+interleaving.
+
+## DOCX unit-manifest and binding codec
+
+The preserved engine at the source baseline exposes paragraphs and `w:t` spans,
+but not the ordered text-and-opaque paragraph graph required by the product
+projection. Successor backup support depends on the following version-1 engine
+API and codec being implemented first. Backup must not approximate this data
+from `DocxParagraph::span_ids` or the separate structure-notice list.
+
+The preserved-document table decodes to this exact typed identity before any
+binding is inspected:
+
+```text
+PreservedDocumentIdentityV1 {
+    schema: "housecat.docx.preserved",
+    version: 1,
+    file_id: non-nil UUID,
+    document_epoch: non-nil UUID,
+    artifact_generation: the same UUID as document_epoch,
+    artifact_relative_path: canonical generated path,
+    package_bytes: u64,
+    package_sha256: 32-byte digest,
+    unit_manifest_sha256: 32-byte digest,
+}
+```
+
+The database representation may use typed columns, but it must decode to these
+values without defaults, aliases, or ignored fields. `file_id` is both the row
+identity and foreign key to the owning DOCX ProjectFile. The matching
+`PreservedDocumentOriginal` asset and stable-asset catalog row must agree with
+the generation, path, bytes, and package digest.
+
+The engine adds:
+
+```text
+DocxPreservedDocument::paragraph_manifests_v1()
+    -> &[DocxParagraphManifestV1]
+
+DocxParagraphManifestV1 {
+    part_uri: canonical OPC member URI,
+    paragraph_path: namespace-aware node path,
+    items: [DocxParagraphItemV1],
+}
+
+DocxParagraphItemV1 =
+    TextSlot {
+        span_id,
+        node_path,
+        run_path: optional namespace-aware path,
+        relationship_id: optional exact relationship ID,
+        source: exact decoded XML text,
+    }
+  | OpaqueCode {
+        code_id,
+        node_path,
+        kind: closed version-1 enum,
+        payload_sha256,
+    }
+```
+
+`span_id` retains the engine's current formula
+`docx:v1:<package-sha256>:<part-uri>:<node-path>`. `code_id` uses the distinct
+formula `docx-code:v1:<package-sha256>:<part-uri>:<node-path>`. All digest text
+is lowercase hexadecimal. A display code number is assigned from item order and
+is never a structural identity.
+
+The closed version-1 opaque `kind` strings are:
+
+```text
+field
+revision_insertion
+revision_deletion
+revision_move_from
+revision_move_to
+drawing
+embedded_object
+tab
+positional_tab
+line_break
+page_break
+column_break
+carriage_return
+no_break_hyphen
+soft_hyphen
+symbol
+footnote_reference
+footnote_marker
+endnote_reference
+endnote_marker
+comment_reference
+footnote_separator
+footnote_continuation_separator
+rendered_page_break
+```
+
+The engine emits only the outermost retained item for an opaque subtree or
+complex-field range, so nested notices cannot create duplicate codes.
+`payload_sha256` covers the exact original XML byte range represented by that
+one item. Adding or splitting a kind requires a later graph version; an unknown
+rendering construct cannot be assigned a generic fallback kind.
+
+The mapping is exact: simple and in-paragraph complex fields map to `field`;
+`w:ins`, `w:del`, `w:moveFrom`, and `w:moveTo` map to their four revision kinds;
+`w:drawing` and `w:object` map to `drawing` and `embedded_object`; `w:tab` and
+`w:ptab` map to `tab` and `positional_tab`; `w:br` maps by its exact `w:type` to
+`line_break`, `page_break`, or `column_break`. `w:cr` is `carriage_return`;
+`w:noBreakHyphen` is `no_break_hyphen`; `w:softHyphen` is `soft_hyphen`; and
+`w:sym` is `symbol`. `w:footnoteReference` and `w:footnoteRef` are
+`footnote_reference` and `footnote_marker`; their endnote equivalents map to
+`endnote_reference` and `endnote_marker`. `w:commentReference` is
+`comment_reference`; `w:separator` and `w:continuationSeparator` are
+`footnote_separator` and `footnote_continuation_separator`; and
+`w:lastRenderedPageBreak` is `rendered_page_break`. A complex field whose
+retained range crosses a paragraph boundary is Unsupported in version 1.
+
+There is one manifest unit for every `w:p` containing an editable text slot or
+a supported opaque code, including empty or whitespace-only text slots. A
+paragraph is not split into one unit per `w:t`. Part order is fixed as main
+document, headers, footers, then footnotes; parts within a class use ascending
+UTF-8 byte order of canonical part URI, and paragraphs/items use XML document
+order. Unknown text-bearing or rendering constructs in an otherwise editable
+paragraph are Unsupported, not omitted.
+
+The canonical annotated source assigns one-based decimal display IDs in item
+order. A text slot renders exactly as `<g id="N">TEXT</g>` and an opaque code as
+`<x id="N"/>`, with no added whitespace. `TEXT` replaces `&`, `<`, `>`, and
+carriage return with `&amp;`, `&lt;`, `&gt;`, and `&#xD;` respectively; every other
+valid decoded XML character is literal UTF-8. Even a single text slot retains
+its wrapper, so there is only one **source** codec. Literal tag-like source text
+is escaped and cannot be mistaken for structure. The annotated source string is
+a compatibility projection, while the engine graph and binding are the source
+structure authority.
+
+This source codec does not define target admissibility and does not require a
+translation to retain source run order. The unit-manifest digest deliberately
+contains no target string, target code order, or target-presence value. Backup
+stores the segment's target text and typed presence exactly as current state;
+it does not reinterpret a valid future target through the source codec.
+
+Editable DOCX delivery depends on a separate richer target-codec contract. That
+contract must define stable inline identity coverage, which codes are required
+exactly once, paired-code balance and nesting, movement/anchoring rules for each
+opaque kind, legal movement of style and hyperlink boundaries, allocation of
+translated text across retained Word runs, and present-empty behavior. It must
+produce a writer plan with an independent output oracle. The current engine's
+addressed `w:t` replacement API may support a deliberately restricted pilot,
+but that pilot cannot be described as the full translation capability and its
+fixed-run constraints cannot become the backup wire contract.
+
+Each persisted segment has exactly one property named `housecat:docx-unit`.
+Its value is strict UTF-8 JSON with this exact versioned shape:
+
+```json
+{"schema":"housecat.docx.unit","version":1,"document_epoch":"123e4567-e89b-12d3-a456-426614174000","package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","part_uri":"word/document.xml","paragraph_path":"<namespace-aware path>","source_graph_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+```
+
+The decoder requires exactly those seven fields and rejects duplicates,
+unknowns, missing values, wrong types, a noncanonical lowercase hyphenated UUID,
+a noncanonical digest, unsafe/noncanonical part URI, or an unrecognized schema
+or version. The document epoch and every segment ID are non-nil UUIDs. JSON byte
+spelling and object field order are not digest authority; the decoder first
+produces the typed binding.
+
+`source_graph_sha256` is SHA-256 over the following unambiguous binary
+transcript. `LP(x)` is an unsigned 64-bit big-endian byte length followed by the
+UTF-8 or raw bytes of `x`; `U64` is big-endian. Optional values are one byte
+`0`, or byte `1` followed by `LP(value)`.
+
+```text
+LP("HOUSECAT-DOCX-SOURCE-GRAPH") || U64(1) ||
+LP(package_sha256 raw 32 bytes) || LP(part_uri UTF-8) ||
+LP(paragraph_path UTF-8) || U64(item_count) ||
+for each item in order:
+  TextSlot:
+    byte 1 || LP(span_id UTF-8) || LP(node_path UTF-8) ||
+    optional(run_path) || optional(relationship_id) || LP(source UTF-8)
+  OpaqueCode:
+    byte 2 || LP(code_id UTF-8) || LP(node_path UTF-8) ||
+    LP(canonical kind string UTF-8) || LP(payload_sha256 raw 32 bytes)
+```
+
+The preserved-document row's `unit_manifest_sha256` is SHA-256 over:
+
+```text
+LP("HOUSECAT-DOCX-UNIT-MANIFEST") || U64(1) ||
+LP(document_epoch raw UUID 16 bytes) ||
+LP(package_sha256 raw 32 bytes) || U64(unit_count) ||
+for each unit in manifest order:
+  LP(segment_id raw UUID 16 bytes) || U64(segment_index) ||
+  LP(part_uri UTF-8) || LP(paragraph_path UTF-8) ||
+  LP(source_graph_sha256 raw 32 bytes)
+```
+
+`LP` also surrounds fixed-width raw values so the codec has one framing rule.
+The domain string and version are included exactly as shown. No locale sorting,
+JSON serialization, platform newline, path separator, or map iteration enters
+either digest.
+
+The sole source-binding coverage gate is a fallible core API:
+
+```text
+verify_docx_source_coverage_v1(
+    document: &DocxPreservedDocument,
+    identity: &PreservedDocumentIdentity,
+    segments: &[Segment],
+) -> Result<VerifiedDocxSourceCoverageV1, PreservedDocumentError>
+```
+
+It strictly decodes every binding, checks artifact generation/epoch/package
+digest, regenerates the ordered paragraph manifests, and requires a bijection:
+every engine unit occurs once, every segment occurs once, all segment IDs and
+indices match the ordered unit-manifest transcript, and no duplicate, missing,
+or extra part/path exists. It requires each source graph digest and the stored
+`Segment.source` canonical annotated rendering to equal the regenerated graph,
+then recomputes the complete `unit_manifest_sha256`. It validates target text
+only as the already typed `(target, target_present)` database state; it does not
+apply the source item order as a target grammar.
+
+The return type contains references or owned verified handles to the exact
+document, identity, bindings, and source manifests. Successor backup validation
+accepts `VerifiedDocxSourceCoverageV1`; it does not accept raw segment
+properties or independently recompute a subset of the checks. Backup also
+requires the preserved artifact's `AssetVersion` hash/length to equal the
+preserved-document identity before calling the verifier. DOCX export must first
+pass this source gate, then invoke the separately frozen target codec to obtain
+a verified edit plan.
+
+This API is a production dependency of successor DOCX backup/restore. The
+current paragraph/span API is insufficient, and allocating the archive version
+before the item enum, canonical annotated rendering, strict binding decoder,
+digest transcript, and complete source-coverage verifier exist would freeze an
+archive that cannot be validated. This dependency does not authorize full DOCX
+editing until the richer target codec is separately frozen and implemented.
+
 ## Paths and collision rules
 
 `restored_path` is always relative to the selected restored project root. It is
 UTF-8 with `/` separators and has no empty, `.`, or `..` component, absolute or
-drive/UNC prefix, backslash, NUL, or platform device-name component. Components
-with a trailing space or dot are rejected. The implementation also rejects
-paths that collide under the destination platform's normalization and
-case-folding rules, even when their manifest strings differ.
+drive/UNC prefix, or backslash. Every component rejects Unicode/ASCII control
+characters U+0000 through U+001F and U+007F and the portable forbidden
+characters `<`, `>`, `:`, `"`, `|`, `?`, and `*`. The colon rule applies to
+every component; `folder/report.txt:payload` is invalid and can never name an
+NTFS alternate data stream.
+
+A component with a trailing space or dot is invalid. After ASCII
+case-folding and removal of a suffix beginning at the first dot, the names
+`CON`, `PRN`, `AUX`, `NUL`, `COM1` through `COM9`, and `LPT1` through `LPT9`
+are invalid. Thus `con.txt` and `Lpt1.log` are also rejected. The implementation
+rejects paths that collide under the destination platform's Unicode
+normalization and case-folding rules even when their manifest strings differ.
 
 Portable restore replaces only the archived project's root `path` with the
 user-selected destination. Project-file and preserved-document rows keep their
@@ -247,18 +594,58 @@ validated project-relative paths, and avatar paths are resolved to the
 validated asset beneath that destination. No archive-controlled absolute path
 is copied into a restored asset row.
 
-The archive member is derived from the validated identity and restored path;
-it is not an independent extraction instruction. An exact mismatch between the
-derived and declared member is invalid. All ZIP names must use the same
-canonical slash form.
+The live source locator and archive/restored identity are distinct fields. A
+live locator may have an absolute platform root (including a Windows drive
+prefix), but no descendant path component may contain a colon or another
+forbidden character. On Windows, opening a source includes an explicit
+base-file/no-alternate-stream check; a drive-designator colon is the sole colon
+exception and is not a component. The live locator is never serialized as
+`member` or used as an implicit `restored_path`.
 
-Before archive creation, every source asset is a regular file. Its canonical
-path must remain beneath the canonical project root. The exception currently
-made for an external avatar is normalized into an owned project-relative
-`avatars/...` path in the archive projection without deleting or moving the
-live input. Preserved originals must already reside beneath the generated
-`.housecat/preserved/...` subtree. Symlinks, junctions, reparse points, and
-other aliases that escape or obscure ownership are rejected.
+Every successor asset uses a deterministic immutable-generation path derived
+from typed row identity and the committed generation, not from `file_name()` or
+a basename fallback. A legacy live relative path remains provenance and is
+rewritten only in the archived row projection:
+
+```text
+ProjectFileSource:       files/by-id/<project-file-uuid>/<generation-uuid>/source.<known-format-extension>
+CharacterCardAvatar:    avatars/by-id/<card-uuid>/<generation-uuid>/avatar.<validated-extension>
+Preserved DOCX original:.housecat/preserved/docx/<file-uuid>/<epoch-uuid>.docx
+```
+
+The archived table row is rewritten to that exact generated restored path where
+its schema stores the asset path; the live database row is unchanged by backup.
+Original display names and external locators remain separate provenance fields
+when their owning schema supports them. Two external files named `report.docx`
+therefore retain distinct row identities and bytes and cannot collapse through
+a basename collision.
+
+Archive member names are generated independently from source locators and are
+fixed by asset identity:
+
+```text
+ProjectFileSource:       assets/project-files/<project-file-uuid>/source
+CharacterCardAvatar:    assets/character-cards/<card-uuid>/avatar
+Preserved DOCX original:assets/preserved/docx/<file-uuid>/<epoch-uuid>.docx
+```
+
+The manifest-declared names must equal these generated names byte for byte.
+
+The archive member is derived from the validated identity and kind; it is not an
+independent extraction instruction and does not reuse the restored path. An
+exact mismatch between the derived and declared member is invalid. All ZIP
+names must use the same canonical slash form.
+
+Before archive creation, every committed asset generation is a regular file and
+its canonical path remains beneath the canonical project-owned asset root. An
+external input or avatar is read only during the stable adoption protocol; the
+successor backup reads its adopted generation, not the external locator. The
+archive projection may use the generated `files/by-id/...` or
+`avatars/by-id/...` path without deleting or moving the live external file.
+Preserved originals must already reside beneath the generated
+`.housecat/preserved/...` subtree. Symlinks, junctions, reparse points,
+alternate data streams, and other aliases that escape or obscure ownership are
+rejected.
 
 Restore creates parents only beneath its fresh, owned staging root, opens each
 output with create-new semantics, and does not follow archive-created links.
@@ -325,7 +712,8 @@ Before durable mutation, restore performs all of the following:
    asset cardinality, paths, manifest relationships, and live collisions;
 6. extract every asset with create-new semantics into the owned staging tree,
    checking actual bytes and SHA-256 while writing; and
-7. parse and verify each preserved DOCX package and its unit bindings.
+7. parse and verify each preserved DOCX package and its complete source-unit
+   bindings without imposing source order as target grammar.
 
 All database rows, including typed presence and preserved-document identity,
 are inserted in one immediate transaction with foreign keys enabled. The
@@ -400,14 +788,30 @@ Successor DOCX and asset tests:
 - backup includes both the ProjectFile source and preserved original with
   distinct `(table,row,kind)`, members, and restored paths;
 - close/reopen after restore regenerates the identical DOCX unit-manifest
-  digest and can perform the engine's byte-identical no-op and exact addressed
-  target edit;
+  digest and can perform the engine's byte-identical no-op; a separate target-
+  codec acceptance test is required before claiming addressed translation
+  delivery or legal inline movement;
 - renamed or deleted external import paths do not affect the owned assets;
 - missing, swapped, truncated, extended, hash-mismatched, stale-epoch, or
   binding-mismatched preserved artifacts reject before publication;
 - duplicate raw and normalized ZIP names, asset triples, members, paths, and
   table inventory entries reject; and
 - source and preserved assets with identical contents are both retained.
+
+Stable-version and path tests:
+
+- the four deterministic writer/external interleavings in the stable-version
+  section prove old-or-new bytes or explicit failure, never a third digest;
+- a manifest or stored relative path containing `folder/report.txt:payload`
+  fails on every platform before ZIP lookup or filesystem creation;
+- on NTFS, create a regular `report.txt` plus its `report.txt:payload` stream:
+  adopting/backing up the base file yields only the base-file bytes, while
+  selecting the ADS path fails and emits neither asset nor archive;
+- each forbidden character, control, trailing-dot/space name, and reserved
+  device name fails as a source projection, archive member component, and
+  restored path component; and
+- two external inputs with the same basename receive different UUID-derived
+  restored paths and member identities without overwriting either byte stream.
 
 Atomicity and limit tests:
 
@@ -431,7 +835,12 @@ Root needs to freeze these together before production work begins:
 2. the preserved-document table and column names used by the asset relationship;
 3. the three stable asset-kind wire strings and canonical member namespaces;
 4. the portable relative-path and collision policy;
-5. whether the unresolved history tables join this successor before its number
+5. the stable-asset catalog storage location, the application writer lease and
+   journal owner, and which supported source providers can supply an enforceable
+   stable-read lease for initial adoption;
+6. the exact DOCX opaque-kind list, annotated source codec, digest transcript,
+   and `verify_docx_source_coverage_v1` ownership/API described above;
+7. whether the unresolved history tables join this successor before its number
    is assigned or require a later archive format; and
-6. ownership of the single `project_backup.rs` implementation packet so target
+8. ownership of the single `project_backup.rs` implementation packet so target
    presence and DOCX do not introduce competing decoders or restore paths.
