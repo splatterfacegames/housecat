@@ -4,6 +4,8 @@ import type { EditorSessionMessage, EditorSessionTransport } from './editorSessi
 import { createNativeWorkspace, createStoreNativeWorkspaceDomain,
   type NativeWorkspaceDomain } from './nativeWorkspace';
 import { useEditorStore } from '../stores/editorStore';
+import { useProjectStore } from '../stores/projectStore';
+import { segmentApi } from './api';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture(secondary = false, owns = true) {
@@ -249,6 +251,21 @@ it('rejects secondary account logout without abandoning its session', async () =
 });
 
 describe('the real store-backed domain', () => {
+  it('can select an empty file from a clean editor', async () => {
+    vi.restoreAllMocks();
+    const domain = createStoreNativeWorkspaceDomain();
+    useEditorStore.setState({ currentSegment: null, isDirty: false, error: null });
+    useProjectStore.setState({ currentProject: { id: 'p1' } as never, currentFile: null,
+      isTransitioning: false, files: [{ id: 'f2', project_id: 'p1' }] as never });
+    vi.spyOn(useProjectStore.getState(), 'refreshFiles').mockResolvedValue(undefined);
+    vi.spyOn(segmentApi, 'listByFile').mockResolvedValue([]);
+    try {
+      await expect(domain.executeIntent({ type: 'select-file', fileId: 'f2' },
+        { fileId: null, segmentId: null, sequence: 0, owner: { windowId: 'main', generation: 1 } }, () => true)).resolves.toBeUndefined();
+      expect(useProjectStore.getState().currentFile?.id).toBe('f2');
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it('treats a clean editor as already flushed', async () => {
     // saveSegment() reports false when there is nothing to save. Read as a
     // failed flush, that refused every panel move and project change made from

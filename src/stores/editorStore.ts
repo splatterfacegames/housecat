@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { Segment, SegmentStatus, SegmentStatusFilter, SegmentWithContext, MatchType, BatchQaResult } from '../types';
 import { segmentApi, qaApi, SegmentRevisionConflict } from '../lib/api';
+import { canEditEditor, canSaveEditor } from '../lib/editorAuthority';
 import { isUntranslated, EMPTY_TARGET_STATUS } from '../lib/segmentStatus';
 import { getMissingTags } from '../lib/tagUtils';
 import { useProjectStore } from './projectStore';
@@ -920,6 +921,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Set editing target (called on every keystroke)
       setEditingTarget: (target) => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment && !isActiveSegment(currentSegment)) return;
         set({
@@ -930,6 +932,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Save current segment
       saveSegment: () => {
+        if (!canSaveEditor()) return Promise.resolve(false);
         const { currentSegment, editingTarget, isDirty, selectionOwnerToken } = get();
         const activeProject = useProjectStore.getState().currentProject;
         const activeFile = useProjectStore.getState().currentFile;
@@ -1036,6 +1039,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Confirm segment (mark as reviewed)
       confirmSegment: async () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
         const activeProject = useProjectStore.getState().currentProject;
@@ -1125,6 +1129,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Copy source to target
       copySourceToTarget: () => {
+        if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (currentSegment && isActiveSegment(currentSegment)) {
           set({
@@ -1136,6 +1141,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Insert TM match into target
       insertMatch: (target) => {
+        if (!canEditEditor()) return;
         const current = get().currentSegment;
         if (current && !isActiveSegment(current)) return;
         set({
@@ -1146,6 +1152,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Cycle through case transformations: lower -> UPPER -> Title -> Sentence
       cycleCase: () => {
+        if (!canEditEditor()) return;
         const { currentSegment, editingTarget } = get();
         if (!currentSegment || !isActiveSegment(currentSegment) || !editingTarget) return;
         
@@ -2120,6 +2127,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Undo last change
       undo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (undoStack.length === 0 || !currentSegment) return;
@@ -2142,6 +2150,7 @@ export const useEditorStore = create<EditorState>()(
 
       // Redo last undone change
       redo: () => {
+        if (!canEditEditor()) return;
         const { undoStack, redoStack, currentSegment } = get();
         
         if (redoStack.length === 0 || !currentSegment) return;

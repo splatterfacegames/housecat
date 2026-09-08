@@ -136,7 +136,7 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
         case 'confirm': await editor.confirmSegment(); break;
         case 'navigate': await (intent.direction === 'next' ? editor.nextSegment() : editor.previousSegment()); break;
         case 'select-file': {
-          if (!await editor.saveSegment() || useEditorStore.getState().isDirty) throw new Error('Save the current draft before changing files');
+          if ((editor.isDirty && !await editor.saveSegment()) || useEditorStore.getState().isDirty) throw new Error('Save the current draft before changing files');
           assertExpected();
           await useProjectStore.getState().refreshFiles();
           assertExpected();

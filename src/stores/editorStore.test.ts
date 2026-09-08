@@ -9,6 +9,7 @@ import { useProjectStore } from './projectStore';
 import { useTmStore } from './tmStore';
 import { TargetEditor } from '../components/editor/TargetEditor';
 import type { Segment } from '../types';
+import { registerEditorAuthority } from '../lib/editorAuthority';
 
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -30,6 +31,33 @@ describe('editor store', () => {
   });
 
   afterEach(cleanup);
+
+  it('refuses direct draft edits and saves when another native window owns the editor', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, editingTarget: 'draft', isDirty: true });
+    const update = vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue(null);
+    const release = registerEditorAuthority({ canEdit: () => false, canSave: () => false });
+    try {
+      useEditorStore.getState().setEditingTarget('stale keystroke');
+      useEditorStore.getState().copySourceToTarget();
+      useEditorStore.getState().insertMatch('stale match');
+      expect(useEditorStore.getState().editingTarget).toBe('draft');
+      await expect(useEditorStore.getState().saveSegment()).resolves.toBe(false);
+      expect(update).not.toHaveBeenCalled();
+    } finally { release(); }
+  });
+
+  it('allows the frozen owner to flush its existing draft without accepting new edits', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, editingTarget: 'draft', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue(null);
+    const release = registerEditorAuthority({ canEdit: () => false, canSave: () => true });
+    try {
+      useEditorStore.getState().setEditingTarget('late keystroke');
+      await expect(useEditorStore.getState().saveSegment()).resolves.toBe(true);
+      expect(segmentApi.updateTarget).toHaveBeenCalledWith('s1', 'draft', 'draft', { notification: 'interactive' }, 0);
+    } finally { release(); }
+  });
 
   it('navigates to the next and previous segment', async () => {
     const segments = [seg('s1'), seg('s2'), seg('s3')];
