@@ -4,6 +4,32 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Target model foundation and current store review
+
+L02-05A is frozen in920f166 and assigned in isolated attack-target-model. It adds
+strict V2 model types and immutable compatibility fixtures without changing any
+V1 serialized type, service, schema or adapter. Legacy empty maps to absent;
+intentional present-empty is available only through future versioned cutover.
+Old canonical operation/history bytes and valid legacy undo must be preserved.
+Root owns model registration and Cargo verification; no migration is reserved.
+
+Store draft review found three pre-acceptance issues and sent regressions to the
+worker: blocked direct propagation must not supersede an active grid's undo token;
+a retry must mark itself queued before yielding so concurrent callers cannot both
+invoke; each retry must capture/revalidate fresh invocation session ownership
+while preserving the original canonical request and ID. These are observations
+of a changing draft, not final acceptance. L02-04D and its tests remain active.
+
+UI tests f51842b are committed atop78636ae in attack-grid-ui. They drive the actual
+grid toolbar and cover exact Undo, persistent Retry, duplicate Retry, late errors,
+project replacement/reopen and unmount. No npm/typecheck was run on that branch;
+store dependency and the worker's frontend lease still precede root validation.
+
+Transit authoring correction0eaf06e independently accepted and integrated as
+573a96a/a3ba65d. Root28835 passed1423 cohorts/412 rejected mutations and145 typed
+edges; log transit-integrated-validation.json retained under attack artifacts.
+OmegaT and Smartcat re-reviews found further contradictory fault/actor/accounting
+recipes; authors are correcting them. No competitive runtime success is claimed.
 ## Grid outcome UI prepared, awaiting store integration
 
 Root UI branch attack/grid-ui at78636ae (53a5f7b,c51ff0b,78636ae) replaces partial
