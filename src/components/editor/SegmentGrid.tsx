@@ -110,6 +110,7 @@ export function SegmentGrid() {
   }, []);
 
   const compactToolbar = availableWidth > 0 && availableWidth < 900;
+  const narrowToolbar = availableWidth > 0 && availableWidth < 700;
 
   // Calculate segment stats
   const stats = {
@@ -366,8 +367,9 @@ export function SegmentGrid() {
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
+          alignItems: narrowToolbar ? 'stretch' : 'center',
           justifyContent: 'space-between',
+          flexDirection: narrowToolbar ? 'column' : undefined,
           paddingBottom: 'var(--hc-space-2)',
           marginBottom: 'var(--hc-space-2)',
           borderBottom: '1px solid var(--hc-border)',
@@ -379,7 +381,7 @@ export function SegmentGrid() {
       >
 
         {/* Left: Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: '1 1 0' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', flexWrap: 'wrap', minWidth: 0, flex: narrowToolbar ? '0 0 auto' : '1 1 0', width: narrowToolbar ? '100%' : undefined }}>
           <FilterListOutlinedIcon size={20} style={{ color: 'var(--hc-primary)' }} />
           <select
             value={filterStatus}
@@ -520,12 +522,18 @@ export function SegmentGrid() {
             ))}
           </div>
 
+        </div>
+
+        {/* Search and batch actions share their own row when the dock is narrow. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', minWidth: 0, flex: narrowToolbar ? '1 1 auto' : '0 1 auto', width: narrowToolbar ? '100%' : undefined }}>
           {/* Batch Actions */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 'var(--hc-space-1)',
+              order: 1,
+              flexShrink: 0,
               marginLeft: 'var(--hc-space-1)',
               borderLeft: '1px solid var(--hc-border)',
               paddingLeft: 'var(--hc-space-2)',
@@ -607,10 +615,9 @@ export function SegmentGrid() {
               {!compactToolbar && (isClearing ? '...' : 'Clear All')}
             </button>
           </div>
-        </div>
 
         {/* Right: Search */}
-        <div style={{ position: 'relative', flex: '1 1 200px', minWidth: '180px', maxWidth: '288px' }}>
+        <div style={{ position: 'relative', order: 0, flex: '1 1 200px', minWidth: '180px', maxWidth: narrowToolbar ? undefined : '288px' }}>
           <SearchOutlinedIcon
             size={20}
             style={{
@@ -640,6 +647,7 @@ export function SegmentGrid() {
               outline: 'none',
             }}
           />
+        </div>
         </div>
       </div>
 
