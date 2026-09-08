@@ -4,20 +4,24 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
-## Safe close integrated; density and presence foundations active
+## Native safe close and editor allocation verified; compact columns ready
 
-Safe recovery-blocked close is integrated as `7c700be` after independent source
-acceptance. The author reports282 focused tests, typecheck and lint passed;
-root native close verification is pending. Recovery presentation corrections
-are integrated through `ac76074` with34 author tests, also pending native rebuild.
-A42-segment native baseline found zero complete rows at1024x768 and two at1400x900,
-plus stale virtual heights after resizing. See
-`docs/acceptance/competitive/2026-09-09-native-editor-density-baseline.md`.
-Adaptive allocation and row measurement fixes are assigned. PacketL02-05B at
-`9c4f5d2` reserves schema10 for an isolated target-presence storage foundation;
-implementation is active and must remain behind the combined archive/cutover
-release gate. Archive ownership/inventory and DOCX target graph corrections
-continue independently; no full-plan completion or rival parity is claimed.
+Root native product `fea82c3` passes normal blocked-recovery close and close
+while a committed acknowledgement callback is held: the window waits, then
+exits after release without changing committed records. The same density fixture
+improves complete rows from 0 to 2 at 1024 and 2 to 3 at 1400; observed row
+overlaps are eliminated. Long draft text, focus and caret survive resize.
+See `docs/acceptance/competitive/2026-09-09-native-close-and-density.md` for
+artifact identities, scope and residual gaps. Compact columns `e12c3ab` have
+53 author tests, typecheck and lint passing; independent review/integration and
+native verification are pending. This is not a density or rival parity claim.
+
+The schema10 presence foundation is being implemented in isolation under
+L02-05B and remains behind the combined archive/adapter/frontend cutover gate.
+Archive inventory proposal `46c8cd2` is integrated, but the complete archive
+contract and implementation remain open. The reviewed DOCX target contract and
+L06-04B packet are integrated through `59f37cd`; pure-engine implementation is
+active, with public parser wiring and product delivery still pending.
 
 ## Native keyboard and withheld-response recovery verified
 
