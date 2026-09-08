@@ -7,7 +7,7 @@
  * Uses react-window for efficient rendering of large lists.
  */
 
-import { useRef, useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { VariableSizeList as List, type ListChildComponentProps } from 'react-window';
 import AutoSizer from './AutoSizer';
 import { useEditorStore } from '../../stores/editorStore';
@@ -27,9 +27,6 @@ const ESTIMATED_ROW_HEIGHT = 72;
 // Minimum row height
 const MIN_ROW_HEIGHT = 56;
 
-// Row height cache for measured heights
-const rowHeightCache = new Map<string, number>();
-
 interface RowData {
   segments: Segment[];
   currentSegmentIndex: number;
@@ -47,15 +44,25 @@ function VirtualRow({ index, style, data }: ListChildComponentProps<RowData>) {
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = index === currentSegmentIndex;
 
-  // Measure row after render
-  useEffect(() => {
-    if (rowRef.current && segment) {
-      const height = rowRef.current.getBoundingClientRect().height;
+  // Observe the natural content box, not react-window's allocated wrapper.
+  // Wrapping, fonts, and glossary decoration can change height without a new
+  // segment object. Disconnect callbacks also cannot measure a replaced row.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row || !segment) return;
+    let observing = true;
+    const measure = () => {
+      if (!observing) return;
+      const height = row.getBoundingClientRect().height;
       if (height > 0) {
         measureRow(index, height);
       }
-    }
-  }, [index, measureRow, segment?.source, segment?.target, segment]);
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(row);
+    return () => { observing = false; observer?.disconnect(); };
+  }, [index, measureRow, segment, isSelected, glossaryTerms]);
 
   if (!segment) return null;
 
@@ -360,6 +367,20 @@ export function SegmentGrid() {
   );
 
   const listRef = useRef<List<RowData>>(null);
+  const attachList = useCallback((list: List<RowData> | null) => {
+    listRef.current = list;
+    // AutoSizer can mount the list later, without rerendering this component.
+    // Child layout measurements precede ref attachment in that commit.
+    list?.resetAfterIndex(0);
+  }, []);
+  // A new width or ordered segment set starts a new, instance-local cache
+  // before children measure. Clearing it in a parent effect discarded the
+  // measurements that child effects had just recorded.
+  const rowHeightCache = useMemo(() => ({
+    segments: filteredSegments,
+    width: availableWidth,
+    heights: new Map<string, number>(),
+  }), [filteredSegments, availableWidth]).heights;
 
   // Get row height from cache or use estimate
   const getRowHeight = useCallback((index: number): number => {
@@ -377,7 +398,7 @@ export function SegmentGrid() {
     // Rough estimate: ~50 chars per line, ~24px per line
     const estimatedLines = Math.ceil(maxLength / 50);
     return Math.max(MIN_ROW_HEIGHT, 40 + estimatedLines * 24);
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Measure and cache row height
   const measureRow = useCallback((index: number, height: number) => {
@@ -390,7 +411,7 @@ export function SegmentGrid() {
       // Reset list cache to re-render with new heights
       listRef.current?.resetAfterIndex(index);
     }
-  }, [filteredSegments]);
+  }, [filteredSegments, rowHeightCache]);
 
   // Scroll to selected segment when it changes
   useEffect(() => {
@@ -399,11 +420,11 @@ export function SegmentGrid() {
     }
   }, [currentSegmentIndex]);
 
-  // Reset height cache when segments change
-  useEffect(() => {
-    rowHeightCache.clear();
+  // Reset react-window's offsets after children populate the new cache; do
+  // not erase those measurements. Unmounted rows retain estimates until seen.
+  useLayoutEffect(() => {
     listRef.current?.resetAfterIndex(0);
-  }, [filteredSegments]);
+  }, [rowHeightCache]);
 
   const statuses = [
     { value: 'all', label: 'All Segments' },
@@ -809,7 +830,7 @@ export function SegmentGrid() {
             <AutoSizer>
               {({ height, width }) => (
                 <List
-                  ref={listRef}
+                  ref={attachList}
                   height={height}
                   width={width}
                   itemCount={filteredSegments.length}

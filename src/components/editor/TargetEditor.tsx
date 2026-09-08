@@ -308,7 +308,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
         flexDirection: 'column',
         minHeight: 0,
         minWidth: 0,
-        overflow: 'hidden',
+        // If a narrow dock wraps the controls, keep the confirmation footer
+        // reachable. Normal-height text still scrolls within the textarea.
+        overflowY: 'auto',
+        overflowX: 'hidden',
       }}
     >
       {/* Header */}

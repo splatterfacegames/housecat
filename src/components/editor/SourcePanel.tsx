@@ -164,7 +164,7 @@ export function SourcePanel({ segment }: SourcePanelProps) {
           flex: 1,
           minHeight: 0,
           overflowY: 'auto',
-          padding: '16px',
+          padding: '8px 12px',
         }}
       >
         {/* Current segment */}
