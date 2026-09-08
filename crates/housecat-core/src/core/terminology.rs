@@ -317,12 +317,12 @@ fn find_spans(
         return Ok(Vec::new());
     }
     let mut spans = Vec::new();
-    for (start, _) in input.comparison.match_indices(&needle.comparison) {
+    for start in overlapping_match_starts(&input.comparison, &needle.comparison) {
         let end = start + needle.comparison.len();
         let Some(span) = input.original_span(start, end) else {
             continue;
         }; // atom-split candidates are nonmatches
-        if !entry.exact_match || exact_boundary(input, locale, term, span)? {
+        if !entry.exact_match || exact_boundary(input, locale, term, &span)? {
             spans.push(span);
         }
     }
@@ -333,21 +333,39 @@ fn exact_boundary(
     input: &ComparisonText,
     locale: &LanguageCode,
     term: &str,
-    span: TextSpan,
+    span: &TextSpan,
 ) -> Result<bool, RecognitionError> {
     let japanese = locale.primary() == "ja";
     let scripts = identifier_scripts(term);
     let has_japanese = has_japanese_script(term);
     if japanese && has_japanese {
-        if !japanese_token_boundaries(input.original, &span)? {
+        if !japanese_token_boundaries(input.original, span)? {
             return Ok(false);
         }
-        return Ok(scripts.is_empty() || identifier_boundary(input.original, &span, &scripts));
+        return Ok(scripts.is_empty() || identifier_boundary(input.original, span, &scripts));
     }
     if japanese && !scripts.is_empty() {
-        return Ok(identifier_boundary(input.original, &span, &scripts));
+        return Ok(identifier_boundary(input.original, span, &scripts));
     }
-    Ok(generic_boundary(input.original, &span))
+    Ok(generic_boundary(input.original, span))
+}
+
+fn overlapping_match_starts(haystack: &str, needle: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    while offset <= haystack.len() {
+        let Some(found) = haystack[offset..].find(needle) else {
+            break;
+        };
+        let start = offset + found;
+        starts.push(start);
+        let next = haystack[start..]
+            .chars()
+            .next()
+            .map_or(haystack.len() + 1, char::len_utf8);
+        offset = start + next;
+    }
+    starts
 }
 
 fn generic_boundary(text: &str, span: &TextSpan) -> bool {

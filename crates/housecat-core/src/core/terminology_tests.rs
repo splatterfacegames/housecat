@@ -122,6 +122,28 @@ fn non_japanese_boundaries_and_astral_utf8_spans() {
 }
 
 #[test]
+fn contains_matching_returns_overlapping_original_spans() {
+    let mut term = entry(9, "ana", "ana");
+    term.exact_match = false;
+    let result = recognize(vec![term], "banana", None, "en", "en");
+    assert_eq!(result.source_hits.len(), 2);
+    assert_eq!(
+        (
+            result.source_hits[0].span.start,
+            result.source_hits[0].span.end
+        ),
+        (1, 4)
+    );
+    assert_eq!(
+        (
+            result.source_hits[1].span.start,
+            result.source_hits[1].span.end
+        ),
+        (3, 6)
+    );
+}
+
+#[test]
 fn fixture_file_has_all_eighteen_contract_cases() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/acceptance/competitive/terminology/recognition-v1.json"
