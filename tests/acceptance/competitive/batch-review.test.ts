@@ -83,3 +83,39 @@ it('does not publish a late rejection into a different project', async () => {
   expect(useEditorStore.getState().error).toBe('new project message');
 });
 
+it('replays the immutable uncertain request after a reload shows an empty donor', async () => {
+  vi.spyOn(batchEditApi, 'applySegmentBatch').mockRejectedValueOnce(new Error('timeout'))
+    .mockImplementation(async request => rejected(request.operation_id));
+  await useEditorStore.getState().propagateTranslation('d', ['t']);
+  const original = vi.mocked(batchEditApi.applySegmentBatch).mock.calls[0]![0];
+  const donor = row('d', '');
+  const target = row('t', 'old');
+  session = 2;
+  useEditorStore.setState({ segments: [donor, target], currentSegment: donor, editingTarget: '', isDirty: false });
+  await useEditorStore.getState().propagateTranslation('d', ['t']).catch(() => undefined);
+  expect(batchEditApi.applySegmentBatch).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(batchEditApi.applySegmentBatch).mock.calls[1]![0]).toEqual(original);
+});
+
+it('does not clear a new project error when old undo succeeds', async () => {
+  useEditorStore.setState({ lastPropagation: {
+    projectId: 'p', fileId: 'f', sourceSegmentId: 'd', targetSegmentIds: ['t'],
+    targetIdentities: [{ projectId: 'p', fileId: 'f', segmentId: 't' }],
+    translatedText: 'old', count: 0, failed: 0, operationId: 'original-noop', scopeFileId: null,
+    operationToken: 'toast', projectSessionToken: 1,
+  } });
+  let finish!: (response: BatchEditResponse) => void;
+  let operationId = '';
+  vi.spyOn(batchEditApi, 'undoSegmentBatch').mockImplementation(request => {
+    operationId = request.operation_id;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const undoing = useEditorStore.getState().undoLastPropagation();
+  await vi.waitFor(() => expect(operationId).not.toBe(''));
+  useProjectStore.setState({ currentProject: { id: 'other' } as never });
+  useEditorStore.setState({ error: 'new project message' });
+  finish({ operation_id: operationId, outcome: { applied: { operation_id: operationId, value: { changes: [] } } } });
+  await undoing;
+  expect(useEditorStore.getState().error).toBe('new project message');
+});
+

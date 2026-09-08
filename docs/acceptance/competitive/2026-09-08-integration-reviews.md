@@ -191,3 +191,26 @@ The reachable grid `batchPropagate` action still calls per-target `updateTarget`
 and provides no original-operation undo. Retain this as a mandatory explicit
 follow-up, alongside durable restart discovery and real native workflow evidence;
 acceptance of the dialog path cannot certify full propagation parity.
+
+Correction `746692d02f7a5a8859414a2f864ff2ee2b21d5f2` addresses the original five
+findings: independently observed 115 store + three API tests and the original
+five review tests pass. Applied the correction to the isolated review checkout;
+its resulting source tree matches the immutable correction. Entry and dispatch
+now enforce native authority; queued unsent duplicates cannot borrow retry
+authority; undo checks its invocation after waiting; uncertainty blocks handoff;
+late rejection publication rechecks the current owner.
+
+Two additional tests fail, so store acceptance remains withheld:
+
+- After a timeout, a same-ID session reload can show an empty donor. The only
+  replay path validates fresh donor text before looking up the immutable pending
+  request, so no retry invoke occurs and the uncertain operation keeps handoff
+  blocked. Recovery must use the stored request under current retry authority;
+  changed donor eligibility or an unloaded target window cannot erase that path.
+- A successful old undo clears a different project's error. Its final cleanup
+  checks the original propagation ID but publishes `error: null` without current
+  project/session ownership. Global completion-record cleanup and current UI
+  error publication need distinct guards.
+
+Updated independent command result: seven tests selected, five passed, two
+failed, exit 1. Root and L02 received both concrete reproducers.
