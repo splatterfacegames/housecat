@@ -1,0 +1,36 @@
+{
+  "source": "docs/competitive/requirements.csv",
+  "requirements": 424,
+  "by_rival": {
+    "cafetran": 40,
+    "crowdin": 51,
+    "memoq": 35,
+    "omegat": 38,
+    "phrase": 43,
+    "smartcat": 44,
+    "swordfish": 32,
+    "trados": 33,
+    "transit": 30,
+    "weblate": 41,
+    "wordfast": 37
+  },
+  "lanes": [
+    "L00",
+    "L01",
+    "L02",
+    "L03",
+    "L04",
+    "L05",
+    "L06",
+    "L07",
+    "L08",
+    "L09",
+    "L10",
+    "L11",
+    "L12",
+    "L13",
+    "L14",
+    "L15"
+  ],
+  "purpose": "Documentation coverage, not acceptance observations"
+}

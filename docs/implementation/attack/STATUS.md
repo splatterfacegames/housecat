@@ -4,6 +4,21 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Full Markdown plan and recovered V1 safety lane
+
+The full programme is indexed at `docs/rival-parity/README.md`:16 lane plans,
+11 rival checklists preserving all424 exact source requirements, dependency
+sequence, current state and acceptance rules. Documentation checks verify all
+IDs, source/parent wording and local links without inventing parity results.
+
+The interrupted L02-05C work is preserved as46d8052 on
+`attack/v1-presence-safety`. Root initial Cargo31187 exited101 with four compile
+errors from the incomplete refactor. The worker confirmed availability after
+its usage-limit interruption and resumed source ownership, fixing those errors
+and adding the required adversarial tests. This is a recovered active lane,
+not an accepted or integrated implementation. See the current-state document
+for the exact path, packet, log and remaining verification.
+
 ## Native safe close and editor allocation verified; compact columns ready
 
 Root native product `fea82c3` passes normal blocked-recovery close and close

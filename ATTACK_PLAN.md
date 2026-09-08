@@ -5,6 +5,8 @@ Status: **execution underway in `integration/attack-plan`; individual assignment
 
 **Execution reading order:** sections 1-3 establish constraints; section 4 assigns ownership; sections 5-8 define acceptance; sections 9-13 provide the model policy, required context packet, source map, initial work slices and dispatch/check commands. A lane description alone is not a sufficient assignment for a cheaper execution model.
 
+The complete Markdown execution set is [docs/rival-parity/README.md](docs/rival-parity/README.md), with16 lane plans,11 full rival checklists, dependency ordering, current recovery state and acceptance rules. It preserves this plan and all424 source requirements.
+
 ## 1. Mission and evidence
 
 Match the relevant product capabilities of all eleven assessed competitors, then demonstrate better outcomes on the declared competitive metrics. Deliver a complete desktop product and, where teamwork requires it, an optional on-premises service. HouseCat itself must not require a cloud product backend. User-selected cloud translation/LLM providers remain allowed.
