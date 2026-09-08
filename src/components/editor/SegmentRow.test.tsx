@@ -115,3 +115,20 @@ it('keeps the full source and target wrapping naturally and retains the 32px sta
   expect(state.editor.setSegmentStatus).toHaveBeenCalledWith('segment-a', 'approved', { projectId: 'project-a', fileId: 'file-a' });
   expect(onSelect).not.toHaveBeenCalled();
 });
+
+it.each(['QA issues', 'notes'])('keeps the complete status hit target beneath the %s marker', (kind) => {
+  if (kind === 'QA issues') state.editor.segmentsWithQaIssues.add('project-a\u0000file-a\u0000segment-a');
+  const view = render(row({ compactColumns: true, segment: { ...segment, notes: kind === 'notes'
+    ? [{ id: 'note-a', content: 'Review terminology', author: null, created_at: '2026-09-09T00:00:00Z', note_type: 'comment' }]
+    : [] } }));
+  const marker = view.getByTitle(`This segment has ${kind}`);
+  const status = view.getByTitle('Status: draft (click to change)');
+  // jsdom does not perform coordinate hit testing. Require the marker's CSS
+  // pass-through, then exercise the status action at its covered corner.
+  expect(marker.style.pointerEvents).toBe('none');
+  expect([status.style.width, status.style.height]).toEqual(['32px', '32px']);
+  fireEvent.click(status, { clientX: 31, clientY: 1 });
+  fireEvent.click(view.getByRole('button', { name: 'Reviewed' }));
+  expect(state.editor.setSegmentStatus).toHaveBeenCalledWith('segment-a', 'reviewed', { projectId: 'project-a', fileId: 'file-a' });
+  expect(onSelect).not.toHaveBeenCalled();
+});

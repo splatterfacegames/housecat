@@ -298,6 +298,7 @@ export const SegmentRow = memo(function SegmentRow({
               position: 'absolute',
               top: 0,
               right: 0,
+              pointerEvents: 'none',
               color: '#f59e0b',
             }}
             title="This segment has QA issues"
@@ -312,6 +313,7 @@ export const SegmentRow = memo(function SegmentRow({
               position: 'absolute',
               top: 0,
               right: 0,
+              pointerEvents: 'none',
               color: '#06b6d4',
             }}
             title="This segment has notes"
