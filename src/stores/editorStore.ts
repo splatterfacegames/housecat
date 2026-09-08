@@ -40,7 +40,10 @@ export async function settleEditorWrites(): Promise<boolean> {
   const waited = pendingWrites.pendingCount > 0;
   if (!await pendingWrites.settle()) return false;
   const state = useEditorStore.getState();
-  return !state.committedConflict && !(waited && state.error);
+  const hasUncertainBatch = Boolean(
+    state.pendingPropagationOperation?.uncertain || state.pendingUndoOperation?.uncertain,
+  );
+  return !hasUncertainBatch && !state.committedConflict && !(waited && state.error);
 }
 // Only acknowledgements from this queue may advance a queued draft's base.
 // Reading the latest server row here would hide concurrent external edits.
@@ -1632,6 +1635,11 @@ export const useEditorStore = create<EditorState>()(
           return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
             propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
         }
+        if (!canEditEditor() || !canSaveEditor()) {
+          set({ error: 'Editor write authority is unavailable.' });
+          return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
+            propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
+        }
         const sourceIdentity = toIdentity(sourceSegment);
         const targetIdentities = propagationTargets.map(toIdentity);
         const affectedKeys = [sourceSegment, ...propagationTargets].flatMap(segment => [
@@ -1651,8 +1659,8 @@ export const useEditorStore = create<EditorState>()(
           targetIdentities,
         });
         const existingPending = get().pendingPropagationOperation;
-        if (existingPending && existingPending.signature !== signature) {
-          set({ error: UNCERTAIN_MUTATION_MESSAGE });
+        if (existingPending && (!existingPending.uncertain || existingPending.signature !== signature)) {
+          set({ error: existingPending.uncertain ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
           return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
             propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
         }
@@ -1706,21 +1714,25 @@ export const useEditorStore = create<EditorState>()(
               segment.file_id === pending.sourceIdentity.fileId);
             const liveTargets = pending.targetIdentities.map(identity => live.segments.find(segment =>
               segment.id === identity.segmentId && segment.project_id === identity.projectId && segment.file_id === identity.fileId));
-            const stillAttached = existingPending
-              ? projectState.currentProject?.id === pending.request.project_id
-              : pending.selectionToken === selectionRequestToken &&
-                pending.ownerToken === live.selectionOwnerToken &&
-                projectState.currentProject?.id === pending.request.project_id &&
-                projectState.getProjectSessionToken() === pending.projectSessionToken;
+            const stillAttached = propagationSelectionToken === selectionRequestToken &&
+              propagationOwnerToken === live.selectionOwnerToken &&
+              projectState.currentProject?.id === pending.request.project_id &&
+              projectState.getProjectSessionToken() === propagationProjectSessionToken;
+            const hasAuthority = canEditEditor() && canSaveEditor();
             const donorTarget = existingPending
               ? (pending.request.changes[0]?.patch.target as { set?: string } | undefined)?.set ?? predecessorDonorTarget
               : predecessorDonorTarget;
             const invalidLiveRows = !existingPending && (!liveSource || liveTargets.some(target => !target) ||
               liveTargets.some(target => target!.locked || target!.source.toLowerCase().trim() !== liveSource.source.toLowerCase().trim()) ||
               (sameSegment(live.currentSegment, liveSource) && live.editingTarget !== donorTarget));
-            if (!stillAttached || invalidLiveRows) {
+            if (!stillAttached || !hasAuthority || invalidLiveRows) {
               if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
-                set({ pendingPropagationOperation: null, error: 'Propagation context changed before the durable operation started.' });
+                set({
+                  ...(existingPending ? {} : { pendingPropagationOperation: null }),
+                  ...(stillAttached ? { error: hasAuthority
+                    ? 'Propagation context changed before the durable operation started.'
+                    : 'Editor write authority is unavailable.' } : {}),
+                });
               }
               return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
                 propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
@@ -1747,10 +1759,10 @@ export const useEditorStore = create<EditorState>()(
                 return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
                   propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
               }
-              const ownsError = pending.selectionToken === selectionRequestToken &&
-                pending.ownerToken === get().selectionOwnerToken &&
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
                 useProjectStore.getState().currentProject?.id === pending.request.project_id &&
-                useProjectStore.getState().getProjectSessionToken() === pending.projectSessionToken;
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
               if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
                 set({
                   pendingPropagationOperation: { ...pending, uncertain: true },
@@ -1763,9 +1775,13 @@ export const useEditorStore = create<EditorState>()(
 
             if (response.operation_id !== pending.request.operation_id ||
               ('applied' in response.outcome && response.outcome.applied.operation_id !== pending.request.operation_id)) {
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
               set({
                 pendingPropagationOperation: { ...pending, uncertain: true },
-                error: 'The propagation response identity was invalid; retry the same durable operation.',
+                ...(ownsError ? { error: 'The propagation response identity was invalid; retry the same durable operation.' } : {}),
               });
               return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
                 propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
@@ -1779,9 +1795,13 @@ export const useEditorStore = create<EditorState>()(
                     change.before.segment_id === change.segment_id && change.after.segment_id === change.segment_id;
                 });
               if (!receiptIsComplete) {
+                const ownsError = propagationSelectionToken === selectionRequestToken &&
+                  propagationOwnerToken === get().selectionOwnerToken &&
+                  useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                  useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
                 set({
                   pendingPropagationOperation: { ...pending, uncertain: true },
-                  error: 'The propagation receipt was incomplete; retry the same durable operation.',
+                  ...(ownsError ? { error: 'The propagation receipt was incomplete; retry the same durable operation.' } : {}),
                 });
                 return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
                   propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
@@ -1794,7 +1814,11 @@ export const useEditorStore = create<EditorState>()(
               const message = 'conflict' in response.outcome
                 ? `Propagation conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
                 : response.outcome.rejected.message;
-              if (stillAttached) set({ error: message });
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
+              if (ownsError) set({ error: message });
               return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
                 propagationOwnerToken, propagationProjectSessionToken, scopeFileId);
             }
@@ -1861,9 +1885,13 @@ export const useEditorStore = create<EditorState>()(
             return result;
           } catch (error) {
             if (get().pendingPropagationOperation?.request.operation_id === pending.request.operation_id) {
+              const ownsError = propagationSelectionToken === selectionRequestToken &&
+                propagationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === propagationProjectSessionToken;
               set({
                 pendingPropagationOperation: { ...pending, uncertain: true },
-                error: `${errorText(error)} The durable result is uncertain; retry the same propagation.`,
+                ...(ownsError ? { error: `${errorText(error)} The durable result is uncertain; retry the same propagation.` } : {}),
               });
             }
             return propagationFailure(sourceSegment, propagationTargets, propagationOperationToken,
@@ -1902,6 +1930,13 @@ export const useEditorStore = create<EditorState>()(
           set({ error: 'This propagation has no durable operation ID and cannot be undone safely.' });
           return;
         }
+        if (!canEditEditor() || !canSaveEditor()) {
+          set({ error: 'Editor write authority is unavailable.' });
+          return;
+        }
+        const undoInvocationSelectionToken = selectionRequestToken;
+        const undoInvocationOwnerToken = get().selectionOwnerToken;
+        const undoInvocationProjectSessionToken = useProjectStore.getState().getProjectSessionToken();
         const undoTargetIdentities = lastPropagation.targetIdentities ?? lastPropagation.targetSegmentIds.map(segmentId => ({
           projectId: lastPropagation.projectId,
           fileId: lastPropagation.fileId,
@@ -1918,8 +1953,8 @@ export const useEditorStore = create<EditorState>()(
           return;
         }
         const existingPending = get().pendingUndoOperation;
-        if (existingPending && existingPending.originalOperationId !== lastPropagation.operationId) {
-          set({ error: UNCERTAIN_MUTATION_MESSAGE });
+        if (existingPending && (!existingPending.uncertain || existingPending.originalOperationId !== lastPropagation.operationId)) {
+          set({ error: existingPending.uncertain ? UNCERTAIN_MUTATION_MESSAGE : PENDING_BATCH_MUTATION_MESSAGE });
           return;
         }
         const pending: PendingUndoOperation = existingPending ?? {
@@ -1944,6 +1979,26 @@ export const useEditorStore = create<EditorState>()(
 
         await enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
+            const invocationProject = useProjectStore.getState();
+            const invocationFile = invocationProject.currentFile;
+            const ownsScope = invocationProject.currentProject?.id === pending.request.project_id &&
+              (propagationScopeFileId === null
+                ? !invocationFile || invocationFile.project_id === pending.request.project_id
+                : invocationFile?.project_id === pending.request.project_id && invocationFile.id === propagationScopeFileId);
+            const stillAttached = ownsScope &&
+              invocationProject.getProjectSessionToken() === undoInvocationProjectSessionToken &&
+              undoInvocationSelectionToken === selectionRequestToken &&
+              undoInvocationOwnerToken === get().selectionOwnerToken &&
+              get().lastPropagation?.operationId === pending.originalOperationId;
+            if (!stillAttached || !canEditEditor() || !canSaveEditor()) {
+              if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+                set({
+                  ...(existingPending ? {} : { pendingUndoOperation: null }),
+                  ...(stillAttached ? { error: 'Editor write authority is unavailable.' } : {}),
+                });
+              }
+              return;
+            }
             const response = await batchEditApi.undoSegmentBatch(pending.request);
             if (response.operation_id !== pending.request.operation_id ||
               ('applied' in response.outcome && response.outcome.applied.operation_id !== pending.request.operation_id)) {
@@ -1967,7 +2022,11 @@ export const useEditorStore = create<EditorState>()(
               const message = 'conflict' in response.outcome
                 ? `Undo conflicted because segments changed: ${response.outcome.conflict.entity_ids.join(', ')}`
                 : response.outcome.rejected.message;
-              if (get().lastPropagation?.operationId === pending.originalOperationId) set({ error: message });
+              const ownsError = undoInvocationSelectionToken === selectionRequestToken &&
+                undoInvocationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === undoInvocationProjectSessionToken;
+              if (ownsError && get().lastPropagation?.operationId === pending.originalOperationId) set({ error: message });
               return;
             }
             const changesById = new Map(response.outcome.applied.value.changes.map(change => [change.segment_id, change]));
@@ -2019,11 +2078,15 @@ export const useEditorStore = create<EditorState>()(
               return;
             }
             if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {
+              const ownsError = undoInvocationSelectionToken === selectionRequestToken &&
+                undoInvocationOwnerToken === get().selectionOwnerToken &&
+                useProjectStore.getState().currentProject?.id === pending.request.project_id &&
+                useProjectStore.getState().getProjectSessionToken() === undoInvocationProjectSessionToken;
               set({
                 pendingUndoOperation: { ...pending, uncertain: true },
                 lastPropagation: get().lastPropagation?.operationId === pending.originalOperationId
                   ? { ...lastPropagation, undoOperationId: pending.request.operation_id } : get().lastPropagation,
-                error: `${errorText(error)} The durable undo result is uncertain; retry Undo.`,
+                ...(ownsError ? { error: `${errorText(error)} The durable undo result is uncertain; retry Undo.` } : {}),
               });
             }
           }
