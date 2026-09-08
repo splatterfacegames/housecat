@@ -22,6 +22,7 @@ use crate::models::FileFormat;
 const XLIFF_NS: &[u8] = b"urn:oasis:names:tc:xliff:document:1.2";
 const SDL_NS: &[u8] = b"http://sdl.com/FileTypes/SdlXliff/1.0";
 pub(super) const BINDING_KEY: &str = "housecat:sdl-binding:v1";
+pub(super) const FILE_IDENTITY_KEY: &str = "housecat:sdl-file-identity:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +47,15 @@ struct SdlBindingV1 {
     origin: Option<String>,
     percent: Option<String>,
     origin_system: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SdlFileIdentityV1 {
+    schema_version: u8,
+    pub(super) source_lang: Option<String>,
+    pub(super) target_lang: Option<String>,
+    pub(super) original_file: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -152,6 +162,7 @@ struct ScannedDocument {
 
 pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
     let scanned = scan_document(content)?;
+    let file_identity = scanned.file_identity()?;
     let mut segments = Vec::with_capacity(scanned.segments.len());
     for bound in scanned.segments {
         let binding_json = serde_json::to_string(&bound.binding).map_err(|error| {
@@ -191,11 +202,19 @@ pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
     }
 
     let mut metadata = FileMetadata::default();
-    metadata.original_file = scanned.first_original;
+    metadata.original_file = Some(file_identity.original_file.clone());
+    metadata.properties.insert(
+        FILE_IDENTITY_KEY.to_string(),
+        serde_json::to_string(&file_identity).map_err(|error| {
+            invalid(format!(
+                "SDLXLIFF file identity serialization failed: {error}"
+            ))
+        })?,
+    );
     Ok(ParsedFile {
         segments,
-        source_lang: scanned.source_lang,
-        target_lang: scanned.target_lang,
+        source_lang: file_identity.source_lang,
+        target_lang: file_identity.target_lang,
         format: FileFormat::SdlXliff,
         metadata,
     })
@@ -203,6 +222,7 @@ pub(super) fn parse_document(content: &str) -> ParserResult<ParsedFile> {
 
 pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> ParserResult<()> {
     let scanned = scan_document(template)?;
+    validate_persisted_file_identity(file, &scanned)?;
     validate_file_metadata(file, &scanned)?;
     if file.segments.len() != scanned.segments.len() {
         return Err(invalid(format!(
@@ -279,6 +299,65 @@ pub(super) fn write_file(path: &Path, file: &ParsedFile, template: &str) -> Pars
     }
     validate_output(template, &output, &scanned, &expected_targets, no_op)?;
     publish_atomically(path, output.as_bytes())
+}
+
+pub(super) fn restore_file_identity(
+    properties: &HashMap<String, String>,
+) -> ParserResult<SdlFileIdentityV1> {
+    if let Some(raw) = properties.get(FILE_IDENTITY_KEY) {
+        return decode_file_identity(raw);
+    }
+    let template = properties
+        .get(super::super::SOURCE_TEMPLATE_KEY)
+        .filter(|template| !template.is_empty())
+        .ok_or_else(|| {
+            invalid(
+                "SDLXLIFF database projection requires preserved file identity or source template",
+            )
+        })?;
+    scan_document(template)?.file_identity()
+}
+
+impl ScannedDocument {
+    fn file_identity(&self) -> ParserResult<SdlFileIdentityV1> {
+        Ok(SdlFileIdentityV1 {
+            schema_version: 1,
+            source_lang: self.source_lang.clone(),
+            target_lang: self.target_lang.clone(),
+            original_file: self
+                .first_original
+                .clone()
+                .ok_or_else(|| invalid("SDLXLIFF document has no file original identity"))?,
+        })
+    }
+}
+
+fn decode_file_identity(raw: &str) -> ParserResult<SdlFileIdentityV1> {
+    let identity: SdlFileIdentityV1 = serde_json::from_str(raw)
+        .map_err(|error| invalid(format!("invalid SDLXLIFF file identity JSON: {error}")))?;
+    if identity.schema_version != 1 {
+        return Err(invalid(format!(
+            "unsupported SDLXLIFF file identity schema {}",
+            identity.schema_version
+        )));
+    }
+    Ok(identity)
+}
+
+fn validate_persisted_file_identity(
+    file: &ParsedFile,
+    scanned: &ScannedDocument,
+) -> ParserResult<()> {
+    let Some(raw) = file.metadata.properties.get(FILE_IDENTITY_KEY) else {
+        return Ok(());
+    };
+    let persisted = decode_file_identity(raw)?;
+    if persisted != scanned.file_identity()? {
+        return Err(invalid(
+            "SDLXLIFF preserved file identity no longer matches source template",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_xml_document(content: &str) -> ParserResult<()> {

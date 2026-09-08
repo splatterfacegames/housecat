@@ -258,7 +258,8 @@ pub async fn export_file(
         .ok_or("File not found")?;
 
     // Convert to ParsedFile
-    let mut parsed = parsed_file_from_database(&file_info, &segments);
+    let mut parsed =
+        parsed_file_from_database(&file_info, &segments).map_err(|error| error.to_string())?;
     // Formats that rewrite strings in place need the imported file as a template,
     // so untranslated lines and non-translatable fields survive the export.
     if format_needs_source_template(&format) {
@@ -350,20 +351,18 @@ fn format_needs_source_template(format: &str) -> bool {
     )
 }
 
-use housecat_core::parser::{model_to_parsed_segment, parsed_segment_to_model};
+use housecat_core::parser::parsed_segment_to_model;
 
-fn parsed_file_from_database(file_info: &ProjectFile, segments: &[Segment]) -> ParsedFile {
-    ParsedFile {
-        segments: segments.iter().map(model_to_parsed_segment).collect(),
-        source_lang: None,
-        target_lang: None,
-        format: file_info.format,
-        metadata: crate::parser::FileMetadata {
-            original_file: Some(file_info.filename.clone()),
-            properties: file_info.metadata.clone(),
-            ..Default::default()
-        },
-    }
+fn parsed_file_from_database(
+    file_info: &ProjectFile,
+    segments: &[Segment],
+) -> crate::parser::ParserResult<ParsedFile> {
+    crate::parser::segments_to_parsed_file(
+        segments,
+        file_info.format,
+        &file_info.filename,
+        &file_info.metadata,
+    )
 }
 
 /// Serialize a parsed file with the writer matching `format`
@@ -612,7 +611,7 @@ mod tests {
         segment_repo.bulk_insert_segments(&[model]).unwrap();
         let loaded_file = project_repo.get_file(&file.id).unwrap().unwrap();
         let loaded_segments = segment_repo.list_segments_by_file(&file.id).unwrap();
-        let mut export = parsed_file_from_database(&loaded_file, &loaded_segments);
+        let mut export = parsed_file_from_database(&loaded_file, &loaded_segments).unwrap();
         // This is the legacy-row recovery performed by export_file.
         export
             .metadata
@@ -675,7 +674,7 @@ mod tests {
         projects.create_project(&project).unwrap();
         let file = ProjectFile {
             id: Uuid::new_v4(), project_id: project.id,
-            filename: "fixture.sdlxliff".into(), format: FileFormat::SdlXliff,
+            filename: "renamed-in-database.sdlxliff".into(), format: FileFormat::SdlXliff,
             relative_path: "fixture.sdlxliff".into(),
             imported_at: chrono::Utc::now(), modified_at: chrono::Utc::now(),
             stats: FileStats::default(), metadata: parsed.metadata.properties.clone(),
@@ -689,15 +688,35 @@ mod tests {
         std::fs::write(&source_path, "changed after import").unwrap();
         let loaded_file = projects.get_file(&file.id).unwrap().unwrap();
         let loaded_rows = segments.list_segments_by_file(&file.id).unwrap();
-        let mut output = parsed_file_from_database(&loaded_file, &loaded_rows);
+        let output = parsed_file_from_database(&loaded_file, &loaded_rows).unwrap();
+        assert_eq!(output.source_lang, parsed.source_lang);
+        assert_eq!(output.target_lang, parsed.target_lang);
+        assert_eq!(output.metadata.original_file.as_deref(), Some("client/source/readme.txt"));
+        assert_eq!(output.segments[0].state, parsed.segments[0].state);
+        assert_eq!(output.segments[0].notes, parsed.segments[0].notes);
+        assert_eq!(
+            output.segments[0].properties.get("housecat:sdl-binding:v1"),
+            parsed.segments[0].properties.get("housecat:sdl-binding:v1"),
+        );
+        assert!(output.metadata.properties.contains_key("source_template"));
+        assert!(output
+            .metadata
+            .properties
+            .contains_key("housecat:sdl-file-identity:v1"));
         let out = dir.path().join("result.sdlxliff");
         write_parsed_file(&out, "sdlxliff", &output).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), SOURCE);
         let expected = SdlXliffParser::new().parse_bytes(EDITED.as_bytes()).unwrap();
         let edited_index = parsed.segments.iter().zip(&expected.segments)
             .position(|(before, after)| before.target != after.target).unwrap();
-        output.segments[edited_index].target = expected.segments[edited_index].target.clone();
-        write_parsed_file(&out, "sdlxliff", &output).unwrap();
+        segments.update_segment_target(
+            &loaded_rows[edited_index].id,
+            &expected.segments[edited_index].target,
+            loaded_rows[edited_index].status,
+        ).unwrap();
+        let edited_rows = segments.list_segments_by_file(&file.id).unwrap();
+        let edited_output = parsed_file_from_database(&loaded_file, &edited_rows).unwrap();
+        write_parsed_file(&out, "sdlxliff", &edited_output).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), EDITED);
     }
 }

@@ -65,6 +65,17 @@ impl SdlXliffParser {
     }
 }
 
+pub(super) fn restore_file_identity(
+    properties: &std::collections::HashMap<String, String>,
+) -> ParserResult<(Option<String>, Option<String>, String)> {
+    let identity = preserved::restore_file_identity(properties)?;
+    Ok((
+        identity.source_lang,
+        identity.target_lang,
+        identity.original_file,
+    ))
+}
+
 impl BilingualParser for SdlXliffParser {
     fn parse_file(&self, path: &Path) -> ParserResult<ParsedFile> {
         let data = std::fs::read(path)?;
@@ -295,6 +306,128 @@ mod tests {
     }
 
     #[test]
+    fn database_projection_restores_persisted_sdl_file_identity() {
+        let parser = SdlXliffParser::new();
+        let parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+        let projected = super::super::parsed_file_with_preserved_metadata(
+            parsed.segments.clone(),
+            FileFormat::SdlXliff,
+            "database-row-name.sdlxliff",
+            &parsed.metadata.properties,
+        )
+        .unwrap();
+
+        assert_eq!(projected.source_lang.as_deref(), Some("en-US"));
+        assert_eq!(projected.target_lang.as_deref(), Some("ja-JP"));
+        assert_eq!(
+            projected.metadata.original_file.as_deref(),
+            Some("client/source/readme.txt")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "database-projection.sdlxliff");
+        parser.write_file(&output, &projected).unwrap();
+        assert_eq!(std::fs::read_to_string(output).unwrap(), PRESERVED_FIXTURE);
+    }
+
+    #[test]
+    fn legacy_database_projection_derives_sdl_identity_from_persisted_template() {
+        let parser = SdlXliffParser::new();
+        let parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+        let mut legacy_properties = parsed.metadata.properties.clone();
+        legacy_properties.remove(preserved::FILE_IDENTITY_KEY);
+
+        let projected = super::super::parsed_file_with_preserved_metadata(
+            parsed.segments,
+            FileFormat::SdlXliff,
+            "database-row-name.sdlxliff",
+            &legacy_properties,
+        )
+        .unwrap();
+        assert_eq!(projected.source_lang.as_deref(), Some("en-US"));
+        assert_eq!(projected.target_lang.as_deref(), Some("ja-JP"));
+        assert_eq!(
+            projected.metadata.original_file.as_deref(),
+            Some("client/source/readme.txt")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "legacy-database-projection.sdlxliff");
+        parser.write_file(&output, &projected).unwrap();
+        assert_eq!(std::fs::read_to_string(output).unwrap(), PRESERVED_FIXTURE);
+    }
+
+    #[test]
+    fn database_projection_rejects_malformed_or_unknown_sdl_identity() {
+        let parser = SdlXliffParser::new();
+        let parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+
+        for invalid_identity in [
+            "{".to_string(),
+            r#"{"schema_version":2,"source_lang":"en-US","target_lang":"ja-JP","original_file":"client/source/readme.txt"}"#.to_string(),
+            r#"{"schema_version":1,"source_lang":"en-US","target_lang":"ja-JP","original_file":"client/source/readme.txt","unexpected":true}"#.to_string(),
+        ] {
+            let mut properties = parsed.metadata.properties.clone();
+            properties.insert(preserved::FILE_IDENTITY_KEY.to_string(), invalid_identity);
+            let error = super::super::parsed_file_with_preserved_metadata(
+                parsed.segments.clone(),
+                FileFormat::SdlXliff,
+                "database-row-name.sdlxliff",
+                &properties,
+            )
+            .unwrap_err();
+            assert!(matches!(error, ParserError::InvalidFormat(_)));
+        }
+    }
+
+    #[test]
+    fn database_projection_requires_identity_evidence_and_rejects_template_mismatch() {
+        let parser = SdlXliffParser::new();
+        let parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
+
+        let missing_error = super::super::parsed_file_with_preserved_metadata(
+            parsed.segments.clone(),
+            FileFormat::SdlXliff,
+            "database-row-name.sdlxliff",
+            &Default::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(missing_error, ParserError::InvalidFormat(_)));
+
+        let mut mismatched_properties = parsed.metadata.properties.clone();
+        let mismatched_identity = mismatched_properties[preserved::FILE_IDENTITY_KEY]
+            .replace("client/source/readme.txt", "client/source/other.txt");
+        mismatched_properties.insert(
+            preserved::FILE_IDENTITY_KEY.to_string(),
+            mismatched_identity,
+        );
+        let mismatched = super::super::parsed_file_with_preserved_metadata(
+            parsed.segments.clone(),
+            FileFormat::SdlXliff,
+            "database-row-name.sdlxliff",
+            &mismatched_properties,
+        )
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let output = output_path(&directory, "mismatched-identity.sdlxliff");
+        std::fs::write(&output, "sentinel").unwrap();
+        let error = parser.write_file(&output, &mismatched).unwrap_err();
+        assert!(matches!(error, ParserError::InvalidFormat(_)));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "sentinel");
+
+        let mut no_template_properties = parsed.metadata.properties.clone();
+        no_template_properties.remove(super::super::SOURCE_TEMPLATE_KEY);
+        let no_template = super::super::parsed_file_with_preserved_metadata(
+            parsed.segments,
+            FileFormat::SdlXliff,
+            "database-row-name.sdlxliff",
+            &no_template_properties,
+        )
+        .unwrap();
+        let error = parser.write_file(&output, &no_template).unwrap_err();
+        assert!(matches!(error, ParserError::InvalidFormat(_)));
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "sentinel");
+    }
+
+    #[test]
     fn preserved_fixture_edits_only_unlocked_reversed_target() {
         let parser = SdlXliffParser::new();
         let mut parsed = parser.parse_bytes(PRESERVED_FIXTURE.as_bytes()).unwrap();
@@ -392,6 +525,9 @@ mod tests {
 </xliff>"#;
         let parser = SdlXliffParser::new();
         let mut parsed = parser.parse_bytes(input.as_bytes()).unwrap();
+        assert_eq!(parsed.source_lang.as_deref(), Some("en"));
+        assert_eq!(parsed.target_lang.as_deref(), Some("ja"));
+        assert_eq!(parsed.metadata.original_file.as_deref(), Some("a.txt"));
         assert_eq!(
             parsed
                 .segments
@@ -415,6 +551,19 @@ mod tests {
         let reparsed = parser.parse_file(&output).unwrap();
         assert_eq!(reparsed.segments[0].target, "甲");
         assert_eq!(reparsed.segments[1].target, "第二");
+    }
+
+    #[test]
+    fn multiple_files_with_conflicting_languages_are_rejected() {
+        let input = r#"<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:sdl="http://sdl.com/FileTypes/SdlXliff/1.0" version="1.2">
+<file original="a.txt" source-language="en" target-language="ja"><body><trans-unit id="a"><source>A</source><target>甲</target></trans-unit></body></file>
+<file original="b.txt" source-language="de" target-language="ja"><body><trans-unit id="b"><source>B</source><target>乙</target></trans-unit></body></file>
+</xliff>"#;
+        let error = SdlXliffParser::new()
+            .parse_bytes(input.as_bytes())
+            .unwrap_err();
+        assert!(matches!(error, ParserError::Unsupported(_)));
+        assert!(error.to_string().contains("multiple SDLXLIFF source languages"));
     }
 
     #[test]

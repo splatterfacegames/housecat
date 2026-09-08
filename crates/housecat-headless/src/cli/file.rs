@@ -202,7 +202,7 @@ impl FileArgs {
                 };
                 let parsed = housecat_core::parser::segments_to_parsed_file(
                     &segments, file_info.format, &file_info.filename, &template,
-                );
+                )?;
 
                 match format.as_str() {
                     "xliff" => XliffParser::new().write_file(&path, &parsed),
@@ -259,7 +259,7 @@ impl FileArgs {
                         .map_err(|e| anyhow::anyhow!("{}", e))?;
                     let parsed = housecat_core::parser::segments_to_parsed_file(
                         &segments, file_info.format, &file_info.filename, &file_info.metadata,
-                    );
+                    )?;
                     let full_path = PathBuf::from(&project.path).join(&file_info.relative_path);
                     if housecat_core::parser::write_file_by_format(&full_path, &parsed).is_ok() {
                         saved_count += 1;
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(segments[0].metadata.state_qualifier.as_deref(), Some("needs-review-translation"));
         assert_eq!(segments[0].notes[0].content, "確認してください");
         let restored = housecat_core::parser::segments_to_parsed_file(
-            &segments, parsed.format, "fixture.vtt", &Default::default());
+            &segments, parsed.format, "fixture.vtt", &Default::default()).unwrap();
         assert_eq!(restored.segments[0].state, parsed.segments[0].state);
         assert_eq!(restored.segments[0].notes, parsed.segments[0].notes);
     }
@@ -794,7 +794,8 @@ SC01_0030,,ナレーション行です。,\r\n";
 
         // Back out again, through the projection export uses.
         let exported =
-            segments_to_parsed_file(&segments, FileFormat::Csv, "script.csv", &Default::default());
+            segments_to_parsed_file(&segments, FileFormat::Csv, "script.csv", &Default::default())
+                .unwrap();
         assert_eq!(
             exported
                 .segments

@@ -188,23 +188,45 @@ pub fn segments_to_parsed_file(
     format: FileFormat,
     filename: &str,
     file_properties: &std::collections::HashMap<String, String>,
-) -> ParsedFile {
-    ParsedFile {
-        segments: segments
-            .iter()
-            .map(model_to_parsed_segment)
-            .collect(),
-        source_lang: None,
-        target_lang: None,
+) -> ParserResult<ParsedFile> {
+    let parsed_segments = segments
+        .iter()
+        .map(model_to_parsed_segment)
+        .collect();
+    parsed_file_with_preserved_metadata(parsed_segments, format, filename, file_properties)
+}
+
+/// Rebuild file-level parser context from the database projection.
+///
+/// SDLXLIFF persists its document languages and external `file original`
+/// identity beside the immutable source template. Legacy rows derive that
+/// identity from the template. Malformed typed metadata and malformed legacy
+/// templates fail explicitly rather than producing a partially bound export.
+pub fn parsed_file_with_preserved_metadata(
+    segments: Vec<ParsedSegment>,
+    format: FileFormat,
+    filename: &str,
+    file_properties: &std::collections::HashMap<String, String>,
+) -> ParserResult<ParsedFile> {
+    let (source_lang, target_lang, original_file) = if format == FileFormat::SdlXliff {
+        let (source, target, original) = sdlxliff::restore_file_identity(file_properties)?;
+        (source, target, Some(original))
+    } else {
+        (None, None, Some(filename.to_string()))
+    };
+    Ok(ParsedFile {
+        segments,
+        source_lang,
+        target_lang,
         format,
         metadata: FileMetadata {
-            original_file: Some(filename.to_string()),
+            original_file,
             // The parser's own file-level context, without which a format that
             // rebuilds from a template — VTT refuses outright — cannot export.
             properties: file_properties.clone(),
             ..Default::default()
         },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -222,7 +244,13 @@ mod projection_tests {
             properties: [("opaque".into(), "keep".into()), ("state".into(), "stale".into())].into(),
         };
         let model = parsed_segment_to_model(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), 3, &parsed);
-        let file = segments_to_parsed_file(&[model], FileFormat::Xliff, "fixture.xlf", &Default::default());
+        let file = segments_to_parsed_file(
+            &[model],
+            FileFormat::Xliff,
+            "fixture.xlf",
+            &Default::default(),
+        )
+        .unwrap();
         let restored = &file.segments[0];
         assert_eq!(restored.state, parsed.state);
         assert_eq!(restored.notes, parsed.notes);

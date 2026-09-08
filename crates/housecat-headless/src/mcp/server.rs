@@ -1494,8 +1494,8 @@ impl HousecatMcp {
         } else {
             Default::default()
         };
-        let parsed =
-            segments_to_parsed_file(&segments, format, &file_info.filename, &template);
+        let parsed = segments_to_parsed_file(&segments, format, &file_info.filename, &template)
+            .map_err(internal)?;
         write_file_by_format(&output_path, &parsed).map_err(internal)?;
 
         Self::json_response(json!({
