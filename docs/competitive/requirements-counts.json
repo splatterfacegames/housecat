@@ -1,18 +1,18 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "assessment_date": "2026-09-06",
   "reports": {
     "cafetran": {
       "capability_rows": 11,
       "parent_scenarios": 5,
-      "scenario_child_rows": 27,
-      "total_rows": 38
+      "scenario_child_rows": 29,
+      "total_rows": 40
     },
     "crowdin": {
       "capability_rows": 11,
       "parent_scenarios": 5,
-      "scenario_child_rows": 38,
-      "total_rows": 49
+      "scenario_child_rows": 40,
+      "total_rows": 51
     },
     "memoq": {
       "capability_rows": 10,
@@ -35,8 +35,8 @@
     "smartcat": {
       "capability_rows": 12,
       "parent_scenarios": 5,
-      "scenario_child_rows": 30,
-      "total_rows": 42
+      "scenario_child_rows": 32,
+      "total_rows": 44
     },
     "swordfish": {
       "capability_rows": 11,
@@ -72,8 +72,8 @@
   "rival_count": 11,
   "parent_scenario_count": 55,
   "capability_row_count": 123,
-  "scenario_child_row_count": 295,
-  "total_row_count": 418,
+  "scenario_child_row_count": 301,
+  "total_row_count": 424,
   "source_derived": true,
   "web_refresh": "not run",
   "statuses": "all rows unassessed"
