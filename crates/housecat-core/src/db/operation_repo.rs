@@ -345,19 +345,29 @@ impl<'a> OperationRepository<'a> {
 
     pub(crate) fn list_known_batch_operations(
         &self,
-        actor_id: &ActorId,
     ) -> OperationRepoResult<Vec<StoredOperationRecord>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, kind, actor_id, request_schema, request_sha256, request_json,
-                    outcome_json
-             FROM operations
-             WHERE actor_id = ?
-               AND ((kind = 'edit_segment_batch' AND request_schema = 1)
-                 OR (kind = 'edit_segment_grid_batch' AND request_schema = 1)
-                 OR (kind = 'undo_segment_batch' AND request_schema = 1))
-             ORDER BY committed_at DESC, id DESC",
+            "SELECT o.id, o.kind, o.actor_id, o.request_schema, o.request_sha256,
+                    o.request_json, o.outcome_json
+             FROM operations o
+             LEFT JOIN operation_dispatches d ON d.operation_id = o.id
+             WHERE (o.kind = 'edit_segment_batch' AND o.request_schema = 1)
+                OR (o.kind = 'edit_segment_grid_batch' AND o.request_schema = 1)
+                OR (o.kind = 'undo_segment_batch' AND o.request_schema = 1)
+                OR (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)
+                OR CASE WHEN json_valid(o.request_json) AND json_type(o.request_json, '$') = 'object'
+                     THEN (json_extract(o.request_json, '$.kind') = 'edit_segment_batch'
+                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                       OR (json_extract(o.request_json, '$.kind') = 'edit_segment_grid_batch'
+                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                       OR (json_extract(o.request_json, '$.kind') = 'undo_segment_batch'
+                           AND json_extract(o.request_json, '$.request_schema') = 1)
+                     ELSE 0 END
+             ORDER BY o.committed_at DESC, o.id DESC",
         )?;
-        let rows = statement.query_map([actor_id.0.as_str()], |row| {
+        let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
