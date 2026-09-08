@@ -119,10 +119,13 @@ describe('native workspace runtime', () => {
     f.runtime.dispose();
   });
 
-  it('does not infer convergence when the frozen selection changes during recovery', async () => {
+  it('restarts recovery for a changed frozen selection without accepting the stale completion', async () => {
     const f = fixture();
-    const recovered = deferred<void>();
-    vi.mocked(f.domain.recoverBatchOperations).mockImplementation(() => recovered.promise);
+    const staleRecovery = deferred<void>();
+    const currentRecovery = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations)
+      .mockImplementationOnce(() => staleRecovery.promise)
+      .mockImplementationOnce(() => currentRecovery.promise);
     await f.runtime.start();
     const accepted = f.runtime.acknowledgeReady();
     await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
@@ -130,9 +133,12 @@ describe('native workspace runtime', () => {
 
     f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
     expect(current()).toBe(false);
-    recovered.resolve();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2));
+    staleRecovery.resolve();
     await accepted;
     expect(f.runtime.getState()).toMatchObject({ ready: false, writableWorkspace: false });
+    currentRecovery.resolve();
+    await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
     f.runtime.dispose();
   });
 

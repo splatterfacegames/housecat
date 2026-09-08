@@ -40,10 +40,10 @@ describe('BatchRecoveryStatus', () => {
     render(<BatchRecoveryStatus recovery={recovery} onRetry={vi.fn()} />);
     expect(screen.getByText(/Grid propagation original-operation/)).toBeInTheDocument();
     expect(screen.getByText(/Acknowledged 2026-09-08T12:00:00Z/)).toBeInTheDocument();
-    expect(screen.getByText(/Exact undo is available.*original-operation/)).toBeInTheDocument();
+    expect(screen.getByText(/original-operation.*was undoable when recovery completed/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss recovery summary' }));
     expect(screen.queryByText(/Grid propagation original-operation/)).not.toBeInTheDocument();
-    expect(screen.getByText(/Exact undo is available.*original-operation/)).toBeInTheDocument();
+    expect(screen.getByText(/original-operation.*was undoable when recovery completed/)).toBeInTheDocument();
   });
 
   it.each([
