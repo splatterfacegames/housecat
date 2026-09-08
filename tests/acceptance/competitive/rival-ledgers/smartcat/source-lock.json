@@ -54,6 +54,7 @@
     "ATTACK_PLAN.md": "c79c4a12262c9bb8ca766cbc18b370a102022b5dd2ad5687aa4da628ff26740d",
     "MATCH_PLAN.md": "e94d509c6247326a9cb19dac368c213c6af24a39373f9766b83979a6a05e00d2"
   },
+  "vendor_payload_sha256": "485a35d6e2acb7919273af66ec5efe1d3014e4c21590bef944d144e30fd0e96f",
   "required_mapping_edges": [
     {
       "source_id": "smartcat-cap-1",
@@ -954,14 +955,14 @@
     "SC-M-terminology": "f66ecc950974b2eaba4c72b3e1326c9919ee6448a77226f7a9a8e0a70783bc93",
     "SC-M-qa": "84da28e7c5aa35546bc5ecef5fcb1acefb8a4ef8251a0c8f3c5acd87acbdf62b",
     "SC-M-linguistic": "aa91b2774c8dd29f4391aefe5104472a3378e1ff43caaf12651a2df47a5486fd",
-    "SC-M-recovery": "c2400ad8909c9dc08662b864c58f0098c0307e32327046a9c049d120e9ac1dfd",
+    "SC-M-recovery": "9742184e42216786b387be71527ab95ec90d5707ea100b83ff87ef0857fc15b0",
     "SC-M-team": "8da0798c4d3bf36a2eef582f314d15a72fb935059e05cb98168c9310bae6ac8e",
     "SC-M-privacy": "eb6a7da25a7777925db6b376bb9f3eb5757e74de9cc253bd114cc20f6964d36a",
     "SC-M-installation": "5b8a82f40fe91f6d135b95165e84c0985d26eb778fce94a979daa85cecc33293",
     "SC-M-resources": "aacc228544c281fc2b4adf680059cb5f9cbd3f5c9d4b7805f75ab6cc6e1d6141",
     "SC-M-accessibility": "d8514781f3902f13d209e7631aebe947126e81198a60f051363e2b4a0c56a286",
     "SC-M-cost": "1ba8e11864289d85b0f379a6e07aeb51278be6df9ac638d550c5285deeb994a1",
-    "SC-M-ai-benefit": "9b8ec668a472a3b9155226deabe527d693929b73984776f2c647c94b900ae7aa"
+    "SC-M-ai-benefit": "48e3230112b3e7f02c3ec6fd5252078a49cd65bea783eec0faa330620264f320"
   },
   "notes": "Locks preserve historical inputs and proposed protocol, not acquired runtime evidence. Every gate/case unassessed; dispatch pending independent L00/L15 review."
 }

@@ -8,7 +8,9 @@ import itertools
 import json
 import subprocess
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]  # rival-ledgers/smartcat is one level deeper than pilot
@@ -19,6 +21,10 @@ SIZES = ['1000','100000','100001','1000000','10000000']
 SCOPES = {'SC-D09','SC-D10','SC-V04','SC-V05'}
 SOURCE_FILES = ['docs/competitive/smartcat.md','docs/competitive/requirements.csv','ATTACK_PLAN.md','MATCH_PLAN.md']
 METRICS = {'task-time','retrieval','latency','file-correctness','resource-fidelity','terminology','qa','linguistic','ai-benefit','recovery','team','privacy','installation','resources','accessibility','interoperability','cost'}
+CORRUPTION_GOLD={
+ 'candidate-before-finalization':dict(artifact='B1.pending complete encrypted candidate',injection='After candidate ciphertext/tag/manifest creation but BEFORE final verification and atomic backup rename: flip the first ciphertext byte without recomputing tag/hash.',verification_order='inject -> candidate integrity/authentication verification rejects -> no finalization, no restore',expected_state='Existing valid B0.hcbak bytes unchanged; candidate not published as valid; destination D retains exact pre-run D0 manifest and target Préserver destination.'),
+ 'backup-before-restore-verification':dict(artifact='copied B1.hcbak encrypted backup',injection='Copy valid B0.hcbak to B1.hcbak, then flip first ciphertext byte without recomputing tag/hash BEFORE restore begins or verification reads B1.',verification_order='inject -> start restore -> integrity/authentication verification rejects -> no staging/swap/ack',expected_state='Invalid B1 refused; existing B0 and destination D retain exact pre-run D0 manifest and target Préserver destination.'),
+ 'backup-after-successful-restore-ack':dict(artifact='stored B1.hcbak backup only, never live destination D',injection='First copy valid B0 to B1, verify/decrypt/restore B1 into D, commit and acknowledge successful restore, and independently verify D1. ONLY THEN flip B1 first ciphertext byte without recomputing tag/hash; attempt a second restore from B1.',verification_order='valid verification -> successful restore commit/ack -> verify D1 -> inject stored-backup corruption -> second restore verification rejects',expected_state='Earlier acknowledged restore remains successful: D retains exact restored D1 manifest and target Ouvrez la porte. Subsequent invalid-backup attempt changes no destination bytes; no rollback of D1 to D0.')}
 def read_csv(path):
     with path.open(encoding='utf-8-sig',newline='') as f:
         return list(csv.DictReader(f))
@@ -72,10 +78,12 @@ def required_matrices(cases=()):
         gid=c['gate_id'];cid=c['case_id']
         if gid in boundaries:
             bound=boundaries[gid].get(c['variation_setup'],boundaries[gid].get('*',[]))
-            faults=['crash','disk-full','write-failure','disconnect','stale-response']+(['corrupt-backup'] if gid=='SC-O03' else [])
+            faults=['crash','disk-full','write-failure','disconnect','stale-response']
             for fault,boundary in itertools.product(faults,bound):recovery_rows.append((cid,json.dumps({'source_case_id':cid,'fault':fault,'boundary':boundary},sort_keys=True)))
+            if gid=='SC-O03':
+                for phase,details in CORRUPTION_GOLD.items():recovery_rows.append((cid,json.dumps({'source_case_id':cid,'fault':'corrupt-backup','boundary':phase,**details},ensure_ascii=False,sort_keys=True)))
         if gid in {'SC-H01','SC-H02','SC-H03','SC-H04','SC-H05','SC-H06','SC-H07','SC-A05','SC-V02'}:
-            focal=c['variation_setup'].split(' / ')[0] if gid=='SC-H02' else 'M' if gid in ['SC-H01','SC-V02'] else 'C' if gid in ['SC-H03','SC-H04','SC-H05'] else 'A'
+            focal=c['variation_setup'].split(' / ')[0] if gid=='SC-H02' else 'M' if gid in ['SC-H01','SC-V02'] else 'C' if gid in ['SC-H03','SC-H04','SC-H05','SC-H07'] else 'A'
             counterpart='V1' if gid=='SC-V02' else 'B' if gid=='SC-H06' else 'A' if focal in ['M','C'] else 'M'
             foreground=list(dict.fromkeys([focal,counterpart]))
             for users in [2,3,4,5,25]:
@@ -90,7 +98,7 @@ def required_matrices(cases=()):
     matrix('M-cost',('cost_stratum','applicability_id'),[('desktop-only','local'),('on-prem-team','team'),('local-MT','local-ai'),('consented-cloud-MT','ai'),('vendor-outsourcing','vendors')])
     return expected
 
-def check(gates,mapping,cases,profiles,lock,source_blobs):
+def check(gates,mapping,cases,profiles,lock,vendor_payload,source_blobs):
     errors=[]
     def require(ok,msg):
         if not ok:errors.append(msg)
@@ -104,6 +112,20 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
     source={r['requirement_id']:r for r in inventory if r['requirement_id'].startswith('smartcat-')}
     require(len(inventory)==lock.get('inventory_rows')==424,'inventory cardinality changed')
     require(sorted(source)==lock.get('smartcat_inventory_ids'),'original Smartcat IDs changed')
+    require(sha(json.dumps(vendor_payload,ensure_ascii=False,sort_keys=True).encode())==lock.get('vendor_payload_sha256'),'vendor authoring payload lock changed')
+    require(vendor_payload.get('fixture_state')=='specified-not-materialized','vendor spec invented native materialization')
+    require(vendor_payload.get('assigned_unit_count')==333 and vendor_payload.get('billable_source_words')==1000,'vendor declared workload changed')
+    units=vendor_payload.get('units',[])
+    expected_units=[('a1','<g id="1">Open</g> the door.','<g id="1">Ouvrez</g> la porte.'),('a2','Close the door.','Fermez la porte.')]+[(f'a{i:03}',f'Check door {i:03}.',f'Vérifiez la porte {i:03}.') for i in range(4,334)]+[('a334','Keep this door closed.','Gardez cette porte fermée.')]
+    require([(u.get('unit_id'),u.get('source_xml'),u.get('returned_target_xml')) for u in units]==expected_units,'vendor complete333-unit literal payload changed')
+    require(all(u.get('initial_target')=='' and u.get('expected_revision')==1 for u in units),'vendor initial revision/target changed')
+    actual_words=0
+    try:
+        actual_words=sum(len(''.join(ET.fromstring('<source>'+u['source_xml']+'</source>').itertext()).split()) for u in units)
+        require(actual_words==1000,'vendor actual XML-text source-word count is not1000')
+        require(Decimal(vendor_payload['unit_rate_eur'])==Decimal('0.10') and Decimal(actual_words)*Decimal(vendor_payload['unit_rate_eur'])==Decimal(vendor_payload['invoice_amount_eur'])==Decimal('100.00'),'vendor accounting amount does not derive from actual payload')
+    except (KeyError,ET.ParseError,ValueError):errors.append('invalid vendor billing/source syntax')
+    require(vendor_payload.get('unassigned_unit',{}).get('unit_id')=='a3' and vendor_payload.get('unassigned_unit',{}).get('export') is False,'unassigned a3 export scope changed')
     by_id={r['gate_id']:r for r in gates};by_case={r['case_id']:r for r in cases};by_profile={r['applicability_id']:r for r in profiles}
     require(len(by_id)==len(gates) and len(by_case)==len(cases) and len(by_profile)==len(profiles),'duplicate gate/case/profile')
     expected_ids={f'SC-{prefix}{n:02}' for prefix,end in [('E',7),('T',9),('G',1),('Q',9),('H',7),('A',10),('D',10),('O',4),('V',5)] for n in range(1,end+1)} | {'SC-M-'+m for m in METRICS}
@@ -168,6 +190,10 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
                 require(c['source_gate_id']==orig['gate_id'],cid+' source gate mismatch')
                 for k in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','cache_mode','segment_count','edit_variation','expected_target','replacement_start_utf8','replacement_end_utf8']:
                     require(c[k]==orig[k],cid+' timed fixture dimension drift '+k)
+        if c['gate_id'] in ['SC-V02','SC-V03']:
+            expected=json.dumps(dict(payload_spec='vendor-payload-spec.json',assigned_units=333,billable_source_words=1000,unit_rate_eur='0.10',invoice_amount_eur='100.00'),sort_keys=True)
+            require(c['expected_target']==expected,cid+' vendor workload/accounting observation unbound')
+            if c['gate_id']=='SC-V02':require(c['expected_cardinality']=='333',cid+' vendor assignment cardinality wrong')
     for gid,(fields,expected) in required_matrices(cases).items():
         actual=Counter(tuple(c[k] for k in fields) for c in cases if c['gate_id']==gid)
         require(actual==expected,gid+' required Cartesian matrix collapsed')
@@ -219,6 +245,10 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
     for gid,tokens in required_tokens.items():
         for token in tokens:require(token in by_id.get(gid,{}).get('observable_oracle',''),gid+' lost semantic guard: '+token)
     require('s01 seed target="Texte initial." at revision1' in by_id.get('SC-H06',{}).get('fixture_setup',''),'H06 reintroduced no-op X seed')
+    ai_match=by_id.get('SC-M-ai-benefit',{}).get('match_criterion','')
+    ai_exceed=by_id.get('SC-M-ai-benefit',{}).get('exceed_criterion','')
+    require('all30 paired cost blocks are exactly0/0' in ai_match and 'no invented ratio/CI' in ai_match and 'Positive HouseCat cost versus zero rival cost fails' in ai_match,'AI zero-cost matched guard missing')
+    require('including observed all30 zero/zero cost parity without ratioCI' in ai_exceed and 'all30 rival billed costs>0' in ai_exceed,'AI zero-cost time/cost branches collapsed')
     for gid,tokens in {'SC-M-recovery':['index950','first10 blocks34','remaining20 blocks33','Resample30 paired blocks10000','not operator median'], 'SC-M-linguistic':['12 independent documents','voice error rate=','Bootstrap paired clusters10000','12 scene pairs only'], 'SC-M-ai-benefit':['median3 totals','30 paired independent full120-line','bootstrap30 block pairs10000'], 'SC-V02':['XLIFF1.2','expected revisions1','a1=<g id="1">Ouvrez</g> la porte.']}.items():
         text=by_id.get(gid,{}).get('action','')+' '+by_id.get(gid,{}).get('fixture_setup','')
         for token in tokens:require(token in text,gid+' lost reviewed procedure '+token)
@@ -270,13 +300,14 @@ def linguistic_predicate_example(r):
     """Pure protocol truth table using synthetic numbers, never accepts ledger results."""
     voice_gain=(r['rival_voice']>0 and r['voice_ratio']<=0.70 and r['voice_ci_upper']<1)
     ceiling=r['rival_voice']==0 and r['housecat_voice']==0
-    time_gain=(r['time_ratio']<=0.80 and r['time_ci_upper']<1 and r['cost_ratio']<=1 and r['cost_ci_upper']<=1)
-    cost_gain=(r['cost_ratio']<=0.80 and r['cost_ci_upper']<1 and r['time_ratio']<=1 and r['time_ci_upper']<=1)
+    cost_noninferior=((r['rival_cost']==0 and r['housecat_cost']==0 and r['all30_zero_pairs']) or (r['rival_cost']>0 and r['cost_ratio']<=1 and r['cost_ci_upper']<=1))
+    time_gain=(r['time_ratio']<=0.80 and r['time_ci_upper']<1 and cost_noninferior)
+    cost_gain=(r['rival_cost']>0 and r['cost_ratio']<=0.80 and r['cost_ci_upper']<1 and r['time_ratio']<=1 and r['time_ci_upper']<=1)
     return r['matched'] and (voice_gain or ceiling) and (time_gain or cost_gain) and r['borrowed_state']=='exceeded' and r['same_corpus_cases']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--self-test',action='store_true');args=parser.parse_args()
-    inputs=[read_csv(HERE/'gates.csv'),read_csv(HERE/'source-map.csv'),read_csv(HERE/'cases.csv'),read_csv(HERE/'applicability.csv'),json.loads((HERE/'source-lock.json').read_text(encoding='utf-8'))]
+    inputs=[read_csv(HERE/'gates.csv'),read_csv(HERE/'source-map.csv'),read_csv(HERE/'cases.csv'),read_csv(HERE/'applicability.csv'),json.loads((HERE/'source-lock.json').read_text(encoding='utf-8')),json.loads((HERE/'vendor-payload-spec.json').read_text(encoding='utf-8'))]
     # Compare real Git blobs, not merely hashes supplied by this proposal's author.
     source_blobs={name:subprocess.check_output(['git','show','30bca26:'+name],cwd=ROOT) for name in SOURCE_FILES}
     errors=check(*inputs,source_blobs)
@@ -349,8 +380,9 @@ def main():
         reject('cost-only linguistic win wording',lambda x:change_gate(x,'SC-M-linguistic',exceed_criterion='Voice improves30% plus time or cost improves20%.'))
         reject('linguistic ceiling loses borrowed benefit',lambda x:change_edge(x,'SC-M-linguistic','SC-M-ai-benefit',lambda es,e:es.__setitem__(slice(None),[v for v in es if v['gate_id']!='SC-M-ai-benefit'])))
         reject('linguistic matched evidence replaces exceeded benefit',lambda x:change_edge(x,'SC-M-linguistic','SC-M-ai-benefit',lambda es,e:e.update(required_state='matched')))
-        example=dict(matched=True,rival_voice=10,housecat_voice=6,voice_ratio=.6,voice_ci_upper=.8,time_ratio=.75,time_ci_upper=.9,cost_ratio=.95,cost_ci_upper=1,borrowed_state='exceeded',same_corpus_cases=True)
+        example=dict(matched=True,rival_voice=10,housecat_voice=6,voice_ratio=.6,voice_ci_upper=.8,time_ratio=.75,time_ci_upper=.9,cost_ratio=.95,cost_ci_upper=1,rival_cost=100,housecat_cost=95,all30_zero_pairs=False,borrowed_state='exceeded',same_corpus_cases=True)
         assert linguistic_predicate_example(example),'valid synthetic predicate example failed'
+        assert linguistic_predicate_example(example|dict(rival_cost=0,housecat_cost=0,all30_zero_pairs=True,cost_ratio=None,cost_ci_upper=None)),'zero/zero cost parity incorrectly blocked valid time gain'
         bad_examples={
           'cost-only with unchanged positive voice errors':dict(housecat_voice=10,voice_ratio=1,voice_ci_upper=1.2,cost_ratio=.7,cost_ci_upper=.9,time_ratio=1,time_ci_upper=1),
           'voice gain alone':dict(time_ratio=1,time_ci_upper=1,cost_ratio=1,cost_ci_upper=1),
@@ -359,10 +391,24 @@ def main():
           'ceiling benefitCI crosses1':dict(rival_voice=0,housecat_voice=0,time_ci_upper=1.01),
           'ceiling introduced voice error':dict(rival_voice=0,housecat_voice=1),
           'borrowed matched instead of exceeded':dict(borrowed_state='matched'),
-          'unrelated corpus benefit':dict(same_corpus_cases=False)}
+          'unrelated corpus benefit':dict(same_corpus_cases=False),
+          'positive cost versus zero rival':dict(rival_cost=0,housecat_cost=1,all30_zero_pairs=False,cost_ratio=0,cost_ci_upper=0),
+          'zero cost fabricated cost-only win':dict(rival_cost=0,housecat_cost=0,all30_zero_pairs=True,cost_ratio=0,cost_ci_upper=0,time_ratio=1,time_ci_upper=1),
+          'missing thirty zero-cost observations':dict(rival_cost=0,housecat_cost=0,all30_zero_pairs=False,cost_ratio=None,cost_ci_upper=None)}
         for label,patch in bad_examples.items():
             if linguistic_predicate_example(example|patch):raise SystemExit('invalid synthetic linguistic predicate accepted: '+label)
             mutations.append('synthetic predicate rejected: '+label)
-    gates,mapping,cases,profiles,_=inputs
+        reject('H07 roster omits returning reviewer C',lambda x:next(c for c in x[2] if c['gate_id']=='SC-M-team' and c['source_gate_id']=='SC-H07').update(variation_setup=next(c['variation_setup'] for c in x[2] if c['gate_id']=='SC-M-team' and c['source_gate_id']=='SC-H07').replace('["C", "A"]','["A", "M"]')))
+        for phase in CORRUPTION_GOLD:
+            reject('corruption order/state weakened '+phase,lambda x,phase=phase:next(c for c in x[2] if c['gate_id']=='SC-M-recovery' and json.loads(c['variation_setup']).get('boundary')==phase).update(variation_setup=json.dumps({'fault':'corrupt-backup','boundary':phase,'expected_state':'restore always succeeds'})))
+        reject('zero-cost match improperly demands ratio',lambda x:change_gate(x,'SC-M-ai-benefit',match_criterion='Require a defined cost ratio and95% ratioCI for every case, even0/0.'))
+        def vendor_mutation(x,mutate):
+            mutate(x[5]);x[4]['vendor_payload_sha256']=sha(json.dumps(x[5],ensure_ascii=False,sort_keys=True).encode())
+        reject('six-word payload billed as1000',lambda x:vendor_mutation(x,lambda p:p.update(units=p['units'][:2])))
+        reject('omitted four-word final source unit',lambda x:vendor_mutation(x,lambda p:p['units'].pop()))
+        reject('actual source word count changed',lambda x:vendor_mutation(x,lambda p:p['units'][2].update(source_xml='Check the door 004.')))
+        reject('payable amount ignores payload count',lambda x:vendor_mutation(x,lambda p:p.update(invoice_amount_eur='120.00')))
+        reject('unassigned a3 billed/exported',lambda x:vendor_mutation(x,lambda p:p['units'][2].update(unit_id='a3')))
+    gates,mapping,cases,profiles,_,vendor_payload=inputs
     print(json.dumps(dict(validation='PASS: structure only; semantic reconciliation and runtime acceptance pending',original_inventory_rows=424,original_smartcat_source_ids=len({m['source_id'] for m in mapping if m['source_kind']=='immutable-inventory'}),gates_by_kind=dict(Counter(g['gate_kind'] for g in gates)),declared_cases=len(cases),profiles=len(profiles),source_map_edges=len(mapping),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in gates),unresolved_scope=sorted(SCOPES),successful_observations=0,rejected_mutation_count=len(mutations)),indent=2))
 if __name__=='__main__':main()
