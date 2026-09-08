@@ -4130,6 +4130,16 @@ mod tests {
         std::fs::write(&sentinel, b"do not replace").unwrap();
         let restored = Database::new(dir.path().join("restored.sqlite")).unwrap();
         let recovery_root = dir.path().join(".housecat-restores");
+        // File-backed database startup creates and syncs this recovery control
+        // directory even when there is no pending restore. ADS preflight must
+        // leave its contents unchanged: no marker, reservation, lock, or
+        // extraction staging directory belongs to the rejected archive.
+        assert!(recovery_root.is_dir());
+        let mut recovery_entries_before = std::fs::read_dir(&recovery_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        recovery_entries_before.sort();
 
         // Each crafted value exists only as a ZIP member/manifest string. The
         // test never asks the host filesystem to create an ADS path.
@@ -4157,7 +4167,12 @@ mod tests {
                     if message.contains("unsafe asset member")
             ));
             assert!(!portable.exists());
-            assert!(!recovery_root.exists());
+            let mut recovery_entries_after = std::fs::read_dir(&recovery_root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            recovery_entries_after.sort();
+            assert_eq!(recovery_entries_after, recovery_entries_before);
             assert_eq!(std::fs::read(&sentinel).unwrap(), b"do not replace");
             assert_eq!(
                 restored
