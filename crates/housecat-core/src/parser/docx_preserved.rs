@@ -12,7 +12,7 @@ use std::path::Path;
 
 use quick_xml::events::Event;
 use quick_xml::name::ResolveResult;
-use quick_xml::reader::NsReader;
+use quick_xml::reader::{NsReader, Reader};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use zip::{ZipArchive, ZipWriter};
@@ -385,6 +385,7 @@ struct ElementFrame {
     child_counts: HashMap<String, usize>,
     relationship_id: Option<String>,
     special: bool,
+    field_end: bool,
 }
 
 #[derive(Debug)]
@@ -545,18 +546,20 @@ fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) ->
             .checked_add(name_length)
             .filter(|end| *end <= directory_end)
             .ok_or_else(|| invalid("DOCX ZIP member name exceeds central directory"))?;
-        let name = std::str::from_utf8(&bytes[name_start..name_end])
-            .map_err(|error| {
-                ParserError::Encoding(format!("DOCX ZIP member name is not UTF-8: {error}"))
-            })?
-            .to_owned();
+        let extra_end = name_end
+            .checked_add(extra_length)
+            .filter(|end| *end <= directory_end)
+            .ok_or_else(|| invalid("DOCX ZIP member extra data exceeds central directory"))?;
+        let name = effective_central_directory_name(
+            &bytes[name_start..name_end],
+            &bytes[name_end..extra_end],
+        )?;
         validate_member_uri(&name)?;
         if !names.insert(name.clone()) {
             return Err(invalid(format!("duplicate DOCX package member {name}")));
         }
-        offset = name_end
-            .checked_add(extra_length)
-            .and_then(|position| position.checked_add(comment_length))
+        offset = extra_end
+            .checked_add(comment_length)
             .filter(|end| *end <= directory_end)
             .ok_or_else(|| invalid("DOCX ZIP central directory entry exceeds bounds"))?;
     }
@@ -566,6 +569,72 @@ fn verify_physical_central_directory(bytes: &[u8], limits: DocxArchiveLimits) ->
         ));
     }
     Ok(())
+}
+
+/// Match zip 2.4's Info-ZIP Unicode Path (0x7075) handling before it puts
+/// effective names into its lossy `IndexMap`. A unique raw central name may
+/// therefore still collide with another package member after alias expansion.
+fn effective_central_directory_name(raw_name: &[u8], extra: &[u8]) -> ParserResult<String> {
+    let mut offset = 0usize;
+    let mut unicode_name = None;
+    while offset < extra.len() {
+        let field_id = read_u16(extra, offset)
+            .ok_or_else(|| invalid("truncated DOCX ZIP extra-field identifier"))?;
+        let field_length = read_u16(extra, offset + 2)
+            .ok_or_else(|| invalid("truncated DOCX ZIP extra-field length"))?
+            as usize;
+        let value_start = offset + 4;
+        let value_end = value_start
+            .checked_add(field_length)
+            .filter(|end| *end <= extra.len())
+            .ok_or_else(|| invalid("DOCX ZIP extra field exceeds central-directory entry"))?;
+        if field_id == 0x7075 {
+            if unicode_name.is_some() {
+                return Err(invalid("duplicate DOCX ZIP Unicode Path extra field"));
+            }
+            let value = &extra[value_start..value_end];
+            if value.len() < 5 || value[0] != 1 {
+                return Err(invalid("invalid DOCX ZIP Unicode Path extra field"));
+            }
+            let expected_crc = read_u32(value, 1)
+                .ok_or_else(|| invalid("truncated DOCX ZIP Unicode Path CRC32"))?;
+            if expected_crc != crc32_ieee(raw_name) {
+                return Err(invalid("DOCX ZIP Unicode Path extra field CRC32 mismatch"));
+            }
+            unicode_name = Some(
+                std::str::from_utf8(&value[5..])
+                    .map_err(|error| {
+                        ParserError::Encoding(format!(
+                            "DOCX ZIP Unicode Path extra field is not UTF-8: {error}"
+                        ))
+                    })?
+                    .to_owned(),
+            );
+        }
+        offset = value_end;
+    }
+    unicode_name
+        .or_else(|| std::str::from_utf8(raw_name).ok().map(str::to_owned))
+        .ok_or_else(|| {
+            ParserError::Encoding(
+                "DOCX ZIP member name is not UTF-8 and lacks Unicode Path metadata".into(),
+            )
+        })
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                (crc >> 1) ^ 0xedb8_8320
+            };
+        }
+    }
+    !crc
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -656,11 +725,31 @@ fn parse_xml<'a>(uri: &str, bytes: &'a [u8]) -> ParserResult<roxmltree::Document
         nodes_limit: u32::MAX,
         entity_resolver: None,
     };
-    roxmltree::Document::parse_with_options(content, options).map_err(|error| {
+    let document = roxmltree::Document::parse_with_options(content, options).map_err(|error| {
         ParserError::Xml(format!(
             "DOCX XML member {uri} failed strict validation: {error}"
         ))
-    })
+    })?;
+    reject_reserved_processing_instructions(uri, content)?;
+    Ok(document)
+}
+
+fn reject_reserved_processing_instructions(uri: &str, content: &str) -> ParserResult<()> {
+    let mut reader = Reader::from_str(content);
+    loop {
+        match reader
+            .read_event()
+            .map_err(|error| ParserError::Xml(format!("DOCX XML error in {uri}: {error}")))?
+        {
+            Event::PI(instruction) if instruction.target().eq_ignore_ascii_case(b"xml") => {
+                return Err(invalid(format!(
+                    "DOCX XML member {uri} uses reserved processing-instruction target"
+                )));
+            }
+            Event::Eof => return Ok(()),
+            _ => {}
+        }
+    }
 }
 
 fn validate_relationship_targets(
@@ -798,6 +887,13 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     special_depth += 1;
                     stack.last_mut().unwrap().special = true;
                 }
+                if word && local.as_slice() == b"fldChar" {
+                    match field_character_type(&element, &reader, uri)? {
+                        FieldCharacter::Begin => field_depth += 1,
+                        FieldCharacter::Separate => {}
+                        FieldCharacter::End => stack.last_mut().unwrap().field_end = true,
+                    }
+                }
                 if word && local.as_slice() == b"p" {
                     if current_paragraph.is_some() {
                         return Err(invalid(format!("nested DOCX paragraph in {uri}")));
@@ -851,21 +947,13 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     });
                 }
                 if word && local.as_slice() == b"fldChar" {
-                    match word_attribute_value(&element, &reader, b"fldCharType", uri)?.as_deref() {
-                        Some("begin") => field_depth += 1,
-                        Some("end") => {
+                    match field_character_type(&element, &reader, uri)? {
+                        FieldCharacter::Begin => field_depth += 1,
+                        FieldCharacter::Separate => {}
+                        FieldCharacter::End => {
                             field_depth = field_depth.checked_sub(1).ok_or_else(|| {
                                 invalid(format!("DOCX field end without begin in {uri}"))
                             })?
-                        }
-                        Some("separate") => {}
-                        Some(other) => {
-                            return Err(invalid(format!(
-                                "unsupported DOCX field character type {other:?} in {uri}"
-                            )));
-                        }
-                        None => {
-                            return Err(invalid(format!("DOCX fldChar lacks fldCharType in {uri}")))
                         }
                     }
                 } else if word && local.as_slice() == b"t" {
@@ -991,6 +1079,11 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                 if frame.special {
                     special_depth = special_depth.saturating_sub(1);
                 }
+                if frame.field_end {
+                    field_depth = field_depth
+                        .checked_sub(1)
+                        .ok_or_else(|| invalid(format!("DOCX field end without begin in {uri}")))?;
+                }
             }
             Event::PI(instruction) => {
                 if instruction.target().eq_ignore_ascii_case(b"xml") {
@@ -1048,6 +1141,7 @@ fn push_frame(
         child_counts: HashMap::new(),
         relationship_id,
         special: false,
+        field_end: false,
     });
     Ok(path)
 }
@@ -1103,6 +1197,29 @@ fn word_attribute_value(
     uri: &str,
 ) -> ParserResult<Option<String>> {
     namespaced_attribute_value(element, reader, WORD_NS, local_name, uri)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldCharacter {
+    Begin,
+    Separate,
+    End,
+}
+
+fn field_character_type(
+    element: &quick_xml::events::BytesStart<'_>,
+    reader: &NsReader<&[u8]>,
+    uri: &str,
+) -> ParserResult<FieldCharacter> {
+    match word_attribute_value(element, reader, b"fldCharType", uri)?.as_deref() {
+        Some("begin") => Ok(FieldCharacter::Begin),
+        Some("separate") => Ok(FieldCharacter::Separate),
+        Some("end") => Ok(FieldCharacter::End),
+        Some(other) => Err(invalid(format!(
+            "unsupported DOCX field character type {other:?} in {uri}"
+        ))),
+        None => Err(invalid(format!("DOCX fldChar lacks fldCharType in {uri}"))),
+    }
 }
 
 fn namespaced_attribute_value(
@@ -1262,7 +1379,10 @@ fn decode_span_source<'a>(
 }
 
 fn replacement_xml(span: &DocxTextSpan, replacement: &str) -> ParserResult<String> {
-    if span.content_kind == TextContentKind::CData && !replacement.contains("]]>") {
+    if span.content_kind == TextContentKind::CData
+        && !replacement.contains("]]>")
+        && !replacement.contains('\r')
+    {
         Ok(format!("<![CDATA[{replacement}]]>"))
     } else {
         Ok(escape_xml_text(replacement))
@@ -1275,19 +1395,19 @@ fn set_xml_space_preserve(
     self_closing: bool,
 ) -> ParserResult<String> {
     if !has_existing {
+        let tag = if self_closing {
+            open_self_closing_tag(tag)?
+        } else {
+            tag.to_owned()
+        };
         let closing = tag
             .rfind('>')
             .ok_or_else(|| invalid("DOCX text start tag has no closing bracket"))?;
-        let result = format!(
+        return Ok(format!(
             "{} xml:space=\"preserve\"{}",
             &tag[..closing],
             &tag[closing..]
-        );
-        return if self_closing {
-            open_self_closing_tag(&result)
-        } else {
-            Ok(result)
-        };
+        ));
     }
     let bytes = tag.as_bytes();
     let mut cursor = 1usize;
@@ -1492,6 +1612,57 @@ mod tests {
         archive[new_eocd + 8..new_eocd + 10].copy_from_slice(&count.to_le_bytes());
         archive[new_eocd + 10..new_eocd + 12].copy_from_slice(&count.to_le_bytes());
         let size = read_u32(&archive, new_eocd + 12).unwrap() + (entry_end - directory) as u32;
+        archive[new_eocd + 12..new_eocd + 16].copy_from_slice(&size.to_le_bytes());
+        archive
+    }
+
+    fn zip_with_unicode_alias_duplicate(source: &[u8]) -> Vec<u8> {
+        let mut archive = source.to_vec();
+        let eocd = archive
+            .windows(4)
+            .rposition(|window| window == b"PK\x05\x06")
+            .expect("fixture EOCD");
+        let directory = read_u32(&archive, eocd + 16).unwrap() as usize;
+        let directory_end = directory + read_u32(&archive, eocd + 12).unwrap() as usize;
+        let mut entry = directory;
+        while &archive[entry + 46..entry + 46 + read_u16(&archive, entry + 28).unwrap() as usize]
+            != b"docProps/core.xml"
+        {
+            entry += 46
+                + read_u16(&archive, entry + 28).unwrap() as usize
+                + read_u16(&archive, entry + 30).unwrap() as usize
+                + read_u16(&archive, entry + 32).unwrap() as usize;
+            assert!(entry < directory_end, "fixture docProps central record");
+        }
+        let old_name_length = read_u16(&archive, entry + 28).unwrap() as usize;
+        let old_extra_length = read_u16(&archive, entry + 30).unwrap() as usize;
+        let old_comment_length = read_u16(&archive, entry + 32).unwrap() as usize;
+        let old_end = entry + 46 + old_name_length + old_extra_length + old_comment_length;
+        let raw_alias = b"docProps/alias.xml";
+        let effective_name = b"docProps/core.xml";
+        let mut unicode_extra = Vec::new();
+        unicode_extra.extend_from_slice(&0x7075u16.to_le_bytes());
+        unicode_extra.extend_from_slice(&(5u16 + effective_name.len() as u16).to_le_bytes());
+        unicode_extra.push(1);
+        unicode_extra.extend_from_slice(&crc32_ieee(raw_alias).to_le_bytes());
+        unicode_extra.extend_from_slice(effective_name);
+        let mut duplicate = archive[entry..entry + 46].to_vec();
+        duplicate[28..30].copy_from_slice(&(raw_alias.len() as u16).to_le_bytes());
+        duplicate[30..32]
+            .copy_from_slice(&(old_extra_length as u16 + unicode_extra.len() as u16).to_le_bytes());
+        duplicate.extend_from_slice(raw_alias);
+        duplicate.extend_from_slice(
+            &archive[entry + 46 + old_name_length..entry + 46 + old_name_length + old_extra_length],
+        );
+        duplicate.extend_from_slice(&unicode_extra);
+        duplicate.extend_from_slice(&archive[old_end - old_comment_length..old_end]);
+        archive.splice(eocd..eocd, duplicate);
+        let new_eocd = eocd + (archive.len() - source.len());
+        let count = read_u16(&archive, new_eocd + 10).unwrap() + 1;
+        archive[new_eocd + 8..new_eocd + 10].copy_from_slice(&count.to_le_bytes());
+        archive[new_eocd + 10..new_eocd + 12].copy_from_slice(&count.to_le_bytes());
+        let size =
+            read_u32(&archive, new_eocd + 12).unwrap() + (archive.len() - source.len()) as u32;
         archive[new_eocd + 12..new_eocd + 16].copy_from_slice(&size.to_le_bytes());
         archive
     }
@@ -1738,18 +1909,22 @@ mod tests {
 
     #[test]
     fn fields_are_reported_and_never_exposed_as_editable_text() {
-        let input = package_with_document_body(
+        for body in [
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>FIELD_RESULT</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
-        );
-        let document = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
-        assert!(!document
-            .spans()
-            .iter()
-            .any(|span| span.source == "FIELD_RESULT"));
-        assert!(document
-            .structures()
-            .iter()
-            .any(|notice| notice.kind == "fldChar"));
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"></w:fldChar><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"></w:fldChar><w:t>FIELD_RESULT</w:t><w:fldChar w:fldCharType="end"></w:fldChar></w:r></w:p>"#,
+        ] {
+            let input = package_with_document_body(body);
+            let document =
+                DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap();
+            assert!(!document
+                .spans()
+                .iter()
+                .any(|span| span.source == "FIELD_RESULT"));
+            assert!(document
+                .structures()
+                .iter()
+                .any(|notice| notice.kind == "fldChar"));
+        }
     }
 
     #[test]
@@ -1765,7 +1940,7 @@ mod tests {
                 "A < B & C",
                 r#"<w:p><w:r><w:t><![CDATA[CDATA]]></w:t></w:r></w:p>"#,
             ),
-            ("", "filled", r#"<w:p><w:r><w:t/></w:r></w:p>"#),
+            ("", " padded ", r#"<w:p><w:r><w:t/></w:r></w:p>"#),
         ] {
             let input = package_with_document_body(body);
             let document =
@@ -1808,6 +1983,30 @@ mod tests {
             .read_to_string(&mut xml)
             .unwrap();
         assert!(xml.contains("A&#13;B"));
+
+        let cdata = DocxPreservedDocument::parse(
+            &package_with_document_body(r#"<w:p><w:r><w:t><![CDATA[Hello]]></w:t></w:r></w:p>"#),
+            DocxArchiveLimits::default(),
+        )
+        .unwrap();
+        let cdata_span = span(&cdata, "Hello");
+        let cdata_destination = output(&directory, "cdata-carriage-return.docx");
+        cdata
+            .write_edits(
+                &cdata_destination,
+                &[DocxSpanEdit::new(
+                    &cdata_span.span_id,
+                    &cdata_span.source,
+                    "A\rB",
+                )],
+            )
+            .unwrap();
+        let cdata_after = DocxPreservedDocument::parse(
+            &fs::read(cdata_destination).unwrap(),
+            DocxArchiveLimits::default(),
+        )
+        .unwrap();
+        assert!(cdata_after.spans().iter().any(|span| span.source == "A\rB"));
     }
 
     #[test]
@@ -1876,9 +2075,28 @@ mod tests {
         assert!(DocxPreservedDocument::parse(&unsafe_path, DocxArchiveLimits::default()).is_err());
         let duplicate = zip_with_duplicate_member(FIXTURE);
         assert!(DocxPreservedDocument::parse(&duplicate, DocxArchiveLimits::default()).is_err());
+        let unicode_alias = zip_with_unicode_alias_duplicate(FIXTURE);
+        assert!(
+            DocxPreservedDocument::parse(&unicode_alias, DocxArchiveLimits::default()).is_err()
+        );
         let reserved_pi =
             package_with_document_body(r#"<?XML invalid?><w:p><w:r><w:t>Hello</w:t></w:r></w:p>"#);
         assert!(DocxPreservedDocument::parse(&reserved_pi, DocxArchiveLimits::default()).is_err());
+        let opaque_reserved_pi = {
+            let mut archive = ZipArchive::new(Cursor::new(FIXTURE)).unwrap();
+            let mut core = String::new();
+            archive
+                .by_name("docProps/core.xml")
+                .unwrap()
+                .read_to_string(&mut core)
+                .unwrap();
+            let core = core.replacen("?>", "?><?XML invalid?>", 1);
+            zip_with_member_replaced(FIXTURE, "docProps/core.xml", core.as_bytes())
+        };
+        assert!(
+            DocxPreservedDocument::parse(&opaque_reserved_pi, DocxArchiveLimits::default())
+                .is_err()
+        );
         let duplicate_relationship = zip_with_member_replaced(
             FIXTURE,
             "word/_rels/document.xml.rels",
