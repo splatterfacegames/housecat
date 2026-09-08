@@ -43,6 +43,11 @@ const sameSelection = (a: EditorSelectionIds, b: EditorSelectionIds) => a.fileId
 class CommittedHydrationChanged extends Error {
   constructor() { super('Editor context changed during committed hydration'); }
 }
+class NativeHydrationReplaced extends Error {
+  constructor(readonly selection: EditorSelectionIds, readonly fileChanged: boolean) {
+    super('Native hydration was replaced by a newer editor selection');
+  }
+}
 
 /** DB-only hydration: no authority bypass is opened while requests are in flight. */
 export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
@@ -195,6 +200,11 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let retrying: Promise<void> | null = null;
   let recoveryEpoch = 0;
   let recoveryAttempt: { epoch: number; promise: Promise<void> } | null = null;
+  let hydrationObservation: {
+    version: number;
+    initial: EditorSelectionIds;
+    latest: EditorSelectionIds | null;
+  } | null = null;
   let localError: string | null = null;
   let ownershipStop: (() => void) | null = null;
   let selectionStop: (() => void) | null = null;
@@ -299,18 +309,38 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     const host = boundHost;
     if (!host) return Promise.resolve();
     const version = ++hydrationRevision;
+    const observation = {
+      version,
+      initial: { ...domain.snapshot().selection },
+      latest: null as EditorSelectionIds | null,
+    };
+    hydrationObservation = observation;
     hydrated = false; publish();
     const current = () => !disposed && boundHost === host && version === hydrationRevision;
     hydration = (async () => {
-      // Older polling results must settle before the new ownership baseline is read.
-      if (refresh) await refresh.catch(() => {});
-      if (!current()) return;
-      await domain.hydrateSelection(host.identity.projectId, selection, current);
-      if (!current()) return;
-      hydrated = true; localError = null; publish();
-      if (connected() && owns()) await editorSession?.publishSelection();
+      try {
+        // Older polling results must settle before the new ownership baseline is read.
+        if (refresh) await refresh.catch(() => {});
+        if (!current()) return;
+        await domain.hydrateSelection(host.identity.projectId, selection, current);
+        if (!current()) return;
+        hydrated = true; localError = null; publish();
+        if (connected() && owns()) await editorSession?.publishSelection();
+      } catch (error) {
+        if (current() && observation.latest && !sameSelection(observation.latest, observation.initial)) {
+          throw new NativeHydrationReplaced(
+            observation.latest,
+            observation.latest.fileId !== observation.initial.fileId,
+          );
+        }
+        throw error;
+      } finally {
+        if (hydrationObservation === observation) hydrationObservation = null;
+      }
     })();
-    void hydration.catch(error => { if (current()) fail(error); });
+    void hydration.catch(error => {
+      if (current() && !(error instanceof NativeHydrationReplaced)) fail(error);
+    });
     return hydration;
   }
   function hydrateAndRecover(selection: EditorSelectionIds | null): Promise<void> {
@@ -320,7 +350,12 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     const current = () => !disposed && !!host && boundHost === host && recoveryEpoch === epoch;
     return (async () => {
       try { await hydrate(selection); }
-      catch { return; } // hydrate() reports only against its own current host/version.
+      catch (error) {
+        if (error instanceof NativeHydrationReplaced && current()) {
+          await hydrateAndRecover(error.fileChanged ? null : error.selection);
+        }
+        return; // hydrate() reports other failures only against its own host/version.
+      }
       if (!current()) return;
       try { await recoverOwnedWorkspace(); }
       catch { return; }
@@ -391,13 +426,16 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   }
   function onDomainChange() {
     const next = domain.snapshot(); const previous = lastSnapshot; lastSnapshot = next;
+    const selectionChanged = !sameSelection(next.selection, previous.selection);
+    if (!hydrated && selectionChanged && hydrationObservation?.version === hydrationRevision) {
+      hydrationObservation.latest = { ...next.selection };
+    }
     if (next.projectId !== previous.projectId) invalidateRecovery();
     else if (next.transitioning !== previous.transitioning) invalidateRecoveryAttempt();
     publish();
     if (!secondary && (next.projectId !== previous.projectId || (previous.transitioning && !next.transitioning))) {
       void reconcileProject().catch(fail);
     }
-    const selectionChanged = !sameSelection(next.selection, previous.selection);
     // hydrate() closes `hydrated` before it asks the store to clear and set the
     // selected row. Ignore those synchronous notifications; once hydration
     // settles recoverOwnedWorkspace captures the final resulting selection.
