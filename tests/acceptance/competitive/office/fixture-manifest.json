@@ -1,0 +1,135 @@
+{
+  "provenance": {
+    "kind": "synthetic",
+    "generator": "tests/acceptance/competitive/office/generate_docx_fixture.py",
+    "source": "hand-authored OOXML and a transparent 1x1 PNG",
+    "native_application_observation": "none",
+    "claim_limit": "The fixture validates an archive/XML preservation contract only. It is not proof that Word, LibreOffice, or a rival accepts any output."
+  },
+  "validation": {
+    "command": "python tests/acceptance/competitive/office/docx_oracle.py inspect tests/acceptance/competitive/office/synthetic-rich-preservation.docx",
+    "expected_exit_code": 0
+  },
+  "members": [
+    {
+      "name": "[Content_Types].xml",
+      "sha256": "ee740313453e58b0ec4561608c073cc9535ecd7872d77771968c2a77c5e8cf16",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "_rels/.rels",
+      "sha256": "b7ae6e1849778a0fa08ce4ad648050804c83b7a055e97ad92c7c234156896480",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "docProps/core.xml",
+      "sha256": "136c60654d47a68ca42743ba115c196e13bb45c7574e9bf9aa259b0c8ad8682a",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "word/_rels/document.xml.rels",
+      "sha256": "5311ed8ce57ae36679766661ee2f0a4a34d121deb0ac2f8178a6cd815fe8f18d",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "word/document.xml",
+      "sha256": "5cc50e72e88f13438a4f5c3eb09fcf9add1a5527425887b21f8149364b63619b",
+      "write_policy": "may-change-only-for-addressed-text"
+    },
+    {
+      "name": "word/footer1.xml",
+      "sha256": "5347e614e19c358535c7698035d2c889c5ae3331db8df1990a2029008ccd66bd",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "word/footnotes.xml",
+      "sha256": "3e3963618dc4cee51e050d32435bf69fd77eb146777afc8f653a6fc62c7919b5",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "word/header1.xml",
+      "sha256": "bda65f4260037052b7768926d7739602cbec8cd166ee68aa39a4afe0a73aaef8",
+      "write_policy": "must-be-byte-identical"
+    },
+    {
+      "name": "word/media/nontranslatable-object.png",
+      "sha256": "0b424d68b71a8cd368cd31b87ee647a0a072e3a797d2463a1e82c40d3ce1db24",
+      "write_policy": "must-be-byte-identical"
+    }
+  ],
+  "translatable_spans": [
+    {
+      "id": "docx:word/document.xml:p0:r0",
+      "text": "Translate ",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/document.xml:p0:r1",
+      "text": "bold source",
+      "kind": "text",
+      "format": [
+        "bold"
+      ]
+    },
+    {
+      "id": "docx:word/document.xml:p0:r2",
+      "text": " and ",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/document.xml:p0:r3",
+      "text": "italic source",
+      "kind": "text",
+      "format": [
+        "italic"
+      ]
+    },
+    {
+      "id": "docx:word/document.xml:p0:hyperlink0:r0",
+      "text": "linked source",
+      "kind": "text",
+      "hyperlink_relationship": "rId1"
+    },
+    {
+      "id": "docx:word/document.xml:p1:r0",
+      "text": "Body plain source",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/document.xml:tbl0:r0:c0:p0:r0",
+      "text": "Table source",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/header1.xml:p0:r0",
+      "text": "Header source",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/footer1.xml:p0:r0",
+      "text": "Footer source",
+      "kind": "text"
+    },
+    {
+      "id": "docx:word/footnotes.xml:footnote2:p0:r0",
+      "text": "Footnote source",
+      "kind": "text"
+    }
+  ],
+  "single_target_expected_result": {
+    "address": "docx:word/document.xml:p0:r3",
+    "source": "italic source",
+    "target": "italic target",
+    "only_mutable_member": "word/document.xml",
+    "all_other_members": "must be byte-identical",
+    "same_run_properties": [
+      "italic"
+    ],
+    "hyperlink_relationship": {
+      "id": "rId1",
+      "target": "https://example.test/l07",
+      "target_mode": "External"
+    },
+    "nontranslatable_object_member": "word/media/nontranslatable-object.png"
+  }
+}
