@@ -31,6 +31,20 @@ function Assert-NoReparsePoint([string]$Path, [string]$Label) {
     }
 }
 
+function Ensure-RegularDirectory([string]$Path, [string]$Label) {
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (-not $item.PSIsContainer) {
+            throw "$Label must be a directory, not a file: $Path"
+        }
+        Assert-NoReparsePoint $Path $Label
+        return
+    }
+
+    [System.IO.Directory]::CreateDirectory($Path) | Out-Null
+    Assert-NoReparsePoint $Path $Label
+}
+
 function Assert-Archive([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($item.PSIsContainer -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
@@ -51,18 +65,10 @@ if ($cacheRoot.TrimEnd('\') -eq ([System.IO.Path]::GetPathRoot($cacheRoot).TrimE
     throw "CacheDirectory must name a dedicated directory, not a drive root: $cacheRoot"
 }
 
-if (Test-Path -LiteralPath $cacheRoot) {
-    Assert-NoReparsePoint $cacheRoot 'CacheDirectory'
-} else {
-    New-Item -ItemType Directory -LiteralPath $cacheRoot -Force | Out-Null
-}
+Ensure-RegularDirectory $cacheRoot 'CacheDirectory'
 
 $versionDirectory = Join-Path $cacheRoot $cacheKey
-if (Test-Path -LiteralPath $versionDirectory) {
-    Assert-NoReparsePoint $versionDirectory 'Dictionary cache directory'
-} else {
-    New-Item -ItemType Directory -LiteralPath $versionDirectory -Force | Out-Null
-}
+Ensure-RegularDirectory $versionDirectory 'Dictionary cache directory'
 
 $destination = Join-Path $versionDirectory $archiveName
 if (Test-Path -LiteralPath $destination) {
