@@ -41,8 +41,12 @@ exact presence declarations must reject added incompatible constraints, and
 backfill must preserve valid pairs in preexisting columns instead of collapsing
 present-empty to absent. Corrections through `20ef156` pass56 root migration tests (session56059
 exit0), including exact predecessor startup and mixed presence backfill cases.
-Desktop batch tests are running in session1156; final independent re-review
-and remaining adapter/core checks are still required. These changes are not integrated or released and remain
+Desktop batch1156 passes11/11, final independent source re-review accepts
+20ef156, and all headless groups pass across the initial run plus the corrected
+MCP catalogue rerun. See
+`docs/acceptance/competitive/2026-09-09-target-presence-foundation.md` for exact
+run scopes/failures. L02-05C V1 interleaving safety is assigned independently;
+the joint release gate remains open. These changes are not integrated or released and remain
 behind the combined archive/service/adapter/frontend cutover gate.
 Archive inventory proposal `46c8cd2` and successor proposal `7536485` are
 integrated as proposals; independent successor review is active. Independent review found three freeze blockers: exact draft-generation source
