@@ -422,19 +422,25 @@ fn pick_source_target(
         .and_then(|lang| {
             segments
                 .iter()
-                .position(|(seg_lang, _)| lang_matches(seg_lang, lang))
+                .position(|(seg_lang, _)| seg_lang.eq_ignore_ascii_case(lang))
+                .or_else(|| {
+                    segments
+                        .iter()
+                        .position(|(seg_lang, _)| lang_matches(seg_lang, lang))
+                })
         })
         .unwrap_or(0);
 
     let source_lang = &segments[source_idx].0;
     let target_idx = segments
         .iter()
-        .position(|(lang, _)| !lang_matches(lang, source_lang))?;
+        .position(|(lang, _)| !lang.eq_ignore_ascii_case(source_lang))?;
 
     Some((source_idx, target_idx))
 }
 
-/// Compare TMX language codes, tolerating case and `en` vs `en-US` differences.
+/// Compare TMX language codes for source-header fallback, tolerating case and
+/// `en` vs `en-US` differences when the header has no exact TUV match.
 fn lang_matches(a: &str, b: &str) -> bool {
     if a.eq_ignore_ascii_case(b) {
         return true;
@@ -508,6 +514,45 @@ mod tests {
         let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
         assert_eq!(result.units[0].source, "Hello");
         assert_eq!(result.units[0].target, "こんにちは");
+    }
+
+    #[test]
+    fn test_regional_target_language_is_not_dropped() {
+        let tmx = r#"<tmx><header srclang="en-US"/><body><tu>
+            <tuv xml:lang="en-US"><seg>US source</seg></tuv>
+            <tuv xml:lang="en-GB"><seg>GB target</seg></tuv>
+        </tu></body></tmx>"#;
+
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units[0].source, "US source");
+        assert_eq!(result.units[0].target, "GB target");
+        assert_eq!(result.units[0].target_lang, "en-GB");
+    }
+
+    #[test]
+    fn test_srclang_prefers_exact_regional_match() {
+        let tmx = r#"<tmx><header srclang="en-GB"/><body><tu>
+            <tuv xml:lang="en-US"><seg>US first</seg></tuv>
+            <tuv xml:lang="en-GB"><seg>GB exact</seg></tuv>
+        </tu></body></tmx>"#;
+
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units[0].source, "GB exact");
+        assert_eq!(result.units[0].target, "US first");
+    }
+
+    #[test]
+    fn test_all_srclang_retains_first_source_direction() {
+        let tmx = r#"<tmx><header srclang="*all*"/><body><tu>
+            <tuv xml:lang="fr"><seg>source français</seg></tuv>
+            <tuv xml:lang="en"><seg>English target</seg></tuv>
+        </tu></body></tmx>"#;
+
+        let result = TmxParser::new().parse_bytes(tmx.as_bytes()).unwrap();
+        assert_eq!(result.units[0].source, "source français");
+        assert_eq!(result.units[0].source_lang, "fr");
+        assert_eq!(result.units[0].target, "English target");
+        assert_eq!(result.units[0].target_lang, "en");
     }
 
     #[test]
