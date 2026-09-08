@@ -35,6 +35,10 @@ pub struct DocxArchiveLimits {
     pub max_total_expanded_bytes: u64,
     pub max_member_expanded_bytes: u64,
     pub max_members: usize,
+    pub max_xml_nodes: u32,
+    pub max_xml_nesting_depth: usize,
+    pub max_source_graph_items: usize,
+    pub max_source_graph_bytes: u64,
 }
 
 impl Default for DocxArchiveLimits {
@@ -44,6 +48,10 @@ impl Default for DocxArchiveLimits {
             max_total_expanded_bytes: 256 * 1024 * 1024,
             max_member_expanded_bytes: 64 * 1024 * 1024,
             max_members: 10_000,
+            max_xml_nodes: 1_000_000,
+            max_xml_nesting_depth: 512,
+            max_source_graph_items: 1_000_000,
+            max_source_graph_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -70,6 +78,95 @@ pub struct DocxParagraph {
     pub part_uri: String,
     pub node_path: String,
     pub span_ids: Vec<String>,
+}
+
+/// Version-1 ordered source graph for one WordprocessingML paragraph.
+///
+/// This describes imported source structure only. It intentionally does not
+/// define which target-code movements a later translation codec may admit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocxParagraphManifestV1 {
+    pub part_uri: String,
+    pub paragraph_path: String,
+    pub items: Vec<DocxParagraphItemV1>,
+}
+
+/// One item in an imported paragraph's source graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocxParagraphItemV1 {
+    TextSlot {
+        span_id: String,
+        node_path: String,
+        run_path: Option<String>,
+        relationship_id: Option<String>,
+        source: String,
+    },
+    OpaqueCode {
+        code_id: String,
+        node_path: String,
+        kind: DocxOpaqueKindV1,
+        payload_sha256: String,
+    },
+}
+
+/// Closed set of opaque source structures supported by graph version 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocxOpaqueKindV1 {
+    Field,
+    RevisionInsertion,
+    RevisionDeletion,
+    RevisionMoveFrom,
+    RevisionMoveTo,
+    Drawing,
+    EmbeddedObject,
+    Tab,
+    PositionalTab,
+    LineBreak,
+    PageBreak,
+    ColumnBreak,
+    CarriageReturn,
+    NoBreakHyphen,
+    SoftHyphen,
+    Symbol,
+    FootnoteReference,
+    FootnoteMarker,
+    EndnoteReference,
+    EndnoteMarker,
+    CommentReference,
+    FootnoteSeparator,
+    FootnoteContinuationSeparator,
+    RenderedPageBreak,
+}
+
+impl DocxOpaqueKindV1 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::RevisionInsertion => "revision_insertion",
+            Self::RevisionDeletion => "revision_deletion",
+            Self::RevisionMoveFrom => "revision_move_from",
+            Self::RevisionMoveTo => "revision_move_to",
+            Self::Drawing => "drawing",
+            Self::EmbeddedObject => "embedded_object",
+            Self::Tab => "tab",
+            Self::PositionalTab => "positional_tab",
+            Self::LineBreak => "line_break",
+            Self::PageBreak => "page_break",
+            Self::ColumnBreak => "column_break",
+            Self::CarriageReturn => "carriage_return",
+            Self::NoBreakHyphen => "no_break_hyphen",
+            Self::SoftHyphen => "soft_hyphen",
+            Self::Symbol => "symbol",
+            Self::FootnoteReference => "footnote_reference",
+            Self::FootnoteMarker => "footnote_marker",
+            Self::EndnoteReference => "endnote_reference",
+            Self::EndnoteMarker => "endnote_marker",
+            Self::CommentReference => "comment_reference",
+            Self::FootnoteSeparator => "footnote_separator",
+            Self::FootnoteContinuationSeparator => "footnote_continuation_separator",
+            Self::RenderedPageBreak => "rendered_page_break",
+        }
+    }
 }
 
 /// An editable `w:t` node. The source ranges and original bytes remain private
@@ -125,6 +222,7 @@ pub struct DocxPreservedDocument {
     members: Vec<DocxPackageMember>,
     member_payloads: HashMap<String, Vec<u8>>,
     paragraphs: Vec<DocxParagraph>,
+    paragraph_manifests_v1: Vec<DocxParagraphManifestV1>,
     spans: Vec<DocxTextSpan>,
     structures: Vec<DocxStructureNotice>,
     limits: DocxArchiveLimits,
@@ -142,18 +240,25 @@ impl DocxPreservedDocument {
         }
         let package_sha256 = sha256(bytes);
         let package = read_package(bytes, limits)?;
-        validate_opc(&package)?;
+        validate_opc(&package, limits)?;
 
         let mut paragraphs = Vec::new();
         let mut spans = Vec::new();
         let mut structures = Vec::new();
-        for (uri, content) in &package.entries {
-            if is_text_part(uri) {
-                let scanned = scan_text_part(uri, content, &package_sha256)?;
-                paragraphs.extend(scanned.paragraphs);
-                spans.extend(scanned.spans);
-                structures.extend(scanned.structures);
-            }
+        let mut paragraph_manifests_v1 = Vec::new();
+        let mut text_parts = package
+            .entries
+            .iter()
+            .filter(|(uri, _)| is_text_part(uri))
+            .collect::<Vec<_>>();
+        text_parts.sort_by(|(left, _), (right, _)| text_part_order(left, right));
+        let mut graph_budget = SourceGraphBudget::new(limits);
+        for (uri, content) in text_parts {
+            let scanned = scan_text_part(uri, content, &package_sha256, limits, &mut graph_budget)?;
+            paragraphs.extend(scanned.paragraphs);
+            paragraph_manifests_v1.extend(scanned.paragraph_manifests_v1);
+            spans.extend(scanned.spans);
+            structures.extend(scanned.structures);
         }
 
         let members = package
@@ -172,6 +277,7 @@ impl DocxPreservedDocument {
             members,
             member_payloads: package.entries.into_iter().collect(),
             paragraphs,
+            paragraph_manifests_v1,
             spans,
             structures,
             limits,
@@ -188,6 +294,23 @@ impl DocxPreservedDocument {
 
     pub fn paragraphs(&self) -> &[DocxParagraph] {
         &self.paragraphs
+    }
+
+    pub fn paragraph_manifests_v1(&self) -> &[DocxParagraphManifestV1] {
+        &self.paragraph_manifests_v1
+    }
+
+    /// Render the exact version-1 annotated source compatibility string.
+    pub fn annotated_source_v1(manifest: &DocxParagraphManifestV1) -> String {
+        annotated_source_v1(manifest)
+    }
+
+    /// Compute the frozen version-1 source graph digest for a manifest.
+    pub fn source_graph_sha256_v1(
+        &self,
+        manifest: &DocxParagraphManifestV1,
+    ) -> ParserResult<String> {
+        source_graph_sha256_v1(&self.package_sha256, manifest)
     }
 
     pub fn spans(&self) -> &[DocxTextSpan] {
@@ -374,6 +497,7 @@ impl Package {
 #[derive(Debug)]
 struct ScannedPart {
     paragraphs: Vec<DocxParagraph>,
+    paragraph_manifests_v1: Vec<DocxParagraphManifestV1>,
     spans: Vec<DocxTextSpan>,
     structures: Vec<DocxStructureNotice>,
 }
@@ -387,12 +511,96 @@ struct ElementFrame {
     relationship_id: Option<String>,
     special: bool,
     field_end: bool,
+    opaque_capture: Option<OpaqueCapture>,
 }
 
 #[derive(Debug)]
 struct ParagraphBuild {
     path: String,
     span_ids: Vec<String>,
+    items: Vec<DocxParagraphItemV1>,
+}
+
+#[derive(Debug)]
+struct OpaqueCapture {
+    start_offset: usize,
+    node_path: String,
+    kind: DocxOpaqueKindV1,
+}
+
+#[derive(Debug)]
+struct ComplexFieldCapture {
+    start_offset: usize,
+    node_path: String,
+    paragraph_path: String,
+}
+
+#[derive(Debug)]
+struct SourceGraphBudget {
+    items: usize,
+    bytes: u64,
+    limits: DocxArchiveLimits,
+}
+
+impl SourceGraphBudget {
+    fn new(limits: DocxArchiveLimits) -> Self {
+        Self {
+            items: 0,
+            bytes: 0,
+            limits,
+        }
+    }
+
+    fn retain_item(&mut self, bytes: usize) -> ParserResult<()> {
+        let next_items = self
+            .items
+            .checked_add(1)
+            .ok_or_else(|| invalid("DOCX source graph item count overflow"))?;
+        if next_items > self.limits.max_source_graph_items {
+            return Err(limit_error(
+                "source graph items",
+                next_items as u64,
+                self.limits.max_source_graph_items as u64,
+            ));
+        }
+        self.retain_bytes(bytes)?;
+        self.items = next_items;
+        Ok(())
+    }
+
+    fn retain_bytes(&mut self, bytes: usize) -> ParserResult<()> {
+        let next_bytes = self
+            .bytes
+            .checked_add(bytes as u64)
+            .ok_or_else(|| invalid("DOCX source graph byte count overflow"))?;
+        if next_bytes > self.limits.max_source_graph_bytes {
+            return Err(limit_error(
+                "source graph bytes",
+                next_bytes,
+                self.limits.max_source_graph_bytes,
+            ));
+        }
+        self.bytes = next_bytes;
+        Ok(())
+    }
+
+    fn check_text_growth(&self, current: usize, additional: usize) -> ParserResult<()> {
+        let candidate = current
+            .checked_add(additional)
+            .ok_or_else(|| invalid("DOCX source text byte count overflow"))?;
+        let projected = self
+            .bytes
+            .checked_add(candidate as u64)
+            .ok_or_else(|| invalid("DOCX source graph byte count overflow"))?;
+        if projected > self.limits.max_source_graph_bytes {
+            return Err(limit_error(
+                "source graph bytes",
+                projected,
+                self.limits.max_source_graph_bytes,
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -672,7 +880,7 @@ fn validate_member_uri(uri: &str) -> ParserResult<()> {
     Ok(())
 }
 
-fn validate_opc(package: &Package) -> ParserResult<()> {
+fn validate_opc(package: &Package, limits: DocxArchiveLimits) -> ParserResult<()> {
     let content_types = package
         .get("[Content_Types].xml")
         .ok_or_else(|| invalid("DOCX package lacks [Content_Types].xml"))?;
@@ -682,7 +890,7 @@ fn validate_opc(package: &Package) -> ParserResult<()> {
     if package.get("word/document.xml").is_none() {
         return Err(invalid("DOCX package lacks word/document.xml"));
     }
-    let types = parse_xml("[Content_Types].xml", content_types)?;
+    let types = parse_xml("[Content_Types].xml", content_types, limits.max_xml_nodes)?;
     let has_document_type = types.descendants().any(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(OPC_TYPES_NS)
@@ -694,7 +902,7 @@ fn validate_opc(package: &Package) -> ParserResult<()> {
             "DOCX content types lack word/document.xml override",
         ));
     }
-    let root = parse_xml("_rels/.rels", root_rels)?;
+    let root = parse_xml("_rels/.rels", root_rels, limits.max_xml_nodes)?;
     let has_root_document = root.descendants().any(|node| {
         node.is_element()
             && node.tag_name().namespace() == Some(OPC_REL_NS)
@@ -716,7 +924,7 @@ fn validate_opc(package: &Package) -> ParserResult<()> {
         .collect();
     for (uri, content) in &package.entries {
         if uri.ends_with(".xml") || uri.ends_with(".rels") {
-            let document = parse_xml(uri, content)?;
+            let document = parse_xml(uri, content, limits.max_xml_nodes)?;
             if uri.ends_with(".rels") {
                 validate_relationship_targets(uri, &document, &names)?;
             }
@@ -725,13 +933,17 @@ fn validate_opc(package: &Package) -> ParserResult<()> {
     Ok(())
 }
 
-fn parse_xml<'a>(uri: &str, bytes: &'a [u8]) -> ParserResult<roxmltree::Document<'a>> {
+fn parse_xml<'a>(
+    uri: &str,
+    bytes: &'a [u8],
+    max_xml_nodes: u32,
+) -> ParserResult<roxmltree::Document<'a>> {
     let content = std::str::from_utf8(bytes).map_err(|error| {
         ParserError::Encoding(format!("DOCX XML member {uri} is not UTF-8: {error}"))
     })?;
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
-        nodes_limit: u32::MAX,
+        nodes_limit: max_xml_nodes,
         entity_resolver: None,
     };
     let document = roxmltree::Document::parse_with_options(content, options).map_err(|error| {
@@ -849,8 +1061,131 @@ fn is_text_part(uri: &str) -> bool {
         || uri == "word/footnotes.xml"
 }
 
-fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult<ScannedPart> {
-    parse_xml(uri, bytes)?;
+fn text_part_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn rank(uri: &str) -> u8 {
+        if uri == "word/document.xml" {
+            0
+        } else if uri.starts_with("word/header") {
+            1
+        } else if uri.starts_with("word/footer") {
+            2
+        } else {
+            3
+        }
+    }
+    rank(left).cmp(&rank(right)).then_with(|| left.cmp(right))
+}
+
+fn opaque_kind_v1(
+    local: &[u8],
+    element: &quick_xml::events::BytesStart<'_>,
+    reader: &NsReader<&[u8]>,
+    uri: &str,
+) -> ParserResult<Option<DocxOpaqueKindV1>> {
+    let kind = match local {
+        b"fldSimple" | b"instrText" => DocxOpaqueKindV1::Field,
+        b"ins" => DocxOpaqueKindV1::RevisionInsertion,
+        b"del" => DocxOpaqueKindV1::RevisionDeletion,
+        b"moveFrom" => DocxOpaqueKindV1::RevisionMoveFrom,
+        b"moveTo" => DocxOpaqueKindV1::RevisionMoveTo,
+        b"drawing" => DocxOpaqueKindV1::Drawing,
+        b"object" => DocxOpaqueKindV1::EmbeddedObject,
+        b"tab" => DocxOpaqueKindV1::Tab,
+        b"ptab" => DocxOpaqueKindV1::PositionalTab,
+        b"br" => match word_attribute_value(element, reader, b"type", uri)?.as_deref() {
+            None | Some("textWrapping") => DocxOpaqueKindV1::LineBreak,
+            Some("page") => DocxOpaqueKindV1::PageBreak,
+            Some("column") => DocxOpaqueKindV1::ColumnBreak,
+            Some(other) => {
+                return Err(ParserError::Unsupported(format!(
+                    "unsupported DOCX break type {other:?} in {uri}"
+                )))
+            }
+        },
+        b"cr" => DocxOpaqueKindV1::CarriageReturn,
+        b"noBreakHyphen" => DocxOpaqueKindV1::NoBreakHyphen,
+        b"softHyphen" => DocxOpaqueKindV1::SoftHyphen,
+        b"sym" => DocxOpaqueKindV1::Symbol,
+        b"footnoteReference" => DocxOpaqueKindV1::FootnoteReference,
+        b"footnoteRef" => DocxOpaqueKindV1::FootnoteMarker,
+        b"endnoteReference" => DocxOpaqueKindV1::EndnoteReference,
+        b"endnoteRef" => DocxOpaqueKindV1::EndnoteMarker,
+        b"commentReference" => DocxOpaqueKindV1::CommentReference,
+        b"separator" => DocxOpaqueKindV1::FootnoteSeparator,
+        b"continuationSeparator" => DocxOpaqueKindV1::FootnoteContinuationSeparator,
+        b"lastRenderedPageBreak" => DocxOpaqueKindV1::RenderedPageBreak,
+        _ => return Ok(None),
+    };
+    Ok(Some(kind))
+}
+
+fn is_unsupported_visible_construct(local: &[u8]) -> bool {
+    matches!(
+        local,
+        b"pict" | b"txbxContent" | b"altChunk" | b"contentPart" | b"subDoc" | b"control"
+    )
+}
+
+fn retain_opaque_item(
+    paragraph: &mut ParagraphBuild,
+    uri: &str,
+    package_sha256: &str,
+    node_path: String,
+    kind: DocxOpaqueKindV1,
+    raw_payload: &[u8],
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<()> {
+    let retained_bytes = "docx-code:v1:".len()
+        + package_sha256.len()
+        + 1
+        + uri.len()
+        + 1
+        + node_path.len()
+        + node_path.len()
+        + 64;
+    graph_budget.retain_item(retained_bytes)?;
+    paragraph.items.push(DocxParagraphItemV1::OpaqueCode {
+        code_id: code_id(package_sha256, uri, &node_path),
+        node_path,
+        kind,
+        payload_sha256: sha256(raw_payload),
+    });
+    Ok(())
+}
+
+fn retain_text_slot(
+    paragraph: &mut ParagraphBuild,
+    spans: &mut Vec<DocxTextSpan>,
+    span: DocxTextSpan,
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<()> {
+    let retained_bytes = span.span_id.len()
+        + span.node_path.len()
+        + span.run_path.as_ref().map_or(0, String::len)
+        + span.relationship_id.as_ref().map_or(0, String::len)
+        + span.source.len();
+    graph_budget.retain_item(retained_bytes)?;
+    let item = DocxParagraphItemV1::TextSlot {
+        span_id: span.span_id.clone(),
+        node_path: span.node_path.clone(),
+        run_path: span.run_path.clone(),
+        relationship_id: span.relationship_id.clone(),
+        source: span.source.clone(),
+    };
+    paragraph.items.push(item);
+    paragraph.span_ids.push(span.span_id.clone());
+    spans.push(span);
+    Ok(())
+}
+
+fn scan_text_part(
+    uri: &str,
+    bytes: &[u8],
+    package_sha256: &str,
+    limits: DocxArchiveLimits,
+    graph_budget: &mut SourceGraphBudget,
+) -> ParserResult<ScannedPart> {
+    parse_xml(uri, bytes, limits.max_xml_nodes)?;
     let text = std::str::from_utf8(bytes).map_err(|error| {
         ParserError::Encoding(format!("DOCX text member {uri} is not UTF-8: {error}"))
     })?;
@@ -859,11 +1194,13 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
     let mut stack: Vec<ElementFrame> = Vec::new();
     let mut current_paragraph: Option<ParagraphBuild> = None;
     let mut paragraphs = Vec::new();
+    let mut paragraph_manifests_v1 = Vec::new();
     let mut spans = Vec::new();
     let mut structures = Vec::new();
     let mut capture: Option<TextCapture> = None;
     let mut special_depth = 0usize;
     let mut field_depth = 0usize;
+    let mut field_capture: Option<ComplexFieldCapture> = None;
 
     loop {
         let event_start = reader.buffer_position() as usize;
@@ -877,6 +1214,17 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
         match event {
             Event::Start(element) => {
                 let local = element.local_name().as_ref().to_vec();
+                let next_depth = stack
+                    .len()
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("DOCX XML nesting depth overflow"))?;
+                if next_depth > limits.max_xml_nesting_depth {
+                    return Err(limit_error(
+                        "XML nesting depth",
+                        next_depth as u64,
+                        limits.max_xml_nesting_depth as u64,
+                    ));
+                }
                 let path = push_frame(
                     &mut stack,
                     namespace.clone(),
@@ -886,32 +1234,101 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     uri,
                 )?;
                 let word = namespace.as_deref() == Some(WORD_NS);
-                let special = word && is_nontext_structure(&local);
-                if special {
+                if word
+                    && current_paragraph.is_some()
+                    && special_depth == 0
+                    && field_depth == 0
+                    && is_unsupported_visible_construct(&local)
+                {
+                    return Err(ParserError::Unsupported(format!(
+                        "unsupported visible DOCX construct {} in {uri}",
+                        String::from_utf8_lossy(&local)
+                    )));
+                }
+
+                if word && local.as_slice() == b"p" && special_depth == 0 && field_depth == 0 {
+                    if current_paragraph.is_some() {
+                        return Err(invalid(format!("nested DOCX paragraph in {uri}")));
+                    }
+                    current_paragraph = Some(ParagraphBuild {
+                        path: path.clone(),
+                        span_ids: Vec::new(),
+                        items: Vec::new(),
+                    });
+                }
+
+                let opaque_kind = if word {
+                    opaque_kind_v1(&local, &element, &reader, uri)?
+                } else {
+                    None
+                };
+                if word && (opaque_kind.is_some() || local.as_slice() == b"fldChar") {
                     structures.push(DocxStructureNotice {
                         part_uri: uri.to_string(),
                         node_path: path.clone(),
                         kind: String::from_utf8_lossy(&local).into_owned(),
                     });
-                    special_depth += 1;
-                    stack.last_mut().unwrap().special = true;
                 }
+
                 if word && local.as_slice() == b"fldChar" {
                     match field_character_type(&element, &reader, uri)? {
-                        FieldCharacter::Begin => field_depth += 1,
+                        FieldCharacter::Begin => {
+                            if field_depth == 0 && special_depth == 0 {
+                                let paragraph = current_paragraph.as_ref().ok_or_else(|| {
+                                    ParserError::Unsupported(format!(
+                                        "DOCX complex field outside a paragraph in {uri}"
+                                    ))
+                                })?;
+                                field_capture = Some(ComplexFieldCapture {
+                                    start_offset: event_start,
+                                    node_path: path.clone(),
+                                    paragraph_path: paragraph.path.clone(),
+                                });
+                            }
+                            let next_field_depth = field_depth
+                                .checked_add(1)
+                                .ok_or_else(|| invalid("DOCX field nesting depth overflow"))?;
+                            if next_field_depth > limits.max_xml_nesting_depth {
+                                return Err(limit_error(
+                                    "field nesting depth",
+                                    next_field_depth as u64,
+                                    limits.max_xml_nesting_depth as u64,
+                                ));
+                            }
+                            field_depth = next_field_depth;
+                        }
+                        FieldCharacter::Separate if field_depth == 0 => {
+                            return Err(invalid(format!(
+                                "DOCX field separator without begin in {uri}"
+                            )))
+                        }
                         FieldCharacter::Separate => {}
+                        FieldCharacter::End if field_depth == 0 => {
+                            return Err(invalid(format!("DOCX field end without begin in {uri}")))
+                        }
                         FieldCharacter::End => stack.last_mut().unwrap().field_end = true,
                     }
                 }
-                if word && local.as_slice() == b"p" {
-                    if current_paragraph.is_some() {
-                        return Err(invalid(format!("nested DOCX paragraph in {uri}")));
+
+                if let Some(kind) = opaque_kind {
+                    let outermost = special_depth == 0 && field_depth == 0;
+                    if outermost {
+                        if current_paragraph.is_some() {
+                            stack.last_mut().unwrap().opaque_capture = Some(OpaqueCapture {
+                                start_offset: event_start,
+                                node_path: path.clone(),
+                                kind,
+                            });
+                        }
                     }
-                    current_paragraph = Some(ParagraphBuild {
-                        path,
-                        span_ids: Vec::new(),
-                    });
-                } else if word && local.as_slice() == b"t" {
+                    special_depth = special_depth
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("DOCX opaque nesting depth overflow"))?;
+                    let frame = stack.last_mut().unwrap();
+                    frame.special = true;
+                }
+
+                if word && local.as_slice() == b"t" {
                     let paragraph = current_paragraph.as_ref();
                     let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
                     let xml_space_preserve =
@@ -948,7 +1365,23 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                 let local = element.local_name().as_ref().to_vec();
                 let path = empty_path(&mut stack, namespace.clone(), local.clone());
                 let word = namespace.as_deref() == Some(WORD_NS);
-                if word && is_nontext_structure(&local) {
+                if word
+                    && current_paragraph.is_some()
+                    && special_depth == 0
+                    && field_depth == 0
+                    && is_unsupported_visible_construct(&local)
+                {
+                    return Err(ParserError::Unsupported(format!(
+                        "unsupported visible DOCX construct {} in {uri}",
+                        String::from_utf8_lossy(&local)
+                    )));
+                }
+                let opaque_kind = if word {
+                    opaque_kind_v1(&local, &element, &reader, uri)?
+                } else {
+                    None
+                };
+                if word && (opaque_kind.is_some() || local.as_slice() == b"fldChar") {
                     structures.push(DocxStructureNotice {
                         part_uri: uri.to_string(),
                         node_path: path.clone(),
@@ -957,12 +1390,80 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                 }
                 if word && local.as_slice() == b"fldChar" {
                     match field_character_type(&element, &reader, uri)? {
-                        FieldCharacter::Begin => field_depth += 1,
+                        FieldCharacter::Begin => {
+                            if field_depth == 0 && special_depth == 0 {
+                                let paragraph = current_paragraph.as_ref().ok_or_else(|| {
+                                    ParserError::Unsupported(format!(
+                                        "DOCX complex field outside a paragraph in {uri}"
+                                    ))
+                                })?;
+                                field_capture = Some(ComplexFieldCapture {
+                                    start_offset: event_start,
+                                    node_path: path.clone(),
+                                    paragraph_path: paragraph.path.clone(),
+                                });
+                            }
+                            let next_field_depth = field_depth
+                                .checked_add(1)
+                                .ok_or_else(|| invalid("DOCX field nesting depth overflow"))?;
+                            if next_field_depth > limits.max_xml_nesting_depth {
+                                return Err(limit_error(
+                                    "field nesting depth",
+                                    next_field_depth as u64,
+                                    limits.max_xml_nesting_depth as u64,
+                                ));
+                            }
+                            field_depth = next_field_depth;
+                        }
+                        FieldCharacter::Separate if field_depth == 0 => {
+                            return Err(invalid(format!(
+                                "DOCX field separator without begin in {uri}"
+                            )))
+                        }
                         FieldCharacter::Separate => {}
+                        FieldCharacter::End if field_depth == 0 => {
+                            return Err(invalid(format!("DOCX field end without begin in {uri}")))
+                        }
                         FieldCharacter::End => {
-                            field_depth = field_depth.checked_sub(1).ok_or_else(|| {
-                                invalid(format!("DOCX field end without begin in {uri}"))
-                            })?
+                            field_depth -= 1;
+                            if field_depth == 0 {
+                                if let Some(field) = field_capture.take() {
+                                    let paragraph =
+                                        current_paragraph.as_mut().ok_or_else(|| {
+                                            invalid(format!(
+                                                "DOCX field lost its paragraph in {uri}"
+                                            ))
+                                        })?;
+                                    if paragraph.path != field.paragraph_path {
+                                        return Err(ParserError::Unsupported(format!(
+                                            "DOCX complex field crosses a paragraph boundary in {uri}"
+                                        )));
+                                    }
+                                    retain_opaque_item(
+                                        paragraph,
+                                        uri,
+                                        package_sha256,
+                                        field.node_path,
+                                        DocxOpaqueKindV1::Field,
+                                        &bytes[field.start_offset..event_end],
+                                        graph_budget,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(kind) = opaque_kind {
+                    if special_depth == 0 && field_depth == 0 {
+                        if let Some(paragraph) = current_paragraph.as_mut() {
+                            retain_opaque_item(
+                                paragraph,
+                                uri,
+                                package_sha256,
+                                path,
+                                kind,
+                                &bytes[event_start..event_end],
+                                graph_budget,
+                            )?;
                         }
                     }
                 } else if word && local.as_slice() == b"t" {
@@ -973,13 +1474,10 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                         paragraph_path.filter(|_| special_depth == 0 && field_depth == 0)
                     {
                         let span_id = span_id(package_sha256, uri, &path);
-                        if let Some(paragraph) = current_paragraph.as_mut() {
-                            paragraph.span_ids.push(span_id.clone());
-                        }
                         let has_xml_space = attribute_value(&element, b"xml:space")?.is_some();
                         let xml_space_preserve =
                             attribute_value(&element, b"xml:space")?.as_deref() == Some("preserve");
-                        spans.push(DocxTextSpan {
+                        let span = DocxTextSpan {
                             span_id,
                             part_uri: uri.to_string(),
                             node_path: path,
@@ -1008,7 +1506,13 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             ),
                             has_xml_space,
                             xml_space_preserve,
-                        });
+                        };
+                        retain_text_slot(
+                            current_paragraph.as_mut().unwrap(),
+                            &mut spans,
+                            span,
+                            graph_budget,
+                        )?;
                     }
                 }
             }
@@ -1021,6 +1525,9 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     let decoded = quick_xml::escape::unescape(&normalized).map_err(|error| {
                         ParserError::Xml(format!("DOCX text decode error in {uri}: {error}"))
                     })?;
+                    if active.captured {
+                        graph_budget.check_text_growth(active.decoded.len(), decoded.len())?;
+                    }
                     active.decoded.push_str(&decoded);
                     active.content_kind = Some(match active.content_kind {
                         None | Some(TextContentKind::Escaped) => TextContentKind::Escaped,
@@ -1033,6 +1540,9 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     let decoded = std::str::from_utf8(value.as_ref()).map_err(|error| {
                         ParserError::Encoding(format!("DOCX CDATA is not UTF-8 in {uri}: {error}"))
                     })?;
+                    if active.captured {
+                        graph_budget.check_text_growth(active.decoded.len(), decoded.len())?;
+                    }
                     active
                         .decoded
                         .push_str(&normalize_xml_line_endings(decoded));
@@ -1056,10 +1566,7 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                         .ok_or_else(|| invalid(format!("DOCX text end without start in {uri}")))?;
                     if active.captured {
                         let span_id = span_id(package_sha256, uri, &active.node_path);
-                        if let Some(paragraph) = current_paragraph.as_mut() {
-                            paragraph.span_ids.push(span_id.clone());
-                        }
-                        spans.push(DocxTextSpan {
+                        let span = DocxTextSpan {
                             span_id,
                             part_uri: uri.to_string(),
                             node_path: active.node_path,
@@ -1076,19 +1583,15 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                             end_tag: active.end_tag,
                             has_xml_space: active.has_xml_space,
                             xml_space_preserve: active.xml_space_preserve,
-                        });
-                    }
-                }
-                if word && local.as_ref() == b"p" {
-                    let paragraph = current_paragraph.take().ok_or_else(|| {
-                        invalid(format!("DOCX paragraph end without start in {uri}"))
-                    })?;
-                    if !paragraph.span_ids.is_empty() {
-                        paragraphs.push(DocxParagraph {
-                            part_uri: uri.to_string(),
-                            node_path: paragraph.path,
-                            span_ids: paragraph.span_ids,
-                        });
+                        };
+                        retain_text_slot(
+                            current_paragraph.as_mut().ok_or_else(|| {
+                                invalid(format!("DOCX text lost its paragraph in {uri}"))
+                            })?,
+                            &mut spans,
+                            span,
+                            graph_budget,
+                        )?;
                     }
                 }
                 let frame = stack
@@ -1100,12 +1603,75 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
                     return Err(invalid(format!("DOCX XML frame mismatch in {uri}")));
                 }
                 if frame.special {
-                    special_depth = special_depth.saturating_sub(1);
+                    special_depth = special_depth.checked_sub(1).ok_or_else(|| {
+                        invalid(format!("DOCX opaque end without start in {uri}"))
+                    })?;
+                }
+                if let Some(opaque) = frame.opaque_capture {
+                    let paragraph = current_paragraph.as_mut().ok_or_else(|| {
+                        invalid(format!("DOCX opaque item lost its paragraph in {uri}"))
+                    })?;
+                    retain_opaque_item(
+                        paragraph,
+                        uri,
+                        package_sha256,
+                        opaque.node_path,
+                        opaque.kind,
+                        &bytes[opaque.start_offset..event_end],
+                        graph_budget,
+                    )?;
                 }
                 if frame.field_end {
                     field_depth = field_depth
                         .checked_sub(1)
                         .ok_or_else(|| invalid(format!("DOCX field end without begin in {uri}")))?;
+                    if field_depth == 0 {
+                        if let Some(field) = field_capture.take() {
+                            let paragraph = current_paragraph.as_mut().ok_or_else(|| {
+                                invalid(format!("DOCX field lost its paragraph in {uri}"))
+                            })?;
+                            if paragraph.path != field.paragraph_path {
+                                return Err(ParserError::Unsupported(format!(
+                                    "DOCX complex field crosses a paragraph boundary in {uri}"
+                                )));
+                            }
+                            retain_opaque_item(
+                                paragraph,
+                                uri,
+                                package_sha256,
+                                field.node_path,
+                                DocxOpaqueKindV1::Field,
+                                &bytes[field.start_offset..event_end],
+                                graph_budget,
+                            )?;
+                        }
+                    }
+                }
+                if word && local.as_ref() == b"p" {
+                    let closes_current = current_paragraph
+                        .as_ref()
+                        .is_some_and(|paragraph| paragraph.path == frame.path);
+                    if closes_current {
+                        if field_depth != 0 || field_capture.is_some() {
+                            return Err(ParserError::Unsupported(format!(
+                                "DOCX complex field crosses a paragraph boundary in {uri}"
+                            )));
+                        }
+                        let paragraph = current_paragraph.take().unwrap();
+                        if !paragraph.items.is_empty() {
+                            graph_budget.retain_bytes(uri.len() + paragraph.path.len())?;
+                            paragraphs.push(DocxParagraph {
+                                part_uri: uri.to_string(),
+                                node_path: paragraph.path.clone(),
+                                span_ids: paragraph.span_ids,
+                            });
+                            paragraph_manifests_v1.push(DocxParagraphManifestV1 {
+                                part_uri: uri.to_string(),
+                                paragraph_path: paragraph.path,
+                                items: paragraph.items,
+                            });
+                        }
+                    }
                 }
             }
             Event::PI(instruction) => {
@@ -1119,11 +1685,17 @@ fn scan_text_part(uri: &str, bytes: &[u8], package_sha256: &str) -> ParserResult
             _ => {}
         }
     }
-    if capture.is_some() || current_paragraph.is_some() || !stack.is_empty() || field_depth != 0 {
+    if capture.is_some()
+        || current_paragraph.is_some()
+        || !stack.is_empty()
+        || field_depth != 0
+        || field_capture.is_some()
+    {
         return Err(invalid(format!("unclosed DOCX text structure in {uri}")));
     }
     Ok(ScannedPart {
         paragraphs,
+        paragraph_manifests_v1,
         spans,
         structures,
     })
@@ -1165,6 +1737,7 @@ fn push_frame(
         relationship_id,
         special: false,
         field_end: false,
+        opaque_capture: None,
     });
     Ok(path)
 }
@@ -1291,23 +1864,112 @@ fn attribute_value(
     Ok(None)
 }
 
-fn is_nontext_structure(local: &[u8]) -> bool {
-    matches!(
-        local,
-        b"fldChar"
-            | b"fldSimple"
-            | b"instrText"
-            | b"ins"
-            | b"del"
-            | b"moveFrom"
-            | b"moveTo"
-            | b"drawing"
-            | b"object"
-    )
-}
-
 fn span_id(package_sha256: &str, uri: &str, node_path: &str) -> String {
     format!("docx:v1:{package_sha256}:{uri}:{node_path}")
+}
+
+fn code_id(package_sha256: &str, uri: &str, node_path: &str) -> String {
+    format!("docx-code:v1:{package_sha256}:{uri}:{node_path}")
+}
+
+fn annotated_source_v1(manifest: &DocxParagraphManifestV1) -> String {
+    let mut annotated = String::new();
+    for (index, item) in manifest.items.iter().enumerate() {
+        let display_id = index + 1;
+        match item {
+            DocxParagraphItemV1::TextSlot { source, .. } => {
+                annotated.push_str("<g id=\"");
+                annotated.push_str(&display_id.to_string());
+                annotated.push_str("\">");
+                for character in source.chars() {
+                    match character {
+                        '&' => annotated.push_str("&amp;"),
+                        '<' => annotated.push_str("&lt;"),
+                        '>' => annotated.push_str("&gt;"),
+                        '\r' => annotated.push_str("&#xD;"),
+                        _ => annotated.push(character),
+                    }
+                }
+                annotated.push_str("</g>");
+            }
+            DocxParagraphItemV1::OpaqueCode { .. } => {
+                annotated.push_str("<x id=\"");
+                annotated.push_str(&display_id.to_string());
+                annotated.push_str("\"/>");
+            }
+        }
+    }
+    annotated
+}
+
+fn source_graph_sha256_v1(
+    package_sha256: &str,
+    manifest: &DocxParagraphManifestV1,
+) -> ParserResult<String> {
+    let package_digest = hex::decode(package_sha256)
+        .map_err(|_| invalid("DOCX package SHA-256 is not canonical hexadecimal"))?;
+    if package_digest.len() != 32 || package_sha256.len() != 64 {
+        return Err(invalid("DOCX package SHA-256 has an invalid length"));
+    }
+    let mut transcript = Vec::new();
+    append_lp(&mut transcript, b"HOUSECAT-DOCX-SOURCE-GRAPH");
+    transcript.extend_from_slice(&1u64.to_be_bytes());
+    append_lp(&mut transcript, &package_digest);
+    append_lp(&mut transcript, manifest.part_uri.as_bytes());
+    append_lp(&mut transcript, manifest.paragraph_path.as_bytes());
+    transcript.extend_from_slice(&(manifest.items.len() as u64).to_be_bytes());
+    for item in &manifest.items {
+        match item {
+            DocxParagraphItemV1::TextSlot {
+                span_id,
+                node_path,
+                run_path,
+                relationship_id,
+                source,
+            } => {
+                transcript.push(1);
+                append_lp(&mut transcript, span_id.as_bytes());
+                append_lp(&mut transcript, node_path.as_bytes());
+                append_optional_lp(&mut transcript, run_path.as_deref());
+                append_optional_lp(&mut transcript, relationship_id.as_deref());
+                append_lp(&mut transcript, source.as_bytes());
+            }
+            DocxParagraphItemV1::OpaqueCode {
+                code_id,
+                node_path,
+                kind,
+                payload_sha256,
+            } => {
+                let payload_digest = hex::decode(payload_sha256).map_err(|_| {
+                    invalid("DOCX opaque payload SHA-256 is not canonical hexadecimal")
+                })?;
+                if payload_digest.len() != 32 || payload_sha256.len() != 64 {
+                    return Err(invalid("DOCX opaque payload SHA-256 has an invalid length"));
+                }
+                transcript.push(2);
+                append_lp(&mut transcript, code_id.as_bytes());
+                append_lp(&mut transcript, node_path.as_bytes());
+                append_lp(&mut transcript, kind.as_str().as_bytes());
+                append_lp(&mut transcript, &payload_digest);
+            }
+        }
+    }
+    Ok(sha256(&transcript))
+}
+
+fn append_lp(transcript: &mut Vec<u8>, value: &[u8]) {
+    transcript.extend_from_slice(&(value.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(value);
+}
+
+fn append_optional_lp(transcript: &mut Vec<u8>, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            transcript.push(1);
+            append_lp(transcript, value.as_bytes());
+        }
+        None => transcript.push(0),
+    }
 }
 
 fn apply_span_replacement(
@@ -1529,12 +2191,52 @@ fn limit_error(subject: &str, actual: u64, limit: u64) -> ParserError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
     use std::fs;
     use std::path::PathBuf;
 
     const FIXTURE: &[u8] = include_bytes!(
         "../../../../tests/acceptance/competitive/office/synthetic-rich-preservation.docx"
     );
+    const SOURCE_GRAPH_FIXTURE: &[u8] =
+        include_bytes!("../../../../tests/fixtures/docx-source-graph/source-graph.docx");
+    const UNSUPPORTED_SOURCE_GRAPH_FIXTURE: &[u8] =
+        include_bytes!("../../../../tests/fixtures/docx-source-graph/unsupported-visible.docx");
+    const SOURCE_GRAPH_EXPECTED: &str =
+        include_str!("../../../../tests/fixtures/docx-source-graph/expected-source-graph.json");
+
+    #[derive(Debug, Deserialize)]
+    struct ExpectedSourceGraph {
+        package_sha256: String,
+        units: Vec<ExpectedUnit>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ExpectedUnit {
+        part_uri: String,
+        paragraph_path: String,
+        items: Vec<ExpectedItem>,
+        annotated_source: String,
+        source_graph_sha256: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "kind", rename_all = "lowercase")]
+    enum ExpectedItem {
+        Text {
+            span_id: String,
+            node_path: String,
+            run_path: Option<String>,
+            relationship_id: Option<String>,
+            source: String,
+        },
+        Opaque {
+            code_id: String,
+            node_path: String,
+            opaque_kind: String,
+            payload_sha256: String,
+        },
+    }
 
     fn parsed() -> DocxPreservedDocument {
         DocxPreservedDocument::parse(FIXTURE, DocxArchiveLimits::default()).unwrap()
@@ -2190,12 +2892,212 @@ mod tests {
     }
 
     #[test]
+    fn source_graph_matches_independent_literal_oracle() {
+        let expected: ExpectedSourceGraph = serde_json::from_str(SOURCE_GRAPH_EXPECTED).unwrap();
+        let document =
+            DocxPreservedDocument::parse(SOURCE_GRAPH_FIXTURE, DocxArchiveLimits::default())
+                .unwrap();
+        assert_eq!(document.package_sha256(), expected.package_sha256);
+        assert_eq!(document.paragraph_manifests_v1().len(), 9);
+        assert_eq!(
+            document.paragraph_manifests_v1().len(),
+            expected.units.len()
+        );
+
+        for (actual, expected) in document
+            .paragraph_manifests_v1()
+            .iter()
+            .zip(&expected.units)
+        {
+            assert_eq!(actual.part_uri, expected.part_uri);
+            assert_eq!(actual.paragraph_path, expected.paragraph_path);
+            assert_eq!(actual.items.len(), expected.items.len());
+            for (actual, expected) in actual.items.iter().zip(&expected.items) {
+                match (actual, expected) {
+                    (
+                        DocxParagraphItemV1::TextSlot {
+                            span_id,
+                            node_path,
+                            run_path,
+                            relationship_id,
+                            source,
+                        },
+                        ExpectedItem::Text {
+                            span_id: expected_span_id,
+                            node_path: expected_node_path,
+                            run_path: expected_run_path,
+                            relationship_id: expected_relationship_id,
+                            source: expected_source,
+                        },
+                    ) => {
+                        assert_eq!(span_id, expected_span_id);
+                        assert_eq!(node_path, expected_node_path);
+                        assert_eq!(run_path, expected_run_path);
+                        assert_eq!(relationship_id, expected_relationship_id);
+                        assert_eq!(source, expected_source);
+                    }
+                    (
+                        DocxParagraphItemV1::OpaqueCode {
+                            code_id,
+                            node_path,
+                            kind,
+                            payload_sha256,
+                        },
+                        ExpectedItem::Opaque {
+                            code_id: expected_code_id,
+                            node_path: expected_node_path,
+                            opaque_kind,
+                            payload_sha256: expected_payload_sha256,
+                        },
+                    ) => {
+                        assert_eq!(code_id, expected_code_id);
+                        assert_eq!(node_path, expected_node_path);
+                        assert_eq!(kind.as_str(), opaque_kind);
+                        assert_eq!(payload_sha256, expected_payload_sha256);
+                    }
+                    _ => panic!("source graph item kind differs from literal oracle"),
+                }
+            }
+            assert_eq!(
+                DocxPreservedDocument::annotated_source_v1(actual),
+                expected.annotated_source
+            );
+            assert_eq!(
+                document.source_graph_sha256_v1(actual).unwrap(),
+                expected.source_graph_sha256
+            );
+        }
+
+        assert_eq!(document.paragraphs().len(), expected.units.len());
+        for (paragraph, manifest) in document
+            .paragraphs()
+            .iter()
+            .zip(document.paragraph_manifests_v1())
+        {
+            assert_eq!(paragraph.part_uri, manifest.part_uri);
+            assert_eq!(paragraph.node_path, manifest.paragraph_path);
+            let graph_span_ids = manifest
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DocxParagraphItemV1::TextSlot { span_id, .. } => Some(span_id),
+                    DocxParagraphItemV1::OpaqueCode { .. } => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                paragraph.span_ids.iter().collect::<Vec<_>>(),
+                graph_span_ids
+            );
+        }
+    }
+
+    #[test]
+    fn source_graph_rejects_unsupported_visible_constructs() {
+        let error = DocxPreservedDocument::parse(
+            UNSUPPORTED_SOURCE_GRAPH_FIXTURE,
+            DocxArchiveLimits::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("pict"), "{error}");
+    }
+
+    #[test]
+    fn source_graph_limits_items_bytes_and_xml_depth_before_retention() {
+        let item_error = DocxPreservedDocument::parse(
+            SOURCE_GRAPH_FIXTURE,
+            DocxArchiveLimits {
+                max_source_graph_items: 1,
+                ..DocxArchiveLimits::default()
+            },
+        )
+        .unwrap_err();
+        assert!(item_error.to_string().contains("source graph items"));
+
+        let byte_error = DocxPreservedDocument::parse(
+            SOURCE_GRAPH_FIXTURE,
+            DocxArchiveLimits {
+                max_source_graph_bytes: 1,
+                ..DocxArchiveLimits::default()
+            },
+        )
+        .unwrap_err();
+        assert!(byte_error.to_string().contains("source graph bytes"));
+
+        let depth_error = DocxPreservedDocument::parse(
+            &package_with_document_body("<w:p><w:r><w:t>x</w:t></w:r></w:p>"),
+            DocxArchiveLimits {
+                max_xml_nesting_depth: 3,
+                ..DocxArchiveLimits::default()
+            },
+        )
+        .unwrap_err();
+        assert!(depth_error.to_string().contains("XML nesting depth"));
+    }
+
+    #[test]
+    fn source_graph_rejects_complex_fields_crossing_paragraphs() {
+        let input = package_with_document_body(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        let error = DocxPreservedDocument::parse(&input, DocxArchiveLimits::default()).unwrap_err();
+        assert!(matches!(error, ParserError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("crosses a paragraph"), "{error}");
+    }
+
+    #[test]
+    fn namespace_prefix_changes_keep_paths_but_change_raw_package_digests() {
+        let original =
+            DocxPreservedDocument::parse(SOURCE_GRAPH_FIXTURE, DocxArchiveLimits::default())
+                .unwrap();
+        let document_xml = {
+            let mut archive = ZipArchive::new(Cursor::new(SOURCE_GRAPH_FIXTURE)).unwrap();
+            let mut member = archive.by_name("word/document.xml").unwrap();
+            let mut xml = String::new();
+            member.read_to_string(&mut xml).unwrap();
+            xml.replace("xmlns:w=", "xmlns:q=").replace("w:", "q:")
+        };
+        let altered_bytes = zip_with_member_replaced(
+            SOURCE_GRAPH_FIXTURE,
+            "word/document.xml",
+            document_xml.as_bytes(),
+        );
+        let altered =
+            DocxPreservedDocument::parse(&altered_bytes, DocxArchiveLimits::default()).unwrap();
+
+        assert_ne!(original.package_sha256(), altered.package_sha256());
+        let original_main = original
+            .paragraph_manifests_v1()
+            .iter()
+            .filter(|unit| unit.part_uri == "word/document.xml")
+            .collect::<Vec<_>>();
+        let altered_main = altered
+            .paragraph_manifests_v1()
+            .iter()
+            .filter(|unit| unit.part_uri == "word/document.xml")
+            .collect::<Vec<_>>();
+        assert_eq!(original_main.len(), altered_main.len());
+        for (original_unit, altered_unit) in original_main.into_iter().zip(altered_main) {
+            assert_eq!(original_unit.paragraph_path, altered_unit.paragraph_path);
+            assert_eq!(
+                DocxPreservedDocument::annotated_source_v1(original_unit),
+                DocxPreservedDocument::annotated_source_v1(altered_unit)
+            );
+            assert_ne!(
+                original.source_graph_sha256_v1(original_unit).unwrap(),
+                altered.source_graph_sha256_v1(altered_unit).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn limits_are_enforced_before_large_member_allocation() {
         let limits = DocxArchiveLimits {
             max_input_bytes: FIXTURE.len() as u64,
             max_total_expanded_bytes: 1,
             max_member_expanded_bytes: 1,
             max_members: 1,
+            ..DocxArchiveLimits::default()
         };
         let error = DocxPreservedDocument::parse(FIXTURE, limits).unwrap_err();
         assert!(error.to_string().contains("limit exceeded"), "{error}");

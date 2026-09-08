@@ -1,0 +1,309 @@
+{
+  "package_sha256": "33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918",
+  "units": [
+    {
+      "part_uri": "word/document.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": null,
+          "source": "Lead & <tag>",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        },
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[1]",
+          "relationship_id": null,
+          "source": "",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        },
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": "rIdLink",
+          "source": "link",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tab[0]",
+          "opaque_kind": "tab",
+          "payload_sha256": "fbaba4574487f31defaef0d39ce8e517de96719158fac1d5a4efaf41a7b323b7",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tab[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ptab[0]",
+          "opaque_kind": "positional_tab",
+          "payload_sha256": "1272d0ca3b87d0659f77083676a9857e81ff3e6a4a73f25252b97f740ec2377d",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ptab[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[0]",
+          "opaque_kind": "line_break",
+          "payload_sha256": "18effbe93c9e01914a8344e3c5ecfe5acaa1ac94f3bbe4d5f898ca2ecd420a47",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[1]",
+          "opaque_kind": "page_break",
+          "payload_sha256": "829b3a789fe3ddf4cb139820ad2b26c2bb323c28d8ad79a6df91997d58431636",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[1]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[2]",
+          "opaque_kind": "column_break",
+          "payload_sha256": "6f9b6fc74f061551a10cfdff40e3dd3796b258cc6782216381144e3868529bef",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[2]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}cr[0]",
+          "opaque_kind": "carriage_return",
+          "payload_sha256": "ebff95307aa0193fe1fa3936be1ee6ea4f7fd8c309b6a51c721a61cf44500718",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}cr[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}noBreakHyphen[0]",
+          "opaque_kind": "no_break_hyphen",
+          "payload_sha256": "a2e04952942a41fcad2d0dba0ea4486f89ebde1bf1a99d3a37815a1c069e95a4",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}noBreakHyphen[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}softHyphen[0]",
+          "opaque_kind": "soft_hyphen",
+          "payload_sha256": "41a34ece13090461dc2dd53122871570f1e5be133571cee81fa85c3d7f1c258c",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}softHyphen[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}sym[0]",
+          "opaque_kind": "symbol",
+          "payload_sha256": "f3c35637258af4cbf6981cf280a30234879375f815673f558b0413ec80d2fd26",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}sym[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteReference[0]",
+          "opaque_kind": "footnote_reference",
+          "payload_sha256": "e984edb1db1ba9593bd8aa3a42a57390b57d47dcb0d1811506bee94d877c2ce5",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteReference[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}endnoteReference[0]",
+          "opaque_kind": "endnote_reference",
+          "payload_sha256": "9581ed50fb4ffe1d86e2bb283c7bf35825c9cd543f4365e9302c2587932cda6a",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}endnoteReference[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}commentReference[0]",
+          "opaque_kind": "comment_reference",
+          "payload_sha256": "abc86556aada701f154562096437bc30b825af36b3d5d1dd7842a10d000117ee",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}commentReference[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lastRenderedPageBreak[0]",
+          "opaque_kind": "rendered_page_break",
+          "payload_sha256": "ebd04d5d6d9f26def4222c0ba872cda672b3e2cb8c67173fb72e4945180efcb4",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lastRenderedPageBreak[0]"
+        }
+      ],
+      "annotated_source": "<g id=\"1\">Lead &amp; &lt;tag&gt;</g><g id=\"2\"></g><g id=\"3\">link</g><x id=\"4\"/><x id=\"5\"/><x id=\"6\"/><x id=\"7\"/><x id=\"8\"/><x id=\"9\"/><x id=\"10\"/><x id=\"11\"/><x id=\"12\"/><x id=\"13\"/><x id=\"14\"/><x id=\"15\"/><x id=\"16\"/>",
+      "source_graph_sha256": "9ddae6df32815ddf48a8cf413a14dd71bb200ff157a9eb5cb4b3d36f28fe5e8e"
+    },
+    {
+      "part_uri": "word/document.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldSimple[0]",
+          "opaque_kind": "field",
+          "payload_sha256": "f0942999461826ad5e0470341835b8e2e8923e4761bed50063a0699e773903a3",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldSimple[0]"
+        },
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": null,
+          "source": " after field",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}object[0]",
+          "opaque_kind": "embedded_object",
+          "payload_sha256": "307682c7ae086eb6e20b04ebe55294d0d3d519085c70075db0aed4f6f2500f3b",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}object[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/><g id=\"2\"> after field</g><x id=\"3\"/>",
+      "source_graph_sha256": "b93a6ae97a8abeb19529c143935ba3bdb45f8740d807965d377399e453178b2d"
+    },
+    {
+      "part_uri": "word/document.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldChar[0]",
+          "opaque_kind": "field",
+          "payload_sha256": "8720929337d25660515a2520fbcd4a0b14ba333396e192c217ff50bbfc6afacf",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldChar[0]"
+        },
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[8]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[8]",
+          "relationship_id": null,
+          "source": " tail",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[8]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/><g id=\"2\"> tail</g>",
+      "source_graph_sha256": "cd34e6e911b9d33f05c3a133e64431fd4875c7efff127a37beaae1f103c2e12b"
+    },
+    {
+      "part_uri": "word/document.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ins[0]",
+          "opaque_kind": "revision_insertion",
+          "payload_sha256": "97807fce9346f7f34c7426fa7b1b9dbe3ac6084ec8287af3a6c30a7ee54e6dfc",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ins[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}del[0]",
+          "opaque_kind": "revision_deletion",
+          "payload_sha256": "cccad886ce1372fa0d0e940b5f6e5bd9524b57d55e2efc66a3e4d44ba6a85c28",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}del[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}moveFrom[0]",
+          "opaque_kind": "revision_move_from",
+          "payload_sha256": "8923e18bc775c821b63bc9e1c215d8504c95d1b563372e7465494b8d42520d98",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}moveFrom[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}moveTo[0]",
+          "opaque_kind": "revision_move_to",
+          "payload_sha256": "d0673ed9afe64e2a159de77d6a5edd1644cbdf7c5dac3db95092ca8eaa9dee7c",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/document.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}body[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[3]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}moveTo[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/><x id=\"2\"/><x id=\"3\"/><x id=\"4\"/>",
+      "source_graph_sha256": "34b30c444adaf08970a602a9424a57135085e110a90614d5e9ab233c3444f3bb"
+    },
+    {
+      "part_uri": "word/header1.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": null,
+          "source": "Header",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/header1.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        },
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[0]",
+          "opaque_kind": "line_break",
+          "payload_sha256": "18effbe93c9e01914a8344e3c5ecfe5acaa1ac94f3bbe4d5f898ca2ecd420a47",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/header1.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hdr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}br[0]"
+        }
+      ],
+      "annotated_source": "<g id=\"1\">Header</g><x id=\"2\"/>",
+      "source_graph_sha256": "c281803901dda36b06e7b79cfcde4c5df61d29bc1f2afb9b5706add3b3a39f5a"
+    },
+    {
+      "part_uri": "word/footer1.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": null,
+          "source": "Footer",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/footer1.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ftr[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        }
+      ],
+      "annotated_source": "<g id=\"1\">Footer</g>",
+      "source_graph_sha256": "b93113ab57dd74d14fc0eaaeb4f9a7d34e965bf645d7a29c95051652f6f0c6ee"
+    },
+    {
+      "part_uri": "word/footnotes.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}separator[0]",
+          "opaque_kind": "footnote_separator",
+          "payload_sha256": "5a4f2751ffd149005ab08401aa8d10ebeed921e66f544056624d7217f3cd1685",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/footnotes.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}separator[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/>",
+      "source_graph_sha256": "7cb05bb759ffc4c145bbea030d75300be92afaa404c33468015e6ca0103364bd"
+    },
+    {
+      "part_uri": "word/footnotes.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}continuationSeparator[0]",
+          "opaque_kind": "footnote_continuation_separator",
+          "payload_sha256": "77d0e13d6b88412bddb76689225bd54cf7c1ae9d51486ea3520ac2cc6ded1a97",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/footnotes.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[1]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}continuationSeparator[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/>",
+      "source_graph_sha256": "f477baf9abbc0d07511357a0ce8d49d08449481d96ea1bfe9895be6acc760ae8"
+    },
+    {
+      "part_uri": "word/footnotes.xml",
+      "paragraph_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]",
+      "items": [
+        {
+          "kind": "opaque",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteRef[0]",
+          "opaque_kind": "footnote_marker",
+          "payload_sha256": "46c8fe4a3f60035fdc90e4f4e70b1d0f51944ec92d662f70803720fc5d8fcaba",
+          "code_id": "docx-code:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/footnotes.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnoteRef[0]"
+        },
+        {
+          "kind": "text",
+          "node_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]",
+          "run_path": "/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]",
+          "relationship_id": null,
+          "source": "Footnote text",
+          "span_id": "docx:v1:33802c8e168de279427fe1fe1c3f873d0de88855e3ab8424bee1b5530a6cf918:word/footnotes.xml:/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnotes[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}footnote[2]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r[0]/{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t[0]"
+        }
+      ],
+      "annotated_source": "<x id=\"1\"/><g id=\"2\">Footnote text</g>",
+      "source_graph_sha256": "251cb9bf2b57320d087b08e7e4832364a6a55704950b6f495bc826809074f988"
+    }
+  ]
+}
