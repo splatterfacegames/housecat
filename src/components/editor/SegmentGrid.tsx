@@ -94,6 +94,7 @@ export function SegmentGrid() {
     searchQuery,
     setSearchQuery,
     batchPropagate,
+    undoLastPropagation,
     confirmAllSegments,
     clearAllTargets,
     selectionOwnerToken,
@@ -129,6 +130,10 @@ export function SegmentGrid() {
   // All aggregate actions mutate the same target domain; any new one
   // supersedes older aggregate UI publications.
   const aggregateConflictRef = useRef(0);
+  useEffect(() => () => {
+    batchOperationRef.current++;
+    aggregateConflictRef.current++;
+  }, []);
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
 
   const beginAggregate = (operationRef: { current: number }) => {
@@ -162,32 +167,68 @@ export function SegmentGrid() {
     try {
       const result = await batchPropagate();
       if (!ownsAggregate(owner, batchOperationRef)) return;
-      if (result.failed > 0 && result.propagated > 0) {
-        toast.warning(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}; ${result.failed} failed`, {
-          title: 'Batch Propagation Partially Completed',
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else if (result.failed > 0) {
-        toast.error(`Batch propagation failed for ${result.failed} segment${result.failed !== 1 ? 's' : ''}`, {
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else if (result.propagated > 0) {
-        toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
-          title: 'Batch Propagation Complete',
-          dedupeKey: 'segment-batch-propagation',
-        });
-      } else {
-        toast.info('No segments to propagate', {
-          title: 'Batch Propagation',
-          dedupeKey: 'segment-batch-propagation',
-        });
+      const options = { dedupeKey: 'segment-batch-propagation' };
+      switch (result.outcome.kind) {
+        case 'applied':
+          toast.success(`Propagated ${result.propagated} segment${result.propagated !== 1 ? 's' : ''}`, {
+            ...options,
+            title: 'Batch Propagation Complete',
+            duration: 8000,
+            ...(result.propagated > 0 && result.operationId ? { action: {
+              label: 'Undo',
+              onClick: () => {
+                if (!ownsAggregate(owner, batchOperationRef) ||
+                  useEditorStore.getState().lastPropagation?.operationId !== result.operationId) return;
+                void undoLastPropagation(result).catch(error => {
+                  console.error('Grid propagation undo failed:', error);
+                  if (ownsAggregate(owner, batchOperationRef)) {
+                    toast.error('Could not undo propagation. Review the editor error before retrying.', {
+                      dedupeKey: 'segment-batch-propagation-undo',
+                    });
+                  }
+                });
+              },
+            } } : {}),
+          });
+          break;
+        case 'conflict':
+          toast.warning('Segments changed before propagation. No targets were changed by this operation.', {
+            ...options, title: 'Batch Propagation Conflict',
+          });
+          break;
+        case 'rejected':
+          toast.error(result.outcome.message, { ...options, title: 'Batch Propagation Rejected' });
+          break;
+        case 'uncertain':
+          toast.warning('The result could not be confirmed. Retry to recover the same operation.', {
+            ...options,
+            title: 'Propagation Result Unconfirmed',
+            duration: 0,
+            action: {
+              label: 'Retry',
+              onClick: () => {
+                if (!ownsAggregate(owner, batchOperationRef) ||
+                  useEditorStore.getState().pendingGridPropagationOperation?.request?.operation_id !== result.operationId) return;
+                void handleBatchPropagate();
+              },
+            },
+          });
+          break;
+        case 'not_dispatched':
+          toast.warning(result.outcome.message, { ...options, title: 'Propagation Not Started' });
+          break;
+        case 'no_targets':
+          toast.info('No segments to propagate', { ...options, title: 'Batch Propagation' });
+          break;
       }
     } catch (err) {
-      console.error('Batch propagation failed:', err);
+      console.error('Batch propagation result unavailable:', err);
       if (!ownsAggregate(owner, batchOperationRef)) return;
-      toast.error('Batch propagation failed', { dedupeKey: 'segment-batch-propagation' });
+      toast.error('Could not confirm the propagation result. Review the editor before retrying.', {
+        dedupeKey: 'segment-batch-propagation',
+      });
     } finally {
-      setIsPropagating(false);
+      if (owner.operationToken === batchOperationRef.current) setIsPropagating(false);
     }
   };
 
