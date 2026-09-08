@@ -1,6 +1,6 @@
 // QA (Quality Assurance) types
 //
-// These mirror `src-tauri/src/models/qa.rs` — the backend serializes its structs
+// These mirror `crates/housecat-core/src/models/qa.rs` — the backend serializes its structs
 // verbatim over IPC, so field names and enum spellings must match exactly.
 
 export interface QaProfile {
