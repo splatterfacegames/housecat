@@ -4,6 +4,32 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## CLI partial delivery verified; recovery endpoints preparing
+
+CLI source `ac716e5` is integrated with a semantic title as `ac59ce2`, followed
+by Windows fixture cleanup ordering in `6ac7e1f`. The independent memoQ reviewer
+accepts the reporting change within scope. The compiled-binary `cli_save_all`
+suite passed all four tests after the final correction: partial delivery with a
+failure before a success, complete success, empty project, and unknown project.
+Log: `B:\housecat\artifacts\attack\cli-save-all-cleanup-tests.log`.
+SaveAll now reports `{saved, failed:[{file_id,path,error}]}` and exits nonzero
+when any file fails. It attempts remaining files and preserves completed saves;
+this does not establish atomic file replacement or full format support.
+
+Packet `L02-04F1.md`, committed in `1c0a1e1`, dispatches native resume and
+acknowledgement adapters to `attack/recovery-adapters`. Its source baseline
+includes prepared E adapters, but E store caller integration remains pending.
+Root alone will register the commands after integration. Endpoints must use the
+actual window ownership lease, trusted actor and immutable stored request;
+they do not implement restart reconciliation or claim native recovery acceptance.
+
+The corrected grid store reports 158 focused tests, typecheck and lint passing
+while finalizing its immutable commit. Root must still integrate and independently
+review it, run the separate competitive acceptance suite, then wire E callers.
+Target-presence design review found additional atomic staging, writer coverage,
+schema-ceiling ledger checks and shared archive-version requirements. No schema
+or archive number is allocated by the draft; these remain freeze prerequisites.
+
 ## TMX envelope corrections verified
 
 Source `edc0557` is integrated as `002469a` and independently source-accepted
