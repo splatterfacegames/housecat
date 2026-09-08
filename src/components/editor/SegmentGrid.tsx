@@ -125,6 +125,7 @@ export function SegmentGrid() {
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const batchOperationRef = useRef(0);
+  const batchInFlightRef = useRef(false);
   const confirmOperationRef = useRef(0);
   const clearOperationRef = useRef(0);
   // All aggregate actions mutate the same target domain; any new one
@@ -162,6 +163,8 @@ export function SegmentGrid() {
 
   // Handle batch propagation
   const handleBatchPropagate = async () => {
+    if (batchInFlightRef.current) return;
+    batchInFlightRef.current = true;
     const owner = beginAggregate(batchOperationRef);
     setIsPropagating(true);
     try {
@@ -228,6 +231,7 @@ export function SegmentGrid() {
         dedupeKey: 'segment-batch-propagation',
       });
     } finally {
+      batchInFlightRef.current = false;
       if (owner.operationToken === batchOperationRef.current) setIsPropagating(false);
     }
   };
