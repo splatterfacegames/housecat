@@ -97,7 +97,7 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
         </div>
       )}
       {undo?.undoState.state === 'ready' && (
-        <p>Exact undo is available for recovered propagation {undo.operationId} from the editor toolbar or command palette.</p>
+        <p>Recovered propagation {undo.operationId} was undoable when recovery completed. Check the editor toolbar or command palette for current exact undo availability.</p>
       )}
       {undo?.undoState.state === 'conflicted' && (
         <p>Recovered propagation {undo.operationId} cannot be undone because these segments changed: {undo.undoState.entity_ids.join(', ')}.</p>

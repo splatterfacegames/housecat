@@ -313,6 +313,14 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     void hydration.catch(error => { if (current()) fail(error); });
     return hydration;
   }
+  function hydrateAndRecover(selection: EditorSelectionIds | null): Promise<void> {
+    invalidateRecovery();
+    return hydrate(selection).then(async () => {
+      try { await recoverOwnedWorkspace(); }
+      catch { return; }
+      if (connected() && owns()) await editorSession?.publishSelection();
+    });
+  }
   function bind(host: WindowHostSession) {
     clearBinding(); boundHost = host;
     const version = revision;
@@ -340,13 +348,7 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
       wasOwner = owner;
       if (lost) invalidateRecovery();
       if (gained && !initializing) {
-        invalidateRecovery();
-        void hydrate(session.getSelection() ?? domain.snapshot().selection)
-          .then(async () => {
-            try { await recoverOwnedWorkspace(); }
-            catch { return; }
-            if (current() && connected()) await session.publishSelection();
-          })
+        void hydrateAndRecover(session.getSelection() ?? domain.snapshot().selection)
           .catch(error => { if (current()) fail(error); });
       }
       publish();
@@ -387,9 +389,17 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     if (!secondary && (next.projectId !== previous.projectId || (previous.transitioning && !next.transitioning))) {
       void reconcileProject().catch(fail);
     }
-    if (connected() && owns() && !executingIntent) {
+    const selectionChanged = !sameSelection(next.selection, previous.selection);
+    if (!recovered && selectionChanged && owns() && rendered && coordinator.getState().ready &&
+      !next.transitioning && !initializing) {
+      // The store intentionally rejects a recovery whose file/selection
+      // context changed. Begin a fresh hydrate/recovery cycle for that current
+      // context so the unchanged host cannot remain stuck in `recovering`.
+      void hydrateAndRecover(next.selection.fileId !== previous.selection.fileId ? null : next.selection)
+        .catch(error => { if (!disposed && owns()) fail(error); });
+    } else if (connected() && owns() && !executingIntent) {
       if (next.selection.fileId !== previous.selection.fileId) void hydrate(null).catch(() => {});
-      else if (!sameSelection(next.selection, previous.selection)) void editorSession?.publishSelection().catch(fail);
+      else if (selectionChanged) void editorSession?.publishSelection().catch(fail);
     }
   }
   async function refreshCommitted() {
