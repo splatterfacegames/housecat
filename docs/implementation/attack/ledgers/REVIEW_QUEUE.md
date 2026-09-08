@@ -8,9 +8,9 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 | Rival | Initial source commit | Independent review state |
 |---|---|---|
 | memoQ | ae056b9ac92e073c09b6afb106ce602cab8e8ef0 | Corrective a0cd260 independently accepted for authoring; integrated708699d/2cdba73; root self-test69702 passed254 mutations |
-| Trados | 7a1f17baa80790d03c2559798e85de6b9de72a9d | Pending |
+| Trados | 7a1f17baa80790d03c2559798e85de6b9de72a9d | memoQ author independently reviewing |
 | OmegaT | 6f50691f1068417f2296417219b612bb66e4cee9 | Pending |
-| Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | Pending |
+| Wordfast | 2e561dc2835071a113885e360bbc4ebf44fb733b | OmegaT author independently reviewing |
 | Transit | b5f20c825d2cb23330df0cde8abf6f18c19f9199 | Pending |
 | Swordfish | 6fa563eeefaff9c2b47f7f3cbc949cc3b316c025 | Pending |
 | Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Phrase author independently reviewing |

@@ -34,3 +34,32 @@ or fabricate provenance. The worker owns the isolated migration Cargo target.
 Correction commits, actual regression outcomes and independent re-review remain
 required. Migration9 and this grid implementation are not integrated. Native
 adapters and automatic session recovery are separate pending delivery work.
+
+## Subsequent correction reviews
+
+ea3a958 closed the original three issues but re-adjudicated historical rejected
+undo outcomes against current original existence/state, and trusted corrupt
+dispatch project scope over canonical request scope. c250d77 corrected both and
+added known-kind canonical identity/checksum admission checks. Rejected outcomes
+must remain immutable historical decisions; only their recognized shape/code,
+canonical identity and absence of change history are checked on replay.
+
+c250d77 still filtered acknowledged terminal operations by actor/kind/schema
+before validating other ownership evidence. c66bea1 selects candidates through
+operation, dispatch and canonical metadata and adds the seven-field tamper matrix;
+it also replaces quadratic target file lookup with linear vectors. Those changes
+passed source re-review, but c66bea1 is not accepted because:
+
+- A completed acknowledged dispatch survives deletion of its terminal operation,
+  but the FROM-operations scan plus unacknowledged-only dispatch query miss it.
+  Discovery must validate all relevant supported dispatch/terminal pairs,
+  including acknowledged ones, before filtering the returned unacknowledged list.
+- Actor/kind/schema checks run before excluding intact foreign project scope.
+  Same-actor metadata corruption in project B therefore blocks project A, even
+  when both canonical and dispatch project IDs agree on B. Establish project
+  relevance first; then validate relevant candidates without hiding contradictions.
+
+L02 is adding both regression groups. All these findings are source-review
+evidence, separate from worker test counts. Root has not merged schema9 or grid.
+The next desktop wire contract is L02-04C at2e6a39e and may dispatch only after
+independent core acceptance and integration.
