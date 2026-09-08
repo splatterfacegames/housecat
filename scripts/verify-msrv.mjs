@@ -75,7 +75,7 @@ export function validateMsrvAlignment({ cargoToml, cargoLock, ciWorkflow, releas
 
   // These locked versions are the reason the old 1.77 claim cannot be retained.
   // A lockfile update that changes one of them requires a fresh MSRV audit.
-  for (const [name, version] of [['time', '0.3.55'], ['plist', '1.10.0'], ['icu_collections', '2.3.0']]) {
+  for (const [name, version] of [['time', '0.3.55'], ['plist', '1.10.1'], ['icu_collections', '2.3.0']]) {
     if (!packageIsLocked(cargoLock, name, version)) {
       return { ok: false, error: `Cargo.lock no longer contains audited ${name} ${version}` };
     }

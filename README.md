@@ -31,7 +31,7 @@ Settings > Open log folder to retrieve them for bug reports.
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 24.15+
 - Rust 1.88+ (the minimum supported Rust version; stable)
 - Platform dependencies for Tauri 2 — see the
   [Tauri prerequisites](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
@@ -95,7 +95,7 @@ the header for the in-app reference.
 npm run tauri:build
 ```
 
-Bundles are written to `src-tauri/target/release/bundle/` (`.msi`/`.exe` on Windows,
+Bundles are written to `target/release/bundle/` (`.msi`/`.exe` on Windows,
 `.dmg`/`.app` on macOS, `.deb`/`.AppImage`/`.rpm` on Linux). Bundles are unsigned by
 default. See [docs/releasing.md](docs/releasing.md) for the tagged release workflow,
 clean-machine checklist, and signing/notarization policy.

@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateReleaseTag } from './verify-release-version.mjs';
 import { validateMsrvAlignment } from './verify-msrv.mjs';
@@ -12,10 +15,28 @@ const matching = {
   tauri: '1.2.3',
 };
 
+test('writes release checksums from the workspace target or its explicit override', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'housecat-checksums-'));
+  const script = fileURLToPath(new URL('./write-checksums.mjs', import.meta.url));
+  try {
+    for (const target of ['target', 'custom-target']) {
+      const bundle = path.join(fixture, target, 'release', 'bundle', 'msi');
+      fs.mkdirSync(bundle, { recursive: true });
+      fs.writeFileSync(path.join(bundle, 'fixture.msi'), target);
+      const env = { ...process.env };
+      if (target === 'target') delete env.CARGO_TARGET_DIR;
+      else env.CARGO_TARGET_DIR = path.join(fixture, target);
+      execFileSync(process.execPath, [script, 'Windows'], { cwd: fixture, env });
+      const digest = crypto.createHash('sha256').update(target).digest('hex');
+      assert.equal(fs.readFileSync(path.join(fixture, 'checksums-Windows.txt'), 'utf8'), `${digest}  fixture.msi\n`);
+    }
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+});
+
 function msrvInputs() {
   return {
     cargoToml: fs.readFileSync('src-tauri/Cargo.toml', 'utf8'),
-    cargoLock: fs.readFileSync('src-tauri/Cargo.lock', 'utf8'),
+    cargoLock: fs.readFileSync('Cargo.lock', 'utf8'),
     ciWorkflow: fs.readFileSync('.github/workflows/ci.yml', 'utf8'),
     releaseWorkflow: fs.readFileSync('.github/workflows/release.yml', 'utf8'),
     readme: fs.readFileSync('README.md', 'utf8'),
@@ -113,8 +134,8 @@ test('does not treat commented or echoed release checks as validation', () => {
 });
 
 test('keeps unused MT request/settings types private to the implemented API surface', () => {
-  const model = fs.readFileSync('src-tauri/src/models/mt.rs', 'utf8');
-  const exports = fs.readFileSync('src-tauri/src/models/mod.rs', 'utf8');
+  const model = fs.readFileSync('crates/housecat-core/src/models/mt.rs', 'utf8');
+  const exports = fs.readFileSync('crates/housecat-core/src/models/mod.rs', 'utf8');
   for (const typeName of ['DeepLSettings', 'OpenAISettings', 'OllamaSettings', 'MtBatchRequest', 'MtBatchResponse']) {
     assert.doesNotMatch(model, new RegExp(`pub struct ${typeName}\\b`), typeName);
     assert.doesNotMatch(exports, new RegExp(`\\b${typeName}\\b`), typeName);

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const label = process.argv[2];
 if (!label) throw new Error('platform label is required');
-const root = path.join('src-tauri', 'target', 'release', 'bundle');
+const root = path.join(process.env.CARGO_TARGET_DIR || 'target', 'release', 'bundle');
 const files = [];
 function visit(dir) {
   if (!fs.existsSync(dir)) return;
