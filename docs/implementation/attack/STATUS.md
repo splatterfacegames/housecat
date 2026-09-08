@@ -4,6 +4,18 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native pending/applied/rejected restart cases passed
+
+Corrected fixture generator `605754c` passed normal file-backed initialization
+and reopen. Native app `acf7bff` recovered pending grid, completed applied and
+completed rejected operations; all three independent database oracles passed.
+The recovered grid operation was also undone through the persistent toolbar in
+its original file scope, with exact reversal and revision increment verified.
+See `docs/acceptance/competitive/2026-09-09-native-recovery-cases.md`.
+The previous version1 fixture startup failure is resolved in the new generated
+fixtures. Native interrupted-response/ownership races and compact recovery
+presentation remain open.
+
 ## Recovery integrated; first actual restart evidence
 
 F2S and F2N are integrated through `0e8a9dd`, with independent source acceptance.
