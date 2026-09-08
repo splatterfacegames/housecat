@@ -141,6 +141,97 @@ add('J-vendor','Assign, hand off and account for local vendor jobs','L10','Local
 add('J-hosting','Publish versioned localization bundles on administrator infrastructure','L13','Private LAN static artifact endpoint with bundle release1 keys A/B and manifest SHA; release2 adds C in ja/ar; unauthorized token; interrupted upload. No external publication during planning.','Build reviewed bundle, stage/validate, atomically switch release pointer; fetch via local application client and rollback; inject denied/interrupted deployment.','Client receives whole intended locale/version with valid hash; rollback restores release1; unauthorized/interrupted job cannot publish partial bundle; audit and local delivery URLs visible. Hosted/CDN user outcome preserved locally.',tuples(language=['ja','ar'],mode=['publish','rollback','denied','interrupted']),profile_id='adjacent-scope',support='L08;L10;L14',metrics=('automation','software','cost'),sources=['scenario-5-15'])
 add('S-commercial','Resolve edition and adjacent commercial scope honestly','L01','Frozen footer does not establish all commercial arrangements; exact plans, SSO/marketplace/hosting/CDN offerings, public discovery/network-size and transaction services unknown. Counterparts CR-J-* retain useful local jobs.','Acquire archived entitlement and actual tenant evidence separately for Standard, Enterprise, apps/custom services, offline downloads and adjacent commercial outcomes; allocate missing concrete jobs and request L00 review of any proposed material reduction.','Every unresolved feature/edition remains in denominator; no claim that local directory equals marketplace scale or private endpoint equals global CDN reach; no exclusion or comparative success without user scope decision and independent review.',tuples(scope=['standard','enterprise','apps-custom-services','offline-download','SSO','marketplace-discovery-network','payments-accounting','hosting-CDN-reach','commercial-onprem-arrangements']),profile_id='adjacent-scope',support='L10;L13;L14',kind='scope-resolution',sources=['scenario-5-13','scenario-5-15','scenario-5-16'])
 
+# Corrective authoring: every newly bound value remains a fixture recipe.
+def revise(gid, fixture, action, oracle, variants):
+    g=next(g for g in gates if g['gate_id']==gid)
+    g.update(fixture_setup=fixture,action=action,observable_oracle=oracle,match_criterion=oracle)
+    cases[:]=[c for c in cases if c['gate_id']!=gid]
+    matrices[gid]=variants
+    for i,v in enumerate(variants,1):
+        c={k:'' for k in HEADERS['cases.csv']}
+        c.update(case_id=f'{gid}-C{i:04}',gate_id=gid,variation_setup=json.dumps(v,ensure_ascii=False,sort_keys=True),os=v.get('os',''),applicability_id=v.get('profile',g['applicability_id']),fixture_state='specified-not-materialized',current_result='unassessed')
+        for field in ('adapter','measurement','edit_variation','expected_target'):
+            if field in v:c[field]=str(v[field])
+        cases.append(c)
+
+# Six explicit stage assignments; U is an Arabic translator, never an implicit reviewer.
+stage_policy={('ja','translate'):('T','A','untranslated','translated','R'),('ja','proofread'):('R','A','translated','proofread','M'),('ja','approve'):('M','A','proofread','approved',None),('ar','translate'):('U','B','untranslated','translated','M'),('ar','proofread'):('M','B','translated','proofread','R'),('ar','approve'):('R','B','proofread','approved',None)}
+def enterprise_case(actor,stage,language,adapter,probe='assigned-range'):
+    assigned,unit,before,after,next_actor=stage_policy[(language,stage)]
+    v=dict(actor=actor,stage=stage,language=language,adapter=adapter,probe=probe,project='P',unit=unit,unit_ordinal=1 if unit=='A' else 2,assigned_actor=assigned,assignment_revision=1,request_assignment_revision=1,starting_state=before,actual_revision=7,request_revision=7,operation='complete-stage',submitted_target='開く' if language=='ja' else 'افتح')
+    reason='ALLOW' if actor==assigned else 'FORBIDDEN_ASSIGNMENT'
+    if probe=='outside-range':v.update(unit='C',unit_ordinal=3);reason='FORBIDDEN_RANGE'
+    elif probe=='other-project':v['project']='P2';reason='FORBIDDEN_PROJECT'
+    elif probe=='stage-not-ready':v['starting_state']={'translate':'approved','proofread':'untranslated','approve':'translated'}[stage];reason='INVALID_STAGE_STATE'
+    elif probe=='revoked-assignment':v['assignment_revision']=2;reason='STALE_ASSIGNMENT'
+    elif probe=='stale-target-revision':v['request_revision']=6;reason='REVISION_CONFLICT'
+    allowed=reason=='ALLOW'
+    v.update(expected_decision='allow' if allowed else 'deny',expected_reason=reason,expected_state=after if allowed else v['starting_state'],expected_revision=8 if allowed else 7,expected_next_actor=next_actor if allowed else None,expected_target=v['submitted_target'] if allowed or v['starting_state']!='untranslated' else '',expected_success_receipts=1 if allowed else 0)
+    return v
+enterprise= [enterprise_case(**v) for v in tuples(actor=['T','R','M','U'],stage=['translate','proofread','approve'],language=['ja','ar'],adapter=routes+['service'])]
+for language,stage,adapter,probe in itertools.product(['ja','ar'],['translate','proofread','approve'],routes+['service'],['outside-range','other-project','stage-not-ready','revoked-assignment','stale-target-revision']):
+    enterprise.append(enterprise_case(stage_policy[(language,stage)][0],stage,language,adapter,probe))
+revise('CR-W-enterprise',
+ 'Project P has units A ordinal1, B ordinal2, C ordinal3 in ja/ar; P2 has same external keys but separate project identities and no T/R/M/U membership. Policy revision1: ja/A translate=T, proofread=R, approve=M; ar/B translate=U, proofread=M, approve=R; nobody has C. Each tuple resets actual target revision7 and case starting state with immutable prerequisite stage receipts: untranslated has empty target; translated ja receipt T / ar receipt U; proofread adds ja R / ar M. Existing target is 開く for ja and افتح for ar; stage-not-ready translate starts approved with complete older history. Requests use complete-stage, case actor/project/unit/language and exact expected revisions. Denial reasons are proposed observable labels to bind in L00 contracts, not claims about an existing API.',
+ 'Reset this exact tuple. Attempt complete-stage with submitted_target and declared revision/assignment token through adapter. For revoked-assignment remove the previously assigned actor at server policy revision2 after client read revision1. For stale-target-revision send6 against actual7. Other boundary tuples alter only their named boundary. Restart and inspect independent target/history/audit. For allowed tuple replay same operation identity once.',
+ 'The case expected_decision/reason/state/revision/target/next_actor and successful receipt count are exact oracles. ALLOW advances only the selected stage revision7→8 and routes the next assignee; replay adds no successful receipt or mutation. DENY retains starting target/state/revision7 and every historical receipt, publishes the bound reason and records the attempted actor without a successful transition. U may translate ar/B only; M proofreads it and R approves it. No wrong actor, C range, P2 project, revoked assignment, wrong starting state or stale target token can bypass authority.',enterprise)
+
+# Preserve the former three comparison profiles and all randomized schedules,
+# now on source observations rather than unbound team-metric labels.
+team_variants=tuples(users=[2,3,4,5,25],fault=['stale-write','disconnect','revoked-role'],profile=['standard','enterprise','onprem-team'])
+team_gate=next(g for g in gates if g['gate_id']=='CR-W-team')
+revise('CR-W-team','Authenticated on-prem service owns DB. Two initially assigned actors read A revision7 target 開く and assignment policy1; actor2 has unsent local draft 開け. User count means concurrent active clients, not total identities in the seeded directory. For each tuple actor1 and actor2 act on A; N-2 background actors edit distinct assigned keys D01..D(N-2), each initially target empty/revision1 and then target 開く/revision2. Historical inactive stage actors remain in the directory. The profile chooses the recorded rival governance comparison, not a new HouseCat cloud deployment.',
+ 'Reset both clients to A revision7 and assignment policy1; actor2 retains draft 開け. Actor1 commits 開いて at revision8 with one receipt. Stale-write case: actor2 submits revision7 immediately and is denied a revision conflict. Disconnect case: disconnect actor2 before dispatch (zero server effect), reconnect and submit revision7, which is denied a revision conflict. Revoked-role case: after actor1 commit, remove actor2 assignment at server policy2, then submit actor2 draft with its stale policy1 token; deny stale/revoked authority before mutation. Background actors concurrently edit their distinct assigned keys. Restart service, refresh both clients, inspect independent state/receipts, and replay actor1 operation identity once. In revoked-role case retry actor2 with current target revision8 and current policy2: deny absent assignment again. Conflict resolution requires an explicit authorized actor2 decision after refresh; revoked actor2 must remain denied until a separate authorized re-assignment, never automatic retry.',
+ 'In every fault/profile/size tuple server A remains 開いて at revision8 with exactly one actor1 successful receipt and no actor2 successful receipt; actor2 local draft 開け survives restart/reconnect, and both refreshed committed views show 開いて. The two conflict cases show revision conflict; revoked-role shows stale/revoked assignment and cannot mutate at the latest target revision either. Actor1 replay adds no receipt or effect. Background keys converge without touching A. No silent overwrite, duplicate, unassigned write or shared SQLite file; solo still works with server absent.',team_variants)
+
+length_payloads={
+ 'JSON':('{"menu.open":"Open","state.open":"Open"}','json:/menu.open','json:/state.open'),
+ 'YAML':('"menu.open": Open\n"state.open": Open\n','yaml:/menu.open','yaml:/state.open'),
+ 'Android-XML':('<resources><string name="menu_open">Open</string><string name="state_open">Open</string></resources>','android:string@name=menu_open','android:string@name=state_open'),
+ 'PO':('msgctxt "menu.open"\nmsgid "Open"\nmsgstr ""\n\nmsgctxt "state.open"\nmsgid "Open"\nmsgstr ""\n','po:msgctxt=menu.open','po:msgctxt=state.open'),
+ 'RESX':('<root><data name="menu.open"><value>Open</value></data><data name="state.open"><value>Open</value></data></root>','resx:data@name=menu.open','resx:data@name=state.open'),
+ 'properties':('menu.open=Open\nstate.open=Open\n','properties:menu.open','properties:state.open'),
+ 'CSV':('id,source,target\nmenu.open,Open,\nstate.open,Open,\n','csv:id=menu.open','csv:id=state.open'),
+ 'generic-script':('say("menu.open", "Open");\nsay("state.open", "Open");\n','script:say[1st-arg=menu.open]/2nd-arg','script:say[1st-arg=state.open]/2nd-arg'),
+ 'SRT':('1\n00:00:01,000 --> 00:00:02,000\nOpen\n\n2\n00:00:03,000 --> 00:00:04,000\nOpen\n','srt:cue=1','srt:cue=2'),
+ 'VTT':('WEBVTT\n\nmenu.open\n00:00:01.000 --> 00:00:02.000\nOpen\n\nstate.open\n00:00:03.000 --> 00:00:04.000\nOpen\n','vtt:cue=menu.open','vtt:cue=state.open'),
+ 'XLIFF-1.2':('<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2"><file source-language="en" target-language="ja" datatype="plaintext" original="ui"><body><trans-unit id="menu.open"><source>Open</source><target/></trans-unit><trans-unit id="state.open"><source>Open</source><target/></trans-unit></body></file></xliff>','xliff:unit=menu.open','xliff:unit=state.open'),
+ 'generic-XML':('<strings><s id="menu.open">Open</s><s id="state.open">Open</s></strings>','xml:s@id=menu.open','xml:s@id=state.open')}
+length_values={
+ 'scalar':(4,{'below':('👩‍💻',3),'at':('👩‍💻e',4),'above':('👩‍💻é',5)}),
+ 'grapheme':(1,{'below':('',0),'at':('👩‍💻',1),'above':('👩‍💻é',2)}),
+ 'utf8-byte':(13,{'below':('👩‍💻e',12),'at':('👩‍💻é',13),'above':('👩‍💻é',14)}),
+ 'pixel':(16,{'below':('',0),'at':('開',16),'above':('開開',32)})}
+length_cases=[]
+for fmt,unit,origin,boundary in itertools.product(formats,['scalar','grapheme','utf8-byte','pixel'],['editor','import'],['below','at','above']):
+    payload,key,other=length_payloads[fmt];limit,examples=length_values[unit];target,count=examples[boundary]
+    font={'family':'Noto Sans JP','file':'assets/NotoSansJP.ttf','sha256':'$FONT_SHA256','size_px':16,'weight':400,'features':[],'direction':'ltr'} if unit=='pixel' else None
+    sidecar={'schema':'housecat.context.v1','document_id':'length-fixture','source_locale':'en','target_locale':'ja','payload_file':'fixture.'+fmt,'payload_role':'source','payload_sha256':'$SOURCE_SHA256','entries':[{'unit_key':key,'source_text':'Open','note':'menu command','max_length':limit,'size_unit':unit,'font':font},{'unit_key':other,'source_text':'Open','note':'adjective','max_length':12,'size_unit':'scalar','font':None}]}
+    length_cases.append(dict(format=fmt,unit=unit,origin=origin,boundary=boundary,source_payload=payload,unit_key=key,other_unit_key=other,sidecar_input=sidecar,expected_target=target,expected_measure=count,limit=limit,expected_length_result='over-limit' if boundary=='above' else 'within-limit'))
+revise('CR-C-length',
+ 'Each case supplies a complete two-Open source payload, exact parsed unit selectors, target string, numeric measure/limit and housecat.context.v1 JSON sidecar object. This proposed sidecar schema requires exactly schema,document_id,source_locale,target_locale,payload_file,payload_role,payload_sha256,entries; each entry requires unit_key,source_text,note,max_length,size_unit,font. payload_role is source or target; max_length is a nonnegative number; unit_key unique and resolved by the case format selector. The sidecar sits next to its payload as <payload_file>.hc-context.json; supplied $SOURCE_SHA256/$FONT_SHA256 are materialization variables replaced by lowercase64-hex hashes before dispatch. Generic-script extraction binds first say argument as ID, second as text. Pin Unicode grapheme rules. For pixel cases acquire/hash Noto Sans JP at16px/weight400 and independently verify empty=0px, 開=16px, 開開=32px advances within0.01px before any product run; incompatible font metrics block the fixture, never silently revise the expected values.',
+ 'Import origin: ingest the paired source payload and exact sidecar_input into an empty project, verifying hash and selectors before applying notes/limits. Editor origin: ingest the same payload without sidecar and author the exact same two metadata entries through UI. Set only the menu target to case expected_target and state target=開く; run only the length rule (empty-target/completeness rules disabled so empty below-boundary controls are valid length observations). Save/reopen and compare metadata; export target payload plus sidecar with payload_role=target and payload_sha256 recomputed from exact exported bytes, retaining original source_text and all other metadata. Package pixel font bytes and relative reference. Fresh-project import of this target-role pair reconstructs Open sources and the exported targets by exact unit_key; verify length again, notes and other target. Reject an altered hash or unknown/duplicate unit_key before modifying the destination.',
+ 'Case target has exactly expected_measure in case unit and produces exactly expected_length_result: below and at pass this length rule, above reports the menu key and true unit/limit. Both origins export a real required sidecar artifact, not an unsupported-sidecar notice; independently parse payload and JSON, verify recomputed SHA256, exact entries/notes/units/font reference and unchanged state target 開く. Fresh target-role import restores Open source, exact menu target, state target and both metadata entries, then yields the same boundary result. A missing/invalid sidecar, wrong hash, unresolved selector or lost metadata fails preservation and leaves the existing destination intact. Pixel measures use the pinned font advance oracle, never Unicode counts.',length_cases)
+
+offline_cases=[dict(format=fmt,edit_variation=mode,expected_target='開く' if mode=='no-op' else '開いて',expected_other_target='閉じる',expected_a_review='translated-unapproved',expected_b_review='approved') for fmt,mode in itertools.product(['PO','XLIFF'],['no-op','single-edit'])]
+revise('CR-O-offline-return',
+ 'Acquire Crowdin-generated offline PO and XLIFF from en→ja project: A source Open target 開く translated/unapproved; B source Close target 閉じる approved. Snapshot exact keys/comments/source/targets/review metadata and native producer dialect/build before download. Require target-bearing offline files; source-only downloads cannot substitute. No project copy is modified during planning.',
+ 'Reset to that source snapshot before each case. No-op: download, disconnect, open/save/restart/export without any target or status edit, then return the unchanged translation artifact to the original project. Single-edit: same sequence, but replace only A target 開く with 開いて while disconnected, then save/restart/export/return. Inspect original project and independent parsed output after each return.',
+ 'No-op A remains 開く and B 閉じる with original supported metadata/review semantics; single-edit A becomes exactly 開いて, B stays 閉じる. In both cases A remains unapproved and B remains approved, key/source/comment/resource identities match snapshot, and original project accepts the recorded dialect without repair. No-op performs zero translation edits; single-edit changes exactly one target; neither silently grants approval.',offline_cases)
+
+ordinal_target='{n, selectordinal, one {#st place} two {#nd place} few {#rd place} other {#th place}}'
+offset_target='{n, plural, offset:1 =0 {No one} =1 {Only {name}} one {{name} and one other} other {{name} and # other people}}'
+ordinal_outputs={0:('other','0th place'),1:('one','1st place'),2:('two','2nd place'),3:('few','3rd place'),4:('other','4th place'),11:('other','11th place'),21:('one','21st place')}
+offset_outputs={0:('=0','No one'),1:('=1','Only Ada'),2:('one','Ada and one other'),3:('other','Ada and 2 other people'),4:('other','Ada and 3 other people'),11:('other','Ada and 10 other people'),21:('other','Ada and 20 other people')}
+icu_cases=[]
+for message,n in itertools.product(['ordinal','offset'],[0,1,2,3,4,11,21]):
+    branch,result=(ordinal_outputs if message=='ordinal' else offset_outputs)[n]
+    icu_cases.append(dict(message=message,n=n,source_locale='en-US',target_locale='en-GB',name='Ada',target_message=ordinal_target if message=='ordinal' else offset_target,expected_branch=branch,adjusted_n=n if message=='ordinal' else n-1,expected_target=result))
+revise('CR-V-icu-extensions',
+ 'Regional-English localization en-US→en-GB. Original ordinal={n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}; original offset={n, plural, offset:1 =0 {Nobody} =1 {Only {name}} one {{name} and one} other {{name} and # others}}. Initial target leaves equal original source; replace all leaves with exact case target_message. Names, ordinal/plural AST, exact selectors and offset:1 remain. Freeze a compatible independent ICU/CLDR producer version before dispatch. For the declared integer counts English ordinal one iff last digit1 except11, two iff2 except12, few iff3 except13, otherwise other; cardinal one iff adjusted n=1. Exact =0/=1 checks raw n before subtracting the offset for cardinal/#.',
+ 'Through UI edit every target leaf to the literal target_message, save/restart/export and independently compare the entire exported AST and edited strings. Render each case using locale en-GB, raw n and name=Ada. Inspect the actual selected branch and substituted number as well as full rendered string; offset exact-selector cases do not use # even though adjusted_n is recorded.',
+ 'Exported ICU equals case target_message modulo insignificant grammar whitespace and retains all named variables/selectors/offset. Independent renderer selects exactly expected_branch and outputs exactly expected_target for each n/name/locale; non-exact offset branches substitute adjusted_n, ordinal branches substitute raw n. All literal edited leaves survive UI save/reopen/export; an unexpected branch, old leaf text or wrong # value fails that case and inherited measurements.',icu_cases)
+
 # Numeric targets are preregistration proposals, never source claims or outcomes.
 protocol=('Before outcomes L00/L15 review and hash this protocol, actual fixture/gold manifests, rival edition/build, rule/dictionary/CLDR/parser versions and hardware. '
  'Use same release-mode 8-logical-core/16GiB/NVMe client per product pair on each OS; record actual model/firmware/power/display. On-prem server 8-core/32GiB controlled LAN. '
@@ -187,11 +278,23 @@ for name,(job,action,match,exceed) in metric_specs.items():
     elif name=='resources': vs=tuples(corpus_size=sizes,segment_count=[1000,10000,100000])
     elif name=='cost': vs=[{'cost_stratum':s,'profile':p} for s,p in [('desktop-only','local-only'),('onprem-team','onprem-team'),('local-MT','local-mt'),('consented-cloud-MT','cloud-mt')]]
     elif name in ('qa','terminology'): vs=tuples(locale=['en-ja','en-ar','en-en'],measurement=['quality','operator-correction-time'])
-    elif name in ('linguistic','ai'): vs=tuples(locale=['en-ja','en-ar'],profile=['local-only','local-mt','cloud-mt'])
-    elif name=='team': vs=tuples(users=[2,3,4,5,25],profile=['standard','enterprise','onprem-team'],schedule=['stale-write','disconnect','revoked-role'])
+    elif name=='linguistic': vs=tuples(locale=['en-ja','en-ar'],profile=['local-only','local-mt','cloud-mt'])
+    elif name=='ai': vs=tuples(locale=['en-ja','en-ar'],profile=['local-only','local-mt','cloud-mt'],measurement=['post-edit-time','inference-cost'])
+    elif name=='team':
+        vs=[dict(source_gate=g['gate_id'],source_case=c['case_id'],users=n) for g in impl if g['gate_id'][3:] in deps for c in cases if c['gate_id']==g['gate_id'] for n in ([json.loads(c['variation_setup'])['users']] if 'users' in json.loads(c['variation_setup']) else [2,3,4,5,25])]
+        action+=' Every metric tuple runs its exact source case at the declared concurrent active client count; inactive historical identities remain in the seeded directory. Include the source actor and one observer/stale writer, plus N-2 background clients on separate assigned keys. Repeat each source tuple with 30 randomized schedules: record allow/deny correctness, successful receipts, revision/history invariants and completion/denial time. No generic team schedule substitutes for any actor/stage/language/adapter/project/range tuple.'
     else: vs=[{'source_gate':g['gate_id'],'source_case':c['case_id']} for g in impl if g['gate_id'][3:] in deps for c in cases if c['gate_id']==g['gate_id']]
     g=add('M-'+name,job,'L01','Use exact source-case fixture/tuple when referenced; otherwise materialize source recipes selected by gate_dependencies and bind this metric case N/locale/profile. '+protocol,protocol+action,'MATCH: '+match+' EXCEED: '+exceed,vs,support=';'.join(sorted({g['primary_owner'] for g in impl if g['gate_id'][3:] in deps})),deps=deps,kind='metric',metrics=())
     g.update(match_criterion=match,exceed_criterion=exceed)
+
+post_edit_cases=[dict(source_gate='CR-M-ai',source_case=c['case_id'],measurement='post-edit-time') for c in cases if c['gate_id']=='CR-M-ai' and json.loads(c['variation_setup'])['measurement']=='post-edit-time']
+post_edit_match='All six exact source post-edit-time locale/deployment cohorts satisfy CR-M-ai matched guardrails, including quality, inference cost and completion; preserve each paired operator reset observation.'
+post_edit_exceed='In EACH of the six post-edit-time cohorts, median paired HouseCat/rival post-edit time ratio≤0.80 and bootstrap upper95% ratio CI<1, with matched quality and inference cost noninferior. A cost-only improvement or any time ratio>0.80 cannot qualify; inference-cost cases are not evidence of post-edit superiority.'
+g=add('M-ai-post-edit','Measure post-edit effort superiority for a zero-error linguistic ceiling','L01','Use the six referenced CR-M-ai post-edit-time cases and their exact locale/profile and held-out corpus; retain all twelve AI observations for matched guardrails. '+protocol,protocol+' Reuse the preregistered paired operator time observations from only the named six post-edit-time source cases. Calculate per-cohort median paired time ratio and bootstrap confidence interval; adjudicate quality blind and check inference cost noninferiority. Never pool cloud/local/no-AI strata or replace time observations with cost measurements.','MATCH: '+post_edit_match+' EXCEED: '+post_edit_exceed,post_edit_cases,support='L12',deps=['M-ai'],kind='metric',metrics=())
+g.update(match_criterion=post_edit_match,exceed_criterion=post_edit_exceed)
+linguistic=next(g for g in gates if g['gate_id']=='CR-M-linguistic')
+for field in ['exceed_criterion','observable_oracle']:
+    linguistic[field]=linguistic[field].replace('CR-M-ai exceeded post-edit effort win','CR-M-ai-post-edit exceeded on its exact six post-edit-time cohorts (median paired time ratio≤0.80 and upper95% ratio CI<1, quality/cost noninferior; inference-cost improvement alone cannot qualify)')
 
 by_case={c['case_id']:c for c in cases}; by_gate={g['gate_id']:g for g in gates}
 contracts={
@@ -218,7 +321,9 @@ for c in cases:
     if 'source_case' in v:
         original=by_case[v['source_case']]
         c.update(source_gate_id=original['gate_id'],source_case_id=original['case_id'])
-        for field in ('corpus_size','late_id','last_id','expected_cardinality','adapter','os','applicability_id','edit_variation','segment_count'):
+        v['source_parameters']=json.loads(original['variation_setup'])
+        c['variation_setup']=json.dumps(v,ensure_ascii=False,sort_keys=True)
+        for field in ('corpus_size','late_id','last_id','expected_cardinality','adapter','os','applicability_id','edit_variation','segment_count','expected_target'):
             c[field]=original[field]
 def edge(gid,target,state='matched',for_state='matched',branch='always',selected=None):
     e=dict(for_state=for_state,branch=branch,gate_id=target,required_state=state,case_ids=selected or [c['case_id'] for c in cases if c['gate_id']==target])
@@ -232,7 +337,7 @@ edge('CR-M-file','CR-M-handoff','exceeded','exceeded')
 edge('CR-M-latency','CR-M-retrieval')
 edge('CR-M-resources','CR-M-retrieval'); edge('CR-M-resources','CR-M-latency')
 edge('CR-M-retrieval','CR-M-task','exceeded','exceeded','ceiling',[c['case_id'] for c in cases if c['gate_id']=='CR-M-task' and c['source_gate_id']=='CR-T-match'])
-edge('CR-M-linguistic','CR-M-ai','exceeded','exceeded','ceiling')
+edge('CR-M-linguistic','CR-M-ai-post-edit','exceeded','exceeded','ceiling')
 edge('CR-M-privacy','CR-M-installation',for_state='exceeded')
 edge('CR-M-team','CR-O-backup')
 
