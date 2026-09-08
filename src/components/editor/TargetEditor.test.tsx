@@ -44,6 +44,7 @@ beforeEach(() => {
   state.editor.editingTarget = '';
   state.editor.isDirty = false;
   state.editor.redoStack = [];
+  state.editor.selectionToken = 'selection-a';
   state.editor.currentSegment = { id: 'segment-a', project_id: 'project-a', file_id: 'file-a' };
   [
     state.editor.confirmSegment,
@@ -103,6 +104,18 @@ it('releases autocomplete acceptance after compositionend', async () => {
   expect(state.editor.setEditingTarget).toHaveBeenCalledTimes(1);
 });
 
+it('releases local shortcuts after composition loses and regains textarea focus', () => {
+  const view = render(<TargetEditor segment={segment} />);
+  const textarea = view.getByPlaceholderText('Enter translation...');
+  fireEvent.compositionStart(textarea);
+  fireEvent.blur(textarea);
+  fireEvent.focus(textarea);
+  const ordinaryLock = fireEvent.keyDown(textarea, { key: 'l', ctrlKey: true, cancelable: true });
+
+  expect(ordinaryLock).toBe(false);
+  expect(state.editor.lockSegment).toHaveBeenCalledTimes(1);
+});
+
 it('resets active composition ownership when a selection replacement reuses the editor', () => {
   const view = render(<TargetEditor segment={segment} />);
   fireEvent.compositionStart(view.getByPlaceholderText('Enter translation...'));
@@ -110,6 +123,16 @@ it('resets active composition ownership when a selection replacement reuses the 
   const nextSegment = { ...segment, id: 'segment-b' };
   state.editor.currentSegment = { id: 'segment-b', project_id: 'project-a', file_id: 'file-a' };
   view.rerender(<TargetEditor segment={nextSegment} />);
+  fireEvent.keyDown(view.getByPlaceholderText('Enter translation...'), { key: 'l', ctrlKey: true });
+
+  expect(state.editor.lockSegment).toHaveBeenCalledTimes(1);
+});
+
+it('resets active composition ownership when the same segment receives a new selection token', () => {
+  const view = render(<TargetEditor segment={segment} />);
+  fireEvent.compositionStart(view.getByPlaceholderText('Enter translation...'));
+  state.editor.selectionToken = 'selection-b';
+  view.rerender(<TargetEditor segment={segment} />);
   fireEvent.keyDown(view.getByPlaceholderText('Enter translation...'), { key: 'l', ctrlKey: true });
 
   expect(state.editor.lockSegment).toHaveBeenCalledTimes(1);

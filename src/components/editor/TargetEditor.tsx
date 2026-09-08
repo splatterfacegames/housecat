@@ -84,10 +84,10 @@ export function TargetEditor({ segment }: TargetEditorProps) {
   }, [segment.id]);
 
   // A keyed replacement can reuse this component while an IME is active.
-  // Clear that ownership before the new segment receives a keyboard event.
+  // Clear ownership before a new segment or selection receives a key event.
   useLayoutEffect(() => {
     setCompositionActive(false);
-  }, [segment.id]);
+  }, [segment.id, renderedSelectionToken]);
 
   // Push history only when the value differs from last pushed value
   const maybePushHistory = useCallback((previousValue: string, newValue: string) => {
@@ -433,6 +433,7 @@ export function TargetEditor({ segment }: TargetEditorProps) {
           onKeyDown={handleKeyDown}
           onCompositionStart={() => setCompositionActive(true)}
           onCompositionEnd={() => setCompositionActive(false)}
+          onBlur={() => setCompositionActive(false)}
           disabled={segment.locked}
           placeholder="Enter translation..."
           style={{
