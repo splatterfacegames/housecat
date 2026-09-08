@@ -55,6 +55,7 @@ def check(gates,mapping,cases,profiles,lock):
             need(g['primary_owner']=='L01',gid+' metric owner')
             need('95%' in g['observable_oracle'] and any(x.isdigit() for x in g['observable_oracle']),gid+' numerical uncertainty missing')
             need(g['action']==lock['protocol_controls'].get(gid),gid+' preregistered workload controls changed')
+            need(g['action'].startswith(lock.get('original_protocol_controls',{}).get(gid,'MISSING ORIGINAL CONTROL')),gid+' original protocol prefix removed')
         if g['gate_kind']=='implementation':need(bool(g['metric_gate_ids']),gid+' missing metric link')
         for m in filter(None,g['metric_gate_ids'].split(';')):need(m in byid and byid[m]['gate_kind']=='metric',gid+' invalid metric '+m)
         for d in g['gate_dependencies'].split(';'):need(d=='none' or d in byid,gid+' dangling prerequisite')
@@ -111,14 +112,19 @@ def check(gates,mapping,cases,profiles,lock):
     matrix('Q05',['adapter','variation_setup'],itertools.product(ROUTES,['tags','placeholders','numbers','punctuation','length']))
     matrix('Q09',['adapter','variation_setup'],itertools.product(ROUTES,['HTML','CSV','JSON']))
     matrix('G04',['adapter','variation_setup','expected_cardinality'],((r,f'{fmt} / concepts={n}',str(n)) for r,fmt,n in itertools.product(ROUTES,['TBX dialect unresolved','TSV UTF-8'],[1000,10000,100000])))
-    matrix('E08',['os','variation_setup'],itertools.product(OS,['Japanese IME / popup open','Japanese IME / popup closed']))
+    input_vectors=[('Japanese IME / popup open','日本語','',''),('Japanese IME / popup closed','日本語','',''),('RTL Arabic selection delete','A 42Z','1','11'),('RTL digits selection replace','Aمرحبا 24Z','12','14'),('combining grapheme backspace','AZ','1','4'),('ZWJ grapheme backspace','AZ','1','12')]
+    actual=Counter((c['os'],c['variation_setup'] if c['variation_setup'].startswith('Japanese IME') else c['variation_setup'].split(' / ')[0],c['expected_target'],c['replacement_start_utf8'],c['replacement_end_utf8']) for c in cases if c['gate_id']=='WF-E08')
+    need(actual==Counter((os,*v) for os,v in itertools.product(OS,input_vectors)),'E08 complete native input vector matrix changed')
+    for c in cases:
+        if c['gate_id']=='WF-E08' and not c['variation_setup'].startswith('Japanese IME'):
+            need('Undo restores' in c['variation_setup'] and 'Caret becomes1' in c['variation_setup'] or c['gate_id']=='WF-E08' and 'Undo restores' in c['variation_setup'] and ('caret becomes1' in c['variation_setup'] or 'caret becomes14' in c['variation_setup']), 'E08 exact post-edit/undo caret missing')
     for gid in ['T01','T02','T03']:matrix(gid,['corpus_size','adapter'],itertools.product(map(str,SIZES),ROUTES))
     matrix('T04',['adapter','variation_setup'],((r,f'{p} / {d}') for r,p,d in itertools.product(ROUTES+['shared service'],['master-restricted','client-restricted','project-allowed'],['absent','existing SENTINEL'])))
     for i in range(1,9):
         matrix(f'D{i:02d}',['edit_variation','variation_setup'],itertools.product(['no-op','translated-all','unsupported-preflight'],['selectable-text','scanned-raster'] if i==8 else ['native']))
     for gid in ['P02','P03']:matrix(gid,['edit_variation'],[(x,) for x in ['no-op','single-edit','translated-all']])
-    matrix('P04',['variation_setup'],[('target-language=ja',),('target-language=fr',)])
-    matrix('P05',['variation_setup','adapter'],itertools.product(['GLP','SDLPPX','multilingual-package'],ROUTES))
+    matrix('P04',['variation_setup','expected_target'],[('target-language=ja','<g id="1">弁を開く</g><x id="2"/>'),('target-language=fr','<g id="1">Ouvrir la vanne</g><x id="2"/>')])
+    matrix('P05',['variation_setup','adapter'],((f'{fmt} / {request} / {dest}',r) for fmt,r,request,dest in itertools.product(['GLP','SDLPPX','multilingual-package'],ROUTES,['allowed T/G','denied T/G/master-M'],['absent','existing SENTINEL'])))
     matrix('R03',['variation_setup'],[('retain translator',),('accept reviewer',)])
     matrix('U03',['applicability_id'],[('classic',),('anywhere',)])
     for mid in ['task-time','file-correctness','interoperability','resource-fidelity','installation','automation']:
@@ -134,6 +140,16 @@ def check(gates,mapping,cases,profiles,lock):
     matrix('M-cost',['cost_stratum','applicability_id'],[('desktop-only','pro'),('LAN-TM','server'),('local-MT','local-mt'),('consented-cloud-MT','cloud-mt'),('on-prem-browser','anywhere')])
     matrix('M-accessibility',['os','variation_setup'],((os,f'{s}% / {t} / {w} / {a}') for os,s,t,w,a in itertools.product(OS,[100,150,200],['light','dark'],['1024x768','dual1920x1080'],['keyboard','native-screen-reader'])))
     for token,gid,field in [('300ms','Q06','fixture_setup'),('a"+20×"あ','Q10','fixture_setup'),('Merely opening extracted XLIFF','P02','observable_oracle'),('Unsupported conversion cannot pass preservation until resolved','T03','observable_oracle'),('100000-source-word','M-cost','action'),('36 months','M-cost','action'),('Two independent reviewers','M-qa','action'),('Two linguists','M-terminology','action')]:need(token in byid.get('WF-'+gid,{}).get(field,''),gid+' lost concrete oracle/control '+token)
+    correction_controls={
+      'WF-P05':{'fixture_setup':['NO export, package-inclusion','resource_ids=[T,G,master-M]','SENTINEL (8 bytes)'],'action':['crafted resource_ids=[T,G,master-M]','as translator-P'],'observable_oracle':['permission-denied identifying master-M','unchanged directory listing','identical SHA256','no temp/partial artifacts','M hash unchanged']},
+      'WF-P04':{'fixture_setup':['full fr target=<g id="1">Ancienne vanne</g><x id="2"/>'],'observable_oracle':['<g id="1">Ouvrir la vanne</g><x id="2"/>','both b/A full tagged targets remain exactly at initial values']},
+      'WF-E08':{'fixture_setup':['Aمرحبا 42Z','AéZ','A👩‍💻Z'],'action':['never DOM/programmatic selection','Ctrl+Z on Windows/Linux or Cmd+Z on macOS'],'observable_oracle':['undo restores original bytes and stated caret/selection','including decomposed accent and ZWJ']},
+      'WF-M-recovery':{'action':['process-kill at controller-confirmed process exit','disk-full at first failed write receipt with injected ENOSPC','delayed-response at the controller timestamp','disconnect at controller-confirmed transport loss','Stop only after independent receipt/DB/artifact comparison','RECOVERY-PROBE from before to after','Timeout at600 seconds','unsuccessful rival recovery leaves the paired comparative speed claim unresolved'],'exceed_criterion':['Only complete successful paired recoveries']}}
+    for gid in ['WF-M-terminology','WF-M-qa']:
+        correction_controls[gid]={'action':['It stops only when an independent blinded adjudicator accepts the persisted final correction','explicitly accepts an unchanged clean negative','rejected corrections continue on the same clock','Fixed600-second per-unit timeout','Corpus totals include every clean negative and failed unit'],'match_criterion':['residual errors and introduced errors each must be no worse than rival','no introduced critical error'],'exceed_criterion':['residual errors and introduced errors each must be no worse than rival','same independently accepted final-correction/clean-negative timing and all error guards apply at the zero-FP ceiling']}
+    for gid,fields in correction_controls.items():
+        for field,tokens in fields.items():
+            for token in tokens:need(token in byid.get(gid,{}).get(field,''),gid+' missing independent-review control: '+token)
     need('20%' not in byid.get('WF-M-interoperability',{}).get('match_criterion',''),'match incorrectly requires timing gain')
     graph={};edges_by={}
     for g in gates:
@@ -218,5 +234,14 @@ def main():
         reject('weakened timed prerequisite',lambda x:edgechange(x,'file-correctness','interoperability',lambda es,e:e.update(required_state='matched')))
         reject('actual state cycle',lambda x:edgechange(x,'interoperability','file-correctness',lambda es,e:e.update(required_state='exceeded')))
         reject('wrong resource time subset',lambda x:edgechange(x,'resource-fidelity','task-time',lambda es,e:e.update(case_ids=[next(c['case_id'] for c in x[2] if c['gate_id']=='WF-M-task-time' and c['source_gate_id']=='WF-G03')])) )
+        for gid,field,token in [('P05','fixture_setup','NO export, package-inclusion'),('P05','action','crafted resource_ids=[T,G,master-M]'),('P05','observable_oracle','identical SHA256'),('P04','fixture_setup','Ancienne vanne'),('E08','observable_oracle','undo restores original bytes and stated caret/selection'),('M-terminology','exceed_criterion','residual errors and introduced errors each must be no worse than rival'),('M-qa','exceed_criterion','residual errors and introduced errors each must be no worse than rival'),('M-recovery','action','RECOVERY-PROBE from before to after'),('M-recovery','action','unsuccessful rival recovery leaves the paired comparative speed claim unresolved')]:
+            reject('removed review control '+gid+' '+token,lambda x,gid=gid,field=field,token=token:g(x,gid).update({field:g(x,gid)[field].replace(token,'REMOVED')}))
+        for gid in ['M-terminology','M-qa']:
+            def remove_stop(x,gid=gid):
+                row=g(x,gid);row['action']=row['action'].replace('It stops only when an independent blinded adjudicator accepts the persisted final correction','Stop at first save')
+                x[4]['protocol_controls'][row['gate_id']]=row['action']
+            reject('weakened adjudication stop despite amended lock '+gid,remove_stop)
+        reject('wrong French full target',lambda x:next(c for c in x[2] if c['gate_id']=='WF-P04' and c['variation_setup']=='target-language=fr').update(expected_target='Ouvrir la vanne'))
+        reject('wrong ZWJ byte range',lambda x:next(c for c in x[2] if c['gate_id']=='WF-E08' and c['variation_setup'].startswith('ZWJ')).update(replacement_end_utf8='5'))
     print(json.dumps(dict(validation='PASS: structural proposal only; independent semantics/dispatch and runtime acceptance pending',original_inventory_rows=424,original_wordfast_ids=len(data[4]['wordfast_inventory_ids']),gates_by_kind=dict(Counter(g['gate_kind'] for g in data[0])),cases=len(data[2]),profiles=len(data[3]),source_edges=len(data[1]),typed_edges=sum(len(json.loads(g['prerequisites_json'])) for g in data[0]),scope_obligations=[g['gate_id'] for g in data[0] if g['gate_kind']=='scope-resolution'],successful_observations=0,rejected_mutations=len(mutations),mutation_labels=mutations),ensure_ascii=False,indent=2))
 if __name__=='__main__':main()
