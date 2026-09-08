@@ -156,8 +156,15 @@ def check(gates,mapping,cases,profiles,lock):
     require(Counter((c['cost_stratum'],c['applicability_id']) for c in cohort('M-cost'))==Counter([('desktop-only','desktop'),('LAN-team','team-Git'),('local-MT','local-MT'),('consented-cloud-MT','cloud-MT')]),'M-cost deployment strata')
     require(Counter((c['applicability_id'],c['variation_setup']) for c in cohort('M-team'))==Counter(('team-'+v,f'{v} / users={u} / {r}') for v,u,r in itertools.product(['Git','SVN'],['2','5','25'],['project_save.tmx','writable glossary'])),'M-team protocol/user/resource matrix')
     require(Counter((c['applicability_id'],c['variation_setup']) for c in cohort('M-linguistic'))==product(['desktop','local-MT','cloud-MT'],['language='+p+'; heldout120' for p in ['en/fr','ja/en']]),'M-linguistic provider/language matrix')
-    recovery_boundaries={'S04':['before durable commit','after commit before receipt','after receipt'],'R02':['before durable commit','after commit before receipt','after receipt'],'T05':['before temp flush','after temp flush before atomic replace','after replace before receipt'],'H03':['before merge commit','after commit before client acknowledgment','after acknowledgment'],'O02':['before backup manifest commit','before destination replacement','after replacement before receipt'],'O01':['before migration commit','after commit before receipt','after receipt'],'A03':['before request receipt','before accepted-target commit','after commit before receipt']}
-    expected_recovery=Counter((src['case_id'],o,f,b) for src in cases if src['gate_id'][3:] in recovery_boundaries and (src['gate_id']!='OT-O01' or src['variation_setup']=='interrupted-upgrade') for o in OS if src['os'] not in OS or src['os']==o for f in ['crash','disk-full','disconnect','stale-response'] for b in recovery_boundaries[src['gate_id'][3:]])
+    recovery_boundaries={'S04':['before durable commit','after commit before receipt','after receipt'],'R02':['before durable commit','after commit before receipt','after receipt'],'T05':['before temp flush','after temp flush before atomic replace','after replace before receipt'],'H03':['before merge commit','after commit before client acknowledgment','after acknowledgment'],'O02':['before backup manifest commit','before destination replacement','after replacement before receipt'],'O01':['before migration commit','after commit before receipt','after receipt'],'A02':['before accepted-target commit','after accepted-target commit before receipt','after acceptance receipt'],'A03':[]}
+    outcomes={'cancel':('cancellation','cancelled'),'HTTP503':('failure','failed-HTTP503'),'malformed':('payload-rejection','rejected-malformed'),'stale-human-B':('stale-rejection','rejected-stale-revision1')}
+    def boundaries_for(src):
+        if src['gate_id']=='OT-A03':
+            kind=outcomes.get(src['variation_setup'].split(' / ')[0],('INVALID',))[0]
+            return [f'before {kind}-state commit',f'after {kind}-state commit before receipt',f'after {kind} receipt']
+        return recovery_boundaries[src['gate_id'][3:]]
+    def reachable(src,f,b):return f!='disk-full' or b.startswith('before ') or (src['gate_id']=='OT-T05' and b=='after temp flush before atomic replace')
+    expected_recovery=Counter((src['case_id'],o,f,b) for src in cases if src['gate_id'][3:] in recovery_boundaries and (src['gate_id']!='OT-O01' or src['variation_setup']=='interrupted-upgrade') for o in OS if src['os'] not in OS or src['os']==o for f in ['crash','disk-full','disconnect','stale-response'] for b in boundaries_for(src) if reachable(src,f,b))
     expected_privacy=Counter((src['case_id'],o) for src in cases if src['gate_id'] in ['OT-O04','OT-O02','OT-T07','OT-A02','OT-A03'] for o in OS if src['os'] not in OS or src['os']==o)
     actual_recovery=Counter();actual_privacy=Counter()
     for name in ['M-recovery','M-privacy']:
@@ -176,19 +183,26 @@ def check(gates,mapping,cases,profiles,lock):
                 if src['gate_id'] in ['OT-A02','OT-A03']:
                     require(d.get('provider') in ['Ollama-loopback','Ollama-controlled-LAN','DeepL-selected-cloud','OpenAI-selected-cloud'] and d['provider'] in src['variation_setup'],name+' missing exact provider')
             if name=='M-recovery':
-                require(all(d.get(k) for k in ['family','operation','fault','boundary','expected_state','detection_event','repair','stop']),name+' missing fault event/oracle')
+                require(all(d.get(k) for k in ['family','operation','fault','fault_target','boundary','expected_state','detection_event','repair','stop']),name+' missing fault event/oracle')
+                if src and src['gate_id']=='OT-A03':
+                    state=outcomes.get(src['variation_setup'].split(' / ')[0],('INVALID','INVALID'))[1]
+                    require(d.get('expected_state')==f'human-B at revision2 unchanged; q1 terminal state={state}; zero q1 target commits; replay outcome receipt only',name+' wrong terminal MT state')
+                    require('never issue provider retry or accept q1 target' in d.get('repair',''),name+' revives terminal MT request')
+                if d.get('fault')=='disk-full':require('still-pending' in d.get('fault_target',''),name+' no pending write for ENOSPC')
                 actual_recovery[(c['source_case_id'],c['os'],d.get('fault'),d.get('boundary'))]+=1
             else:
-                require(all(d.get(k) for k in ['job','capture_start','capture_stop','timing_start','timing_stop']),name+' missing capture/timing endpoint')
+                require(all(d.get(k) for k in ['job','egress_oracle','capture_start','capture_stop','timing_start','timing_stop']),name+' missing capture/timing endpoint')
+                if src and src['gate_id']=='OT-A03':require(d.get('egress_oracle')=='one explicitly consented initial q1 send; zero NEW sends after terminal q1 outcome; no q2 in this case',name+' initial versus post-cancel sends conflated')
                 actual_privacy[(c['source_case_id'],c['os'])]+=1
     require(actual_recovery==expected_recovery,'M-recovery exact workflow/OS/fault/boundary matrix')
     require(actual_privacy==expected_privacy,'M-privacy exact source-workflow/OS matrix')
     review_tokens={
-      'H04':{'fixture_setup':['commits r2','commits r3','at r4'],'observable_oracle':['K2 always retains r3','keep-current retains r4','accept-inverse restores r1','replay adds no second inverse']},
+      'H04':{'fixture_setup':['commits r2','commits r3','at r4'],'action':['overlap-keep-current drops only the durable keep-current decision/cancellation receipt','Keep-current executes zero inverse commits'],'observable_oracle':['K2 always retains r3','keep-current retains r4','accept-inverse restores r1','replay adds no second inverse','creates zero inverse commits before or after retry']},
       'H05':{'fixture_setup':['A has read/write/export','B read only','C nonmember has none'],'action':['O grants B write','expected r1'],'observable_oracle':['C read/write/export denied','existing SENTINEL hash unchanged','stale r1 write still conflicts','except separate rejected-attempt audit']},
       'M-team':{'action':['t0 is sender receipt of durable acknowledgment','t1 is first native render','no averaging recipients before quantile','visibility p95<=500ms']},
-      'M-recovery':{'action':['Original1000 cycles per OS retained:250 each','additionally30 reset cycles per explicit tuple','RECOVERY-PROBE target before→after','Fault definitions:'],'exceed_criterion':['unsuccessful rival recovery leaves comparative speed unresolved']},
-      'M-privacy':{'action':['Start capture before launching','each of3 fresh process-attributed captures','PRIVACY-PROBE before→after','Provider-only capture is not evidence']}}
+      'A03':{'action':['Explicitly consent to q1','without a new provider send or target acceptance','separately authorized fresh operation q2'],'observable_oracle':['human-B at revision2 unchanged','zero new sends after cancellation or terminal rejection']},
+      'M-recovery':{'action':['Original1000 cycles per OS retained:250 each','additionally30 reset cycles per explicit tuple','RECOVERY-PROBE target before→after','Fault definitions:','it never retroactively fails a committed write'],'exceed_criterion':['unsuccessful rival recovery leaves comparative speed unresolved']},
+      'M-privacy':{'action':['Start capture before launching','each of3 fresh process-attributed captures','PRIVACY-PROBE before→after','Provider-only capture is not evidence','Pre-send denial or withheld consent permits zero data sends','exactly one explicitly consented initial q1 send and zero NEW sends']}}
     for name in ['M-task-time','M-recovery']:
         review_tokens.setdefault(name,{})['aggregation_rule']=['all36 durations','never the12 operator medians','ceil(0.95*n)','Resample12 paired operator clusters10000','Preserve the original median analysis unchanged']
     for name in ['M-retrieval','M-latency']:
@@ -308,5 +322,18 @@ def main():
                 if field=='action':x[4]['metric_actions'][row['gate_id']]=row[field]
             reject('removed review control '+name+' '+token,remove_review_control)
         reject('latency bypasses retrieval quality',lambda x:change(x,'M-latency','M-retrieval',lambda es,e:es.remove(e)))
+        def mt_tuple_change(x,name,field,value):
+            row=next(c for c in x[2] if c['gate_id']=='OT-'+name and c['source_gate_id']=='OT-A03' and 'cancel' in c['variation_setup'])
+            data=json.loads(row['variation_setup']);data[field]=value;row['variation_setup']=json.dumps(data)
+        reject('post-send cancellation claims zero initial sends',lambda x:mt_tuple_change(x,'M-privacy','egress_oracle','zero ALL sends'))
+        reject('cancelled q1 reaches accepted-target commit',lambda x:mt_tuple_change(x,'M-recovery','boundary','before accepted-target commit'))
+        reject('terminal q1 overwrites human-B',lambda x:mt_tuple_change(x,'M-recovery','expected_state','B=Fermer la vanne. accepted from q1'))
+        reject('terminal q1 automatically retried',lambda x:mt_tuple_change(x,'M-recovery','repair','resend q1 until accepted'))
+        def postcommit_diskfull(x):
+            row=next(c for c in x[2] if c['gate_id']=='OT-M-recovery' and json.loads(c['variation_setup'])['fault']=='disk-full')
+            data=json.loads(row['variation_setup']);data['boundary']='after receipt';row['variation_setup']=json.dumps(data)
+        reject('ENOSPC retroactively fails committed write',postcommit_diskfull)
+        reject('keep-current drops nonexistent inverse receipt',lambda x:g(x,'H04').update(action=g(x,'H04')['action'].replace('overlap-keep-current drops only the durable keep-current decision/cancellation receipt','overlap-keep-current drops inverse commit receipt')))
+        reject('keep-current creates inverse commit',lambda x:g(x,'H04').update(observable_oracle=g(x,'H04')['observable_oracle'].replace('creates zero inverse commits before or after retry','creates one inverse commit')))
     print(json.dumps(dict(validation='PASS structural proposal only; independent semantic review and runtime evidence pending',original_inventory_rows=424,original_omegat_ids=38,gates_by_kind=dict(Counter(g['gate_kind'] for g in inputs[0])),declared_cases=len(inputs[2]),profiles=len(inputs[3]),source_map_edges=len(inputs[1]),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in inputs[0]),successful_observations=0,rejected_mutation_count=len(rejected),rejected_mutation_families=['source immutability/provenance','original38 IDs and full5 scenarios','concrete format/resource/spelling/RTL/Git/SVN/restore matrices','permission tuple replacement','metric gold/cost controls','typed states/subsets/cycles']),indent=2))
 if __name__=='__main__':main()
