@@ -3,7 +3,7 @@ import { createHousecatWindowHost, isSecondaryHostRoute, type HousecatWindowHost
 import { createEditorSession, createTauriEditorSessionTransport, type EditorIntent, type EditorSelection, type EditorSelectionIds, type EditorSessionTransport } from './editorSession';
 import { registerEditorAuthority, type EditorAuthority } from './editorAuthority';
 import { registerBeforeProjectTransition, useProjectStore, type ProjectTransition } from '../stores/projectStore';
-import { registerEditorNativeBindingProvider, settleEditorWrites, useEditorStore } from '../stores/editorStore';
+import { registerEditorNativeBindingProvider, settleEditorCloseWrites, settleEditorWrites, useEditorStore } from '../stores/editorStore';
 import type { EditorNativeBindingProvider } from '../stores/editorStore';
 import type { NativeWindowHostBinding } from '../types/batchOperation';
 import { segmentApi } from './api';
@@ -19,6 +19,7 @@ export interface NativeWorkspaceDomain {
   refreshCommitted(): Promise<void>;
   executeIntent(intent: EditorIntent, expected: EditorSelection, current: () => boolean): Promise<void>;
   flushDraft(): Promise<boolean>;
+  flushForClose(): Promise<boolean>;
   isDirty(): boolean;
   registerBeforeTransition(callback: (transition: ProjectTransition) => Promise<void>): () => void;
   registerAuthority(authority: EditorAuthority): () => void;
@@ -140,6 +141,8 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     // the normal case.
     flushDraft: async () => await settleEditorWrites() &&
       (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
+    flushForClose: async () => await settleEditorCloseWrites() &&
+      (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
     isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
     registerNativeBindingProvider: registerEditorNativeBindingProvider,
@@ -197,6 +200,8 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   let closing: Promise<void> | null = null;
   let loggingOut: Promise<void> | null = null;
   let closeRequested = false;
+  let closeRecoveryDrain = false;
+  let closeRelease = false;
   let retrying: Promise<void> | null = null;
   let recoveryEpoch = 0;
   let recoveryAttempt: { epoch: number; promise: Promise<void> } | null = null;
@@ -230,13 +235,20 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
     connectProject: projectId => domain.connectProject(projectId),
     isDraftDirty: () => domain.isDirty(),
     async flushDraft() {
+      if (closeRecoveryDrain) throw new Error('Native workspace is closing');
       if (!hydrated) {
+        if (closeRelease) return domain.flushForClose();
         if (closeRequested && !domain.isDirty()) return true;
         throw new Error(closeRequested ? 'Save or recover the current draft before closing' : 'Native workspace is still hydrating');
       }
+      if (closeRelease) {
+        const saved = await domain.flushForClose();
+        if (saved && !domain.isDirty() && connected()) await editorSession?.publishSelection();
+        return saved;
+      }
       if (!owns()) return !domain.isDirty();
       const saved = await domain.flushDraft();
-      if (saved && !domain.isDirty()) await editorSession?.publishSelection();
+      if (saved && !domain.isDirty() && connected()) await editorSession?.publishSelection();
       return saved;
     },
   });
@@ -538,20 +550,46 @@ export function createNativeWorkspace(options: NativeWorkspaceOptions) {
   function requestClose(): Promise<void> {
     if (loggingOut) return Promise.reject(new Error('Account logout is still pending'));
     if (closing) return closing;
+    const activeRecovery = recoveryAttempt?.promise ?? null;
+    let restartInterruptedRecovery = false;
     closeRequested = true;
+    closeRecoveryDrain = true;
     invalidateRecoveryAttempt();
     closing = (async () => {
+      await activeRecovery?.catch(() => {});
+      if (disposed) return;
+      closeRecoveryDrain = false;
+      closeRelease = true;
       const host = boundHost;
-      if (host?.identity.secondary && coordinator.getState().ready && hydrated) await coordinator.returnToMain();
-      else {
-        if (host && !host.identity.secondary) await coordinator.endSessionForClose();
-        else if (domain.isDirty()) throw new Error('Save or recover the current draft before closing');
-        await options.destroyWindow();
+      try {
+        if (host?.identity.secondary && coordinator.getState().ready && hydrated) await coordinator.returnToMain();
+        else {
+          if (host && !host.identity.secondary) await coordinator.endSessionForClose();
+          else if (!await domain.flushForClose() || domain.isDirty()) {
+            throw new Error('Save or recover the current draft before closing');
+          }
+          await options.destroyWindow();
+        }
+      } finally {
+        closeRelease = false;
       }
       dispose();
     })();
     publish();
-    return closing.catch(error => { fail(error); throw error; }).finally(() => { closing = null; closeRequested = false; publish(); });
+    return closing.catch(error => {
+      restartInterruptedRecovery = Boolean(activeRecovery);
+      fail(error);
+      throw error;
+    }).finally(() => {
+      closing = null;
+      closeRequested = false;
+      closeRecoveryDrain = false;
+      closeRelease = false;
+      publish();
+      if (restartInterruptedRecovery && !disposed && accepted() && owns()) {
+        void recoverOwnedWorkspace().catch(() => {});
+      }
+    });
   }
   function requestLogout(finishLogout: () => void): Promise<void> {
     if (loggingOut) return loggingOut;

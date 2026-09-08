@@ -77,8 +77,7 @@ function trackConfirmation(task: () => Promise<void>): Promise<void> {
   return pendingWrites.track(task());
 }
 
-/** A native handoff must include accepted writes even when the buffer is clean. */
-export async function settleEditorWrites(): Promise<boolean> {
+async function settleEditorWritesForRelease(allowDurableRecoveryBlock: boolean): Promise<boolean> {
   const waited = pendingWrites.pendingCount > 0;
   if (!await pendingWrites.settle()) return false;
   const state = useEditorStore.getState();
@@ -87,7 +86,22 @@ export async function settleEditorWrites(): Promise<boolean> {
       state.pendingUndoOperation?.uncertain,
   );
   const recoveryBlocks = state.batchRecovery.phase === 'recovering' || state.batchRecovery.phase === 'blocked';
-  return !hasUncertainBatch && !recoveryBlocks && !state.committedConflict && !(waited && state.error);
+  return !hasUncertainBatch && (allowDurableRecoveryBlock || !recoveryBlocks) &&
+    !state.committedConflict && !(waited && state.error);
+}
+
+/** A native handoff must include accepted writes even when the buffer is clean. */
+export async function settleEditorWrites(): Promise<boolean> {
+  return settleEditorWritesForRelease(false);
+}
+
+/**
+ * A window may close over a durable recovery blocker because the SQLite
+ * ledger survives the process. Local uncertain request identity, accepted
+ * writes and draft conflicts remain process-owned and must not be discarded.
+ */
+export async function settleEditorCloseWrites(): Promise<boolean> {
+  return settleEditorWritesForRelease(true);
 }
 // Only acknowledgements from this queue may advance a queued draft's base.
 // Reading the latest server row here would hide concurrent external edits.

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
 import type { EditorSessionMessage, EditorSessionTransport } from './editorSession';
 import { createNativeWorkspace, createStoreNativeWorkspaceDomain,
@@ -33,7 +33,7 @@ function fixture(secondary = false, owns = true) {
     connectProject: vi.fn(async id => { snapshot = { ...snapshot, projectId: id }; }),
     hydrateSelection: vi.fn(async () => {}), refreshCommitted: vi.fn(async () => {}), executeIntent: vi.fn(async () => {}),
     recoverBatchOperations: vi.fn(async () => {}),
-    flushDraft: vi.fn(async () => true), isDirty: () => false,
+    flushDraft: vi.fn(async () => true), flushForClose: vi.fn(async () => true), isDirty: () => false,
     registerBeforeTransition: vi.fn(() => () => {}), registerAuthority: vi.fn(() => () => {}),
     registerNativeBindingProvider: vi.fn(() => () => {}),
   };
@@ -267,6 +267,121 @@ describe('native workspace runtime', () => {
     f.runtime.dispose();
   });
 
+  it('closes a clean main window whose only blocker is durable recovery', async () => {
+    const f = fixture();
+    vi.mocked(f.domain.recoverBatchOperations).mockRejectedValueOnce(new Error('unsupported durable operation'));
+    vi.mocked(f.domain.flushDraft).mockResolvedValue(false);
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    expect(f.runtime.getState()).toMatchObject({ acceptedWorkspace: true, writableWorkspace: false });
+
+    await f.runtime.requestClose();
+
+    expect(f.domain.flushForClose).toHaveBeenCalledOnce();
+    expect(f.domain.flushDraft).not.toHaveBeenCalled();
+    expect(f.host.endSession).toHaveBeenCalledOnce();
+    expect(f.destroyWindow).toHaveBeenCalledOnce();
+    f.runtime.dispose();
+  });
+
+  it('drains the captured recovery call and refuses concurrent host handoff before close release', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementationOnce(() => recovered.promise);
+    await f.runtime.start();
+    const accepting = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+
+    const closing = f.runtime.requestClose();
+    await expect(f.runtime.getState().host!.detachPanel('housecat.workspace')).rejects.toThrow('closing');
+    expect(f.host.endSession).not.toHaveBeenCalled();
+    expect(f.destroyWindow).not.toHaveBeenCalled();
+    expect(f.domain.flushForClose).not.toHaveBeenCalled();
+
+    recovered.resolve();
+    await accepting;
+    await closing;
+
+    expect(f.domain.flushForClose).toHaveBeenCalledOnce();
+    expect(f.host.endSession).toHaveBeenCalledOnce();
+    expect(f.destroyWindow).toHaveBeenCalledOnce();
+    f.runtime.dispose();
+  });
+
+  it('resets close-only settlement after a refused close', async () => {
+    const f = fixture();
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    vi.mocked(f.domain.flushForClose).mockResolvedValueOnce(false);
+
+    await expect(f.runtime.requestClose()).rejects.toThrow('draft');
+    expect(f.host.endSession).not.toHaveBeenCalled();
+    expect(f.destroyWindow).not.toHaveBeenCalled();
+
+    await f.runtime.detachPanel('housecat.workspace');
+    expect(f.domain.flushDraft).toHaveBeenCalledOnce();
+    expect(f.domain.flushForClose).toHaveBeenCalledOnce();
+    expect(f.host.detachPanel).toHaveBeenCalledOnce();
+    f.runtime.dispose();
+  });
+
+  it('checks close settlement for a hydrated nonowner before releasing its main host', async () => {
+    const f = fixture();
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    f.own(false);
+    vi.mocked(f.domain.flushForClose).mockResolvedValueOnce(false);
+
+    await expect(f.runtime.requestClose()).rejects.toThrow('draft');
+
+    expect(f.domain.flushForClose).toHaveBeenCalledOnce();
+    expect(f.host.endSession).not.toHaveBeenCalled();
+    expect(f.destroyWindow).not.toHaveBeenCalled();
+    f.runtime.dispose();
+  });
+
+  it('does not lend close-only settlement to concurrent detach or project transition calls', async () => {
+    const f = fixture();
+    await f.runtime.start();
+    await f.runtime.acknowledgeReady();
+    const closeFlushed = deferred<boolean>();
+    vi.mocked(f.domain.flushForClose).mockImplementationOnce(() => closeFlushed.promise);
+
+    const closing = f.runtime.requestClose();
+    await vi.waitFor(() => expect(f.domain.flushForClose).toHaveBeenCalledOnce());
+    const transition = vi.mocked(f.domain.registerBeforeTransition).mock.calls[0]![0];
+    await expect(f.runtime.getState().host!.detachPanel('housecat.workspace')).rejects.toThrow('ready');
+    await expect(transition({ fromProjectId: 'p1', toProjectId: 'p2', kind: 'open' })).rejects.toThrow('ready');
+    expect(f.domain.flushDraft).not.toHaveBeenCalled();
+    expect(f.host.detachPanel).not.toHaveBeenCalled();
+
+    closeFlushed.resolve(true);
+    await closing;
+    expect(f.host.endSession).toHaveBeenCalledOnce();
+    expect(f.destroyWindow).toHaveBeenCalledOnce();
+    f.runtime.dispose();
+  });
+
+  it('restarts an interrupted recovery when native children refuse the close release', async () => {
+    const f = fixture();
+    const recovered = deferred<void>();
+    vi.mocked(f.domain.recoverBatchOperations).mockImplementationOnce(() => recovered.promise);
+    vi.mocked(f.host.endSession).mockRejectedValueOnce(new Error('children remain'));
+    await f.runtime.start();
+    const accepting = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+
+    const closing = f.runtime.requestClose();
+    recovered.resolve();
+    await accepting;
+    await expect(closing).rejects.toThrow('children remain');
+
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
+    expect(f.destroyWindow).not.toHaveBeenCalled();
+    f.runtime.dispose();
+  });
+
   it('installs listeners and hydrates committed rows before accepting rendered ownership', async () => {
     const f = fixture(); const hydrated = deferred<void>(); vi.mocked(f.domain.hydrateSelection).mockImplementation(() => hydrated.promise);
     const started = f.runtime.start();
@@ -460,6 +575,20 @@ it('closes an unaccepted secondary after selection transport startup fails', asy
   expect(f.host.acceptPanels).not.toHaveBeenCalled(); expect(f.host.dispose).toHaveBeenCalledOnce();
 });
 
+it('preserves local uncertain state when an unaccepted secondary asks to close', async () => {
+  const f = fixture(true, false);
+  vi.mocked(f.transport.listen).mockRejectedValueOnce(new Error('listener failed'));
+  vi.mocked(f.domain.flushForClose).mockResolvedValueOnce(false);
+  await expect(f.runtime.start()).rejects.toThrow('listener failed');
+
+  await expect(f.runtime.requestClose()).rejects.toThrow('Save or recover');
+
+  expect(f.domain.flushForClose).toHaveBeenCalledOnce();
+  expect(f.destroyWindow).not.toHaveBeenCalled();
+  expect(f.host.returnToMain).not.toHaveBeenCalled();
+  f.runtime.dispose();
+});
+
 it('retries a failed pending-destination selection request without replaying editor intents', async () => {
   const f = fixture(true, false); vi.mocked(f.transport.send).mockImplementation(() => { throw new Error('transport unavailable'); });
   await expect(f.runtime.start()).rejects.toThrow('transport unavailable');
@@ -518,6 +647,17 @@ it('rejects secondary account logout without abandoning its session', async () =
 });
 
 describe('the real store-backed domain', () => {
+  afterEach(() => {
+    useEditorStore.setState({
+      isDirty: false,
+      committedConflict: null,
+      pendingPropagationOperation: null,
+      pendingGridPropagationOperation: null,
+      pendingUndoOperation: null,
+      batchRecovery: { phase: 'idle' },
+    });
+  });
+
   it('can select an empty file from a clean editor', async () => {
     vi.restoreAllMocks();
     const domain = createStoreNativeWorkspaceDomain();
@@ -544,6 +684,48 @@ describe('the real store-backed domain', () => {
 
     await expect(domain.flushDraft()).resolves.toBe(true);
     expect(saveSegment).not.toHaveBeenCalled();
+  });
+
+  it('uses a separate close settlement path for a clean durable recovery blocker', async () => {
+    const domain = createStoreNativeWorkspaceDomain();
+    const saveSegment = vi.spyOn(useEditorStore.getState(), 'saveSegment');
+    useEditorStore.setState({
+      isDirty: false,
+      committedConflict: null,
+      pendingPropagationOperation: null,
+      pendingGridPropagationOperation: null,
+      pendingUndoOperation: null,
+      batchRecovery: {
+        phase: 'blocked', projectId: '10000000-0000-4000-8000-000000000001', projectSessionToken: 1,
+        reason: 'unsupported', message: 'A compatible version is required.',
+        operation: {
+          operationId: '40000000-0000-4000-8000-000000000001', kind: 'future_batch', requestSchema: 2,
+        },
+      },
+    });
+
+    await expect(domain.flushDraft()).resolves.toBe(false);
+    await expect(domain.flushForClose()).resolves.toBe(true);
+    expect(saveSegment).not.toHaveBeenCalled();
+  });
+
+  it('does not discard a dirty draft through close settlement', async () => {
+    const domain = createStoreNativeWorkspaceDomain();
+    useEditorStore.setState({
+      isDirty: true,
+      committedConflict: null,
+      pendingPropagationOperation: null,
+      pendingGridPropagationOperation: null,
+      pendingUndoOperation: null,
+      batchRecovery: {
+        phase: 'blocked', projectId: '10000000-0000-4000-8000-000000000001', projectSessionToken: 1,
+        reason: 'malformed', message: 'Stored recovery data is malformed.',
+      },
+    });
+    const saveSegment = vi.spyOn(useEditorStore.getState(), 'saveSegment').mockResolvedValue(false);
+
+    await expect(domain.flushForClose()).resolves.toBe(false);
+    expect(saveSegment).toHaveBeenCalledOnce();
   });
 
   it('still requires a dirty editor to save successfully', async () => {

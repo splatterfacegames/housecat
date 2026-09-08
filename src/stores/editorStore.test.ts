@@ -6,7 +6,7 @@ import { projectApi, segmentApi, SegmentRevisionConflict } from '../lib/api';
 import { batchEditApi } from '../lib/batchEditApi';
 import type { BatchEditOutcome, BatchEditReceipt, BatchRecoveryState, BatchSegmentEditRequest, GridPropagationRequest, RecoverableBatchRequest, RecoveredPropagation, SegmentChangeReceipt, UndoSegmentBatchRequest } from '../types/batchOperation';
 import type { SegmentSnapshot } from '../types/operation';
-import { registerEditorNativeBindingProvider, settleEditorWrites, useEditorStore } from './editorStore';
+import { registerEditorNativeBindingProvider, settleEditorCloseWrites, settleEditorWrites, useEditorStore } from './editorStore';
 import { useSettingsStore } from './settingsStore';
 import { useProjectStore } from './projectStore';
 import { useTmStore } from './tmStore';
@@ -4239,5 +4239,72 @@ describe('editor store', () => {
     useEditorStore.setState({ batchRecovery: { phase: 'blocked', projectId: RECOVERY_PROJECT,
       projectSessionToken: 1, reason: 'unavailable', message: 'offline' } });
     await expect(settleEditorWrites()).resolves.toBe(false);
+  });
+
+  it('allows close settlement over durable recovery blockers without weakening handoff settlement', async () => {
+    useEditorStore.setState({ batchRecovery: {
+      phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+      reason: 'unsupported', message: 'A compatible version is required.',
+      operation: { operationId: RECOVERY_OPERATION, kind: 'future_batch', requestSchema: 2 },
+    } });
+
+    await expect(settleEditorWrites()).resolves.toBe(false);
+    await expect(settleEditorCloseWrites()).resolves.toBe(true);
+
+    useEditorStore.setState({ batchRecovery: {
+      phase: 'recovering', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+    } });
+    await expect(settleEditorWrites()).resolves.toBe(false);
+    await expect(settleEditorCloseWrites()).resolves.toBe(true);
+  });
+
+  it.each([
+    ['direct', { pendingPropagationOperation: { uncertain: true } }],
+    ['grid', { pendingGridPropagationOperation: { phase: 'uncertain' } }],
+    ['undo', { pendingUndoOperation: { uncertain: true } }],
+  ])('refuses close settlement when a local uncertain %s request would be lost', async (_name, pending) => {
+    useEditorStore.setState({
+      batchRecovery: {
+        phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+        reason: 'reconciliation', message: 'The result could not be reconciled.',
+      },
+      ...pending,
+    } as never);
+
+    await expect(settleEditorCloseWrites()).resolves.toBe(false);
+  });
+
+  it('refuses close settlement when a committed conflict would be discarded', async () => {
+    useEditorStore.setState({
+      batchRecovery: {
+        phase: 'blocked', projectId: RECOVERY_PROJECT, projectSessionToken: 1,
+        reason: 'malformed', message: 'Stored recovery data is malformed.',
+      },
+      committedConflict: 'The committed segment changed under this draft.',
+    });
+
+    await expect(settleEditorCloseWrites()).resolves.toBe(false);
+  });
+
+  it('waits for an accepted write and refuses close when that write reports an error', async () => {
+    const segment = seg('s1');
+    useProjectStore.setState({
+      currentProject: { id: 'p' } as never,
+      currentFile: { id: 'f', project_id: 'p' } as never,
+    });
+    useEditorStore.setState({
+      segments: [segment], filteredSegments: [segment], currentSegment: segment,
+      editingTarget: 'unsaved', isDirty: true, error: null,
+    });
+    let failWrite!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'updateTarget').mockImplementationOnce(() => new Promise((_, reject) => { failWrite = reject; }));
+
+    const saving = useEditorStore.getState().saveSegment();
+    const closing = settleEditorCloseWrites();
+    await vi.waitFor(() => expect(segmentApi.updateTarget).toHaveBeenCalledOnce());
+    failWrite(new Error('disk unavailable'));
+
+    await expect(saving).resolves.toBe(false);
+    await expect(closing).resolves.toBe(false);
   });
 });
