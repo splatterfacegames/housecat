@@ -288,6 +288,59 @@ fn full_fold_spans_are_original_utf8_and_atom_splits_do_not_match() {
 }
 
 #[test]
+fn deterministic_generated_unicode_projection_corpus_preserves_original_spans() {
+    // This is a bounded, deterministic corpus of normalization and full-fold equivalences. It
+    // exercises the runtime atom-vs-whole projection guard; it is not a claim of exhaustive
+    // Unicode conformance.
+    let forms = [
+        ("café", "Cafe\u{301}"),
+        ("Å", "A\u{30A}"),
+        ("à\u{315}", "a\u{315}\u{300}"),
+        ("strasse", "Straße"),
+        ("i\u{307}stanbul", "İstanbul"),
+        ("σ", "Σ"),
+        ("k", "K"),
+    ];
+    for (form_index, &(term, original_form)) in forms.iter().enumerate() {
+        for prefix in ["", "😀 ", "prefix "] {
+            for suffix in ["", ".", " 😀"] {
+                let source = format!("{prefix}{original_form}{suffix}");
+                let result = recognize(
+                    vec![entry((700 + form_index) as u128, term, "target")],
+                    &source,
+                    None,
+                    "en",
+                    "en",
+                );
+                assert_eq!(
+                    result.source_hits.len(),
+                    1,
+                    "term={term:?}, original={original_form:?}, source={source:?}"
+                );
+                let hit = &result.source_hits[0];
+                assert_eq!(
+                    &source[hit.span.start..hit.span.end],
+                    original_form,
+                    "term={term:?}, source={source:?}"
+                );
+                assert_eq!(hit.matched_text, original_form);
+                assert_eq!(
+                    [
+                        utf16_offset(&source, hit.span.start),
+                        utf16_offset(&source, hit.span.end)
+                    ],
+                    [
+                        prefix.encode_utf16().count(),
+                        prefix.encode_utf16().count() + original_form.encode_utf16().count()
+                    ],
+                    "term={term:?}, source={source:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn validation_excludes_unapproved_but_rejects_approved_empty_and_duplicates() {
     let mut excluded = entry(5, "", "");
     excluded.status = TermStatus::Pending;
