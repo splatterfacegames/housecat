@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use icu_casemap::CaseMapper;
+use icu_locale_core::Locale;
 use icu_normalizer::ComposingNormalizer;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use icu_properties::script::ScriptWithExtensions;
@@ -229,10 +230,14 @@ impl TerminologyRecognizer {
 }
 
 fn parse_locale(side: &'static str, value: &str) -> Result<LanguageCode, RecognitionError> {
-    LanguageCode::new(value).map_err(|_| RecognitionError::InvalidLocale {
-        side,
-        value: value.to_owned(),
-    })
+    // ICU4X validates and canonicalizes the Unicode locale identifier grammar. This deliberately
+    // does not claim universal RFC 5646 registry or grandfathered/extlang validation.
+    let locale =
+        Locale::try_from_str(value.trim()).map_err(|_| RecognitionError::InvalidLocale {
+            side,
+            value: value.to_owned(),
+        })?;
+    Ok(LanguageCode::new_unchecked(&locale.to_string()))
 }
 
 fn find_source_hits(
@@ -341,16 +346,20 @@ fn exact_boundary(
     span: &TextSpan,
 ) -> Result<bool, RecognitionError> {
     let japanese = locale.primary().eq_ignore_ascii_case("ja");
-    let identifier_boundary = identifier_boundary_profile(term);
     let has_japanese = has_japanese_script(term);
+    let identifier_boundary = identifier_boundary_profile(term, has_japanese);
     if japanese && has_japanese {
         if !japanese_token_boundaries(input.original, span)? {
             return Ok(false);
         }
-        return Ok(identifier_boundary.matches(input.original, span));
+        return Ok(
+            identifier_boundary.map_or(true, |profile| profile.matches(input.original, span))
+        );
     }
-    if japanese && identifier_boundary.requires_any() {
-        return Ok(identifier_boundary.matches(input.original, span));
+    if japanese {
+        if let Some(profile) = identifier_boundary {
+            return Ok(profile.matches(input.original, span));
+        }
     }
     Ok(generic_boundary(input.original, span))
 }
@@ -384,36 +393,134 @@ fn is_word(ch: char) -> bool {
 }
 
 struct IdentifierBoundaryProfile {
-    start: bool,
-    end: bool,
+    start: Option<IdentifierEndpoint>,
+    end: Option<IdentifierEndpoint>,
 }
 impl IdentifierBoundaryProfile {
-    fn requires_any(&self) -> bool {
-        self.start || self.end
-    }
-
     fn matches(&self, text: &str, span: &TextSpan) -> bool {
-        (!self.start
-            || !text[..span.start]
-                .chars()
+        self.start.map_or(true, |endpoint| {
+            !text[..span.start]
+                .graphemes(true)
                 .next_back()
-                .is_some_and(is_identifier_continuation))
-            && (!self.end
-                || !text[span.end..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_identifier_continuation))
+                .is_some_and(|grapheme| endpoint.continues_grapheme(grapheme))
+        }) && self.end.map_or(true, |endpoint| {
+            !text[span.end..]
+                .graphemes(true)
+                .next()
+                .is_some_and(|grapheme| endpoint.continues_grapheme(grapheme))
+        })
     }
 }
 
-fn identifier_boundary_profile(text: &str) -> IdentifierBoundaryProfile {
-    IdentifierBoundaryProfile {
-        start: text.chars().next().is_some_and(is_identifier_continuation),
-        end: text
-            .chars()
-            .next_back()
-            .is_some_and(is_identifier_continuation),
+#[derive(Clone, Copy, Default)]
+struct IdentifierScripts {
+    latin: bool,
+    cyrillic: bool,
+    greek: bool,
+}
+impl IdentifierScripts {
+    fn all() -> Self {
+        Self {
+            latin: true,
+            cyrillic: true,
+            greek: true,
+        }
     }
+
+    fn is_empty(self) -> bool {
+        !self.latin && !self.cyrillic && !self.greek
+    }
+
+    fn for_char(ch: char) -> Self {
+        let swe = ScriptWithExtensions::new();
+        Self {
+            latin: swe.has_script(ch, Script::Latin),
+            cyrillic: swe.has_script(ch, Script::Cyrillic),
+            greek: swe.has_script(ch, Script::Greek),
+        }
+    }
+
+    fn continues(self, ch: char) -> bool {
+        let scripts = Self::for_char(ch);
+        (self.latin && scripts.latin)
+            || (self.cyrillic && scripts.cyrillic)
+            || (self.greek && scripts.greek)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IdentifierEndpoint {
+    scripts: IdentifierScripts,
+}
+impl IdentifierEndpoint {
+    fn continues_grapheme(self, grapheme: &str) -> bool {
+        grapheme
+            .chars()
+            .any(|ch| is_number_or_underscore(ch) || self.scripts.continues(ch))
+    }
+}
+
+fn identifier_boundary_profile(
+    text: &str,
+    has_japanese: bool,
+) -> Option<IdentifierBoundaryProfile> {
+    if !has_japanese && !text.chars().all(is_identifier_component) {
+        return None;
+    }
+    let text_scripts = text
+        .chars()
+        .fold(IdentifierScripts::default(), |mut all, ch| {
+            let scripts = IdentifierScripts::for_char(ch);
+            all.latin |= scripts.latin;
+            all.cyrillic |= scripts.cyrillic;
+            all.greek |= scripts.greek;
+            all
+        });
+    Some(IdentifierBoundaryProfile {
+        start: identifier_endpoint(text, true, text_scripts),
+        end: identifier_endpoint(text, false, text_scripts),
+    })
+}
+
+fn identifier_endpoint(
+    text: &str,
+    from_start: bool,
+    text_scripts: IdentifierScripts,
+) -> Option<IdentifierEndpoint> {
+    let chars: Vec<_> = if from_start {
+        text.chars().collect()
+    } else {
+        text.chars().rev().collect()
+    };
+    let endpoint = *chars.first()?;
+    if !is_identifier_component(endpoint) {
+        return None;
+    }
+    let scripts = if is_mark(endpoint) {
+        chars
+            .iter()
+            .copied()
+            .skip(1)
+            .find_map(|ch| {
+                let scripts = IdentifierScripts::for_char(ch);
+                (!scripts.is_empty()).then_some(scripts)
+            })
+            .unwrap_or(text_scripts)
+    } else {
+        let endpoint_scripts = IdentifierScripts::for_char(endpoint);
+        if endpoint_scripts.is_empty() {
+            // A standalone numeric/underscore identifier has no script of its own. It treats all
+            // supported identifier scripts as continuations, while Japanese remains a delimiter.
+            if text_scripts.is_empty() {
+                IdentifierScripts::all()
+            } else {
+                text_scripts
+            }
+        } else {
+            endpoint_scripts
+        }
+    };
+    Some(IdentifierEndpoint { scripts })
 }
 
 fn has_japanese_script(text: &str) -> bool {
@@ -424,15 +531,17 @@ fn has_japanese_script(text: &str) -> bool {
             || swe.has_script(c, Script::Katakana)
     })
 }
-fn is_identifier_continuation(ch: char) -> bool {
-    let swe = ScriptWithExtensions::new();
+fn is_identifier_component(ch: char) -> bool {
+    is_number_or_underscore(ch) || is_mark(ch) || !IdentifierScripts::for_char(ch).is_empty()
+}
+
+fn is_number_or_underscore(ch: char) -> bool {
+    ch.is_numeric() || ch == '_'
+}
+
+fn is_mark(ch: char) -> bool {
     let general_category = CodePointMapData::<GeneralCategory>::new();
-    ch.is_numeric()
-        || ch == '_'
-        || GeneralCategoryGroup::Mark.contains(general_category.get(ch))
-        || swe.has_script(ch, Script::Latin)
-        || swe.has_script(ch, Script::Cyrillic)
-        || swe.has_script(ch, Script::Greek)
+    GeneralCategoryGroup::Mark.contains(general_category.get(ch))
 }
 
 struct JapaneseTokenizer {
@@ -458,8 +567,38 @@ fn japanese_token_boundaries(text: &str, span: &TextSpan) -> Result<bool, Recogn
         .segmenter
         .segment(Cow::Borrowed(text))
         .map_err(|error| RecognitionError::JapaneseTokenization(error.to_string()))?;
-    Ok(tokens.iter().any(|token| token.byte_start == span.start)
-        && tokens.iter().any(|token| token.byte_end == span.end))
+    let token_spans = validate_japanese_token_spans(
+        text,
+        tokens
+            .iter()
+            .map(|token| (token.byte_start, token.byte_end, token.surface.as_ref())),
+    )?;
+    Ok(token_spans.iter().any(|token| token.start == span.start)
+        && token_spans.iter().any(|token| token.end == span.end))
+}
+
+fn validate_japanese_token_spans<'a>(
+    text: &str,
+    tokens: impl IntoIterator<Item = (usize, usize, &'a str)>,
+) -> Result<Vec<TextSpan>, RecognitionError> {
+    let mut spans = Vec::new();
+    let mut previous_end = 0;
+    for (start, end, surface) in tokens {
+        if start >= end
+            || end > text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+            || start < previous_end
+            || text[start..end] != surface
+        {
+            return Err(RecognitionError::JapaneseTokenization(
+                "token offsets or surface are inconsistent with the source text".to_owned(),
+            ));
+        }
+        previous_end = end;
+        spans.push(TextSpan { start, end });
+    }
+    Ok(spans)
 }
 
 struct Atom {

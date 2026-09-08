@@ -133,6 +133,33 @@ fn japanese_locale_matching_is_case_insensitive_for_identifier_boundaries() {
 }
 
 #[test]
+fn locale_parser_uses_icu_grammar_and_canonicalization() {
+    for (input, canonical) in [
+        ("en", "en"),
+        ("ja", "ja"),
+        ("JA-JP", "ja-JP"),
+        ("zh-Hans", "zh-Hans"),
+        ("sr-Latn-RS", "sr-Latn-RS"),
+        ("ja-u-ca-japanese", "ja-u-ca-japanese"),
+        ("ja-x-private", "ja-x-private"),
+    ] {
+        assert_eq!(
+            super::terminology::parse_locale("source", input)
+                .unwrap()
+                .as_str(),
+            canonical,
+            "{input}"
+        );
+    }
+    for invalid in ["ja-x", "ja-US-JP", "ja-u-", "ja-x-", "ja--JP"] {
+        assert!(matches!(
+            super::terminology::parse_locale("source", invalid),
+            Err(RecognitionError::InvalidLocale { .. })
+        ));
+    }
+}
+
+#[test]
 fn japanese_identifier_boundaries_cover_digits_underscores_and_marks() {
     let numeric = entry(22, "123", "123");
     let underscore = entry(23, "_id", "_id");
@@ -180,6 +207,21 @@ fn japanese_identifier_boundaries_cover_digits_underscores_and_marks() {
             .source_hits
             .is_empty()
     );
+
+    let api = entry(27, "API", "API");
+    assert_eq!(
+        recognize(vec![api.clone()], "猫APIαを使う。", None, "ja", "en")
+            .source_hits
+            .len(),
+        1,
+        "Greek is a cross-script delimiter for a Latin identifier"
+    );
+    assert!(
+        recognize(vec![api], "x\u{20DD}APIを使う。", None, "ja", "en")
+            .source_hits
+            .is_empty(),
+        "an enclosing mark continues the adjacent Latin identifier base"
+    );
 }
 
 #[test]
@@ -206,6 +248,27 @@ fn japanese_mixed_terms_apply_identifier_checks_only_at_identifier_endpoints() {
     assert!(recognize(vec![cat_api], "猫APIxを使う。", None, "ja", "en")
         .source_hits
         .is_empty());
+}
+
+#[test]
+fn japanese_token_spans_require_order_utf8_boundaries_and_matching_surfaces() {
+    let valid =
+        super::terminology::validate_japanese_token_spans("猫 dog", [(0, 3, "猫"), (4, 7, "dog")])
+            .unwrap();
+    assert_eq!((valid[0].start, valid[0].end), (0, 3));
+    assert_eq!((valid[1].start, valid[1].end), (4, 7));
+
+    for malformed in [
+        vec![(0, 7, "猫")],
+        vec![(1, 3, "猫")],
+        vec![(3, 6, "dog"), (0, 3, "猫")],
+        vec![(0, 3, "dog")],
+    ] {
+        assert!(matches!(
+            super::terminology::validate_japanese_token_spans("猫dog", malformed),
+            Err(RecognitionError::JapaneseTokenization(_))
+        ));
+    }
 }
 
 #[test]
