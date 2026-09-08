@@ -44,6 +44,7 @@ describe('BatchRecoveryStatus', () => {
     };
     render(<BatchRecoveryStatus recovery={recovery} onRetry={retry} />);
     const alert = screen.getByRole('alert');
+    expect(alert.hasAttribute('data-native-recovery-surface')).toBe(true);
     expect(alert.textContent).toContain('Upgrade HouseCat');
     expect(alert.style.padding).toBe('8px 12px');
     const button = screen.getByRole('button', { name: 'Retry batch recovery' });
@@ -54,6 +55,7 @@ describe('BatchRecoveryStatus', () => {
     expect(retry).toHaveBeenCalledOnce();
 
     const disclosure = screen.getByText('Show technical details').closest('details')!;
+    expect(within(disclosure).getByText('Show technical details').hasAttribute('data-native-recovery-control')).toBe(true);
     expect(disclosure.open).toBe(false);
     fireEvent.click(within(disclosure).getByText('Show technical details'));
     expect(disclosure.open).toBe(true);
@@ -93,7 +95,7 @@ describe('BatchRecoveryStatus', () => {
     expect(region.textContent).toContain('2 applied operations (3 changed of 4 targets)');
     expect(region.textContent).toContain('1 conflict (2 segments)');
     expect(region.textContent).toContain('1 rejection');
-    expect(region.textContent).toContain('3 acknowledged · 1 acknowledgement not confirmed');
+    expect(region.textContent).toContain('3 acknowledged · 1 acknowledgement timestamp unavailable');
     expect(region.textContent).toContain('The latest recovered propagation was undone.');
 
     const disclosure = within(region).getByText('Show technical details').closest('details')!;
@@ -104,6 +106,7 @@ describe('BatchRecoveryStatus', () => {
       'grid-applied-operation', 'undo-applied-operation', 'conflicted-operation', 'rejected-operation',
       '2026-09-08T15:39:28.510879700+00:00', 'segment-c', 'segment-d', 'invalid_scope', 'The scope changed.',
     ]) expect(disclosure.textContent).toContain(exact);
+    expect(disclosure.textContent).toContain('Acknowledgement timestamp: unavailable');
     expect(disclosure.querySelector('div')!.style.maxHeight).toBe('144px');
   });
 

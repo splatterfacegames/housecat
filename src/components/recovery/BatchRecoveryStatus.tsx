@@ -123,7 +123,7 @@ function recoverySummary(notices: RecoveredBatchNotice[]): string {
   ].filter(Boolean).join(' · ');
   const pending = notices.length - acknowledged;
   const acknowledgement = pending
-    ? `${acknowledged} acknowledged · ${pending} acknowledgement not confirmed`
+    ? `${acknowledged} acknowledged · ${plural(pending, 'acknowledgement timestamp')} unavailable`
     : `${acknowledged} acknowledged`;
   return `${outcomes} · ${acknowledgement}`;
 }
@@ -143,9 +143,9 @@ function NoticeDetails({ notice }: { notice: RecoveredBatchNotice }) {
     <li style={technicalItemStyle}>
       <div><strong>{kindText(notice.kind)}</strong> — {outcomeText(notice.outcome)}</div>
       <div>Operation: <code style={identityStyle}>{notice.operationId}</code></div>
-      <div>Acknowledgement: {notice.acknowledgedAt
+      <div>Acknowledgement timestamp: {notice.acknowledgedAt
         ? <time dateTime={notice.acknowledgedAt} style={identityStyle}>{notice.acknowledgedAt}</time>
-        : 'not confirmed'}</div>
+        : 'unavailable'}</div>
       <OutcomeDetails outcome={notice.outcome} />
     </li>
   );
@@ -208,17 +208,18 @@ export function BatchRecoveryStatus({ recovery, onRetry, retryButtonRef }: Batch
 
   if (recovery.phase === 'blocked') {
     return (
-      <div role="alert" style={{ ...shellStyle, color: 'var(--hc-error)' }}>
+      <div role="alert" data-native-recovery-surface style={{ ...shellStyle, color: 'var(--hc-error)' }}>
         <div style={rowStyle}>
           <div><strong>Batch recovery blocked.</strong> {blockedLead(recovery)} {recovery.message}</div>
-          <button type="button" ref={retryButtonRef} data-native-recovery className="atelier-button"
+          <button type="button" ref={retryButtonRef} data-native-recovery data-native-recovery-control
+            className="atelier-button"
             style={{ flex: '0 0 auto' }} onClick={() => void onRetry()}>
             Retry batch recovery
           </button>
         </div>
         {recovery.operation && (
           <details>
-            <summary style={detailSummaryStyle}>Show technical details</summary>
+            <summary data-native-recovery-control style={detailSummaryStyle}>Show technical details</summary>
             <div style={technicalStyle}>
               Operation: <code style={identityStyle}>{recovery.operation.operationId}</code><br />
               Kind: <code style={identityStyle}>{recovery.operation.kind}</code><br />

@@ -60,6 +60,15 @@ describe('shared HouseCat workspace', () => {
     expect(input.closest('[inert]')).toBeNull();
   });
 
+  it('replaces the Ready footer with the current frozen recovery status', () => {
+    useProjectStore.setState({ currentProject: mockProjects[0]! });
+    render(<HousecatWorkspace theme="dark" navigation={<p>Navigation content</p>}
+      frozen frozenStatus="Batch recovery blocked"><textarea aria-label="Translation" /></HousecatWorkspace>);
+    expect(screen.getByText('Batch recovery blocked')).toBeTruthy();
+    expect(screen.queryByText(/^Ready/)).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Translation' }).closest('[inert]')).not.toBeNull();
+  });
+
   it('uses the same guarded actions from shared menus', () => {
     mount();
     fireEvent.click(screen.getByRole('menuitem', { name: 'File' }));

@@ -70,6 +70,13 @@ function App() {
   const retryButton = useRef<HTMLButtonElement>(null);
   const recoveryRetryButton = useRef<HTMLButtonElement>(null);
   const nativeFrozen = nativeNeedsHost && (!nativeState.ready || nativeState.busy);
+  const nativeFreezeStatus = batchRecovery.phase === 'blocked'
+    ? 'Batch recovery blocked'
+    : batchRecovery.phase === 'recovering'
+      ? 'Recovering batch operations'
+      : nativeState.error
+        ? 'Workspace connection blocked'
+        : 'Synchronizing workspace';
 
   // A native window's host hydrates committed segments and verifies the
   // selection held while it did, so nothing else may load them from a
@@ -93,25 +100,32 @@ function App() {
     if (!nativeFrozen) return;
     // The shared dialogs render through portals, so an `inert` wrapper cannot
     // reach them; the freeze has to be enforced at the document instead. The
-    // recovery button stays reachable, and Tab is redirected back to it, so a
-    // keyboard user is never stranded in a frozen workspace.
+    // recovery controls stay reachable, and Tab cycles within them, so a
+    // keyboard user can inspect a failure and retry without reaching a frozen
+    // editor or a portal-rendered mutation.
     const block = (event: Event) => {
-      const activeRetry = batchRecovery.phase === 'blocked'
-        ? recoveryRetryButton.current
-        : retryButton.current;
-      if (event instanceof KeyboardEvent && event.key === 'Tab' && activeRetry) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        activeRetry.focus();
-        return;
+      if (event instanceof KeyboardEvent && event.key === 'Tab') {
+        const controls = Array.from(document.querySelectorAll<HTMLElement>('[data-native-recovery-control]'))
+          .filter(control => !(control instanceof HTMLButtonElement && control.disabled));
+        if (controls.length > 0) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const currentIndex = controls.findIndex(control => control === document.activeElement);
+          const nextIndex = currentIndex < 0
+            ? (event.shiftKey ? controls.length - 1 : 0)
+            : (currentIndex + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
+          controls[nextIndex]?.focus();
+          return;
+        }
       }
-      if (event.target instanceof Element && event.target.closest('[data-native-recovery]')) return;
+      if (event.target instanceof Element
+        && event.target.closest('[data-native-recovery-surface], [data-native-recovery]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
     const events = ['click', 'pointerdown', 'keydown', 'beforeinput', 'submit'] as const;
-    for (const name of events) document.addEventListener(name, block, true);
-    return () => { for (const name of events) document.removeEventListener(name, block, true); };
+    for (const name of events) window.addEventListener(name, block, true);
+    return () => { for (const name of events) window.removeEventListener(name, block, true); };
   }, [nativeFrozen, batchRecovery.phase]);
 
   // Enable global keyboard shortcuts (only when authenticated)
@@ -199,7 +213,8 @@ function App() {
         <div role="alert" className="p-3" style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>
           {nativeState.error}
           {!nativeState.ready && (
-            <button type="button" ref={retryButton} data-native-recovery className="atelier-button ml-3"
+            <button type="button" ref={retryButton} data-native-recovery data-native-recovery-control
+              className="atelier-button ml-3"
               onClick={() => void nativeWorkspace.retry()}>Retry connection</button>
           )}
           {nativeState.ready && (
@@ -219,6 +234,7 @@ function App() {
           {...(nativeState.host ? { windowHost: nativeState.host } : {})}
           onDockLayoutChange={nativeWorkspace.onLayoutChange}
           frozen={nativeFrozen}
+          frozenStatus={nativeFreezeStatus}
           headerTools={nativeState.host?.identity.secondary
             ? <Button type="button" variant="secondary" size="sm" className="whitespace-nowrap"
                 onClick={() => void nativeWorkspace.returnToMain()}>Return to main</Button>

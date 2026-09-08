@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   retryRecovery: vi.fn(async () => {}),
   retryConnection: vi.fn(async () => {}),
   acknowledgeReady: vi.fn(async () => {}),
+  editorAction: vi.fn(),
 }));
 
 vi.mock('./hooks/useAppTheme', () => ({ useAppTheme: () => 'dark' }));
@@ -53,9 +54,10 @@ vi.mock('./stores/authStore', () => ({ useAuthStore: () => ({
 }) }));
 vi.mock('./components/ui/Button', () => ({ Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} /> }));
 vi.mock('./components/workspace/HousecatWorkspace', () => ({
-  HousecatWorkspace: ({ frozen, children }: { frozen: boolean; children: ReactNode }) => (
+  HousecatWorkspace: ({ frozen, frozenStatus, children }: { frozen: boolean; frozenStatus?: string; children: ReactNode }) => (
     <div data-testid="workspace" inert={frozen}>
-      <button type="button">Editor action</button>
+      <span data-testid="workspace-status">{frozenStatus}</span>
+      <button type="button" onClick={mocks.editorAction}>Editor action</button>
       {children}
     </div>
   ),
@@ -93,18 +95,34 @@ describe('App batch recovery freeze', () => {
     };
   });
 
-  it('keeps the persistent retry outside the inert workspace and redirects Tab to it', async () => {
+  it('keeps recovery controls operable and keyboard-contained while workspace mutations stay frozen', async () => {
     render(<App />);
     const workspace = screen.getByTestId('workspace');
     const retry = screen.getByRole('button', { name: 'Retry batch recovery' });
     expect(workspace.hasAttribute('inert')).toBe(true);
     expect(workspace.contains(retry)).toBe(false);
+    expect(screen.getByTestId('workspace-status').textContent).toBe('Batch recovery blocked');
     await waitFor(() => expect(document.activeElement).toBe(retry));
 
     const editorAction = screen.getByRole('button', { name: 'Editor action' });
     editorAction.focus();
     fireEvent.keyDown(editorAction, { key: 'Tab' });
     expect(document.activeElement).toBe(retry);
+
+    const summary = screen.getByText('Show technical details');
+    fireEvent.keyDown(retry, { key: 'Tab' });
+    expect(document.activeElement).toBe(summary);
+    fireEvent.click(summary);
+    expect(summary.closest('details')?.open).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('operation-1');
+
+    fireEvent.keyDown(summary, { key: 'Tab' });
+    expect(document.activeElement).toBe(retry);
+    fireEvent.keyDown(retry, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(summary);
+
+    fireEvent.click(editorAction);
+    expect(mocks.editorAction).not.toHaveBeenCalled();
     fireEvent.click(retry);
     expect(mocks.retryRecovery).toHaveBeenCalledOnce();
     expect(screen.getByRole('alert').textContent).toContain('unsupported');
