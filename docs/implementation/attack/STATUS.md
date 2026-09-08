@@ -26,9 +26,9 @@ transfer and restart discovery/resume/ack UI remain open.
 Backup ADS preflight `69dc6b2` initially passed 43 of 44 module tests. The failing
 test incorrectly expected the startup-created recovery control directory to be
 absent. Correction `e2390ac` asserts unchanged directory contents as well as no
-portable destination, database rows, or sentinel changes. Full module rerun is
-in process 92120, log `backup-path-corrected-tests.log`; no passing result is
-claimed yet.
+portable destination, database rows, or sentinel changes. Full module rerun
+92120 exited 0: all 44 tests passed, including the ADS rejection regression.
+Evidence: `backup-path-corrected-tests.log` at code revision `e2390ac`.
 
 ## Corrected JSON engine verified with independent output oracle
 
