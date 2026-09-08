@@ -18,31 +18,38 @@ ROUTES = ['desktop','CLI','MCP']
 SIZES = ['1000','100000','100001','1000000','10000000']
 SCOPES = {'SC-D09','SC-D10','SC-V04','SC-V05'}
 SOURCE_FILES = ['docs/competitive/smartcat.md','docs/competitive/requirements.csv','ATTACK_PLAN.md','MATCH_PLAN.md']
-METRICS = {'task-time','retrieval','latency','file-correctness','resource-fidelity','terminology','qa','linguistic','recovery','team','privacy','installation','resources','accessibility','interoperability','cost'}
+METRICS = {'task-time','retrieval','latency','file-correctness','resource-fidelity','terminology','qa','linguistic','ai-benefit','recovery','team','privacy','installation','resources','accessibility','interoperability','cost'}
 def read_csv(path):
     with path.open(encoding='utf-8-sig',newline='') as f:
         return list(csv.DictReader(f))
 def sha(data):return hashlib.sha256(data).hexdigest()
-def required_matrices():
+def required_matrices(cases=()):
     """Expected products derived from this rival's procedures, independent of lock counts."""
     expected={}
     def matrix(gid, fields, values):expected['SC-'+gid]=(fields,Counter(values))
     for gid in ['T06','T07']:
         matrix(gid,('corpus_size','adapter'),itertools.product(SIZES,ROUTES))
     matrix('E06',('os','variation_setup'),itertools.product(OS,['Japanese IME; popup open','Japanese IME; popup closed']))
+    matrix('E07',('os','variation_setup'),itertools.product(OS,['RTL','combining','emoji']))
     matrix('T08',('variation_setup',),[(' / '.join(t),) for t in itertools.product(['master-restricted','client-restricted','project-allowed'],ROUTES+['service'],['absent','preexisting'])])
     for gid in ['Q07','Q08']:
         matrix(gid,('variation_setup',),[(' / '.join(t),) for t in itertools.product(ROUTES,['interactive','bulk'],['term','tag'])])
     matrix('Q09',('variation_setup',),[(' / '.join(t),) for t in itertools.product(ROUTES,['interactive','bulk'],['term','tag','punctuation'],['warn','ignore'])])
     matrix('H02',('variation_setup',),[(' / '.join(t),) for t in itertools.product(['A','B','C','D'],['s01','s11'],['edit','approve'],ROUTES+['service'])])
-    matrix('A08',('variation_setup',),[(' / '.join(t),) for t in itertools.product(['503','timeout','refused'],['none','selected-backup'])])
+    fallback_rows=[]
+    for pair,failure,fallback in itertools.product(['en-fr','en-ja'],['503','timeout','refused'],['none','selected-backup']):
+        primary,backup,model,initial,response=(8911,8912,'fixture-fr-v1','human-old-fr','Bonjour {name}.') if pair=='en-fr' else (8912,8911,'fixture-ja-v1','human-old-ja','こんにちは {name}。')
+        fallback_rows.append((f'{pair} / {failure} / {fallback}; primary={primary}; backup={backup}; model={model}; initial={initial}; response={response}',initial if fallback=='none' else response))
+    matrix('A08',('variation_setup','expected_target'),fallback_rows)
     matrix('O04',('os','variation_setup'),itertools.product(OS,['fresh','upgrade','interrupted-upgrade','restore']))
     for gid in ['D01','D03','D04','D07','D08']:
         matrix(gid,('edit_variation',),[(v,) for v in ['no-op','single-edit','translated-output']])
     for gid in ['D05','D06']:
         matrix(gid,('edit_variation',),[(v,) for v in ['no-op','single-edit']])
     matrix('D02',('variation_setup',),[(v,) for v in ['comments','tracked changes','fields','unsupported objects']])
-    matrix('A06',('variation_setup',),[(v,) for v in ['accept a','reject b','approve unchanged c','blocking final approval']])
+    matrix('A06',('os','variation_setup'),itertools.product(OS,['accept a','reject b','approve unchanged c','blocking final approval']))
+    for gid in ['E01','E02','E03','E04','Q01','H03']:
+        matrix(gid,('os','variation_setup'),itertools.product(OS,['complete named fixture/action/oracle']))
     matrix('V02',('variation_setup',),[(v,) for v in ['offline artifact','on-prem task','conflicting return']])
     matrix('V03',('variation_setup',),[(v,) for v in ['export payable','duplicate invoice','mismatched amount','record settlement reference']])
     for gid in ['M-retrieval','M-latency']:
@@ -51,11 +58,35 @@ def required_matrices():
     for gid in ['M-terminology','M-qa']:
         matrix(gid,('variation_setup','measurement'),[(locale+' / '+measurement,measurement) for locale,measurement in itertools.product(['en-fr','en-ja','en-ar'],['quality','operator-correction-time'])])
     matrix('M-linguistic',('variation_setup','applicability_id'),[(pair+' / '+pid,pid) for pair,pid in itertools.product(['en-fr','en-ja'],['local-ai','ai'])])
-    matrix('M-recovery',('variation_setup','source_gate_id'),[(workflow+' / '+fault,'SC-'+workflow) for workflow,fault in itertools.product(['T02','T04','E05','H06','A10','O03'],['crash','disk-full','write-failure','disconnect','stale-response'])])
-    matrix('M-team',('variation_setup',),[(f'users={users} / {schedule}',) for users,schedule in itertools.product([2,5,25],['range-write','stage-approval','concurrent-edit','disconnect-retry'])])
+    matrix('M-ai-benefit',('variation_setup','applicability_id','source_case_id'),[(c['variation_setup'],c['applicability_id'],c['case_id']) for c in cases if c['gate_id']=='SC-M-linguistic'])
+    recovery_rows=[]
+    boundaries={
+      'SC-T02':{'*':['before-confirm-commit','after-confirm-TM-commit-before-ack','after-ack-before-navigation']},
+      'SC-T04':{'*':['before-confirm-commit','after-receipt-commit-before-ack','after-replay-receipt']},
+      'SC-E05':{'ordinary replace/undo':['before-batch-commit','after-batch-commit-before-ack','after-undo-commit-before-ack'],'locked b1':['before-eligible-batch-commit','after-eligible-batch-commit-before-ack','after-undo-commit-before-ack'],'stale b1':['before-revision-check','after-conflict-before-publication']},
+      'SC-H06':{'simultaneous':['after-X-commit-before-ack','after-Y-conflict-before-publication','after-resolution-commit-before-ack'],'disconnect/retry':['after-X-commit-before-ack','after-Y-disconnect-before-replay','after-resolution-commit-before-ack']},
+      'SC-A10':{'cancel':['before-cancel-receipt','after-cancel-before-delayed-result'],'stale human edit':['after-human-edit-commit-before-delayed-result','after-stale-rejection-before-publication'],'malformed':['before-response-parse','after-error-before-publication'],'restart retry':['before-job-receipt-commit','after-job-receipt-before-ack']},
+      'SC-O03':{'*':['before-backup-finalization','before-restore-atomic-swap','after-restore-commit-before-ack']}}
+    team_rows=[];accessible_rows=[]
+    for c in cases:
+        gid=c['gate_id'];cid=c['case_id']
+        if gid in boundaries:
+            bound=boundaries[gid].get(c['variation_setup'],boundaries[gid].get('*',[]))
+            faults=['crash','disk-full','write-failure','disconnect','stale-response']+(['corrupt-backup'] if gid=='SC-O03' else [])
+            for fault,boundary in itertools.product(faults,bound):recovery_rows.append((cid,json.dumps({'source_case_id':cid,'fault':fault,'boundary':boundary},sort_keys=True)))
+        if gid in {'SC-H01','SC-H02','SC-H03','SC-H04','SC-H05','SC-H06','SC-H07','SC-A05','SC-V02'}:
+            focal=c['variation_setup'].split(' / ')[0] if gid=='SC-H02' else 'M' if gid in ['SC-H01','SC-V02'] else 'C' if gid in ['SC-H03','SC-H04','SC-H05'] else 'A'
+            counterpart='V1' if gid=='SC-V02' else 'B' if gid=='SC-H06' else 'A' if focal in ['M','C'] else 'M'
+            foreground=list(dict.fromkeys([focal,counterpart]))
+            for users in [2,3,4,5,25]:
+                team_rows.append((cid,json.dumps({'source_case_id':cid,'users':users,'foreground_users':foreground,'background_users':[f'load{i:02}' for i in range(1,users-len(foreground)+1)],'service_actor':'R' if gid=='SC-A05' else None},sort_keys=True)))
+        if gid in {'SC-E01','SC-E02','SC-E03','SC-E04','SC-E06','SC-E07','SC-Q01','SC-H03','SC-A06'}:
+            for scale,theme,layout,mode in itertools.product([100,150,200],['light','dark','OS-high-contrast'],['1024x768','1920x1080'],['keyboard','screen-reader']):accessible_rows.append((cid,json.dumps({'source_case_id':cid,'scale':scale,'theme':theme,'layout':layout,'mode':mode},sort_keys=True)))
+    matrix('M-recovery',('source_case_id','variation_setup'),recovery_rows)
+    matrix('M-team',('source_case_id','variation_setup'),team_rows)
     matrix('M-privacy',('os','variation_setup'),itertools.product(OS,['offline','loopback','LAN','consented-cloud','disabled-cloud']))
     matrix('M-installation',('os','variation_setup'),itertools.product(OS,['fresh','upgrade','interrupted-upgrade','restore','100-hour-soak']))
-    matrix('M-accessibility',('os','variation_setup','source_gate_id'),[(os,f'{scale}% / {theme} / {layout} / {mode} / {task}','SC-'+task) for os,scale,theme,layout,mode,task in itertools.product(OS,[100,150,200],['light','dark'],['1024x768','1920x1080'],['keyboard','screen-reader'],['E01','E02','E03','E04','E06','Q01','H03','A06'])])
+    matrix('M-accessibility',('source_case_id','variation_setup'),accessible_rows)
     matrix('M-cost',('cost_stratum','applicability_id'),[('desktop-only','local'),('on-prem-team','team'),('local-MT','local-ai'),('consented-cloud-MT','ai'),('vendor-outsourcing','vendors')])
     return expected
 
@@ -75,13 +106,13 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
     require(sorted(source)==lock.get('smartcat_inventory_ids'),'original Smartcat IDs changed')
     by_id={r['gate_id']:r for r in gates};by_case={r['case_id']:r for r in cases};by_profile={r['applicability_id']:r for r in profiles}
     require(len(by_id)==len(gates) and len(by_case)==len(cases) and len(by_profile)==len(profiles),'duplicate gate/case/profile')
-    expected_ids={f'SC-{prefix}{n:02}' for prefix,end in [('E',6),('T',9),('G',1),('Q',9),('H',7),('A',10),('D',10),('O',4),('V',5)] for n in range(1,end+1)} | {'SC-M-'+m for m in METRICS}
+    expected_ids={f'SC-{prefix}{n:02}' for prefix,end in [('E',7),('T',9),('G',1),('Q',9),('H',7),('A',10),('D',10),('O',4),('V',5)] for n in range(1,end+1)} | {'SC-M-'+m for m in METRICS}
     require(set(by_id)==expected_ids,'missing/extra gate obligations')
     for rows,ref in [(gates,'cafetran-gates.csv'),(cases,'cases.csv'),(mapping,'source-map.csv'),(profiles,'applicability.csv')]:
         schema=list(read_csv(PILOT/ref)[0])
         require(all(list(r)==schema for r in rows),'v2.1 schema drift: '+ref)
     require({g['gate_id'] for g in gates if g['gate_kind']=='scope-resolution'}==SCOPES,'unresolved scope erased/reclassified')
-    owners={**{f'SC-E{i:02}':'L11' for i in [1,2,3,4,6]},'SC-E05':'L02',**{f'SC-T{i:02}':'L04' for i in range(1,10)},'SC-G01':'L05',**{f'SC-Q{i:02}':'L03' for i in range(1,10)},**{f'SC-H{i:02}':'L10' for i in [1,3,4,5]},**{f'SC-H{i:02}':'L13' for i in [2,6,7]},**{f'SC-A{i:02}':'L12' for i in [1,2,3,4,7,8,9,10]},'SC-A05':'L10','SC-A06':'L10',**{f'SC-D{i:02}':'L07' for i in [1,2,3,4]},'SC-D05':'L06','SC-D06':'L06','SC-D07':'L08','SC-D08':'L08',**{x:'L01' for x in SCOPES},'SC-O01':'L14','SC-O02':'L12','SC-O03':'L14','SC-O04':'L14',**{f'SC-V{i:02}':'L10' for i in [1,2,3]}}
+    owners={**{f'SC-E{i:02}':'L11' for i in [1,2,3,4,6,7]},'SC-E05':'L02',**{f'SC-T{i:02}':'L04' for i in range(1,10)},'SC-G01':'L05',**{f'SC-Q{i:02}':'L03' for i in range(1,10)},**{f'SC-H{i:02}':'L10' for i in [1,3,4,5]},**{f'SC-H{i:02}':'L13' for i in [2,6,7]},**{f'SC-A{i:02}':'L12' for i in [1,2,3,4,7,8,9,10]},'SC-A05':'L10','SC-A06':'L10',**{f'SC-D{i:02}':'L07' for i in [1,2,3,4]},'SC-D05':'L06','SC-D06':'L06','SC-D07':'L08','SC-D08':'L08',**{x:'L01' for x in SCOPES},'SC-O01':'L14','SC-O02':'L12','SC-O03':'L14','SC-O04':'L14',**{f'SC-V{i:02}':'L10' for i in [1,2,3]}}
     for g in gates:
         gid=g['gate_id']
         require(g['primary_owner']==owners.get(gid,'L01'),gid+' wrong user-job owner')
@@ -135,9 +166,9 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
             orig=by_case.get(c['source_case_id']);require(orig is not None,cid+' missing source case')
             if orig:
                 require(c['source_gate_id']==orig['gate_id'],cid+' source gate mismatch')
-                for k in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','cache_mode','segment_count','edit_variation']:
+                for k in ['os','applicability_id','corpus_size','late_id','last_id','expected_cardinality','adapter','cache_mode','segment_count','edit_variation','expected_target','replacement_start_utf8','replacement_end_utf8']:
                     require(c[k]==orig[k],cid+' timed fixture dimension drift '+k)
-    for gid,(fields,expected) in required_matrices().items():
+    for gid,(fields,expected) in required_matrices(cases).items():
         actual=Counter(tuple(c[k] for k in fields) for c in cases if c['gate_id']==gid)
         require(actual==expected,gid+' required Cartesian matrix collapsed')
     for mid in ['task-time','file-correctness','interoperability','resource-fidelity']:
@@ -147,20 +178,50 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
         actual=Counter(c['source_case_id'] for c in cases if c['gate_id']==gid)
         require(actual==expected,gid+' does not observe every declared implementation cohort')
     require(all(c['expected_target']=='日本語' for c in cases if c['gate_id']=='SC-E06'),'IME target oracle changed')
+    unicode_gold={'RTL':('افتح الباب','الباب','النافذة','افتح النافذة',9,19),'combining':('Café!','é','é','Café!',3,6),'emoji':('A👩‍💻B','👩‍💻','👨‍💻','A👨‍💻B',1,12)}
+    for c in cases:
+        if c['gate_id']=='SC-E07':
+            spec=unicode_gold.get(c['variation_setup'])
+            try:data=json.loads(c['expected_target'])
+            except ValueError:data={}
+            if spec:
+                initial,selection,replacement,edited,start,end=spec
+                require(data==dict(initial=initial,selection=selection,replacement=replacement,edited=edited,undo=initial,range_utf8=[start,end]),c['case_id']+' Unicode literal/undo oracle changed')
+                require(c['replacement_start_utf8']==str(start) and c['replacement_end_utf8']==str(end),c['case_id']+' Unicode selection range changed')
+                require(initial.encode()[start:end].decode()==selection and (initial.encode()[:start]+replacement.encode()+initial.encode()[end:]).decode()==edited,'Unicode fixture arithmetic invalid')
+    native_gold={
+      'SC-D01':('word/document.xml/body/p[2]/r[1]/t',{'word/document.xml/body/p[1]/r[1]/t':'Open','word/document.xml/body/p[1]/r[2]/t':' the door.','word/document.xml/body/p[2]/r[1]/t':'Open the door.','word/document.xml/body/tbl[1]/tr[1]/tc[1]/p/r/t':'Open the door.','word/document.xml/body/p[3]/hyperlink[1]/r/t':'Manual','word/header1.xml/p/r/t':'Header','word/footer1.xml/p/r/t':'Footer'},{'word/document.xml/body/p[1]/r[1]/t':'Ouvrez','word/document.xml/body/p[1]/r[2]/t':' la porte.','word/document.xml/body/p[2]/r[1]/t':'Ouvrez la porte.','word/document.xml/body/tbl[1]/tr[1]/tc[1]/p/r/t':'Ouvrez la porte.','word/document.xml/body/p[3]/hyperlink[1]/r/t':'Manuel','word/header1.xml/p/r/t':'En-tête','word/footer1.xml/p/r/t':'Pied de page'}),
+      'SC-D03':('Doors!A1',{'Doors!A1':'Open the door.','Doors!A2':'Manual','Reference!A1':'Notes'},{'Doors!A1':'Ouvrez la porte.','Doors!A2':'Manuel','Reference!A1':'Notes de référence'}),
+      'SC-D04':('ppt/slides/slide1.xml/sp[@id=2]/txBody/p[1]/r[1]/t',{'ppt/slides/slide1.xml/sp[@id=2]/txBody/p[1]/r[1]/t':'Open the door.','ppt/slides/slide1.xml/sp[@id=3]/txBody/p[1]/r[1]/t':'Manual','ppt/notesSlides/notesSlide1.xml/sp[@id=3]/txBody/p[1]/r[1]/t':'Check door'},{'ppt/slides/slide1.xml/sp[@id=2]/txBody/p[1]/r[1]/t':'Ouvrez la porte.','ppt/slides/slide1.xml/sp[@id=3]/txBody/p[1]/r[1]/t':'Manuel','ppt/notesSlides/notesSlide1.xml/sp[@id=3]/txBody/p[1]/r[1]/t':'Vérifier la porte.'})}
+    for c in cases:
+        if c['gate_id'] in native_gold:
+            selector,before,after=native_gold[c['gate_id']];expected=dict(before)
+            if c['edit_variation']=='single-edit':expected[selector]=after[selector]
+            if c['edit_variation']=='translated-output':expected=dict(after)
+            try:actual=json.loads(c['expected_target'])
+            except ValueError:actual=None
+            require(actual==expected,c['case_id']+' incomplete/wrong native edit manifest')
+            require(c['variation_setup']==c['edit_variation']+'; selector='+selector+'; initial='+before[selector]+'; replacement='+after[selector],c['case_id']+' wrong exact native selector/input/replacement')
     required_tokens={
         'SC-T03':['stable logical identity','old Ouvrez la porte. recoverable','rival actual version policy'],
         'SC-T04':['actor A, guard/early','no duplicate'],
         'SC-T07':['Exactly N','Unknown conversion cannot pass preservation until resolved'],
         'SC-H02':['A/s01 and B/s11','C/s01 and C/s11','forged actor fields'],
+        'SC-H06':['revision1->2','op-Y1 conflicts','op-R1 commits revision2->3','initial/X/Y drafts'],
         'SC-A06':['Ouvrez un compte.','rejected b remains','final approval'],
         'SC-A08':['No-fallback visibly fails','127.0.0.1:8912','no undisclosed cloud switch'],
         'SC-D02':['tracked New/Old','DATE instruction','never count refusal'],
         'SC-V03':['EUR100','replay does not duplicate','No real money'],
+        'SC-V02':['a1/a2','a3/SECRET absent','Porte locale.','computed artifact SHA256, never symbolic H1'],
         'SC-V04':['required unresolved','accounting CSV alone cannot certify'],
         'SC-V05':['unresolved required','public reach or uptime'],
     }
     for gid,tokens in required_tokens.items():
         for token in tokens:require(token in by_id.get(gid,{}).get('observable_oracle',''),gid+' lost semantic guard: '+token)
+    require('s01 seed target="Texte initial." at revision1' in by_id.get('SC-H06',{}).get('fixture_setup',''),'H06 reintroduced no-op X seed')
+    for gid,tokens in {'SC-M-recovery':['index950','first10 blocks34','remaining20 blocks33','Resample30 paired blocks10000','not operator median'], 'SC-M-linguistic':['12 independent documents','voice error rate=','Bootstrap paired clusters10000','12 scene pairs only'], 'SC-M-ai-benefit':['median3 totals','30 paired independent full120-line','bootstrap30 block pairs10000'], 'SC-V02':['XLIFF1.2','expected revisions1','a1=<g id="1">Ouvrez</g> la porte.']}.items():
+        text=by_id.get(gid,{}).get('action','')+' '+by_id.get(gid,{}).get('fixture_setup','')
+        for token in tokens:require(token in text,gid+' lost reviewed procedure '+token)
     require('20%' not in by_id.get('SC-M-interoperability',{}).get('match_criterion',''),'handoff match requires superiority')
 
     # Graph vertices are (gate,state); self exceeded->matched is valid.
@@ -190,7 +251,8 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
         for dep in g['gate_dependencies'].split(';'):
             if dep!='none':require(has(g['gate_id'],dep),g['gate_id']+' missing full typed dependency '+dep)
         if g['gate_kind']=='metric':require(has(g['gate_id'],g['gate_id'],state='exceeded'),g['gate_id']+' exceed bypasses matched state')
-    for consumer,target,state,required in [('SC-M-interoperability','SC-M-file-correctness','matched','matched'),('SC-M-file-correctness','SC-M-interoperability','exceeded','exceeded'),('SC-M-latency','SC-M-retrieval','matched','matched'),('SC-M-resources','SC-M-retrieval','matched','matched'),('SC-M-resources','SC-M-latency','matched','matched'),('SC-M-privacy','SC-M-installation','exceeded','matched')]:require(has(consumer,target,state,required),consumer+' weakened/missing typed cross-metric prerequisite '+target)
+    for consumer,target,state,required in [('SC-M-interoperability','SC-M-file-correctness','matched','matched'),('SC-M-file-correctness','SC-M-interoperability','exceeded','exceeded'),('SC-M-latency','SC-M-retrieval','matched','matched'),('SC-M-resources','SC-M-retrieval','matched','matched'),('SC-M-resources','SC-M-latency','matched','matched'),('SC-M-privacy','SC-M-installation','exceeded','matched'),('SC-M-ai-benefit','SC-M-linguistic','matched','matched'),('SC-M-linguistic','SC-M-ai-benefit','exceeded','exceeded')]:require(has(consumer,target,state,required),consumer+' weakened/missing typed cross-metric prerequisite '+target)
+    require(has('SC-M-linguistic','SC-M-ai-benefit','exceeded','exceeded','ceiling'),'linguistic ceiling lacks same-corpus exceeded benefit')
     for consumer,subset,branch in [('SC-M-resource-fidelity',{'SC-T07','SC-G01'},'always'),('SC-M-retrieval',{'SC-T05','SC-T06'},'ceiling')]:
         selected=[c['case_id'] for c in cases if c['gate_id']=='SC-M-task-time' and c['source_gate_id'] in subset]
         require(len(selected)==(16 if consumer=='SC-M-resource-fidelity' else 17),consumer+' incomplete timed source subset')
@@ -203,6 +265,14 @@ def check(gates,mapping,cases,profiles,lock,source_blobs):
         done.add(node)
     for node in graph:visit(node,set())
     return errors
+
+def linguistic_predicate_example(r):
+    """Pure protocol truth table using synthetic numbers, never accepts ledger results."""
+    voice_gain=(r['rival_voice']>0 and r['voice_ratio']<=0.70 and r['voice_ci_upper']<1)
+    ceiling=r['rival_voice']==0 and r['housecat_voice']==0
+    time_gain=(r['time_ratio']<=0.80 and r['time_ci_upper']<1 and r['cost_ratio']<=1 and r['cost_ci_upper']<=1)
+    cost_gain=(r['cost_ratio']<=0.80 and r['cost_ci_upper']<1 and r['time_ratio']<=1 and r['time_ci_upper']<=1)
+    return r['matched'] and (voice_gain or ceiling) and (time_gain or cost_gain) and r['borrowed_state']=='exceeded' and r['same_corpus_cases']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--self-test',action='store_true');args=parser.parse_args()
@@ -234,19 +304,26 @@ def main():
         reject('generic duplicated oracle',lambda x:x[0][1].update(observable_oracle=x[0][0]['observable_oracle']))
         reject('unlinked implementation',lambda x:change_gate(x,'SC-T04',metric_gate_ids=''))
         reject('wrong N late unit',lambda x:next(c for c in x[2] if c['gate_id']=='SC-T07' and c['corpus_size']=='1000').update(late_id='u0100000',expected_cardinality='100001'))
+        reject('H06 no-op X seed restored',lambda x:change_gate(x,'SC-H06',fixture_setup=next(g['fixture_setup'] for g in x[0] if g['gate_id']=='SC-H06').replace('s01 seed target="Texte initial." at revision1','s01 seed target="Ouvrez la porte 1." at revision1')))
+        for gid in ['SC-D01','SC-D03','SC-D04']:
+            reject('single-edit manifest replaced by full translation '+gid,lambda x,gid=gid:next(c for c in x[2] if c['gate_id']==gid and c['edit_variation']=='single-edit').update(expected_target=next(c['expected_target'] for c in x[2] if c['gate_id']==gid and c['edit_variation']=='translated-output')))
+            reject('wrong native edit selector '+gid,lambda x,gid=gid:next(c for c in x[2] if c['gate_id']==gid and c['edit_variation']=='single-edit').update(variation_setup='single-edit unspecified target'))
+        for kind in ['RTL','combining','emoji']:
+            reject('lost exact Unicode edit '+kind,lambda x,kind=kind:next(c for c in x[2] if c['gate_id']=='SC-E07' and c['variation_setup']==kind).update(expected_target='{}'))
+        reject('en-ja incorrectly falls back to8912',lambda x:next(c for c in x[2] if c['gate_id']=='SC-A08' and c['variation_setup'].startswith('en-ja / 503 / selected-backup')).update(variation_setup='en-ja / 503 / selected-backup; primary=8912; backup=8912; model=fixture-ja-v1'))
         # Delete every small critical matrix cell; replace representative cells
         # in the larger accessibility and permissions products without changing count.
-        for gid in ['SC-E06','SC-T06','SC-T07','SC-Q07','SC-Q08','SC-A08','SC-M-cost','SC-D02','SC-D05','SC-D06','SC-A06','SC-V02','SC-V03']:
+        for gid in ['SC-E06','SC-E07','SC-T06','SC-T07','SC-Q07','SC-Q08','SC-A08','SC-M-cost','SC-D02','SC-D05','SC-D06','SC-A06','SC-V02','SC-V03']:
             for c in inputs[2]:
                 if c['gate_id']!=gid:continue
                 cid=c['case_id']
                 reject('missing matrix cell '+cid,lambda x,cid=cid:x[2].__setitem__(slice(None),[c for c in x[2] if c['case_id']!=cid]))
-        for gid in ['SC-T08','SC-Q09','SC-H02','SC-O04','SC-M-retrieval','SC-M-latency','SC-M-resources','SC-M-team','SC-M-installation','SC-M-privacy','SC-M-accessibility']:
+        for gid in ['SC-T08','SC-Q09','SC-H02','SC-O04','SC-M-retrieval','SC-M-latency','SC-M-resources','SC-M-team','SC-M-recovery','SC-M-installation','SC-M-privacy','SC-M-accessibility']:
             rows=[c for c in inputs[2] if c['gate_id']==gid]
             # every actual permission tuple and every OS input stratum; large
             # accessible product sampled at both ends and all twelve mode/layout strata.
             selected=rows if gid in {'SC-T08','SC-Q09','SC-H02'} else rows[::max(1,len(rows)//12)]
-            fields=required_matrices()[gid][0]
+            fields=required_matrices(inputs[2])[gid][0]
             for c in selected:
                 other=rows[(rows.index(c)+1)%len(rows)];replacement={k:other[k] for k in fields};cid=c['case_id']
                 reject('replaced tuple '+cid,lambda x,cid=cid,replacement=replacement:next(c for c in x[2] if c['case_id']==cid).update(**replacement))
@@ -261,6 +338,31 @@ def main():
         reject('real state graph cycle',lambda x:change_edge(x,'SC-M-interoperability','SC-M-file-correctness',lambda es,e:e.update(required_state='exceeded')))
         reject('unrelated speed win',lambda x:change_edge(x,'SC-M-resource-fidelity','SC-M-task-time',lambda es,e:e.update(case_ids=[next(c['case_id'] for c in x[2] if c['gate_id']=='SC-M-task-time' and c['source_gate_id']=='SC-V01')])) )
         reject('match improperly requires speed win',lambda x:change_gate(x,'SC-M-interoperability',match_criterion='Requires 20% faster handoff.'))
+        reject('missing3-user permission coverage',lambda x:x[2].__setitem__(slice(None),[c for c in x[2] if not(c['gate_id']=='SC-M-team' and json.loads(c['variation_setup'])['users']==3 and c['source_gate_id']=='SC-H02')]))
+        reject('missing4-user vendor coverage',lambda x:x[2].__setitem__(slice(None),[c for c in x[2] if not(c['gate_id']=='SC-M-team' and json.loads(c['variation_setup'])['users']==4 and c['source_gate_id']=='SC-V02')]))
+        reject('lost active-background user roster',lambda x:next(c for c in x[2] if c['gate_id']=='SC-M-team').update(variation_setup='{"users":2}'))
+        reject('collapsed recovery write boundary',lambda x:next(c for c in x[2] if c['gate_id']=='SC-M-recovery').update(variation_setup='{"fault":"crash"}'))
+        reject('operator median substituted for recovery p95',lambda x:change_gate(x,'SC-M-recovery',action='Use HUMAN medians of three recovery times.'))
+        reject('high contrast absent',lambda x:x[2].__setitem__(slice(None),[c for c in x[2] if not(c['gate_id']=='SC-M-accessibility' and json.loads(c['variation_setup'])['theme']=='OS-high-contrast')]))
+        reject('IME popup closed accessibility removed',lambda x:x[2].__setitem__(slice(None),[c for c in x[2] if not(c['gate_id']=='SC-M-accessibility' and c['source_gate_id']=='SC-E06' and next(o['variation_setup'] for o in x[2] if o['case_id']==c['source_case_id'])=='Japanese IME; popup closed')]))
+        reject('symbolic vendor artifact substitutes for payload',lambda x:change_gate(x,'SC-V02',fixture_setup='Vendor returns H1. All metadata retained.'))
+        reject('cost-only linguistic win wording',lambda x:change_gate(x,'SC-M-linguistic',exceed_criterion='Voice improves30% plus time or cost improves20%.'))
+        reject('linguistic ceiling loses borrowed benefit',lambda x:change_edge(x,'SC-M-linguistic','SC-M-ai-benefit',lambda es,e:es.__setitem__(slice(None),[v for v in es if v['gate_id']!='SC-M-ai-benefit'])))
+        reject('linguistic matched evidence replaces exceeded benefit',lambda x:change_edge(x,'SC-M-linguistic','SC-M-ai-benefit',lambda es,e:e.update(required_state='matched')))
+        example=dict(matched=True,rival_voice=10,housecat_voice=6,voice_ratio=.6,voice_ci_upper=.8,time_ratio=.75,time_ci_upper=.9,cost_ratio=.95,cost_ci_upper=1,borrowed_state='exceeded',same_corpus_cases=True)
+        assert linguistic_predicate_example(example),'valid synthetic predicate example failed'
+        bad_examples={
+          'cost-only with unchanged positive voice errors':dict(housecat_voice=10,voice_ratio=1,voice_ci_upper=1.2,cost_ratio=.7,cost_ci_upper=.9,time_ratio=1,time_ci_upper=1),
+          'voice gain alone':dict(time_ratio=1,time_ci_upper=1,cost_ratio=1,cost_ci_upper=1),
+          'zero-zero ceiling alone':dict(rival_voice=0,housecat_voice=0,time_ratio=1,time_ci_upper=1,cost_ratio=1,cost_ci_upper=1),
+          'ceiling18percent benefit below20':dict(rival_voice=0,housecat_voice=0,time_ratio=.82,time_ci_upper=.9),
+          'ceiling benefitCI crosses1':dict(rival_voice=0,housecat_voice=0,time_ci_upper=1.01),
+          'ceiling introduced voice error':dict(rival_voice=0,housecat_voice=1),
+          'borrowed matched instead of exceeded':dict(borrowed_state='matched'),
+          'unrelated corpus benefit':dict(same_corpus_cases=False)}
+        for label,patch in bad_examples.items():
+            if linguistic_predicate_example(example|patch):raise SystemExit('invalid synthetic linguistic predicate accepted: '+label)
+            mutations.append('synthetic predicate rejected: '+label)
     gates,mapping,cases,profiles,_=inputs
     print(json.dumps(dict(validation='PASS: structure only; semantic reconciliation and runtime acceptance pending',original_inventory_rows=424,original_smartcat_source_ids=len({m['source_id'] for m in mapping if m['source_kind']=='immutable-inventory'}),gates_by_kind=dict(Counter(g['gate_kind'] for g in gates)),declared_cases=len(cases),profiles=len(profiles),source_map_edges=len(mapping),typed_prerequisite_edges=sum(len(json.loads(g['prerequisites_json'])) for g in gates),unresolved_scope=sorted(SCOPES),successful_observations=0,rejected_mutation_count=len(mutations)),indent=2))
 if __name__=='__main__':main()

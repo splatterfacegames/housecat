@@ -668,6 +668,12 @@
       "covered_clause": "Local operation and control of assets | Reviewed documentation describes a hosted workspace and uploaded documents; no on-premise distribution was verified. [File workflow](https://help.smartcat.com/how-to-translate-a-file/) | **Implemented local foundation; protection claims limited:** local SQLite initialization at `crates/housecat-core/src/init.rs:37` and optional providers in `mt/mod.rs:3`. However, `services/tmx_io.rs:164` exports a TM without a visible Master/allow-export check and caps selection at 100,000 units. Local storage must not be presented as proof of enforced export protection or complete backup portability."
     },
     {
+      "source_id": "smartcat-cap-1",
+      "gate_id": "SC-E07",
+      "relation": "requirement",
+      "covered_clause": "Bilingual CAT editing | Editor combines source/target segments, resource matches, confirmation, QA, comments and revision tabs. [Editor guide](https://help.smartcat.com/editor-functionalities-overview/) | **Implemented, runtime unverified:** editor view and confirmation store paths at `src/components/views/EditorView.tsx:190` and `src/stores/editorStore.ts:429`. Existing `src/stores/editorStore.test.ts:15` mocks confirmation and tests navigation; it does not establish a complete backend workflow."
+    },
+    {
       "source_id": "smartcat-report-verdict-business",
       "gate_id": "SC-V01",
       "relation": "requirement",
@@ -860,6 +866,12 @@
       "covered_clause": "Benchmark families: file correctness; lost work/recovery; QA precision and recall; terminology/resource fidelity; blinded linguistic and voice quality; task time and interaction count; p50/p95/p99 latency; memory/disk/startup; accessibility; interoperability; team permissions/conflicts; offline independence/privacy; installation/upgrade reliability; total operating cost. Use fixed corpora and hardware, named editions, equal operator preparation, declared MT models/destinations, cold and warm runs, and repeat counts justified by variance. L01 registers thresholds before inspecting comparative outcomes. Performance wins must exceed measurement noise and meet absolute interactive budgets. Do not substitute test counts, feature counts or incompatible 101/102 match percentages for these measures."
     },
     {
+      "source_id": "smartcat-plan-metric-families",
+      "gate_id": "SC-M-ai-benefit",
+      "relation": "metric",
+      "covered_clause": "Benchmark families: file correctness; lost work/recovery; QA precision and recall; terminology/resource fidelity; blinded linguistic and voice quality; task time and interaction count; p50/p95/p99 latency; memory/disk/startup; accessibility; interoperability; team permissions/conflicts; offline independence/privacy; installation/upgrade reliability; total operating cost. Use fixed corpora and hardware, named editions, equal operator preparation, declared MT models/destinations, cold and warm runs, and repeat counts justified by variance. L01 registers thresholds before inspecting comparative outcomes. Performance wins must exceed measurement noise and meet absolute interactive budgets. Do not substitute test counts, feature counts or incompatible 101/102 match percentages for these measures."
+    },
+    {
       "source_id": "smartcat-scenario-4-6",
       "gate_id": "SC-A02",
       "relation": "evidence-context",
@@ -941,14 +953,15 @@
     "SC-M-resource-fidelity": "bb0d34554fa974b5ac066724db3deb09371a0cf537cba26758f5d2b56b691566",
     "SC-M-terminology": "f66ecc950974b2eaba4c72b3e1326c9919ee6448a77226f7a9a8e0a70783bc93",
     "SC-M-qa": "84da28e7c5aa35546bc5ecef5fcb1acefb8a4ef8251a0c8f3c5acd87acbdf62b",
-    "SC-M-linguistic": "1e101d47f0b9e75626a00c7b5c0c0c1833b5489d21ae0fd0ec1dc4d8bb03308a",
-    "SC-M-recovery": "be9042bf0296e70340b5bf3e3efc28ffe5e662dd88b7443210c7ebc3c9a0c9e1",
-    "SC-M-team": "b8b2a099638ffc5588b870a8fb5e5f47e04580604655ae2597c999ed34248ccc",
+    "SC-M-linguistic": "aa91b2774c8dd29f4391aefe5104472a3378e1ff43caaf12651a2df47a5486fd",
+    "SC-M-recovery": "c2400ad8909c9dc08662b864c58f0098c0307e32327046a9c049d120e9ac1dfd",
+    "SC-M-team": "8da0798c4d3bf36a2eef582f314d15a72fb935059e05cb98168c9310bae6ac8e",
     "SC-M-privacy": "eb6a7da25a7777925db6b376bb9f3eb5757e74de9cc253bd114cc20f6964d36a",
     "SC-M-installation": "5b8a82f40fe91f6d135b95165e84c0985d26eb778fce94a979daa85cecc33293",
     "SC-M-resources": "aacc228544c281fc2b4adf680059cb5f9cbd3f5c9d4b7805f75ab6cc6e1d6141",
-    "SC-M-accessibility": "717aa59961575c8099d644e7cc4ffe643ca279bb007befe4ce229df21ce356dd",
-    "SC-M-cost": "1ba8e11864289d85b0f379a6e07aeb51278be6df9ac638d550c5285deeb994a1"
+    "SC-M-accessibility": "d8514781f3902f13d209e7631aebe947126e81198a60f051363e2b4a0c56a286",
+    "SC-M-cost": "1ba8e11864289d85b0f379a6e07aeb51278be6df9ac638d550c5285deeb994a1",
+    "SC-M-ai-benefit": "9b8ec668a472a3b9155226deabe527d693929b73984776f2c647c94b900ae7aa"
   },
   "notes": "Locks preserve historical inputs and proposed protocol, not acquired runtime evidence. Every gate/case unassessed; dispatch pending independent L00/L15 review."
 }
