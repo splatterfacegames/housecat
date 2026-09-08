@@ -20,7 +20,7 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 
 Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: root holds warmed `B:\housecat\target-replay` for the themed diagnostic rebuild; release explicitly after terminal build. L06 correction must request its next validation lease. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: root compact native build is terminal; warmed `B:\housecat\target-replay` is released. Any next Cargo owner must explicitly acquire and clean the affected package before changing worktrees. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 
@@ -54,3 +54,11 @@ Native diagnostic binary built from cfb2381 (SHA256 A66F4A8A391A407D63FB522DD0A7
 Native styling was broken: shared theme style had no authorized nonce and no CSSStyleSheet; computed shared tokens were empty. index.html lacked the ID used by the existing nonce lookup. a48a763 restores it. 9b8f668 mounts the existing root ThemeProvider (retaining HouseCat toast ownership) and configures the installed Tailwind4 pipeline correctly; the rebuilt CSS now includes basis-40/basis-44 and spacing tokens. Exact updated native observation is pending the themed rebuild. L11-04 separately addresses editor height/density; no full UI approval.
 
 SDL ab2df77 remains unintegrated: independently observed 18 tests and file oracles passed, but adversarial review proved mutable native-code text, malformed XML publication, and silently ignored unsupported metadata. L06 owns corrections. This is a verified rejection, not a global blocker.
+
+## Current review and native correction state
+
+Root theme and Tailwind fixes are verified in the native diagnostic app in Light and Dark, including authorized style sheets and computed tokens. Initial compact editor9dd3e83 and Sidebar7ad3d36 pass native1400x900 and1280x800 footer/fixture-row checks;1024x720 still needs toolbar correction. L11 is active on that acceptance failure. Full default frontend suite and production/native builds passed at7ad3d36; no Sidebar-specific test exists (attempted filter selected zero and was not counted; typecheck passed). See native-progress for executable hashes, screenshots and exact scope.
+
+Store8904871 remains unmerged: L15 independently observed111 existing tests pass but5 adversarial tests fail (native authority bypass, queued undo after detach, uncertain handoff, duplicate queued retry session bypass, stale error publication). Evidence/reproducers70797fd integratedf4fd442; L02 correcting. Adapter/API and central registrations remain integrated and validated independently.
+
+SDL correctionc319737 fixes original blockers, but independent review still rejects malformed XML and a synthetic root-wrapper collision. L06 now evaluating a maintained strict XML parser before dependency approval rather than extending ad-hoc quick-xml lexical checks. No SDL production merged. L05 ICU decision record integrated9c74c65; on-device morphological tokenizer evaluation active. Full competitive objective remains open.
