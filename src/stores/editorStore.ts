@@ -702,7 +702,8 @@ interface EditorState {
   // Propagation actions
   getIdenticalSegments: (segmentId: string, owner: Omit<SegmentIdentity, 'segmentId'>) => Segment[];
   propagateTranslation: (fromSegmentId: string, toSegmentIds: string[]) => Promise<PropagationResult>;
-  undoLastPropagation: (expected?: UndoablePropagation) => Promise<void>;
+  /** Returns a validated terminal receipt when one was received; undefined never proves success. */
+  undoLastPropagation: (expected?: UndoablePropagation) => Promise<BatchEditResponse | undefined>;
   batchPropagate: () => Promise<GridPropagationResult>;
   
   // Batch operations
@@ -2311,7 +2312,7 @@ export const useEditorStore = create<EditorState>()(
           undoMutationVersions.set(targetKey, reserveMutation(mutationKey(target, 'target')));
         }
 
-        await enqueueGroupedMutation(pending.affectedKeys, async () => {
+        return enqueueGroupedMutation(pending.affectedKeys, async () => {
           try {
             const invocationProject = useProjectStore.getState();
             const invocationFile = invocationProject.currentFile;
@@ -2358,7 +2359,7 @@ export const useEditorStore = create<EditorState>()(
                 useProjectStore.getState().currentProject?.id === pending.request.project_id &&
                 useProjectStore.getState().getProjectSessionToken() === undoInvocationProjectSessionToken;
               if (ownsError && get().lastPropagation?.operationId === pending.originalOperationId) set({ error: message });
-              return;
+              return response;
             }
             const identityById = new Map(undoTargetIdentities.map(identity => [identity.segmentId, identity]));
             const changesByComposite = new Map<string, SegmentChangeReceipt>(response.outcome.applied.value.changes.flatMap(change => {
@@ -2407,6 +2408,7 @@ export const useEditorStore = create<EditorState>()(
                 ? { lastPropagation: null, ...(ownsSelection ? { error: null } : {}) } : {}),
             });
             if (ownsProject) scheduleStatsRefresh();
+            return response;
           } catch (error) {
             if (error instanceof DurableBatchUnavailableError) {
               if (get().pendingUndoOperation?.request.operation_id === pending.request.operation_id) {

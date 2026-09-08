@@ -1046,8 +1046,9 @@ describe('editor store', () => {
       operation_id: request.operation_id, outcome: { conflict: { entity_ids: ['s2'] } },
     }));
 
-    await useEditorStore.getState().undoLastPropagation(applied);
+    const undoOutcome = await useEditorStore.getState().undoLastPropagation(applied);
 
+    expect(undoOutcome?.outcome).toEqual({ conflict: { entity_ids: ['s2'] } });
     expect(useEditorStore.getState().segments).toEqual(after);
     expect(useEditorStore.getState().lastPropagation).toBe(applied);
     expect(useEditorStore.getState().error).toContain('changed');
@@ -2774,7 +2775,7 @@ describe('editor store', () => {
       editingTarget: sourceA.target, isDirty: false });
     const propagationA = await useEditorStore.getState().propagateTranslation('s1', ['s2']);
     vi.mocked(batchEditApi.undoSegmentBatch).mockRejectedValueOnce(new Error('lost undo response'));
-    await useEditorStore.getState().undoLastPropagation(propagationA);
+    expect(await useEditorStore.getState().undoLastPropagation(propagationA)).toBeUndefined();
     const undoRequest = vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[0]![0];
 
     const donorB = { ...seg('s3', 'B translation'), source: 'Source B' };
@@ -2785,8 +2786,10 @@ describe('editor store', () => {
     expect(useEditorStore.getState().lastPropagation).toBe(gridB);
     vi.mocked(batchEditApi.undoSegmentBatch).mockImplementationOnce(async request => appliedUndoResponse(request));
 
-    await useEditorStore.getState().undoLastPropagation(propagationA);
+    const recoveredUndo = await useEditorStore.getState().undoLastPropagation(propagationA);
 
+    expect(recoveredUndo).toMatchObject({ operation_id: undoRequest.operation_id,
+      outcome: { applied: { operation_id: undoRequest.operation_id } } });
     expect(vi.mocked(batchEditApi.undoSegmentBatch).mock.calls[1]![0]).toEqual(undoRequest);
     expect(useEditorStore.getState().pendingUndoOperation).toBeNull();
     expect(useEditorStore.getState().lastPropagation).toBe(gridB);
