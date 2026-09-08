@@ -23,9 +23,10 @@ diagnostic corrections and remaining keyboard/badge/QA/zoom acceptance.
 Native102% andMT badges fit their48px columns. Native Tab traversal fails:
 100 actual key pairs alternate between target and Copy source, never reaching
 grid controls. The correction is integrated as `3f4a45f` after independent
-source acceptance,23 author tests, typecheck and lint. Native traversal must
-still be repeated on the corrected build. Completed recovery-banner dismissal
-is implemented on an isolated branch and checking before integration.
+source acceptance,23 author tests, typecheck and lint. Native product `e708d42` now reaches row2 bookmark with real Tab, reveals
+its controls, reaches status with Shift+Tab and opens its menu with Enter.
+Completed summary dismissal removes the entire banner, reclaiming63.656CSSpx.
+See `docs/acceptance/competitive/2026-09-09-native-keyboard-and-dismissal.md`.
 No rival parity or adequately dense editor claim is made.
 
 The schema10 presence foundation is committed on its isolated branch:
@@ -34,11 +35,14 @@ legacy callers/fixtures. Root core tests against `ffd9679` finished in session65
 and5 failed (artifact `presence-foundation-01/core-tests.log`). The failures
 are historical-v9 fixture/version assumptions: generic migrate now builds v10,
 so tests intended to exercise v9 recovery need exact predecessor construction.
-Correction is assigned without weakening current-v10 admission checks;
-independent source review remains active. These changes are not integrated or released and remain
+Fixture correction `75ffc7c` is committed, but independent review found
+additional production blockers: v9 startup admission must precede SCHEMA_SQL,
+and exact presence declarations must reject added incompatible constraints.
+Both are under correction; no corrected test run is claimed yet. These changes are not integrated or released and remain
 behind the combined archive/service/adapter/frontend cutover gate.
-Archive inventory proposal `46c8cd2` is integrated, but the complete archive
-contract and implementation remain open. The reviewed DOCX target contract and
+Archive inventory proposal `46c8cd2` and successor proposal `7536485` are
+integrated as proposals; independent successor review is active. Contract
+freeze and implementation remain open. The reviewed DOCX target contract and
 L06-04B packet are integrated through `59f37cd`; pure-engine implementation is
 active, with public parser wiring and product delivery still pending.
 

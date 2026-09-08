@@ -1,0 +1,38 @@
+# Native keyboard traversal and completed recovery dismissal
+
+Product `e708d42`; root native build96329 exited0. Executable SHA-256:
+`559F124952A3449547A805DF20978D15A320DE8FFE03544A33889A452C683115`.
+Artifacts: `B:\housecat\artifacts\attack\native-editor-accessibility-01`.
+This uses the same unmodified42-segment density source in an isolated profile.
+
+Actual native mouse input opened the project, allowed recovery to complete,
+and clicked Dismiss summary. The entire completed status banner disappears,
+including the historical Undo paragraph and technical details. The1024 native
+screenshot was visually inspected. Workspace top moves from63.656CSSpx to0;
+complete row counts remain2 at1024x768 and3 at1400x900, each with one partial
+row. Target and enabled Confirm are fully visible. This reclaims space but
+still does not establish adequate density or rival parity.
+
+The same bounded real-Tab diagnostic that previously failed after100 key pairs
+now reaches row2 Add bookmark after40 pairs. The immediate sample precedes the
+opacity transition; the subsequent `keyboard-forward-visible.json/png` confirms
+both row2 controls visible at opacity0.6,32px square, with the complete row label
+as their accessible description and a visible focus ring. No DOM focus assignment
+or store shortcuts were used. After resizing to1400, actual Shift+Tab reaches
+row1 status. Actual Enter opens its status menu with all five state choices,
+rather than redirecting focus to the target editor. No state choice was clicked.
+`accessibility-oracle.json` independently asserts the retained DOM evidence.
+The fixture window subsequently closed normally.
+
+Keyboard source235197be (integration3f4a45f) has23 author tests, typecheck/lint,
+and independent source acceptance. Dismissal sourceb0bcf60 (integratione708d42)
+has50 relevant tests across runs, typecheck/lint, and independent acceptance.
+Its first integration test/typecheck attempt failed on an incorrect test import;
+correcting that import produced the passing3-case integration rerun. Tests use
+real stores, toolbar and palette helper with a mocked Undo endpoint, proving
+dismissal does not mutate recovery/Undo state. Native exact Undo-after-dismiss
+execution is not newly certified by this traversal fixture; previous ordinary
+recovery Undo observations and the new integration tests retain their scopes.
+
+Critical recovery phases, actual Windows IME, enlarged text/zoom, full panel
+keyboard order, and all competitive metrics still need their declared coverage.
