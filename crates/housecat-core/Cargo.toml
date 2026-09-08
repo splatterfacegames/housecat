@@ -25,6 +25,7 @@ git2 = { version = "0.19", default-features = false, features = ["vendored-libgi
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 quick-xml = { version = "0.36", features = ["serialize"] }
+roxmltree = { version = "=0.21.1", default-features = false, features = ["std"] }
 
 zip = "2.2"
 fs2 = "0.4"
