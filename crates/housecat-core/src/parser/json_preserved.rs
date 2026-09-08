@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 pub struct JsonPreservedLimits {
     pub max_bytes: usize,
     pub max_depth: usize,
+    /// Logical storage retained by parser indexes, including pointer/key/source
+    /// bytes and a fixed charge for every retained node.
+    pub max_retained_bytes: usize,
 }
 
 impl Default for JsonPreservedLimits {
@@ -21,6 +24,7 @@ impl Default for JsonPreservedLimits {
         Self {
             max_bytes: 16 * 1024 * 1024,
             max_depth: 128,
+            max_retained_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -31,6 +35,14 @@ pub enum JsonPreservedError {
     ByteLimit { actual: usize, limit: usize },
     #[error("JSON input exceeds the configured depth limit ({limit})")]
     DepthLimit { limit: usize },
+    #[error(
+        "JSON parser retained state exceeds the configured byte limit ({used} + {requested} > {limit})"
+    )]
+    RetainedLimit {
+        used: usize,
+        requested: usize,
+        limit: usize,
+    },
     #[error("JSON input is not valid UTF-8: {0}")]
     Utf8(#[from] std::str::Utf8Error),
     #[error("malformed JSON at byte {offset}: {message}")]
@@ -142,10 +154,12 @@ impl JsonPreservedDocument {
             if span.source != edit.expected_source {
                 return Err(JsonPreservedError::StaleSource(edit.pointer.clone()));
             }
-            replacements.push((
-                span.range.clone(),
-                serde_json::to_vec(&edit.replacement).expect("strings always encode"),
-            ));
+            let replacement = if edit.replacement == span.source {
+                self.bytes[span.range.clone()].to_vec()
+            } else {
+                serde_json::to_vec(&edit.replacement).expect("strings always encode")
+            };
+            replacements.push((span.range.clone(), replacement));
         }
         if replacements.is_empty() {
             return Ok(self.bytes.clone());
@@ -170,7 +184,10 @@ struct Scanner<'a> {
     units: Vec<JsonStringUnit>,
     string_spans: HashMap<String, StringSpan>,
     value_pointers: HashSet<String>,
+    retained_bytes: usize,
 }
+
+const RETAINED_NODE_BYTES: usize = 128;
 
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8], limits: JsonPreservedLimits) -> Self {
@@ -181,6 +198,7 @@ impl<'a> Scanner<'a> {
             units: Vec::new(),
             string_spans: HashMap::new(),
             value_pointers: HashSet::new(),
+            retained_bytes: 0,
         }
     }
 
@@ -191,6 +209,69 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn retained_error(&self, requested: usize) -> JsonPreservedError {
+        JsonPreservedError::RetainedLimit {
+            used: self.retained_bytes,
+            requested,
+            limit: self.limits.max_retained_bytes,
+        }
+    }
+
+    fn reserve_record(&mut self, payload_bytes: usize) -> Result<(), JsonPreservedError> {
+        let requested = payload_bytes
+            .checked_add(RETAINED_NODE_BYTES)
+            .ok_or_else(|| self.retained_error(usize::MAX))?;
+        let next = self
+            .retained_bytes
+            .checked_add(requested)
+            .ok_or_else(|| self.retained_error(requested))?;
+        if next > self.limits.max_retained_bytes {
+            return Err(self.retained_error(requested));
+        }
+        self.retained_bytes = next;
+        Ok(())
+    }
+
+    fn track_value_pointer(&mut self, pointer: &str) -> Result<(), JsonPreservedError> {
+        if !self.value_pointers.contains(pointer) {
+            self.reserve_record(pointer.len())?;
+            self.value_pointers.insert(pointer.to_owned());
+        }
+        Ok(())
+    }
+
+    fn child_pointer(&self, parent: &str, component: &str) -> Result<String, JsonPreservedError> {
+        let escaped_component_len = component.bytes().try_fold(0usize, |length, byte| {
+            length.checked_add(if matches!(byte, b'~' | b'/') { 2 } else { 1 })
+        });
+        let pointer_len = escaped_component_len
+            .and_then(|length| parent.len().checked_add(1)?.checked_add(length))
+            .ok_or_else(|| self.retained_error(usize::MAX))?;
+        let requested = pointer_len
+            .checked_add(RETAINED_NODE_BYTES)
+            .ok_or_else(|| self.retained_error(usize::MAX))?;
+        if requested
+            > self
+                .limits
+                .max_retained_bytes
+                .saturating_sub(self.retained_bytes)
+        {
+            return Err(self.retained_error(requested));
+        }
+
+        let mut pointer = String::with_capacity(pointer_len);
+        pointer.push_str(parent);
+        pointer.push('/');
+        for character in component.chars() {
+            match character {
+                '~' => pointer.push_str("~0"),
+                '/' => pointer.push_str("~1"),
+                _ => pointer.push(character),
+            }
+        }
+        Ok(pointer)
+    }
+
     fn skip_whitespace(&mut self) {
         while matches!(self.bytes.get(self.pos), Some(b' ' | b'\n' | b'\r' | b'\t')) {
             self.pos += 1;
@@ -198,17 +279,18 @@ impl<'a> Scanner<'a> {
     }
 
     fn parse_value(&mut self, pointer: String, depth: usize) -> Result<(), JsonPreservedError> {
-        if depth > self.limits.max_depth {
-            return Err(JsonPreservedError::DepthLimit {
-                limit: self.limits.max_depth,
-            });
-        }
-        self.value_pointers.insert(pointer.clone());
+        self.track_value_pointer(&pointer)?;
         match self.bytes.get(self.pos).copied() {
             Some(b'{') => self.parse_object(pointer, depth + 1),
             Some(b'[') => self.parse_array(pointer, depth + 1),
             Some(b'"') => {
                 let (source, range) = self.parse_string()?;
+                let unit_payload = pointer
+                    .len()
+                    .checked_add(source.len())
+                    .ok_or_else(|| self.retained_error(usize::MAX))?;
+                self.reserve_record(unit_payload)?;
+                self.reserve_record(unit_payload)?;
                 self.units.push(JsonStringUnit {
                     pointer: pointer.clone(),
                     source: source.clone(),
@@ -227,6 +309,11 @@ impl<'a> Scanner<'a> {
     }
 
     fn parse_object(&mut self, pointer: String, depth: usize) -> Result<(), JsonPreservedError> {
+        if depth > self.limits.max_depth {
+            return Err(JsonPreservedError::DepthLimit {
+                limit: self.limits.max_depth,
+            });
+        }
         self.pos += 1;
         self.skip_whitespace();
         if self.bytes.get(self.pos) == Some(&b'}') {
@@ -239,18 +326,21 @@ impl<'a> Scanner<'a> {
                 return Err(self.error("object key must be a string"));
             }
             let (key, _) = self.parse_string()?;
-            if !keys.insert(key.clone()) {
+            if keys.contains(&key) {
                 return Err(JsonPreservedError::DuplicateKey {
                     pointer: join_pointer(&pointer, &key),
                 });
             }
+            self.reserve_record(key.len())?;
+            let child_pointer = self.child_pointer(&pointer, &key)?;
+            keys.insert(key);
             self.skip_whitespace();
             if self.bytes.get(self.pos) != Some(&b':') {
                 return Err(self.error("expected ':' after object key"));
             }
             self.pos += 1;
             self.skip_whitespace();
-            self.parse_value(join_pointer(&pointer, &key), depth)?;
+            self.parse_value(child_pointer, depth)?;
             self.skip_whitespace();
             match self.bytes.get(self.pos) {
                 Some(b',') => {
@@ -267,6 +357,11 @@ impl<'a> Scanner<'a> {
     }
 
     fn parse_array(&mut self, pointer: String, depth: usize) -> Result<(), JsonPreservedError> {
+        if depth > self.limits.max_depth {
+            return Err(JsonPreservedError::DepthLimit {
+                limit: self.limits.max_depth,
+            });
+        }
         self.pos += 1;
         self.skip_whitespace();
         if self.bytes.get(self.pos) == Some(&b']') {
@@ -275,7 +370,9 @@ impl<'a> Scanner<'a> {
         }
         let mut index = 0usize;
         loop {
-            self.parse_value(join_pointer(&pointer, &index.to_string()), depth)?;
+            let component = index.to_string();
+            let child_pointer = self.child_pointer(&pointer, &component)?;
+            self.parse_value(child_pointer, depth)?;
             index += 1;
             self.skip_whitespace();
             match self.bytes.get(self.pos) {
@@ -429,6 +526,20 @@ fn join_pointer(parent: &str, component: &str) -> String {
 mod tests {
     use super::*;
 
+    const JSON_TYPED_INPUT: &[u8] =
+        include_bytes!("../../../../tests/acceptance/competitive/variants/json-typed.input.json");
+    const JSON_TYPED_NOOP: &[u8] = include_bytes!(
+        "../../../../tests/acceptance/competitive/variants/json-typed.noop.expected.json"
+    );
+    const JSON_TYPED_TITLE_EDIT: &[u8] = include_bytes!(
+        "../../../../tests/acceptance/competitive/variants/json-typed.edit-title.expected.json"
+    );
+    const ICU_MESSAGE_INPUT: &[u8] =
+        include_bytes!("../../../../tests/acceptance/competitive/variants/icu-message.input.json");
+    const ICU_MESSAGE_EDIT: &[u8] = include_bytes!(
+        "../../../../tests/acceptance/competitive/variants/icu-message.edit.expected.json"
+    );
+
     fn document(input: &[u8]) -> JsonPreservedDocument {
         JsonPreservedDocument::parse(input, JsonPreservedLimits::default()).unwrap()
     }
@@ -457,6 +568,36 @@ mod tests {
             doc.patched_bytes(&[edit(&doc, "/title", "old\nvalue", "new")])
                 .unwrap(),
             expected
+        );
+    }
+
+    #[test]
+    fn typed_json_fixture_noop_and_title_edit_match_the_oracle_bytes() {
+        let doc = document(JSON_TYPED_INPUT);
+        assert_eq!(doc.patched_bytes(&[]).unwrap(), JSON_TYPED_NOOP);
+        assert_eq!(
+            doc.patched_bytes(&[edit(&doc, "/title", "Welcome", "Bienvenue")])
+                .unwrap(),
+            JSON_TYPED_TITLE_EDIT
+        );
+    }
+
+    #[test]
+    fn icu_fixture_replaces_its_complete_raw_message_leaf() {
+        let doc = document(ICU_MESSAGE_INPUT);
+        let source = "{count, plural, =0 {No files} one {# file} other {# files}}";
+        let replacement = "{count, plural, =0 {Aucun fichier} one {# fichier} other {# fichiers}}";
+        assert_eq!(
+            doc.string_units(),
+            &[JsonStringUnit {
+                pointer: "/files".into(),
+                source: source.into()
+            }]
+        );
+        assert_eq!(
+            doc.patched_bytes(&[edit(&doc, "/files", source, replacement)])
+                .unwrap(),
+            ICU_MESSAGE_EDIT
         );
     }
 
@@ -526,26 +667,92 @@ mod tests {
     }
 
     #[test]
-    fn enforces_byte_and_depth_bounds() {
+    fn enforces_byte_and_actual_container_depth_bounds() {
         assert!(matches!(
             JsonPreservedDocument::parse(
                 b"{}",
                 JsonPreservedLimits {
                     max_bytes: 1,
-                    max_depth: 4
+                    max_depth: 4,
+                    ..JsonPreservedLimits::default()
                 }
             ),
             Err(JsonPreservedError::ByteLimit { .. })
         ));
         assert!(matches!(
             JsonPreservedDocument::parse(
-                br#"[[["x"]]]"#,
+                br#"[]"#,
                 JsonPreservedLimits {
                     max_bytes: 100,
-                    max_depth: 2
+                    max_depth: 0,
+                    ..JsonPreservedLimits::default()
                 }
             ),
             Err(JsonPreservedError::DepthLimit { .. })
+        ));
+        assert!(JsonPreservedDocument::parse(
+            b"0",
+            JsonPreservedLimits {
+                max_bytes: 100,
+                max_depth: 0,
+                ..JsonPreservedLimits::default()
+            }
+        )
+        .is_ok());
+        assert!(JsonPreservedDocument::parse(
+            br#"[]"#,
+            JsonPreservedLimits {
+                max_bytes: 100,
+                max_depth: 1,
+                ..JsonPreservedLimits::default()
+            }
+        )
+        .is_ok());
+        assert!(matches!(
+            JsonPreservedDocument::parse(
+                br#"[[]]"#,
+                JsonPreservedLimits {
+                    max_bytes: 100,
+                    max_depth: 1,
+                    ..JsonPreservedLimits::default()
+                }
+            ),
+            Err(JsonPreservedError::DepthLimit { .. })
+        ));
+        assert!(JsonPreservedDocument::parse(
+            br#"[{"empty":{}}]"#,
+            JsonPreservedLimits {
+                max_bytes: 100,
+                max_depth: 3,
+                ..JsonPreservedLimits::default()
+            }
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn explicit_identical_replacements_keep_the_original_escape_token() {
+        let input = br#"{ "title": "\u0061", "keep": "\u0042" }"#;
+        let doc = document(input);
+        assert_eq!(
+            doc.patched_bytes(&[edit(&doc, "/title", "a", "a")])
+                .unwrap(),
+            input
+        );
+    }
+
+    #[test]
+    fn rejects_cumulative_pointer_retention_before_long_key_fanout_grows() {
+        let long_key = "k".repeat(64);
+        let input = format!(r#"{{"{long_key}":[0,0,0]}}"#);
+        let limits = JsonPreservedLimits {
+            max_bytes: 1_000,
+            max_depth: 8,
+            max_retained_bytes: 900,
+        };
+        assert!(matches!(
+            JsonPreservedDocument::parse(input.as_bytes(), limits),
+            Err(JsonPreservedError::RetainedLimit { .. })
         ));
     }
 
