@@ -1,0 +1,51 @@
+{
+  "fixture_version": 1,
+  "fixture_kind": "synthetic-review-transition-contract",
+  "not_a_native_or_rival_run": true,
+  "cases": [
+    {
+      "id": "failed-qa-confirmation",
+      "provenance": "Synthetic contract case derived from crates/housecat-core/src/models/qa.rs QaProfile defaults and L10-01 requirement.",
+      "validation_command": "python tests/acceptance/competitive/review/validate_review_transition_cases.py",
+      "before": {"segment_id":"20000000-0000-4000-8000-000000000001","project_id":"30000000-0000-4000-8000-000000000001","revision":7,"target":"Bonjour {name","status":"translated"},
+      "request": {"operation_id":"10000000-0000-4000-8000-000000000002","actor":"desktop:local","intent":"confirm","expected_revision":7,"qa_policy":{"block_on_error":true,"block_on_warning":false},"tm_policy":"none"},
+      "qa_snapshot": {"segment_id":"20000000-0000-4000-8000-000000000001","revision":7,"passed":false,"max_severity":"error","issues":[{"rule_id":"placeholder","severity":"error"}]},
+      "expected": {"outcome":"rejected","code":"qa_blocked","segment_write":false,"tm_write":false,"status":"translated","revision":7}
+    },
+    {
+      "id": "stale-reviewer-approval",
+      "provenance": "Synthetic contract case derived from services/edit.rs CAS Conflict semantics and L10-01 requirement.",
+      "validation_command": "python tests/acceptance/competitive/review/validate_review_transition_cases.py",
+      "before": {"segment_id":"20000000-0000-4000-8000-000000000002","project_id":"30000000-0000-4000-8000-000000000001","revision":9,"target":"Bonjour","status":"reviewed"},
+      "request": {"operation_id":"10000000-0000-4000-8000-000000000003","actor":"reviewer:ada","intent":"approve","expected_revision":8,"qa_policy":{"block_on_error":true,"block_on_warning":false},"tm_policy":"none"},
+      "qa_snapshot": {"segment_id":"20000000-0000-4000-8000-000000000002","revision":8,"passed":true,"max_severity":null,"issues":[]},
+      "expected": {"outcome":"conflict","entity_ids":["20000000-0000-4000-8000-000000000002"],"segment_write":false,"tm_write":false,"status":"reviewed","revision":9}
+    },
+    {
+      "id": "unauthorized-reviewer",
+      "provenance": "Synthetic contract case derived from the absence of current role fields and L10-01 requirement; specifies the proposed fail-closed authority gate.",
+      "validation_command": "python tests/acceptance/competitive/review/validate_review_transition_cases.py",
+      "before": {"segment_id":"20000000-0000-4000-8000-000000000003","project_id":"30000000-0000-4000-8000-000000000001","revision":4,"target":"Bonjour","status":"reviewed"},
+      "request": {"operation_id":"10000000-0000-4000-8000-000000000004","actor":"reviewer:unauthorized","intent":"approve","expected_revision":4,"qa_policy":{"block_on_error":true,"block_on_warning":false},"tm_policy":"none"},
+      "qa_snapshot": {"segment_id":"20000000-0000-4000-8000-000000000003","revision":4,"passed":true,"max_severity":null,"issues":[]},
+      "expected": {"outcome":"rejected","code":"unauthorized","segment_write":false,"tm_write":false,"status":"reviewed","revision":4}
+    },
+    {
+      "id": "retry-after-successful-acknowledgement",
+      "provenance": "Synthetic contract case derived from services/edit.rs durable operation replay and L02-02 idempotency policy.",
+      "validation_command": "python tests/acceptance/competitive/review/validate_review_transition_cases.py",
+      "before": {"segment_id":"20000000-0000-4000-8000-000000000004","project_id":"30000000-0000-4000-8000-000000000001","revision":2,"target":"Bonjour","status":"translated"},
+      "request": {"operation_id":"10000000-0000-4000-8000-000000000005","actor":"desktop:local","intent":"confirm","expected_revision":2,"qa_policy":{"block_on_error":true,"block_on_warning":false},"tm_policy":"none"},
+      "qa_snapshot": {"segment_id":"20000000-0000-4000-8000-000000000004","revision":2,"passed":true,"max_severity":null,"issues":[]},
+      "expected": {"first_outcome":"applied","retry_outcome":"replay_identical_receipt","segment_write_count":1,"tm_write_count":0,"status":"reviewed","revision":3}
+    },
+    {
+      "id": "external-return-revision-conflict",
+      "provenance": "Synthetic deferred contract case derived from L10-01 external-review requirement and L02-02 conflict policy; no external route exists in current source.",
+      "validation_command": "python tests/acceptance/competitive/review/validate_review_transition_cases.py",
+      "before": {"segment_id":"20000000-0000-4000-8000-000000000005","project_id":"30000000-0000-4000-8000-000000000001","revision":12,"target":"local newer text","status":"reviewed"},
+      "request": {"operation_id":"10000000-0000-4000-8000-000000000006","actor":"external:reviewer-42","intent":"approve","expected_revision":11,"package_generation":"pkg-07","tm_policy":"none"},
+      "expected": {"outcome":"conflict","entity_ids":["20000000-0000-4000-8000-000000000005"],"segment_write":false,"tm_write":false,"preserve_incoming_payload":true,"status":"reviewed","revision":12}
+    }
+  ]
+}
