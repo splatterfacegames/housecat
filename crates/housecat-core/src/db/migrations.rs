@@ -3,6 +3,7 @@
 use rusqlite::{
     params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, TransactionBehavior,
 };
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -656,6 +657,64 @@ fn validate_dispatch_ledger_data(
     }
 
     if has_dispatches {
+        let invalid_known_json: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatches d
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                  AND (json_valid(d.request_json) = 0
+                       OR json_type(d.request_json, '$') IS NOT 'object')
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid_known_json {
+            return Err(dispatch_migration_error(
+                "known batch dispatch request JSON is malformed or not an object",
+            ));
+        }
+        let invalid_known_identity: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM operation_dispatches d
+                WHERE ((d.kind = 'edit_segment_batch' AND d.request_schema = 1)
+                    OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
+                    OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1))
+                  AND (json_type(d.request_json, '$.project_id') IS NOT 'text'
+                       OR json_extract(d.request_json, '$.project_id') <> d.project_id
+                       OR json_type(d.request_json, '$.actor_id') IS NOT 'text'
+                       OR json_extract(d.request_json, '$.actor_id') <> d.actor_id
+                       OR json_type(d.request_json, '$.kind') IS NOT 'text'
+                       OR json_extract(d.request_json, '$.kind') <> d.kind
+                       OR json_type(d.request_json, '$.request_schema') IS NOT 'integer'
+                       OR json_extract(d.request_json, '$.request_schema') <> d.request_schema)
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid_known_identity {
+            return Err(dispatch_migration_error(
+                "known batch dispatch columns disagree with canonical request identity",
+            ));
+        }
+        let mut statement = conn.prepare(
+            "SELECT request_json, request_sha256 FROM operation_dispatches d
+             WHERE (d.kind = 'edit_segment_batch' AND d.request_schema = 1)
+                OR (d.kind = 'edit_segment_grid_batch' AND d.request_schema = 1)
+                OR (d.kind = 'undo_segment_batch' AND d.request_schema = 1)",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (request_json, request_sha256) = row?;
+            if request_sha256 != hex::encode(Sha256::digest(request_json.as_bytes())) {
+                return Err(dispatch_migration_error(
+                    "known batch dispatch request checksum is invalid",
+                ));
+            }
+        }
+
         let contradictory: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1
@@ -2592,6 +2651,7 @@ mod tests {
     use rusqlite::OptionalExtension;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::tempdir;
+    use uuid::Uuid;
 
     fn schema8_connection() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -2938,20 +2998,123 @@ mod tests {
         let operation_id = "77777777-7777-4777-8777-777777777777";
         insert_dispatch_project(&conn, project_id);
         migrate(&mut conn).unwrap();
-        insert_terminal_operation(&conn, operation_id, "edit_segment_batch", project_id);
-        let request_json =
-            format!(r#"{{"operation_id":"{operation_id}","project_id":"{project_id}"}}"#);
+        let request_json = format!(
+            r#"{{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"{project_id}"}}"#
+        );
+        let request_sha256 = hex::encode(Sha256::digest(request_json.as_bytes()));
+        conn.execute(
+            "INSERT INTO operations(
+                id,kind,actor_id,request_schema,request_sha256,request_json,
+                outcome_json,created_at,committed_at
+             ) VALUES (?1,'edit_segment_batch','desktop:local',1,?2,?3,
+                       '{\"rejected\":{\"code\":\"fixture\",\"message\":\"preserved\"}}',
+                       '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z')",
+            (operation_id, &request_sha256, &request_json),
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO operation_dispatches(
                 operation_id,project_id,kind,actor_id,request_schema,
                 request_sha256,request_json,state,created_at,completed_at,acknowledged_at
              ) VALUES (?1,?2,'edit_segment_batch','desktop:local',1,
-                       'fixture-hash',?3,'completed',
+                       ?3,?4,'completed',
                        '2026-09-08T00:00:00Z','2026-09-08T00:00:01Z','2026-09-08T00:00:02Z')",
-            (operation_id, project_id, request_json),
+            (operation_id, project_id, request_sha256, request_json),
         )
         .unwrap();
 
+        assert!(!requires_compatibility_mutation(&conn).unwrap());
+    }
+
+    #[test]
+    fn schema9_rejects_known_dispatch_canonical_identity_and_checksum_corruption() {
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let other_project_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let cases = [
+            (
+                "missing project",
+                r#"{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local"}"#,
+                project_id,
+                None,
+            ),
+            (
+                "null actor",
+                r#"{"request_schema":1,"kind":"edit_segment_batch","actor_id":null,"project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                project_id,
+                None,
+            ),
+            (
+                "wrong project",
+                r#"{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                other_project_id,
+                None,
+            ),
+            (
+                "wrong kind",
+                r#"{"request_schema":1,"kind":"undo_segment_batch","actor_id":"desktop:local","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                project_id,
+                None,
+            ),
+            (
+                "wrong schema type",
+                r#"{"request_schema":"1","kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                project_id,
+                None,
+            ),
+            (
+                "wrong checksum",
+                r#"{"request_schema":1,"kind":"edit_segment_batch","actor_id":"desktop:local","project_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#,
+                project_id,
+                Some("not-the-request-hash"),
+            ),
+        ];
+        for (label, request_json, dispatch_project, forced_hash) in cases {
+            let db = Database::in_memory().unwrap();
+            let mut conn = db.get().unwrap();
+            migrate(&mut conn).unwrap();
+            insert_dispatch_project(&conn, project_id);
+            insert_dispatch_project(&conn, other_project_id);
+            let request_hash = forced_hash
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| hex::encode(Sha256::digest(request_json.as_bytes())));
+            conn.execute(
+                "INSERT INTO operation_dispatches(
+                    operation_id,project_id,kind,actor_id,request_schema,
+                    request_sha256,request_json,state,created_at
+                 ) VALUES (?1,?2,'edit_segment_batch','desktop:local',1,?3,?4,
+                           'pending','2026-09-08T00:00:00Z')",
+                (
+                    Uuid::new_v4().to_string(),
+                    dispatch_project,
+                    request_hash,
+                    request_json,
+                ),
+            )
+            .unwrap();
+            let result = requires_compatibility_mutation(&conn);
+            assert!(result.is_err(), "{label}: unexpectedly accepted");
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("known batch dispatch"), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn schema9_does_not_structurally_decode_unknown_future_dispatch_requests() {
+        let db = Database::in_memory().unwrap();
+        let mut conn = db.get().unwrap();
+        migrate(&mut conn).unwrap();
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        insert_dispatch_project(&conn, project_id);
+        conn.execute(
+            "INSERT INTO operation_dispatches(
+                operation_id,project_id,kind,actor_id,request_schema,
+                request_sha256,request_json,state,created_at
+             ) VALUES (?1,?2,'future_batch_kind','desktop:local',7,
+                       'future-owned-checksum','future-owned-payload','pending',
+                       '2026-09-08T00:00:00Z')",
+            (Uuid::new_v4().to_string(), project_id),
+        )
+        .unwrap();
         assert!(!requires_compatibility_mutation(&conn).unwrap());
     }
 
