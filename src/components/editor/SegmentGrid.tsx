@@ -15,11 +15,12 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useGlossaryHighlight } from '../../hooks/useGlossaryHighlight';
 import { SegmentRow } from './SegmentRow';
 import type { Segment, GlossaryEntry } from '../../types';
+import { getPropagationUndoCandidate, invokePropagationUndo } from '../../lib/propagationUndo';
 
 // MUI Icons
 
 import { toast } from '../ui/Toast';
-import { GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
+import { Undo2, GitFork as CallSplitOutlinedIcon, CircleCheck as CheckCircleOutlineOutlinedIcon, Trash2 as DeleteOutlineOutlinedIcon, ListFilter as FilterListOutlinedIcon, TriangleAlert as ReportProblemOutlinedIcon, SearchX as SearchOffOutlinedIcon, Search as SearchOutlinedIcon } from 'lucide-react';
 
 // Estimated row height (for initial render, before measurement)
 const ESTIMATED_ROW_HEIGHT = 72;
@@ -98,6 +99,7 @@ export function SegmentGrid() {
     confirmAllSegments,
     clearAllTargets,
     selectionOwnerToken,
+    pendingUndoOperation,
   } = useEditorStore();
 
   useEffect(() => {
@@ -124,6 +126,11 @@ export function SegmentGrid() {
   const [isPropagating, setIsPropagating] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [isUndoing, setIsUndoing] = useState(false);
+  const undoInFlightRef = useRef(false);
+  const confirmInFlightRef = useRef(false);
+  const clearInFlightRef = useRef(false);
+  const undoOperationRef = useRef(0);
   const batchOperationRef = useRef(0);
   const batchInFlightRef = useRef(false);
   const confirmOperationRef = useRef(0);
@@ -133,9 +140,13 @@ export function SegmentGrid() {
   const aggregateConflictRef = useRef(0);
   useEffect(() => () => {
     batchOperationRef.current++;
+    undoOperationRef.current++;
     aggregateConflictRef.current++;
   }, []);
   const { currentProject, currentFile, getProjectSessionToken } = useProjectStore();
+  const undoCandidate = getPropagationUndoCandidate();
+  const undoDisabled = !undoCandidate || isUndoing || isPropagating || isConfirming || isClearing;
+  const aggregatesBlockedByUndo = isUndoing || Boolean(pendingUndoOperation);
 
   const beginAggregate = (operationRef: { current: number }) => {
     const operationToken = ++operationRef.current;
@@ -163,7 +174,7 @@ export function SegmentGrid() {
 
   // Handle batch propagation
   const handleBatchPropagate = async () => {
-    if (batchInFlightRef.current) return;
+    if (batchInFlightRef.current || undoInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
     batchInFlightRef.current = true;
     const owner = beginAggregate(batchOperationRef);
     setIsPropagating(true);
@@ -237,8 +248,29 @@ export function SegmentGrid() {
     }
   };
 
+  const handlePropagationUndo = async () => {
+    if (!undoCandidate || undoInFlightRef.current || batchInFlightRef.current ||
+      confirmInFlightRef.current || clearInFlightRef.current) return;
+    const owner = beginAggregate(undoOperationRef);
+    undoInFlightRef.current = true;
+    setIsUndoing(true);
+    try {
+      const result = await invokePropagationUndo(undoCandidate);
+      if (!ownsAggregate(owner, undoOperationRef) || result.kind === 'stale') return;
+      const options = { dedupeKey: 'segment-persistent-propagation-undo' };
+      if (result.kind === 'applied') toast.success(result.message, options);
+      else if (result.kind === 'not_applied' || result.kind === 'rejected') toast.error(result.message, options);
+      else toast.warning(result.message, options);
+    } finally {
+      undoInFlightRef.current = false;
+      if (owner.operationToken === undoOperationRef.current) setIsUndoing(false);
+    }
+  };
+
   // Handle confirm all
   const handleConfirmAll = async () => {
+    if (undoInFlightRef.current || confirmInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
+    confirmInFlightRef.current = true;
     const owner = beginAggregate(confirmOperationRef);
     setIsConfirming(true);
     try {
@@ -269,16 +301,19 @@ export function SegmentGrid() {
       if (!ownsAggregate(owner, confirmOperationRef)) return;
       toast.error('Batch confirm failed', { dedupeKey: 'segment-batch-confirm' });
     } finally {
+      confirmInFlightRef.current = false;
       setIsConfirming(false);
     }
   };
 
   // Handle clear all targets
   const handleClearAll = async () => {
+    if (undoInFlightRef.current || clearInFlightRef.current || useEditorStore.getState().pendingUndoOperation) return;
     if (!window.confirm('Are you sure you want to clear ALL translations? This cannot be undone.')) {
       return;
     }
 
+    clearInFlightRef.current = true;
     const owner = beginAggregate(clearOperationRef);
     setIsClearing(true);
     try {
@@ -309,6 +344,7 @@ export function SegmentGrid() {
       if (!ownsAggregate(owner, clearOperationRef)) return;
       toast.error('Clear all failed', { dedupeKey: 'segment-batch-clear' });
     } finally {
+      clearInFlightRef.current = false;
       setIsClearing(false);
     }
   };
@@ -571,7 +607,7 @@ export function SegmentGrid() {
         </div>
 
         {/* Search and batch actions share their own row when the dock is narrow. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--hc-space-2)', minWidth: 0, flex: narrowToolbar ? '1 1 auto' : '0 1 auto', width: narrowToolbar ? '100%' : undefined }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: narrowToolbar ? 'wrap' : undefined, gap: 'var(--hc-space-2)', minWidth: 0, flex: narrowToolbar ? '1 1 auto' : '0 1 auto', width: narrowToolbar ? '100%' : undefined }}>
           {/* Batch Actions */}
           <div
             style={{
@@ -587,7 +623,7 @@ export function SegmentGrid() {
           >
             <button
               onClick={handleBatchPropagate}
-              disabled={isPropagating}
+              disabled={isPropagating || aggregatesBlockedByUndo}
               aria-label="Propagate all identical segments"
               style={{
                 display: 'flex',
@@ -602,8 +638,8 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isPropagating ? 'not-allowed' : 'pointer',
-                opacity: isPropagating ? 0.5 : 1,
+                cursor: isPropagating || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isPropagating || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Propagate all identical segments"
             >
@@ -611,8 +647,25 @@ export function SegmentGrid() {
               {!compactToolbar && (isPropagating ? '...' : 'Propagate')}
             </button>
             <button
+              onClick={() => void handlePropagationUndo()}
+              disabled={undoDisabled}
+              aria-label={undoCandidate?.label ?? 'Undo propagation'}
+              title={undoCandidate?.label ?? 'No propagation is available to undo'}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 'var(--hc-space-1)',
+                padding: 'var(--hc-space-1) var(--hc-space-2)', minHeight: compactToolbar ? '32px' : undefined,
+                fontSize: 'var(--hc-text-sm)', whiteSpace: 'nowrap', fontWeight: 500,
+                color: 'var(--hc-primary)', backgroundColor: 'rgba(66, 133, 244, 0.1)',
+                border: 'none', borderRadius: 'var(--hc-radius-full)',
+                cursor: undoDisabled ? 'not-allowed' : 'pointer', opacity: undoDisabled ? 0.5 : 1,
+              }}
+            >
+              <Undo2 size={16} aria-hidden="true" />
+              {isUndoing ? 'Undoing…' : undoCandidate?.kind === 'retry' ? 'Retry Undo' : 'Undo'}
+            </button>
+            <button
               onClick={handleConfirmAll}
-              disabled={isConfirming}
+              disabled={isConfirming || aggregatesBlockedByUndo}
               aria-label="Confirm all segments with translations"
               style={{
                 display: 'flex',
@@ -627,8 +680,8 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isConfirming ? 'not-allowed' : 'pointer',
-                opacity: isConfirming ? 0.5 : 1,
+                cursor: isConfirming || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isConfirming || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Confirm all segments with translations"
             >
@@ -637,7 +690,7 @@ export function SegmentGrid() {
             </button>
             <button
               onClick={handleClearAll}
-              disabled={isClearing}
+              disabled={isClearing || aggregatesBlockedByUndo}
               aria-label="Clear all translations"
               style={{
                 display: 'flex',
@@ -652,8 +705,8 @@ export function SegmentGrid() {
                 border: 'none',
                 borderRadius: 'var(--hc-radius-full)',
                 transition: 'all 0.15s',
-                cursor: isClearing ? 'not-allowed' : 'pointer',
-                opacity: isClearing ? 0.5 : 1,
+                cursor: isClearing || aggregatesBlockedByUndo ? 'not-allowed' : 'pointer',
+                opacity: isClearing || aggregatesBlockedByUndo ? 0.5 : 1,
               }}
               title="Clear all translations (cannot be undone)"
             >
