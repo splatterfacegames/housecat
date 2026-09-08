@@ -37,8 +37,10 @@ are historical-v9 fixture/version assumptions: generic migrate now builds v10,
 so tests intended to exercise v9 recovery need exact predecessor construction.
 Fixture correction `75ffc7c` is committed, but independent review found
 additional production blockers: v9 startup admission must precede SCHEMA_SQL,
-and exact presence declarations must reject added incompatible constraints.
-Both are under correction; no corrected test run is claimed yet. These changes are not integrated or released and remain
+exact presence declarations must reject added incompatible constraints, and
+backfill must preserve valid pairs in preexisting columns instead of collapsing
+present-empty to absent. All three are under correction; no corrected test run
+is claimed yet. These changes are not integrated or released and remain
 behind the combined archive/service/adapter/frontend cutover gate.
 Archive inventory proposal `46c8cd2` and successor proposal `7536485` are
 integrated as proposals; independent successor review is active. Contract
