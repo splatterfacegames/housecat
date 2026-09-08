@@ -24,6 +24,21 @@ function gridBinding(): NativeWindowHostBinding {
   return structuredClone(gridWireFixture.binding);
 }
 
+function bindingFor(projectId: string): NativeWindowHostBinding {
+  const binding = gridBinding();
+  binding.app_id = 'housecat';
+  binding.project_id = projectId;
+  return binding;
+}
+
+function undoRequest() {
+  return {
+    operation_id: '50000000-0000-4000-8000-000000000005',
+    project_id: wireFixture.project_id,
+    original_operation_id: wireFixture.operation_id,
+  };
+}
+
 function recoveryOperationLabel(operation: RecoverableBatchOperation): string {
   if (operation.state === 'unsupported') return `${operation.state}:${operation.kind}`;
   return `${operation.state}:${operation.request.kind}:${operation.request.request.actor_id}`;
@@ -51,8 +66,9 @@ describe('batch edit API', () => {
 
   it('sends the shared canonical request through the silent native command', async () => {
     const request = wireFixture as BatchSegmentEditRequest;
-    await batchEditApi.applySegmentBatch(request);
-    expect(invoke).toHaveBeenCalledWith('apply_segment_batch', { request: wireFixture }, {
+    const binding = bindingFor(request.project_id);
+    await batchEditApi.applySegmentBatch(request, binding);
+    expect(invoke).toHaveBeenCalledWith('apply_segment_batch', { request: wireFixture, binding }, {
       notification: 'silent',
       operation: 'segment-propagation',
       context: { projectId: wireFixture.project_id },
@@ -60,13 +76,10 @@ describe('batch edit API', () => {
   });
 
   it('sends undo without accepting actor attribution from callers', async () => {
-    const request = {
-      operation_id: '50000000-0000-4000-8000-000000000005',
-      project_id: wireFixture.project_id,
-      original_operation_id: wireFixture.operation_id,
-    };
-    await batchEditApi.undoSegmentBatch(request);
-    expect(invoke).toHaveBeenCalledWith('undo_segment_batch', { request }, {
+    const request = undoRequest();
+    const binding = bindingFor(request.project_id);
+    await batchEditApi.undoSegmentBatch(request, binding);
+    expect(invoke).toHaveBeenCalledWith('undo_segment_batch', { request, binding }, {
       notification: 'silent',
       operation: 'segment-propagation-undo',
       context: { projectId: wireFixture.project_id },
@@ -163,18 +176,50 @@ describe('batch edit API', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('rejects invalid direct and undo bindings before invoking native code', async () => {
+    const direct = wireFixture as BatchSegmentEditRequest;
+    const undo = undoRequest();
+
+    const wrongApp = bindingFor(direct.project_id);
+    wrongApp.app_id = 'other';
+    await expect(batchEditApi.applySegmentBatch(direct, wrongApp))
+      .rejects.toThrow('HouseCat native host binding');
+    await expect(batchEditApi.undoSegmentBatch(undo, wrongApp))
+      .rejects.toThrow('HouseCat native host binding');
+
+    const wrongProject = bindingFor(direct.project_id);
+    wrongProject.project_id = 'different-project';
+    await expect(batchEditApi.applySegmentBatch(direct, wrongProject))
+      .rejects.toThrow('binding project');
+    await expect(batchEditApi.undoSegmentBatch(undo, wrongProject))
+      .rejects.toThrow('binding project');
+
+    for (const generation of [-1, 1.5, 0x1_0000_0000]) {
+      const badGeneration = bindingFor(direct.project_id);
+      badGeneration.generation = generation;
+      await expect(batchEditApi.applySegmentBatch(direct, badGeneration))
+        .rejects.toThrow('unsigned 32-bit integer');
+      await expect(batchEditApi.undoSegmentBatch(undo, badGeneration))
+        .rejects.toThrow('unsigned 32-bit integer');
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('rejects unsafe revisions and browser calls before invoking native code', async () => {
     const unsafe = structuredClone(wireFixture) as BatchSegmentEditRequest;
     unsafe.changes[0]!.expected_revision = Number.MAX_SAFE_INTEGER + 1;
-    await expect(batchEditApi.applySegmentBatch(unsafe)).rejects.toThrow('safe integers');
+    await expect(batchEditApi.applySegmentBatch(unsafe, bindingFor(unsafe.project_id)))
+      .rejects.toThrow('safe integers');
     environment.native = false;
-    await expect(batchEditApi.applySegmentBatch(wireFixture as BatchSegmentEditRequest))
+    await expect(
+      batchEditApi.applySegmentBatch(
+        wireFixture as BatchSegmentEditRequest,
+        bindingFor(wireFixture.project_id)
+      )
+    )
       .rejects.toThrow('desktop application');
-    await expect(batchEditApi.undoSegmentBatch({
-      operation_id: '50000000-0000-4000-8000-000000000005',
-      project_id: wireFixture.project_id,
-      original_operation_id: wireFixture.operation_id,
-    })).rejects.toThrow('desktop application');
+    await expect(batchEditApi.undoSegmentBatch(undoRequest(), bindingFor(wireFixture.project_id)))
+      .rejects.toThrow('desktop application');
     await expect(batchEditApi.applyGridPropagation(gridRequest(), gridBinding()))
       .rejects.toThrow('desktop application');
     await expect(batchEditApi.discoverBatchRecovery(gridWireFixture.request.project_id))
