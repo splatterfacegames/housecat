@@ -4,6 +4,36 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Corrected grid accepted in source; E caller integration dispatched
+
+Grid correction `b4891f3` is integrated as `2c11254` and independently accepted
+in source after review of malformed replies, historic receipts, latest-operation
+ordering and key-order-independent comparisons. Root process 33149 completed
+typecheck and 208 focused source tests successfully, then exited 1 on the
+separate competitive suite: eight batch-review cases passed and two old undo
+cases failed. Logs are `grid-corrected-typecheck.log`, `grid-corrected-tests.log`
+and `grid-corrected-acceptance-tests.log` under the attack artifact directory.
+
+The old undo harness mocks per-segment updateTarget instead of the durable batch
+API and expects partial C-only success after B fails. The latter conflicts with
+the required atomic contract. An independent reviewer now owns a reconciliation
+of that harness in `attack/undo-acceptance`, retaining the original blob and
+failure evidence while checking exact restore and whole-batch zero-write behavior.
+Its explicit binding expectations target E; it is not yet passing evidence.
+
+The E store lane is dispatched to `attack/batch-store-leases`, with corrected D
+and prepared native adapters applied. It holds the frontend verification lease
+and must add fresh direct/undo bindings plus uncertainty and historic-receipt
+guards. Root will integrate its immutable changes with the revised acceptance
+harness. F1 resume/acknowledgement adapter preparation remains separate.
+
+Target-presence proposal `a056569` is integrated as `4d4c383` explicitly as a
+proposal. Its five review corrections are being re-reviewed; no schema number or
+new command is enabled. L06 is preparing the joint preserved-artifact/presence
+backup manifest contract before persistence implementation. The global registry
+lane is validating its cross-platform source-byte pins and independent membership
+checks; no complete programme denominator or runtime certification is claimed.
+
 ## CLI partial delivery verified; recovery endpoints preparing
 
 CLI source `ac716e5` is integrated with a semantic title as `ac59ce2`, followed
