@@ -1,0 +1,203 @@
+{
+  "fixture_version": "1.0",
+  "provenance": {
+    "kind": "synthetic-contract-fixture",
+    "created_for": "L05-01 terminology recognition contract",
+    "source_evidence": [
+      "docs/competitive/cafetran.md:31",
+      "docs/competitive/trados.md:33",
+      "docs/competitive/wordfast.md:34",
+      "docs/competitive/swordfish.md:35"
+    ],
+    "not_evidence_of": [
+      "a native HouseCat run",
+      "a rival application run"
+    ]
+  },
+  "span_contract": {
+    "native": "half-open UTF-8 byte offsets into the original, unnormalised input string",
+    "frontend": "the adapter derives half-open UTF-16 code-unit offsets from native byte spans before String.slice or DOM selection",
+    "normalisation": "Unicode NFC plus case folding is used only to compare; every emitted span addresses original input"
+  },
+  "entries": [
+    {
+      "id": "border",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source_term": "border",
+      "source_synonyms": ["boundary"],
+      "target_term": "境界",
+      "target_synonyms": ["ボーダー"],
+      "forbidden_terms": ["境目"],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "api",
+      "source_locale": "en",
+      "target_locale": "ja",
+      "source_term": "API",
+      "source_synonyms": [],
+      "target_term": "API",
+      "target_synonyms": [],
+      "forbidden_terms": ["api"],
+      "case_sensitive": true,
+      "exact_match": true
+    },
+    {
+      "id": "cat-ja",
+      "source_locale": "ja-JP",
+      "target_locale": "en",
+      "source_term": "猫",
+      "source_synonyms": [],
+      "target_term": "cat",
+      "target_synonyms": [],
+      "forbidden_terms": ["kitty"],
+      "case_sensitive": false,
+      "exact_match": true
+    },
+    {
+      "id": "cafe",
+      "source_locale": "fr",
+      "target_locale": "ja",
+      "source_term": "café",
+      "source_synonyms": [],
+      "target_term": "カフェ",
+      "target_synonyms": [],
+      "forbidden_terms": [],
+      "case_sensitive": false,
+      "exact_match": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "canonical-preferred",
+      "purpose": "canonical source form activates highlighting and accepts the preferred target",
+      "source": "Use the border.",
+      "target": "境界を確認する。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "source-synonym-preferred",
+      "purpose": "a source synonym has the same preferred target and QA obligation as its canonical source term",
+      "source": "Respect the boundary.",
+      "target": "境界を守る。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "source_synonym", "utf8": [12, 20], "utf16": [12, 20], "text": "boundary"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "irrelevant-source",
+      "purpose": "target terminology alone does not activate entry-specific QA",
+      "source": "Open the window.",
+      "target": "境目を開く。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "latin-boundary-rejection",
+      "purpose": "exact matching rejects a canonical source term inside a longer Latin word",
+      "source": "The borderland is remote.",
+      "target": "境界地帯は遠い。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "target-synonym-admitted",
+      "purpose": "a target synonym is admitted and is never inferred to be forbidden",
+      "source": "Use the border.",
+      "target": "ボーダーを使う。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "forbidden-and-missing",
+      "purpose": "an explicit forbidden target produces both the forbidden and missing preferred-form findings",
+      "source": "Use the border.",
+      "target": "境目を確認する。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "border", "form": "canonical", "utf8": [8, 14], "utf16": [8, 14], "text": "border"}]},
+        "suggestion": {"entry_ids": ["border"], "preferred_targets": ["境界"]},
+        "qa": {"issues": [
+          {"rule_id": "missing_terminology", "entry_id": "border", "source_utf8": [8, 14], "source_utf16": [8, 14], "target_utf8": null, "target_utf16": null, "suggestion": "境界"},
+          {"rule_id": "forbidden_terminology", "entry_id": "border", "source_utf8": [8, 14], "source_utf16": [8, 14], "target_utf8": [0, 6], "target_utf16": [0, 2], "forbidden": "境目", "suggestion": "境界"}
+        ]}
+      }
+    },
+    {
+      "id": "case-sensitive-abbreviation-rejection",
+      "purpose": "a case-sensitive abbreviation does not trigger from a case mismatch, even when the target contains an explicitly forbidden lowercase form",
+      "source": "Use the api.",
+      "target": "api を呼び出す。",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "case-sensitive-abbreviation-hit",
+      "purpose": "the same abbreviation triggers only with its configured case",
+      "source": "Use the API.",
+      "target": "API を呼び出す。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "api", "form": "canonical", "utf8": [8, 11], "utf16": [8, 11], "text": "API"}]},
+        "suggestion": {"entry_ids": ["api"], "preferred_targets": ["API"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-predicate-boundary-hit",
+      "purpose": "Japanese exact matching uses the approved ja-JP lexical boundary policy: 猫 is a lexical term before the copula です",
+      "source": "猫です。",
+      "target": "cat.",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "cat-ja", "form": "canonical", "utf8": [0, 3], "utf16": [0, 1], "text": "猫"}]},
+        "suggestion": {"entry_ids": ["cat-ja"], "preferred_targets": ["cat"]},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "japanese-compound-boundary-rejection",
+      "purpose": "Japanese exact matching must not treat the 猫 inside the compound 黒猫 as the standalone glossary term",
+      "source": "黒猫です。",
+      "target": "black cat.",
+      "expected": {
+        "highlighting": {"source_hits": []},
+        "suggestion": {"entry_ids": [], "preferred_targets": []},
+        "qa": {"issues": []}
+      }
+    },
+    {
+      "id": "combining-mark-normalised-hit",
+      "purpose": "NFC canonical café matches decomposed source Cafe plus U+0301 while spans still address original text",
+      "source": "Café fermé",
+      "target": "カフェは閉店です。",
+      "expected": {
+        "highlighting": {"source_hits": [{"entry_id": "cafe", "form": "canonical", "utf8": [0, 6], "utf16": [0, 5], "text": "Café"}]},
+        "suggestion": {"entry_ids": ["cafe"], "preferred_targets": ["カフェ"]},
+        "qa": {"issues": []}
+      }
+    }
+  ],
+  "validation": {
+    "command": "python -c \"import json, pathlib; p=pathlib.Path(r'tests/acceptance/competitive/terminology/recognition-v1.json'); d=json.loads(p.read_text(encoding='utf-8')); assert d['fixture_version']=='1.0' and d['cases']; print(len(d['cases']))\"",
+    "expected_stdout": "11",
+    "expected_exit_code": 0
+  }
+}
