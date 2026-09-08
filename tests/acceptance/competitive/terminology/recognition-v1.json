@@ -20,6 +20,17 @@
     "normalisation": "Unicode NFC plus case folding is used only to compare; every emitted span addresses original input"
   },
   "case_inputs": {
+    "canonical-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "source-synonym-preferred":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "irrelevant-source":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "latin-boundary-rejection":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "target-synonym-admitted":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "forbidden-and-missing":{"source_locale":"en","target_locale":"ja","active_entry_ids":["border"]},
+    "case-sensitive-abbreviation-rejection":{"source_locale":"en","target_locale":"ja","active_entry_ids":["api"]},
+    "case-sensitive-abbreviation-hit":{"source_locale":"en","target_locale":"ja","active_entry_ids":["api"]},
+    "combining-mark-normalised-hit":{"source_locale":"fr","target_locale":"ja","active_entry_ids":["cafe"]},
+    "full-casefold-sharp-s-expansion-hit":{"source_locale":"de","target_locale":"en","active_entry_ids":["strasse"]},
+    "normalisation-reordered-marks-hit":{"source_locale":"fr","target_locale":"en","active_entry_ids":["reordered-mark"]},
     "default-casefold-dotted-i-rejection": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-default-fold"]},
     "default-casefold-dotted-i-hit": {"source_locale": "tr", "target_locale": "en", "active_entry_ids": ["istanbul-dotted-i"]}
     ,"japanese-predicate-boundary-hit": {"source_locale": "ja-JP", "target_locale": "en", "active_entry_ids": ["cat-ja"]}

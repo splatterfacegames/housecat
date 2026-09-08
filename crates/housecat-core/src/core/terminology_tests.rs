@@ -191,20 +191,29 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
         let expected = case["expected"]["highlighting"]["source_hits"]
             .as_array()
             .unwrap();
-        let config = fixture["case_inputs"].get(case_id);
-        let locale = config
-            .and_then(|value| value["source_locale"].as_str())
-            .unwrap_or("en");
-        let active = config.and_then(|value| value["active_entry_ids"].as_array());
+        let config = fixture["case_inputs"]
+            .get(case_id)
+            .unwrap_or_else(|| panic!("missing case_inputs for {case_id}"));
+        let locale = config["source_locale"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing source_locale for {case_id}"));
+        let target_locale = config["target_locale"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing target_locale for {case_id}"));
+        let active = config["active_entry_ids"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing active_entry_ids for {case_id}"));
+        assert!(
+            active
+                .iter()
+                .all(|value| entries.iter().any(|(id, _, _)| value.as_str() == Some(id))),
+            "unknown active entry for {case_id}"
+        );
         let snapshot = GlossarySnapshot::new(
             "fixture-v1.1",
             entries
                 .iter()
-                .filter(|(id, _, _)| {
-                    active.map_or(true, |ids| {
-                        ids.iter().any(|value| value.as_str() == Some(id))
-                    })
-                })
+                .filter(|(id, _, _)| active.iter().any(|value| value.as_str() == Some(id)))
                 .map(|(_, _, entry)| entry.clone())
                 .collect(),
         )
@@ -213,7 +222,7 @@ fn fixture_file_executes_all_eighteen_source_expectations() {
             source: case["source"].as_str().unwrap(),
             target: case["target"].as_str(),
             source_locale: locale,
-            target_locale: "en",
+            target_locale,
             snapshot: &snapshot,
         })
         .unwrap();
