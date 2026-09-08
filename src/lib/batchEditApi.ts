@@ -1,9 +1,12 @@
 import type {
+  AcknowledgeBatchOperationRequest,
   BatchEditResponse,
+  BatchOperationAcknowledgement,
   BatchRecoveryState,
   BatchSegmentEditRequest,
   GridPropagationRequest,
   NativeWindowHostBinding,
+  ResumeBatchOperationRequest,
   UndoSegmentBatchRequest,
 } from '../types/batchOperation';
 import { invoke } from './api';
@@ -86,6 +89,32 @@ export const batchEditApi = {
       notification: 'silent',
       operation: 'segment-propagation',
       context: { projectId },
+    });
+  },
+
+  resumeBatchOperation: async (
+    request: ResumeBatchOperationRequest,
+    binding: NativeWindowHostBinding
+  ): Promise<BatchEditResponse> => {
+    requireDesktop();
+    requireBatchBinding(request.project_id, binding);
+    return invoke('resume_batch_operation', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation-recovery',
+      context: { projectId: request.project_id },
+    });
+  },
+
+  acknowledgeBatchOperation: async (
+    request: AcknowledgeBatchOperationRequest,
+    binding: NativeWindowHostBinding
+  ): Promise<BatchOperationAcknowledgement> => {
+    requireDesktop();
+    requireBatchBinding(request.project_id, binding);
+    return invoke('acknowledge_batch_operation', { request, binding }, {
+      notification: 'silent',
+      operation: 'segment-propagation-acknowledgement',
+      context: { projectId: request.project_id },
     });
   },
 };

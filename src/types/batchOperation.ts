@@ -62,6 +62,25 @@ export interface NativeWindowHostBinding {
   generation: number;
 }
 
+/** Desktop recovery request. Actor attribution is supplied by the adapter. */
+export interface ResumeBatchOperationRequest {
+  operation_id: string;
+  project_id: string;
+  actor_id?: never;
+}
+
+/** Desktop acknowledgement request. Actor attribution is supplied by the adapter. */
+export interface AcknowledgeBatchOperationRequest {
+  operation_id: string;
+  project_id: string;
+  actor_id?: never;
+}
+
+export interface BatchOperationAcknowledgement {
+  operation_id: string;
+  acknowledged_at: string;
+}
+
 export interface SegmentChangeReceipt {
   segment_id: string;
   changed: boolean;

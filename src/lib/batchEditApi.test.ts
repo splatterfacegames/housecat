@@ -2,12 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import wireFixture from '../../tests/fixtures/batch-edit-wire.json';
 import gridWireFixture from '../../tests/fixtures/grid-batch-wire.json';
 import type {
+  AcknowledgeBatchOperationRequest,
+  BatchOperationAcknowledgement,
   BatchRecoveryState,
   BatchSegmentEditRequest,
   GridPropagationRequest,
   NativeWindowHostBinding,
   RecoverableBatchOperation,
   RecoveredUndoState,
+  ResumeBatchOperationRequest,
 } from '../types/batchOperation';
 import { batchEditApi } from './batchEditApi';
 
@@ -36,6 +39,20 @@ function undoRequest() {
     operation_id: '50000000-0000-4000-8000-000000000005',
     project_id: wireFixture.project_id,
     original_operation_id: wireFixture.operation_id,
+  };
+}
+
+function resumeRequest(): ResumeBatchOperationRequest {
+  return {
+    operation_id: gridWireFixture.request.operation_id,
+    project_id: gridWireFixture.request.project_id,
+  };
+}
+
+function acknowledgementRequest(): AcknowledgeBatchOperationRequest {
+  return {
+    operation_id: gridWireFixture.request.operation_id,
+    project_id: gridWireFixture.request.project_id,
   };
 }
 
@@ -146,6 +163,78 @@ describe('batch edit API', () => {
     });
   });
 
+  it('resumes and acknowledges only the exact operation identity and binding', async () => {
+    const resume = resumeRequest();
+    const acknowledgement = acknowledgementRequest();
+    const binding = bindingFor(resume.project_id);
+    const resumed = {
+      operation_id: resume.operation_id,
+      outcome: gridWireFixture.response.outcome,
+    };
+    const acknowledged: BatchOperationAcknowledgement = {
+      operation_id: acknowledgement.operation_id,
+      acknowledged_at: '2026-09-08T01:02:03.456Z',
+    };
+    invoke
+      .mockResolvedValueOnce(resumed)
+      .mockResolvedValueOnce(acknowledged);
+
+    await expect(batchEditApi.resumeBatchOperation(resume, binding)).resolves.toEqual(resumed);
+    await expect(
+      batchEditApi.acknowledgeBatchOperation(acknowledgement, binding)
+    ).resolves.toEqual(acknowledged);
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'resume_batch_operation', {
+      request: resume,
+      binding,
+    }, {
+      notification: 'silent',
+      operation: 'segment-propagation-recovery',
+      context: { projectId: resume.project_id },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'acknowledge_batch_operation', {
+      request: acknowledgement,
+      binding,
+    }, {
+      notification: 'silent',
+      operation: 'segment-propagation-acknowledgement',
+      context: { projectId: acknowledgement.project_id },
+    });
+  });
+
+  it('forwards native resume and acknowledgement failures unchanged', async () => {
+    const resumeFailure = new Error('unsupported persisted operation');
+    const acknowledgementFailure = new Error('pending operation cannot be acknowledged');
+    invoke
+      .mockRejectedValueOnce(resumeFailure)
+      .mockRejectedValueOnce(acknowledgementFailure);
+
+    await expect(
+      batchEditApi.resumeBatchOperation(
+        resumeRequest(),
+        bindingFor(gridWireFixture.request.project_id)
+      )
+    ).rejects.toBe(resumeFailure);
+    await expect(
+      batchEditApi.acknowledgeBatchOperation(
+        acknowledgementRequest(),
+        bindingFor(gridWireFixture.request.project_id)
+      )
+    ).rejects.toBe(acknowledgementFailure);
+  });
+
+  it('keeps actor and canonical replacement payloads out of recovery request types', () => {
+    const acceptResume = (_request: ResumeBatchOperationRequest): void => {};
+    const acceptAcknowledgement = (_request: AcknowledgeBatchOperationRequest): void => {};
+
+    // @ts-expect-error Actor attribution is injected by the native adapter.
+    acceptResume({ ...resumeRequest(), actor_id: 'desktop:forged' });
+    // @ts-expect-error Resume cannot replace the persisted canonical request.
+    acceptResume({ ...resumeRequest(), request: gridWireFixture.request });
+    // @ts-expect-error Acknowledgement cannot replace the persisted canonical request.
+    acceptAcknowledgement({ ...acknowledgementRequest(), groups: [] });
+  });
+
   it('rejects unsafe grid revisions and bindings without invoking native code', async () => {
     const badDonorRevision = gridRequest();
     badDonorRevision.groups[0]!.donor_expected_revision = -1;
@@ -205,6 +294,34 @@ describe('batch edit API', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('rejects invalid recovery bindings without invoking native code', async () => {
+    const resume = resumeRequest();
+    const acknowledgement = acknowledgementRequest();
+    const wrongApp = bindingFor(resume.project_id);
+    wrongApp.app_id = 'other';
+    await expect(batchEditApi.resumeBatchOperation(resume, wrongApp))
+      .rejects.toThrow('HouseCat native host binding');
+    await expect(batchEditApi.acknowledgeBatchOperation(acknowledgement, wrongApp))
+      .rejects.toThrow('HouseCat native host binding');
+
+    const wrongProject = bindingFor(resume.project_id);
+    wrongProject.project_id = 'different-project';
+    await expect(batchEditApi.resumeBatchOperation(resume, wrongProject))
+      .rejects.toThrow('binding project');
+    await expect(batchEditApi.acknowledgeBatchOperation(acknowledgement, wrongProject))
+      .rejects.toThrow('binding project');
+
+    for (const generation of [-1, 1.5, 0x1_0000_0000]) {
+      const badGeneration = bindingFor(resume.project_id);
+      badGeneration.generation = generation;
+      await expect(batchEditApi.resumeBatchOperation(resume, badGeneration))
+        .rejects.toThrow('unsigned 32-bit integer');
+      await expect(batchEditApi.acknowledgeBatchOperation(acknowledgement, badGeneration))
+        .rejects.toThrow('unsigned 32-bit integer');
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('rejects unsafe revisions and browser calls before invoking native code', async () => {
     const unsafe = structuredClone(wireFixture) as BatchSegmentEditRequest;
     unsafe.changes[0]!.expected_revision = Number.MAX_SAFE_INTEGER + 1;
@@ -224,6 +341,18 @@ describe('batch edit API', () => {
       .rejects.toThrow('desktop application');
     await expect(batchEditApi.discoverBatchRecovery(gridWireFixture.request.project_id))
       .rejects.toThrow('desktop application');
+    await expect(
+      batchEditApi.resumeBatchOperation(
+        resumeRequest(),
+        bindingFor(gridWireFixture.request.project_id)
+      )
+    ).rejects.toThrow('desktop application');
+    await expect(
+      batchEditApi.acknowledgeBatchOperation(
+        acknowledgementRequest(),
+        bindingFor(gridWireFixture.request.project_id)
+      )
+    ).rejects.toThrow('desktop application');
     expect(invoke).not.toHaveBeenCalled();
   });
 });

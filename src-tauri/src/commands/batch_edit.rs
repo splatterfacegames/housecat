@@ -2,9 +2,10 @@
 
 use housecat_core::db::Database;
 use housecat_core::models::{
-    ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt, BatchRecoveryState,
-    BatchSegmentEditRequest, BatchSegmentPatch, DiscoverBatchRecoveryRequest, GridPropagationGroup,
-    GridPropagationRequest, OperationId, UndoSegmentBatchRequest,
+    AcknowledgeBatchOperationRequest, ActorId, ApplyOutcome, BatchEditIntent, BatchEditReceipt,
+    BatchOperationAcknowledgement, BatchRecoveryState, BatchSegmentEditRequest, BatchSegmentPatch,
+    DiscoverBatchRecoveryRequest, GridPropagationGroup, GridPropagationRequest, OperationId,
+    ResumeBatchOperationRequest, UndoSegmentBatchRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{State, WebviewWindow};
@@ -39,6 +40,13 @@ pub struct DesktopGridPropagationRequest {
     pub project_id: Uuid,
     pub scope_file_id: Option<Uuid>,
     pub groups: Vec<GridPropagationGroup>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopBatchOperationRequest {
+    pub operation_id: OperationId,
+    pub project_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +144,41 @@ fn discover_desktop_batch_recovery(
     .map_err(|error| error.to_string())
 }
 
+fn resume_desktop_batch_operation(
+    db: &Database,
+    request: DesktopBatchOperationRequest,
+) -> Result<DesktopBatchEditResponse, String> {
+    let operation_id = request.operation_id;
+    let outcome = housecat_core::services::batch_edit::resume_batch_operation(
+        db,
+        &ResumeBatchOperationRequest {
+            operation_id,
+            project_id: request.project_id,
+            actor_id: ActorId("desktop:local".to_string()),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(DesktopBatchEditResponse {
+        operation_id,
+        outcome,
+    })
+}
+
+fn acknowledge_desktop_batch_operation(
+    db: &Database,
+    request: DesktopBatchOperationRequest,
+) -> Result<BatchOperationAcknowledgement, String> {
+    housecat_core::services::batch_edit::acknowledge_batch_operation(
+        db,
+        &AcknowledgeBatchOperationRequest {
+            operation_id: request.operation_id,
+            project_id: request.project_id,
+            actor_id: ActorId("desktop:local".to_string()),
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn apply_segment_batch(
     window: WebviewWindow,
@@ -204,6 +247,44 @@ pub async fn discover_batch_recovery(
     tauri::async_runtime::spawn_blocking(move || discover_desktop_batch_recovery(&db, project_id))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn resume_batch_operation(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopBatchOperationRequest,
+    binding: WindowHostBinding,
+) -> Result<DesktopBatchEditResponse, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            resume_desktop_batch_operation(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn acknowledge_batch_operation(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: DesktopBatchOperationRequest,
+    binding: WindowHostBinding,
+) -> Result<BatchOperationAcknowledgement, String> {
+    validate_batch_binding(request.project_id, &binding)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_frontend_host_tauri::with_owned_panel(&window, &binding, WORKSPACE_PANEL_ID, || {
+            acknowledge_desktop_batch_operation(&db, request)
+        })
+        .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -301,6 +382,65 @@ mod tests {
         db
     }
 
+    fn direct_database(wire: &serde_json::Value) -> Database {
+        let project = wire["project_id"].as_str().unwrap();
+        let donor = wire["intent"]["source_segment_id"].as_str().unwrap();
+        let target = wire["changes"][0]["segment_id"].as_str().unwrap();
+        let file = Uuid::new_v4().to_string();
+        let db = Database::in_memory().unwrap();
+        run_migrations(&db).unwrap();
+        let conn = db.get().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id,name,source_lang,target_lang,path,settings)
+             VALUES (?,'Recovery IPC','en','fr','.','{}')",
+            [project],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_files (id,project_id,filename,format,relative_path)
+             VALUES (?,?,'fixture.xlf','xliff','fixture.xlf')",
+            params![file, project],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,0,'Repeated','Shared translation','reviewed','[]','{}',4)",
+            params![donor, file, project],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments
+             (id,file_id,project_id,idx,source,target,status,notes,metadata,edit_revision)
+             VALUES (?,?,?,1,'Repeated','Before','translated','[]','{}',7)",
+            params![target, file, project],
+        )
+        .unwrap();
+        drop(conn);
+        db
+    }
+
+    fn desktop_operation(
+        operation_id: OperationId,
+        project_id: Uuid,
+    ) -> DesktopBatchOperationRequest {
+        DesktopBatchOperationRequest {
+            operation_id,
+            project_id,
+        }
+    }
+
+    fn acknowledged_at(db: &Database, operation_id: OperationId) -> Option<String> {
+        db.get()
+            .unwrap()
+            .query_row(
+                "SELECT acknowledged_at FROM operation_dispatches WHERE operation_id = ?",
+                [operation_id.0.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn desktop_batch_accepts_the_frontend_wire_shape() {
         let wire = batch_wire();
@@ -329,6 +469,30 @@ mod tests {
         assert!(serde_json::from_value::<DesktopUndoBatchRequest>(undo.clone()).is_ok());
         undo["actor_id"] = json!("desktop:someone-else");
         assert!(serde_json::from_value::<DesktopUndoBatchRequest>(undo).is_err());
+    }
+
+    #[test]
+    fn desktop_recovery_requests_reject_actor_and_replacement_payloads() {
+        let request = json!({
+            "operation_id": Uuid::new_v4(),
+            "project_id": Uuid::new_v4(),
+        });
+        assert!(serde_json::from_value::<DesktopBatchOperationRequest>(request.clone()).is_ok());
+
+        for (field, value) in [
+            ("actor_id", json!("desktop:someone-else")),
+            ("request", grid_wire()["request"].clone()),
+            ("changes", json!([])),
+            ("groups", json!([])),
+            ("original_operation_id", json!(Uuid::new_v4())),
+        ] {
+            let mut forged = request.clone();
+            forged[field] = value;
+            assert!(
+                serde_json::from_value::<DesktopBatchOperationRequest>(forged).is_err(),
+                "accepted forged recovery field {field}"
+            );
+        }
     }
 
     #[test]
@@ -566,5 +730,126 @@ mod tests {
                 .unwrap();
             assert_eq!(target, "");
         }
+    }
+
+    #[test]
+    fn desktop_resume_replays_completed_direct_and_pending_then_completed_grid() {
+        let wire = batch_wire();
+        let direct_request: DesktopBatchEditRequest = serde_json::from_value(wire.clone()).unwrap();
+        let direct_operation = direct_request.operation_id;
+        let direct_project = direct_request.project_id;
+        let direct_db = direct_database(&wire);
+        let direct = apply_desktop_batch(&direct_db, direct_request).unwrap();
+        let direct_replay = resume_desktop_batch_operation(
+            &direct_db,
+            desktop_operation(direct_operation, direct_project),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(direct_replay).unwrap(),
+            serde_json::to_value(direct).unwrap()
+        );
+
+        let grid_request = grid_request();
+        let grid_operation = grid_request.operation_id;
+        let grid_project = grid_request.project_id;
+        let grid_db = grid_database(&grid_request);
+        grid_db
+            .get()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_dispatch_completion
+                 BEFORE UPDATE OF state ON operation_dispatches
+                 WHEN OLD.operation_id = NEW.operation_id
+                 BEGIN SELECT RAISE(ABORT, 'completion failure'); END;",
+            )
+            .unwrap();
+        assert!(apply_desktop_grid(&grid_db, grid_request).is_err());
+        assert!(acknowledge_desktop_batch_operation(
+            &grid_db,
+            desktop_operation(grid_operation, grid_project),
+        )
+        .is_err());
+        assert_eq!(acknowledged_at(&grid_db, grid_operation), None);
+        grid_db
+            .get()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_dispatch_completion")
+            .unwrap();
+
+        let resumed = resume_desktop_batch_operation(
+            &grid_db,
+            desktop_operation(grid_operation, grid_project),
+        )
+        .unwrap();
+        assert!(matches!(&resumed.outcome, ApplyOutcome::Applied { .. }));
+        let completed_replay = resume_desktop_batch_operation(
+            &grid_db,
+            desktop_operation(grid_operation, grid_project),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(completed_replay).unwrap(),
+            serde_json::to_value(resumed).unwrap()
+        );
+    }
+
+    #[test]
+    fn desktop_acknowledgement_is_exact_and_rejects_unknown_or_foreign_scope() {
+        let request = grid_request();
+        let operation_id = request.operation_id;
+        let project_id = request.project_id;
+        let db = grid_database(&request);
+        apply_desktop_grid(&db, request).unwrap();
+        let desktop_request = desktop_operation(operation_id, project_id);
+
+        let foreign_project = Uuid::new_v4();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings)
+                 VALUES (?,'Foreign project','en','ja','.','{}')",
+                [foreign_project.to_string()],
+            )
+            .unwrap();
+        let wrong_project = desktop_operation(operation_id, foreign_project);
+        assert!(resume_desktop_batch_operation(&db, wrong_project).is_err());
+        assert!(acknowledge_desktop_batch_operation(&db, wrong_project).is_err());
+        assert_eq!(acknowledged_at(&db, operation_id), None);
+
+        let first = acknowledge_desktop_batch_operation(&db, desktop_request).unwrap();
+        let retry = acknowledge_desktop_batch_operation(&db, desktop_request).unwrap();
+        assert_eq!(first.operation_id, operation_id);
+        assert_eq!(retry.operation_id, operation_id);
+        assert_eq!(first.acknowledged_at, retry.acknowledged_at);
+        assert_eq!(
+            acknowledged_at(&db, operation_id).as_deref(),
+            Some(first.acknowledged_at.as_str())
+        );
+
+        let unknown = desktop_operation(OperationId(Uuid::new_v4()), project_id);
+        assert!(resume_desktop_batch_operation(&db, unknown).is_err());
+        assert!(acknowledge_desktop_batch_operation(&db, unknown).is_err());
+
+        let mut foreign_request = grid_request();
+        foreign_request.operation_id = OperationId(Uuid::new_v4());
+        let foreign_operation = foreign_request.operation_id;
+        let foreign_project = foreign_request.project_id;
+        let foreign_db = grid_database(&foreign_request);
+        housecat_core::services::batch_edit::apply_grid_propagation_batch(
+            &foreign_db,
+            &GridPropagationRequest {
+                operation_id: foreign_operation,
+                actor_id: ActorId("desktop:foreign".to_string()),
+                project_id: foreign_project,
+                scope_file_id: foreign_request.scope_file_id,
+                groups: foreign_request.groups,
+            },
+        )
+        .unwrap();
+        let local_request = desktop_operation(foreign_operation, foreign_project);
+        assert!(resume_desktop_batch_operation(&foreign_db, local_request).is_err());
+        assert!(acknowledge_desktop_batch_operation(&foreign_db, local_request).is_err());
+        assert_eq!(acknowledged_at(&foreign_db, foreign_operation), None);
     }
 }
