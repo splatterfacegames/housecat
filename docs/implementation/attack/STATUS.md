@@ -4,6 +4,18 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native acknowledgement failure retried; compact UI under review
+
+Native `acf7bff` displayed an injected acknowledgement storage failure and
+recovered through the visible Retry control once the diagnostic trigger was
+removed. Independent before/after database oracles passed; no operation was
+applied twice. See `docs/acceptance/competitive/2026-09-09-native-acknowledgement-retry.md`.
+This is storage-failure evidence, not lost-response evidence.
+Compact recovery UI is integrated as `9f92c1e`; root typecheck and seven focused
+tests passed. Independent review found blocked technical details inaccessible
+through App's input freeze. Correction with App-level coverage is assigned;
+native presentation verification remains open.
+
 ## Native pending/applied/rejected restart cases passed
 
 Corrected fixture generator `605754c` passed normal file-backed initialization
