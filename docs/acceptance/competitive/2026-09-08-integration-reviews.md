@@ -144,3 +144,50 @@ production corrections remain present. Implementer reports `services::batch_edit
 14/14 passed and `cli_segment_edit` 5/5 passed. The `services::edit` filter selected
 zero tests and is not counted as test coverage. L15 ran no Cargo. Frontend/native
 operation wiring and full L02 acceptance remain open.
+
+## L02-03: frontend atomic batch review
+
+Adapter/API `ff66edbd79bb5242ffd35399f1f34e283f69115f` is source-approved for its
+frozen seam: strict desktop input without caller actor, core delegation inside
+`spawn_blocking`, matching request/response types, silent invoke context, safe
+revision checks and explicit unsupported browser behavior. Root reports three
+adapter Rust tests passing; L15 ran no Cargo.
+
+Store `8904871ddb47a1e0ce4886812a7f53fe32f51753` is rejected pending correction.
+Reviewed the committed L02-03 packet and actual code. Queue barriers are installed
+synchronously across donor/targets, exact IDs survive ordinary transport retries,
+and snapshots merge onto composite identity rows. However, independent adversarial
+tests reproduce five contract failures:
+
+1. Denied native edit/save authority still dispatches propagation. Neither new
+   entry point checks the existing authority helpers.
+2. An undo queued while attached dispatches after the project detaches before its
+   grouped task begins; the task has no ownership preflight.
+3. After a transport failure settles, an uncertain operation remains recorded but
+   `settleEditorWrites()` returns true, permitting handoff without resolution.
+4. Two synchronously queued propagation calls followed by a same-ID new session
+   cancel the first but dispatch the second. Any existing pending record is
+   treated as retry authority, even when the original never dispatched.
+5. A native rejection arriving after a project switch overwrites the new project's
+   error. Publication uses `stillAttached` captured before awaiting the native call.
+
+The lane's dependency directory was unavailable at review time, so root authorized
+an isolated detached checkout at the exact store commit:
+`B:\housecat\.worktrees\accept-l02-03`. Fresh `npm ci --no-audit --no-fund`
+installed 489 packages, exit 0. In that isolated checkout:
+
+```text
+npm test -- src/stores/editorStore.test.ts src/lib/batchEditApi.test.ts --maxWorkers=1
+npx vitest run --config tests/acceptance/competitive/vitest.config.ts tests/acceptance/competitive/batch-review.test.ts
+```
+
+Observed results: existing 108 store and three API tests passed, exit 0; all five
+independent review tests failed, exit 1. The committed independent test artifact
+uses repository-local imports and requires the reviewed batch implementation;
+this evidence-only branch's older production base does not provide that API.
+No production files were changed. L02 is preparing a separate correction commit.
+
+The reachable grid `batchPropagate` action still calls per-target `updateTarget`
+and provides no original-operation undo. Retain this as a mandatory explicit
+follow-up, alongside durable restart discovery and real native workflow evidence;
+acceptance of the dialog path cannot certify full propagation parity.
