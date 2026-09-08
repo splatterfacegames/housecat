@@ -1,7 +1,7 @@
 # HouseCat competitive implementation: multi-agent attack plan
 
 Date: 2026-09-08. Execution baseline: merged master `41e233e95f0595028b342a74d7ec3ebab067aa3a`.
-Status: **plan only; implementation lanes have not been launched by writing this document.**
+Status: **execution underway in `integration/attack-plan`; individual assignments and acceptance state are tracked in [STATUS.md](docs/implementation/attack/STATUS.md).**
 
 **Execution reading order:** sections 1-3 establish constraints; section 4 assigns ownership; sections 5-8 define acceptance; sections 9-13 provide the model policy, required context packet, source map, initial work slices and dispatch/check commands. A lane description alone is not a sufficient assignment for a cheaper execution model.
 
@@ -19,7 +19,7 @@ Current foundations worth keeping:
 - Template preservation in several formats, Lua game-text workflows and spreadsheet ingestion.
 - Latest merge validation: 468 frontend tests, 585 Rust tests, release checks, production build and GitHub Actions including packaging passed. These are historical validation results, not tests run by writing this plan.
 
-Do not mark old P0 requirements complete merely because integration succeeded. Reimport still deletes segments; propagation undo still clears targets; terminology QA remains unwired; the inconsistency preview has an unsafe UTF-8 byte slice; shared TMX export still caps at 100,000 units and loses properties. Format delivery remains incomplete. Desktop voice/phase screens from the assessed version are absent even though the core survives. Native zoom, IME and docking gesture acceptance are incomplete.
+At the execution baseline, risks included destructive source reconciliation, inexact propagation undo, unwired terminology QA, unsafe Unicode preview slicing, incomplete TMX export, format delivery gaps and missing desktop voice routes. These are hypotheses to reproduce against the pinned tree, not permanent facts: initial work has already corrected the preview and expanded TMX delivery. Consult STATUS.md and the independent baseline audit for current evidence. Native zoom, IME and docking acceptance and complete rival certification remain open.
 
 ## 2. What match and exceed mean
 
@@ -452,7 +452,7 @@ Read all twelve files in `docs/competitive/`. Create `docs/competitive/requireme
 
 ### L02-01 — Specify and reproduce exact undo (Sol; bounded integrity slice)
 
-Trace propagation and undo in `editorStore.ts` plus target/status persistence. Fixture: A is source donor; B and C have the same source but distinct existing targets and statuses; record all IDs and snapshots. Propagate with overwrite, undo and reload. Expected: B/C equal their exact pre-propagation states, including status; A is unchanged. Additional fixtures: second edit to B before undo must cause a conflict without overwriting it; one database failure must produce declared atomic rollback or an explicit per-target receipt, never UI/database disagreement. First output is failing regression evidence and a concrete batch-operation design using existing `OperationEnvelope`, `PlannedSegmentChange` and operation repository. L00 accepts transaction/receipt policy before production changes. Do not “fix” this by retaining only a frontend array that disappears on restart. Separate follow-up L02-02 applies the same approved transaction machinery to source reconciliation; ambiguous source identity goes to L00 rather than positional guessing.
+Trace propagation and undo in `editorStore.ts` plus target/status persistence. Fixture: A is source donor; B and C have the same source but distinct existing targets and statuses; record all IDs and snapshots. Propagate with overwrite, undo and reload. Expected: B/C equal their exact pre-propagation states, including status; A is unchanged. Additional fixtures: second edit to B before undo must cause a conflict without overwriting it; one database failure must produce declared atomic rollback or an explicit per-target receipt, never UI/database disagreement. First output is failing regression evidence and a concrete batch-operation design using existing `OperationEnvelope`, `PlannedSegmentChange` and operation repository. L00 accepts transaction/receipt policy before production changes. Do not “fix” this by retaining only a frontend array that disappears on restart. The dispatched L02-02 implements atomic propagation and durable exact undo in the core. A subsequent, separately numbered reconciliation slice applies approved transaction machinery to source reconciliation; ambiguous source identity goes to L00 rather than positional guessing.
 
 ### L03-01 — Eliminate the Unicode QA preview panic (Luna; ready after packet pinning)
 
@@ -557,3 +557,38 @@ Next independently executable slice:
 ```
 
 L00 checks the actual commits and artifacts before accepting the return. Keep worker output concise, but never omit failures, altered contracts or loss of existing behavior. Store long logs as artifacts and quote only the relevant result. After an integration or contract change invalidates the packet, repin and amend it before further dependent work; do not let agents guess which version of the plan applies.
+
+
+## 14. Dispatch map and context sufficiency audit
+
+Every active worker starts from a committed packet below, plus the pinned source and named fixtures. L00 must review the packet as though the worker has no conversation history. These initial packets intentionally distinguish preparation from permission to change production; later implementation requires a new approved packet with concrete contracts.
+
+| Lane | Initial packet | Approved follow-up |
+|---|---|---|
+| L01 | [L01-01](docs/implementation/attack/packets/L01-01.md) | New packet required before dependent implementation |
+| L02 | [L02-01](docs/implementation/attack/packets/L02-01.md) | [L02-02](docs/implementation/attack/packets/L02-02.md) |
+| L03 | [L03-01](docs/implementation/attack/packets/L03-01.md) | New packet required before dependent implementation |
+| L04 | [L04-00](docs/implementation/attack/packets/L04-00.md) | New packet required before dependent implementation |
+| L05 | [L05-01](docs/implementation/attack/packets/L05-01.md) | New packet required before dependent implementation |
+| L06 | [L06-01](docs/implementation/attack/packets/L06-01.md) | New packet required before dependent implementation |
+| L07 | [L07-01](docs/implementation/attack/packets/L07-01.md) | New packet required before dependent implementation |
+| L08 | [L08-01](docs/implementation/attack/packets/L08-01.md) | New packet required before dependent implementation |
+| L09 | [L09-01](docs/implementation/attack/packets/L09-01.md) | New packet required before dependent implementation |
+| L10 | [L10-01](docs/implementation/attack/packets/L10-01.md) | New packet required before dependent implementation |
+| L11 | [L11-01](docs/implementation/attack/packets/L11-01.md) | New packet required before dependent implementation |
+| L12 | [L12-01](docs/implementation/attack/packets/L12-01.md) | [L12-02](docs/implementation/attack/packets/L12-02.md) |
+| L13 | [L13-01](docs/implementation/attack/packets/L13-01.md) | New packet required before dependent implementation |
+| L14 | [L14-01](docs/implementation/attack/packets/L14-01.md) | New packet required before dependent implementation |
+| L15 | [L15-01](docs/implementation/attack/packets/L15-01.md) | New packet required before dependent implementation |
+
+Before each production dispatch, L00 checks these failure-prone details explicitly:
+
+- A named field has its actual serialized representation, identity scope, revision guard and authority owner. External format IDs are not assumed globally unique; persisted HouseCat UUIDs and format reconciliation keys are distinct.
+- Transaction receipts are the exact durable public outcome, not a different internal type deserialized later. Replays cannot reconstruct historic results from mutable live rows.
+- Async acceptance includes A -> B -> A selection changes, late completion, failed persistence and retry without duplicate creation. Capture generation as well as project ID.
+- Interchange acceptance includes no-op preservation, one edited unit, absent versus empty values, regional language tags, unknown metadata and a failure beyond any former chunk boundary. Use an independent reader where feasible.
+- UI assignments name shared controls, narrow-screen wrapping, focus and IME composition expectations. Native interaction proof remains separate from component tests or source inspection.
+- Build ownership includes one process per node_modules directory and an explicit lease for any shared Cargo target. A missing compiled frontend is a build prerequisite to resolve, not proof of a Rust implementation defect.
+- Fixture validation proves fixture syntax only unless it invokes the product. Reports must distinguish proposed expected results from executed behavior.
+
+If any answer is unresolved, dispatch a bounded discovery task with a specified report/fixture output. L00 resolves the product policy and republishes the implementation packet before cheaper workers edit dependent production code. Completed preparation never silently authorizes schema changes.
