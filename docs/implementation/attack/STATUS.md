@@ -6,6 +6,22 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 
 ## Latest integration: repository QA and report visibility
 
+Schema9 and grid/recovery series are now integrated together as32bd6c6,
+550190c,4eb124d,d88fa2d,32e894c,b370e0a after independent source acceptance of
+608f91a. Root full core58624 exited0: **700 passed, zero failed/ignored/filtered**
+(`B:\housecat\artifacts\attack\core-schema9-integration.log`). This supersedes
+earlier held/rejected descriptions of that series. Root11024 workspace check
+passed; its chained existing desktop batch regression is still running and must
+be polled to terminal. Sol is implementing L02-04C in attack-grid-wire from
+b370e0a; root retains Cargo, worker holds frontend test lease. Current UI grid
+still uses the legacy per-target loop; no native restart/grid delivery claim.
+
+Crowdin corrective428fd69 independently passed semantic re-review and integrated
+as231256b/bdc40fd. Root79400 exited0:4105 cases and2770 rejected mutations. Team
+permission/state matrices, length sidecar roundtrips, exact offline/ICU outputs
+and post-edit-only ceiling are accepted authoring protocols, not runtime evidence.
+Weblate's remaining Flutter ARB key fix is being checked before acceptance.
+
 Full core run86763 at516adb3 exited0: **659 passed, zero failed/ignored/filtered**.
 This includes the integrated DOCX engine, terminology/QA service, SDL projection,
 JSON input guards and large TMX export. Log:

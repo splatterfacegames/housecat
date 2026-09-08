@@ -16,7 +16,7 @@ Authors' validator counts do not establish semantic acceptance. Each worktree is
 | Weblate | a0125e6b222038da9d2599c4f9873baffe13a261 | Phrase author independently reviewing |
 | Phrase | 1d03690ea74ca618a8393fe3039bada712ed5432 | Corrective ccd1e5e independently accepted; integrated30e2e10/516adb3; root71879 passed689 mutations |
 | Smartcat | f7cdffab15c61a847d9f0440f72d0154f350b03e | Pending |
-| Crowdin | 24b9c2ce313e39e65eb6e2cbf5ca74dd47c0533c | Weblate author independently found four blockers; author correcting these plus AI prerequisite issue |
+| Crowdin | 24b9c2ce313e39e65eb6e2cbf5ca74dd47c0533c | Corrective428fd69 independently accepted; integrated231256b/bdc40fd; root79400 passed2770 mutations |
 
 memoQ blockers: automation metrics omit promised workflow/adapter/interruption
 cells; p95 exceed claims conflict with median-based sampling protocol; native
@@ -44,6 +44,10 @@ workflow assignment/starting states are incomplete; length boundaries and actual
 metadata/sidecar preservation oracles are unspecified; no-op/edit and ICU branch
 rendering protocols lack exact outputs. The author also identified its analogous
 AI cost-only versus post-edit prerequisite mismatch during independent review.
+These are closed at428fd69: independent reviewer recomputed1275 source-bound
+team coordinates,216 enterprise policy tuples,288 length cases and six post-edit
+ceiling cases with all twelve AI matched prerequisites. Corrected authoring only
+is accepted; native fixtures and comparative observations remain outstanding.
 
 Corrections must preserve all original scope and source locks, add executable
 protocol details and rejection mutations, and return a new immutable commit for
