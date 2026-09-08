@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "kind": "synthetic protocol manifest",
+    "source_commit": "e661f82e9ada9f43cbd478e4f362dfc41131b91d",
+    "source_paths": [
+      "crates/housecat-core/src/db/backup.rs",
+      "crates/housecat-core/src/db/project_backup.rs",
+      "scripts/verify-release-version.mjs",
+      "scripts/write-checksums.mjs"
+    ],
+    "limits": "This is not a HouseCat-produced archive, installed-product run, or rival-product observation."
+  },
+  "cases": [
+    {
+      "id": "startup-backup-wal",
+      "kind": "manual-core-test",
+      "input": "An isolated database path with a committed WAL and a sibling backups directory.",
+      "expected": "backup_on_startup copies the database and its .db-wal sibling before Database::new; no database yields Ok(None).",
+      "validation": "cargo test --locked -p housecat-core db::backup::tests",
+      "status": "source-derived; requires allocated Cargo build lease"
+    },
+    {
+      "id": "portable-restore-equivalence",
+      "kind": "manual-core-test",
+      "input": "An isolated project with files, assets, character cards, revisions, and a destination archive path that does not exist.",
+      "expected": "backup_project returns a ZIP archive; restore_project_to validates manifest/table/assets and restores the original project identity only when it does not collide.",
+      "validation": "cargo test --locked -p housecat-core db::project_backup",
+      "status": "source-derived; requires allocated Cargo build lease"
+    },
+    {
+      "id": "restore-rejection-no-publication",
+      "kind": "manual-core-test",
+      "input": "A malformed archive, an archive exceeding member or expanded-size limits, an unsafe asset path, and a preexisting destination sentinel.",
+      "expected": "restore rejects invalid input with ProjectBackupError::Invalid and must not replace the sentinel or publish partial project data.",
+      "validation": "cargo test --locked -p housecat-core db::project_backup",
+      "status": "source-derived; requires allocated Cargo build lease"
+    },
+    {
+      "id": "release-tag-manifest-match",
+      "kind": "node-test",
+      "input": "RELEASE_TAG=v0.1.0 with package.json, src-tauri/Cargo.toml, and src-tauri/tauri.conf.json at 0.1.0.",
+      "expected": "verify-release-version exits 0 only for strict v-prefixed SemVer without build metadata when all three versions match.",
+      "validation": "npm run test:release",
+      "status": "executed"
+    },
+    {
+      "id": "checksum-content",
+      "kind": "node-test",
+      "input": "A temporary target/release/bundle tree containing one supported installer suffix.",
+      "expected": "write-checksums writes one SHA-256 and basename line per supported installer; missing artifacts are an error.",
+      "validation": "npm run test:release",
+      "status": "executed"
+    },
+    {
+      "id": "offline-install-and-upgrade",
+      "kind": "external-install",
+      "input": "Clean Windows, macOS, and Linux machines with network denied after installer acquisition; then an upgrade preserving an existing HouseCat application-data directory.",
+      "expected": "The installed app opens existing local data and completes the create/import/translate/checkpoint/export golden path without a cloud account or runtime network check.",
+      "validation": "Manual signed-installer protocol in docs/implementation/attack/l14-operations-audit.md",
+      "status": "external gate; no supported clean machines or signed artifacts in this slice"
+    }
+  ]
+}
