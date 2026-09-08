@@ -746,6 +746,12 @@ fn asset_paths(
 }
 
 fn safe_relative(value: &str) -> Option<PathBuf> {
+    // A colon in any component can name an NTFS alternate data stream.  Keep
+    // archive asset paths portable and reject it on every host, before a
+    // restore has a chance to materialize the path on Windows.
+    if value.contains(':') {
+        return None;
+    }
     let path = PathBuf::from(value);
     if path.is_absolute()
         || path.components().any(|c| {
@@ -4013,6 +4019,170 @@ mod tests {
     use super::*;
     use std::io::{Cursor, Write};
     use tempfile::tempdir;
+
+    fn rewrite_project_file_asset_paths(
+        source: &Path,
+        destination: &Path,
+        member_relative: &str,
+        restored_path: &str,
+    ) {
+        let mut source_zip = ZipArchive::new(File::open(source).unwrap()).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..source_zip.len() {
+            let mut entry = source_zip.by_index(index).unwrap();
+            let name = entry.name().to_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+
+        let manifest_entry = entries
+            .iter_mut()
+            .find(|(name, _)| name == "manifest.json")
+            .unwrap();
+        let mut manifest: ArchiveManifest = serde_json::from_slice(&manifest_entry.1).unwrap();
+        assert_eq!(manifest.assets.len(), 1);
+        assert_eq!(manifest.assets[0].table, "project_files");
+        let original_member = manifest.assets[0].member.clone();
+        let malicious_member = format!("assets/files/{member_relative}");
+        manifest.assets[0].member = malicious_member.clone();
+        manifest.assets[0].restored_path = restored_path.to_owned();
+        manifest_entry.1 = serde_json::to_vec_pretty(&manifest).unwrap();
+
+        let files_entry = entries
+            .iter_mut()
+            .find(|(name, _)| name == "project_files.json")
+            .unwrap();
+        let mut files: ArchiveTable = serde_json::from_slice(&files_entry.1).unwrap();
+        assert_eq!(files.rows.len(), 1);
+        files.rows[0].insert("relative_path".into(), restored_path.into());
+        files_entry.1 = serde_json::to_vec(&files).unwrap();
+
+        let asset_entry = entries
+            .iter_mut()
+            .find(|(name, _)| name == &original_member)
+            .unwrap();
+        asset_entry.0 = malicious_member;
+
+        let output = File::create(destination).unwrap();
+        let mut writer = ZipWriter::new(output);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap().sync_all().unwrap();
+    }
+
+    #[test]
+    fn safe_relative_rejects_ntfs_alternate_data_stream_syntax_in_any_component() {
+        for unsafe_path in [
+            "baseasset:payload",
+            "baseasset::$DATA",
+            "folder:payload/report.txt",
+            "folder/report.txt:payload",
+            "folder/report.txt::$DATA",
+        ] {
+            assert_eq!(safe_relative(unsafe_path), None, "{unsafe_path}");
+        }
+
+        for safe_path in [
+            "baseasset",
+            "folder/report.txt",
+            "資料/翻訳.txt",
+            "folder/report：translated.txt",
+        ] {
+            assert_eq!(safe_relative(safe_path), Some(PathBuf::from(safe_path)));
+        }
+    }
+
+    #[test]
+    fn restore_rejects_ntfs_ads_asset_paths_before_file_or_database_changes() {
+        let dir = tempdir().unwrap();
+        let source_root = dir.path().join("source");
+        std::fs::create_dir(&source_root).unwrap();
+        std::fs::write(source_root.join("baseasset"), b"archive payload").unwrap();
+        let source = Database::in_memory().unwrap();
+        let project_id = Uuid::new_v4();
+        let file_id = Uuid::new_v4();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (id,name,source_lang,target_lang,path,settings) VALUES (?1,'ADS','en','ja',?2,'{}')",
+                params![project_id.to_string(), source_root.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        source
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO project_files (id,project_id,filename,format,relative_path) VALUES (?1,?2,'baseasset','txt','baseasset')",
+                params![file_id.to_string(), project_id.to_string()],
+            )
+            .unwrap();
+        let valid_archive = dir.path().join("valid.housecat");
+        backup_project(&source, project_id, &valid_archive).unwrap();
+
+        let restore_base = dir.path().join("restore-base");
+        std::fs::create_dir(&restore_base).unwrap();
+        let sentinel = restore_base.join("sentinel.txt");
+        std::fs::write(&sentinel, b"do not replace").unwrap();
+        let restored = Database::new(dir.path().join("restored.sqlite")).unwrap();
+        let recovery_root = dir.path().join(".housecat-restores");
+
+        // Each crafted value exists only as a ZIP member/manifest string. The
+        // test never asks the host filesystem to create an ADS path.
+        for (index, (member_relative, restored_path)) in [
+            ("baseasset:payload", "baseasset"),
+            ("baseasset::$DATA", "baseasset"),
+            ("baseasset", "folder/report.txt:payload"),
+            ("baseasset", "folder/report.txt::$DATA"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let malformed = dir.path().join(format!("ads-{index}.housecat"));
+            rewrite_project_file_asset_paths(
+                &valid_archive,
+                &malformed,
+                member_relative,
+                restored_path,
+            );
+            let portable = restore_base.join(format!("project-{index}"));
+            let result = restore_project_to(&restored, &malformed, Some(&portable));
+            assert!(matches!(
+                result,
+                Err(ProjectBackupError::Invalid(message))
+                    if message.contains("unsafe asset member")
+            ));
+            assert!(!portable.exists());
+            assert!(!recovery_root.exists());
+            assert_eq!(std::fs::read(&sentinel).unwrap(), b"do not replace");
+            assert_eq!(
+                restored
+                    .get()
+                    .unwrap()
+                    .query_row(
+                        "SELECT COUNT(*) FROM projects WHERE id = ?1",
+                        [project_id.to_string()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                restored
+                    .get()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM restore_journal", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .unwrap(),
+                0
+            );
+        }
+    }
 
     #[test]
     fn backup_and_restore_round_trip_project_rows_and_segments() {
