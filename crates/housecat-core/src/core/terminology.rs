@@ -116,11 +116,15 @@ impl GlossarySnapshot {
         if identity.trim().is_empty() {
             return Err(RecognitionError::EmptySnapshotIdentity);
         }
-        let mut ids = HashSet::new();
-        for entry in entries
-            .iter()
+        // A recognition snapshot is the immutable, approved view. Unapproved entries remain
+        // valid glossary data (and may contain incomplete drafts), but cannot share an ID with
+        // an approved entry and then re-enter target matching through that entry's active ID.
+        let entries: Vec<_> = entries
+            .into_iter()
             .filter(|entry| entry.status == TermStatus::Approved)
-        {
+            .collect();
+        let mut ids = HashSet::new();
+        for entry in &entries {
             if !ids.insert(entry.id) {
                 return Err(RecognitionError::DuplicateEntry(entry.id));
             }
@@ -335,7 +339,7 @@ fn exact_boundary(
     term: &str,
     span: &TextSpan,
 ) -> Result<bool, RecognitionError> {
-    let japanese = locale.primary() == "ja";
+    let japanese = locale.primary().eq_ignore_ascii_case("ja");
     let scripts = identifier_scripts(term);
     let has_japanese = has_japanese_script(term);
     if japanese && has_japanese {

@@ -95,6 +95,44 @@ fn source_only_suppresses_target_and_irrelevant_forbidden_hits() {
 }
 
 #[test]
+fn unapproved_entry_with_an_active_entry_id_cannot_leak_target_hits() {
+    let approved = entry(20, "border", "境界");
+    let mut pending = entry(20, "unused", "BAD");
+    pending.status = TermStatus::Pending;
+    pending.forbidden_terms = vec!["BAD".into()];
+
+    let result = recognize(vec![approved, pending], "border", Some("BAD"), "en", "en");
+
+    assert_eq!(result.source_hits.len(), 1);
+    assert!(
+        result.target_hits.is_empty(),
+        "a pending duplicate ID must not inherit the approved entry's activation"
+    );
+}
+
+#[test]
+fn japanese_locale_matching_is_case_insensitive_for_identifier_boundaries() {
+    let mut api = entry(21, "API", "API");
+    api.case_sensitive = true;
+
+    for source_locale in ["ja", "JA", "ja-JP", "JA-jp"] {
+        let result = recognize(
+            vec![api.clone()],
+            "猫APIを使う。",
+            None,
+            source_locale,
+            "en",
+        );
+        assert_eq!(
+            result.source_hits.len(),
+            1,
+            "{source_locale} must select the Japanese identifier boundary policy"
+        );
+        assert_eq!(result.source_hits[0].matched_text, "API");
+    }
+}
+
+#[test]
 fn full_fold_spans_are_original_utf8_and_atom_splits_do_not_match() {
     let result = recognize(
         vec![entry(3, "strasse", "street")],
