@@ -114,6 +114,20 @@ impl CanonicalPropagationRequest {
             Self::Grid(request) => request.scope_file_id,
         }
     }
+
+    fn target_file_id(&self, receipt_index: usize) -> Option<Uuid> {
+        match self {
+            Self::Direct(request) => match &request.intent {
+                BatchEditIntent::Propagation { scope_file_id, .. } => *scope_file_id,
+            },
+            Self::Grid(request) => request
+                .groups
+                .iter()
+                .flat_map(|group| &group.targets)
+                .nth(receipt_index)
+                .map(|target| target.file_id),
+        }
+    }
 }
 
 struct LiveSegment {
@@ -706,7 +720,7 @@ pub fn undo_segment_batch(
     let scope_file_id = original_request.scope_file_id();
     let mut conflicts = Vec::new();
     let mut planned = Vec::with_capacity(journal.len());
-    for received in &original_receipt.changes {
+    for (receipt_index, received) in original_receipt.changes.iter().enumerate() {
         let Some(current) = load_live_segment(&tx, received.segment_id)? else {
             return commit_rejection(
                 tx,
@@ -715,7 +729,11 @@ pub fn undo_segment_batch(
                 "an original propagation target no longer exists",
             );
         };
-        if !is_in_scope(&current, request.project_id, scope_file_id) {
+        if !is_in_scope(&current, request.project_id, scope_file_id)
+            || original_request
+                .target_file_id(receipt_index)
+                .is_some_and(|file_id| current.file_id != file_id)
+        {
             return commit_rejection(
                 tx,
                 &operation,
@@ -1092,16 +1110,186 @@ fn verify_terminal_operation(
     let outcome: ApplyOutcome<BatchEditReceipt> = decode_canonical(&stored.outcome_json)?;
     let journal = load_journal_changes(tx, operation_id)?;
     verify_operation_history(operation_id, known_actor(request), &outcome, &journal)?;
-    if let ApplyOutcome::Applied { value, .. } = &outcome {
-        match request {
-            CanonicalKnownRequest::Direct(request) => {
-                verify_original_history(request, value, &journal)?
-            }
-            CanonicalKnownRequest::Grid(request) => verify_grid_history(request, value, &journal)?,
-            CanonicalKnownRequest::Undo(_) => {}
+    match request {
+        CanonicalKnownRequest::Undo(request) => {
+            verify_undo_terminal(tx, operation_id, request, &outcome, &journal)?
         }
+        _ if matches!(outcome, ApplyOutcome::Applied { .. }) => {
+            let ApplyOutcome::Applied { value, .. } = &outcome else {
+                unreachable!()
+            };
+            match request {
+                CanonicalKnownRequest::Direct(request) => {
+                    verify_original_history(request, value, &journal)?
+                }
+                CanonicalKnownRequest::Grid(request) => {
+                    verify_grid_history(request, value, &journal)?
+                }
+                CanonicalKnownRequest::Undo(_) => unreachable!(),
+            }
+        }
+        _ => {}
     }
     Ok(outcome)
+}
+
+fn verify_undo_terminal(
+    tx: &Transaction<'_>,
+    undo_operation_id: OperationId,
+    request: &CanonicalUndoRequest,
+    outcome: &ApplyOutcome<BatchEditReceipt>,
+    _journal: &[StoredJournalChange],
+) -> Result<(), EditServiceError> {
+    if !valid_scoped_actor(&request.actor_id) {
+        return require_rejection(
+            outcome,
+            "invalid_actor",
+            "actor ID must be a bounded, non-whitespace, surface-scoped identifier",
+        );
+    }
+    if undo_operation_id == request.original_operation_id {
+        return require_rejection(
+            outcome,
+            "invalid_original_operation",
+            "undo operation must have a distinct operation ID",
+        );
+    }
+
+    let repo = OperationRepository::new(tx);
+    let Some(original) = repo.find_operation(request.original_operation_id)? else {
+        return require_rejection(
+            outcome,
+            "original_not_found",
+            "original propagation operation does not exist",
+        );
+    };
+    let original_request = decode_known_propagation(&original)?;
+    verify_terminal_provenance(
+        &repo,
+        request.original_operation_id,
+        &original,
+        &original_request,
+    )?;
+    if original_request.project_id() != request.project_id {
+        return require_rejection(
+            outcome,
+            "original_project_mismatch",
+            "original propagation belongs to a different project",
+        );
+    }
+
+    let original_outcome: ApplyOutcome<BatchEditReceipt> =
+        decode_canonical(&original.outcome_json)?;
+    let original_journal = load_journal_changes(tx, request.original_operation_id)?;
+    verify_operation_history(
+        request.original_operation_id,
+        original_request.actor_id(),
+        &original_outcome,
+        &original_journal,
+    )?;
+    let original_receipt = match &original_outcome {
+        ApplyOutcome::Applied {
+            operation_id,
+            value,
+        } if *operation_id == request.original_operation_id => value,
+        ApplyOutcome::Applied { .. } => {
+            return Err(invalid_stored(
+                "original applied outcome carries a different operation ID",
+            ));
+        }
+        ApplyOutcome::Conflict { .. } | ApplyOutcome::Rejected { .. } => {
+            return require_rejection(
+                outcome,
+                "original_not_applied",
+                "only an applied propagation operation can be undone",
+            );
+        }
+    };
+    verify_original_history_any(&original_request, original_receipt, &original_journal)?;
+
+    match outcome {
+        ApplyOutcome::Applied { value, .. } => {
+            let changed = original_receipt
+                .changes
+                .iter()
+                .filter(|change| change.changed)
+                .collect::<Vec<_>>();
+            if value.changes.len() != changed.len() {
+                return Err(invalid_stored(
+                    "undo receipt does not reverse every changed original target",
+                ));
+            }
+            for (original, undone) in changed.into_iter().zip(&value.changes) {
+                let mut expected_after = original.before.clone();
+                expected_after.revision = RevisionToken(
+                    original
+                        .after
+                        .revision
+                        .0
+                        .checked_add(1)
+                        .ok_or_else(|| invalid_stored("undo receipt revision overflow"))?,
+                );
+                expected_after.modified_by = Some(request.actor_id.0.clone());
+                if undone.segment_id != original.segment_id
+                    || !undone.changed
+                    || json_value(&undone.before)? != json_value(&original.after)?
+                    || json_value(&undone.after)? != json_value(&expected_after)?
+                {
+                    return Err(invalid_stored(
+                        "undo receipt is not the exact reversal of its original receipt",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        ApplyOutcome::Conflict { entity_ids } => {
+            let original_ids = original_receipt
+                .changes
+                .iter()
+                .map(|change| change.segment_id)
+                .collect::<std::collections::HashSet<_>>();
+            let mut seen = std::collections::HashSet::with_capacity(entity_ids.len());
+            if entity_ids.is_empty()
+                || entity_ids
+                    .iter()
+                    .any(|entity_id| !original_ids.contains(entity_id) || !seen.insert(*entity_id))
+            {
+                return Err(invalid_stored(
+                    "undo conflict does not identify original receipt targets",
+                ));
+            }
+            Ok(())
+        }
+        ApplyOutcome::Rejected { code, message }
+            if (code == "target_not_found"
+                && message == "an original propagation target no longer exists")
+                || (code == "target_scope_mismatch"
+                    && message
+                        == "an original propagation target is outside its declared scope") =>
+        {
+            Ok(())
+        }
+        ApplyOutcome::Rejected { .. } => Err(invalid_stored(
+            "undo rejection is inconsistent with its verified original operation",
+        )),
+    }
+}
+
+fn require_rejection(
+    outcome: &ApplyOutcome<BatchEditReceipt>,
+    expected_code: &str,
+    expected_message: &str,
+) -> Result<(), EditServiceError> {
+    match outcome {
+        ApplyOutcome::Rejected { code, message }
+            if code == expected_code && message == expected_message =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid_stored(
+            "terminal undo outcome disagrees with its canonical request and original operation",
+        )),
+    }
 }
 
 /// Return exact unacknowledged dispatches and the newest durable propagation.
@@ -1484,6 +1672,12 @@ fn discover_latest_propagation(
     }
     let mut verified = Vec::new();
     for record in repo.list_known_batch_operations(actor_id)? {
+        if repo
+            .find_dispatch(record.operation_id)?
+            .is_some_and(|dispatch| dispatch.project_id != project_id.to_string())
+        {
+            continue;
+        }
         let request = decode_known_request(&record.operation)?;
         if request.project_id() != project_id || request.actor_id() != actor_id {
             continue;
@@ -1594,12 +1788,24 @@ fn discover_latest_propagation(
         RecoveredUndoState::Undone { undo_operation_id }
     } else {
         let mut conflicts = Vec::new();
-        for change in &receipt.changes {
+        let propagation_request = match &propagation.request {
+            CanonicalKnownRequest::Direct(request) => {
+                CanonicalPropagationRequest::Direct(request.clone())
+            }
+            CanonicalKnownRequest::Grid(request) => {
+                CanonicalPropagationRequest::Grid(request.clone())
+            }
+            CanonicalKnownRequest::Undo(_) => unreachable!(),
+        };
+        for (receipt_index, change) in receipt.changes.iter().enumerate() {
             let Some(current) = load_live_segment(tx, change.segment_id)? else {
                 conflicts.push(change.segment_id);
                 continue;
             };
             if !is_in_scope(&current, project_id, scope_file_id)
+                || propagation_request
+                    .target_file_id(receipt_index)
+                    .is_some_and(|file_id| current.file_id != file_id)
                 || current.snapshot.revision != change.after.revision
                 || !same_editable_state(&current.snapshot, &change.after)?
             {
@@ -2153,6 +2359,7 @@ fn invalid_stored(message: impl Into<String>) -> EditServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::ProjectRepository;
     use crate::models::{EditSegmentRequest, NoteType, SegmentNote, SegmentPatch};
     use crate::services::edit::apply_edit;
     use rusqlite::params;
@@ -4185,6 +4392,200 @@ mod tests {
     }
 
     #[test]
+    fn project_wide_grid_undo_binds_each_target_to_its_original_file() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let operation_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id)).unwrap());
+        let b_after = snapshot(&db, fixture.base.target_b);
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET file_id=? WHERE id=?",
+                params![
+                    fixture.other_file.to_string(),
+                    fixture.base.target_b.to_string()
+                ],
+            )
+            .unwrap();
+
+        assert_rejected(
+            undo_segment_batch(
+                &db,
+                &UndoSegmentBatchRequest {
+                    operation_id: OperationId(Uuid::new_v4()),
+                    actor_id: actor("desktop:local"),
+                    project_id: fixture.base.project,
+                    original_operation_id: operation_id,
+                },
+            )
+            .unwrap(),
+            "target_scope_mismatch",
+        );
+        assert_eq!(snapshot(&db, fixture.base.target_b).target, b_after.target);
+        let latest = discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap()
+        .latest_propagation
+        .unwrap();
+        assert!(matches!(
+            latest.undo_state,
+            RecoveredUndoState::Conflicted { entity_ids }
+                if entity_ids == vec![fixture.base.target_b]
+        ));
+    }
+
+    #[test]
+    fn corrupt_conflict_cannot_become_an_empty_applied_undo() {
+        let db = Database::in_memory().unwrap();
+        let fixture = seed_grid(&db);
+        let original_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&fixture, original_id)).unwrap());
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE segments SET target='later', edit_revision=edit_revision+1 WHERE id=?",
+                [fixture.target_y.to_string()],
+            )
+            .unwrap();
+        let undo_id = OperationId(Uuid::new_v4());
+        assert!(matches!(
+            undo_segment_batch(
+                &db,
+                &UndoSegmentBatchRequest {
+                    operation_id: undo_id,
+                    actor_id: actor("desktop:local"),
+                    project_id: fixture.base.project,
+                    original_operation_id: original_id,
+                }
+            )
+            .unwrap(),
+            ApplyOutcome::Conflict { .. }
+        ));
+        rewrite_outcome(&db, undo_id, |value| {
+            *value = serde_json::json!({
+                "applied": {
+                    "operation_id": undo_id,
+                    "value": { "changes": [] }
+                }
+            });
+        });
+        assert!(acknowledge_batch_operation(
+            &db,
+            &AcknowledgeBatchOperationRequest {
+                operation_id: undo_id,
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+        assert!(discover_batch_recovery(
+            &db,
+            &DiscoverBatchRecoveryRequest {
+                project_id: fixture.base.project,
+                actor_id: actor("desktop:local"),
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn project_delete_removes_dispatched_operations_and_preserves_other_and_legacy_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project-delete-ledger.db");
+        let db = Database::new(path.clone()).unwrap();
+        let removed = seed_grid(&db);
+        let terminal_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&removed, terminal_id)).unwrap());
+
+        let pending_id = OperationId(Uuid::new_v4());
+        let pending_request = grid_request(&removed, pending_id);
+        let pending_canonical = CanonicalGridRequest {
+            request_schema: GRID_REQUEST_SCHEMA,
+            kind: GRID_OPERATION_KIND.to_string(),
+            actor_id: pending_request.actor_id.clone(),
+            project_id: pending_request.project_id,
+            scope_file_id: pending_request.scope_file_id,
+            groups: pending_request.groups.clone(),
+        };
+        let pending_operation = operation_envelope(
+            pending_id,
+            pending_request.actor_id,
+            GRID_OPERATION_KIND,
+            GRID_REQUEST_SCHEMA,
+            serde_json::to_string(&pending_canonical).unwrap(),
+        );
+        stage_operation(
+            &db,
+            removed.base.project,
+            &pending_operation,
+            &CanonicalKnownRequest::Grid(pending_canonical),
+        )
+        .unwrap();
+
+        let legacy_id = OperationId(Uuid::new_v4());
+        let legacy_request = grid_request(&removed, legacy_id);
+        assert!(matches!(
+            apply_grid_propagation_batch(&db, &legacy_request).unwrap(),
+            ApplyOutcome::Conflict { .. }
+        ));
+        let conn = db.get().unwrap();
+        conn.execute(
+            "DELETE FROM operation_dispatches WHERE operation_id=?",
+            [legacy_id.0.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operation_dispatch_legacy(operation_id) VALUES(?)",
+            [legacy_id.0.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let retained = seed_grid(&db);
+        let retained_id = OperationId(Uuid::new_v4());
+        applied(apply_grid_propagation_batch(&db, &grid_request(&retained, retained_id)).unwrap());
+        ProjectRepository::new(&db)
+            .delete_project(&removed.base.project)
+            .unwrap();
+        drop(db);
+
+        let reopened = Database::new(path).unwrap();
+        assert_eq!(operation_count(&reopened, terminal_id), 0);
+        assert_eq!(row_count(&reopened, "operation_changes", terminal_id), 0);
+        assert!(OperationRepository::new(&reopened.get().unwrap())
+            .find_dispatch(terminal_id)
+            .unwrap()
+            .is_none());
+        assert!(OperationRepository::new(&reopened.get().unwrap())
+            .find_dispatch(pending_id)
+            .unwrap()
+            .is_none());
+        assert_eq!(operation_count(&reopened, legacy_id), 1);
+        assert!(OperationRepository::new(&reopened.get().unwrap())
+            .is_legacy_operation(legacy_id)
+            .unwrap());
+        assert_eq!(operation_count(&reopened, retained_id), 1);
+        let recovery = discover_batch_recovery(
+            &reopened,
+            &DiscoverBatchRecoveryRequest {
+                project_id: retained.base.project,
+                actor_id: actor("desktop:local"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            recovery.latest_propagation.unwrap().operation_id,
+            retained_id
+        );
+    }
+
+    #[test]
     fn discovery_isolates_other_actor_and_project_history() {
         let db = Database::in_memory().unwrap();
         let local = seed_grid(&db);
@@ -4197,6 +4598,13 @@ mod tests {
             apply_grid_propagation_batch(&db, &grid_request(&other_project, other_project_id))
                 .unwrap(),
         );
+        db.get()
+            .unwrap()
+            .execute(
+                "UPDATE operations SET request_json='same actor, other project corruption' WHERE id=?",
+                [other_project_id.0.to_string()],
+            )
+            .unwrap();
 
         let foreign = seed_grid(&db);
         let foreign_id = OperationId(Uuid::new_v4());

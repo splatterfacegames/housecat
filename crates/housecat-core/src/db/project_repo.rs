@@ -176,6 +176,15 @@ impl<'a> ProjectRepository<'a> {
              )",
             rusqlite::params![id.to_string(), id.to_string(), id.to_string()],
         )?;
+        // Terminal operations are not children of projects, while their
+        // dispatch rows are. Remove the terminal side first so the project
+        // cascade cannot leave a post-v9 operation without provenance.
+        tx.execute(
+            "DELETE FROM operations WHERE id IN (
+               SELECT operation_id FROM operation_dispatches WHERE project_id = ?
+             )",
+            [id.to_string()],
+        )?;
         tx.execute("DELETE FROM projects WHERE id = ?", [id.to_string()])?;
         tx.commit()?;
         Ok(())
