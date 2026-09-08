@@ -21,6 +21,8 @@ try {
     $probeSha = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $batchEditPath = Join-Path $repoRoot 'crates\housecat-core\src\services\batch_edit.rs'
     $batchEditSha = (Get-FileHash -LiteralPath $batchEditPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $segmentRepoPath = Join-Path $repoRoot 'crates\housecat-core\src\db\segment_repo.rs'
+    $segmentRepoSha = (Get-FileHash -LiteralPath $segmentRepoPath -Algorithm SHA256).Hash.ToLowerInvariant()
     # CreateNew prevents a pre-existing or concurrently-created test source from being overwritten.
     $stream = [System.IO.File]::Open($probePath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
     $createdProbe = $true
@@ -35,7 +37,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot check tracked state after probe execution' }
     $unchanged = $testedCommit -eq $finishedCommit -and $testedTree -eq $finishedTree -and -not $finalTrackedChanges -and
         $probeSha -eq (Get-FileHash -LiteralPath $probePath -Algorithm SHA256).Hash.ToLowerInvariant() -and
-        $batchEditSha -eq (Get-FileHash -LiteralPath $batchEditPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $batchEditSha -eq (Get-FileHash -LiteralPath $batchEditPath -Algorithm SHA256).Hash.ToLowerInvariant() -and
+        $segmentRepoSha -eq (Get-FileHash -LiteralPath $segmentRepoPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if (Test-Path -LiteralPath $outputPath) {
         $provenance = [ordered]@{
             scope = 'housecat_core_batch_recovery_fixture_emission'
@@ -46,6 +49,7 @@ try {
             tracked_source_unchanged = $unchanged
             probe_sha256 = $probeSha
             batch_edit_sha256 = $batchEditSha
+            segment_repository_sha256 = $segmentRepoSha
             runner_sha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
             cargo_exit_code = $cargoExit
             note = 'Fixtures are emitted by public core direct, grid, undo, discovery, resume, and acknowledgement APIs. The SQLite trigger only forces completion failure after durable staging.'
