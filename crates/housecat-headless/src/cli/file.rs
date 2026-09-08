@@ -253,19 +253,35 @@ impl FileArgs {
 
                 let segment_repo = SegmentRepository::new(&rt.db);
                 let mut saved_count = 0usize;
+                let mut failed = Vec::new();
 
                 for file_info in files {
-                    let segments = segment_repo.list_segments_by_file(&file_info.id)
-                        .map_err(|e| anyhow::anyhow!("{}", e))?;
-                    let parsed = housecat_core::parser::segments_to_parsed_file(
-                        &segments, file_info.format, &file_info.filename, &file_info.metadata,
-                    )?;
                     let full_path = PathBuf::from(&project.path).join(&file_info.relative_path);
-                    if housecat_core::parser::write_file_by_format(&full_path, &parsed).is_ok() {
-                        saved_count += 1;
+                    let result: anyhow::Result<()> = (|| {
+                        let segments = segment_repo.list_segments_by_file(&file_info.id)
+                            .map_err(|e| anyhow::anyhow!("reading segments: {}", e))?;
+                        let parsed = housecat_core::parser::segments_to_parsed_file(
+                            &segments, file_info.format, &file_info.filename, &file_info.metadata,
+                        ).map_err(|e| anyhow::anyhow!("projecting segments: {}", e))?;
+                        housecat_core::parser::write_file_by_format(&full_path, &parsed)
+                            .map_err(|e| anyhow::anyhow!("writing file: {}", e))?;
+                        Ok(())
+                    })();
+
+                    match result {
+                        Ok(()) => saved_count += 1,
+                        Err(error) => failed.push(serde_json::json!({
+                            "file_id": file_info.id.to_string(),
+                            "path": full_path.to_string_lossy(),
+                            "error": error.to_string(),
+                        })),
                     }
                 }
-                println!("{}", serde_json::json!({ "saved": saved_count }));
+                let failed_count = failed.len();
+                println!("{}", serde_json::json!({ "saved": saved_count, "failed": failed }));
+                if failed_count > 0 {
+                    return Err(anyhow::anyhow!("save-all failed for {} file(s)", failed_count));
+                }
             }
         }
         Ok(())
