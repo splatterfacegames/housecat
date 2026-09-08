@@ -1080,7 +1080,7 @@ fn preflight_new_v1(
             if matches!(
                 original.kind.as_str(),
                 BATCH_OPERATION_KIND | GRID_OPERATION_KIND
-            ) && original.request_schema != 1
+            ) && original.request_schema == 2
             {
                 return Ok(Some(rejected(
                     "original_schema_unsupported",
