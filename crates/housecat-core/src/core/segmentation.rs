@@ -46,7 +46,7 @@ impl Segmenter {
                 .collect::<Vec<_>>()
                 .join("|");
             // The abbreviation must be a whole word, otherwise "a test." matches "St".
-            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«\x22'])(?:{pattern})\.\s*$")).ok()
+            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«“\x22'])(?:{pattern})\.\s*$")).ok()
         } else {
             None
         };
@@ -84,22 +84,27 @@ impl Segmenter {
             if is_terminal(character) {
                 let mut has_cjk_terminal = is_cjk_terminal(character);
                 let mut cluster = String::from(character);
-                while index + 1 < chars.len() && is_terminal(chars[index + 1]) {
-                    index += 1;
-                    let next = chars[index];
-                    has_cjk_terminal |= is_cjk_terminal(next);
-                    cluster.push(next);
-                    current.push(next);
-                }
-                while index + 1 < chars.len() && is_closer(chars[index + 1]) {
-                    index += 1;
-                    current.push(chars[index]);
+                loop {
+                    while index + 1 < chars.len() && is_terminal(chars[index + 1]) {
+                        index += 1;
+                        let next = chars[index];
+                        has_cjk_terminal |= is_cjk_terminal(next);
+                        cluster.push(next);
+                        current.push(next);
+                    }
+                    while index + 1 < chars.len() && is_closer(chars[index + 1]) {
+                        index += 1;
+                        current.push(chars[index]);
+                    }
+                    if !matches!(chars.get(index + 1), Some(next) if is_terminal(*next)) {
+                        break;
+                    }
                 }
                 let following = chars.get(index + 1).copied();
                 let ascii_boundary = following.is_none()
                     || following.map(char::is_whitespace).unwrap_or(false)
                     || (is_cjk_language(&self.config.language)
-                        && following.map(is_cjk_char).unwrap_or(false));
+                        && following.map(is_cjk_sentence_start).unwrap_or(false));
                 let abbreviated = cluster == "."
                     && !has_cjk_terminal
                     && self
@@ -157,7 +162,11 @@ fn is_closer(c: char) -> bool {
             | '】'
             | '》'
             | '〉'
+            | '〕'
     )
+}
+fn is_cjk_sentence_start(c: char) -> bool {
+    is_cjk_char(c) || matches!(c, '「' | '『' | '【' | '〔' | '（' | '［' | '｛')
 }
 fn is_cjk_language(language: &str) -> bool {
     matches!(
@@ -290,6 +299,20 @@ mod tests {
         assert_eq!(
             segment("ja", "Latin introduction. 次です。"),
             ["Latin introduction.", "次です。"]
+        );
+    }
+
+    #[test]
+    fn reviewer_quote_and_bracket_boundary_regressions() {
+        assert_eq!(segment("ja", "〔終わり。〕次。"), ["〔終わり。〕", "次。"]);
+        assert_eq!(segment("ja", "「本当？」。次。"), ["「本当？」。", "次。"]);
+        assert_eq!(
+            segment("en", "“Dr. Smith left.” Next."),
+            ["“Dr. Smith left.”", "Next."]
+        );
+        assert_eq!(
+            segment("ja", "「Ready?」「Yes!」"),
+            ["「Ready?」", "「Yes!」"]
         );
     }
 
