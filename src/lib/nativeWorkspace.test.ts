@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WindowHostSession } from '@jethac/tools-frontend-stack/host';
 import type { EditorSessionMessage, EditorSessionTransport } from './editorSession';
 import { createNativeWorkspace, createStoreNativeWorkspaceDomain,
-  type NativeWorkspaceDomain } from './nativeWorkspace';
+  type NativeWorkspaceDomain, type NativeWorkspaceSnapshot } from './nativeWorkspace';
 import { useEditorStore } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { segmentApi } from './api';
@@ -24,7 +24,10 @@ function fixture(secondary = false, owns = true) {
     acceptPanels: vi.fn(async () => {}), endSession: vi.fn(async () => {}), dispose: vi.fn(),
   };
   const subscribers = new Set<() => void>();
-  let snapshot = { projectId: secondary ? null : 'p1', transitioning: false, selection: { fileId: 'f1', segmentId: 'a' } };
+  let snapshot: NativeWorkspaceSnapshot = {
+    projectId: secondary ? null : 'p1', transitioning: false,
+    selection: { fileId: 'f1', segmentId: 'a' },
+  };
   const domain: NativeWorkspaceDomain = {
     snapshot: () => snapshot, subscribe: listener => { subscribers.add(listener); return () => { subscribers.delete(listener); }; },
     connectProject: vi.fn(async id => { snapshot = { ...snapshot, projectId: id }; }),
@@ -149,12 +152,50 @@ describe('native workspace runtime', () => {
     f.runtime.dispose();
   });
 
+  it('carries an external selection that replaces an in-flight hydration into recovery', async () => {
+    const f = fixture();
+    const staleRecovery = deferred<void>();
+    const replacedHydration = deferred<void>();
+    const currentRecovery = deferred<void>();
+    vi.mocked(f.domain.hydrateSelection)
+      .mockImplementationOnce(async () => {})
+      .mockImplementationOnce(() => replacedHydration.promise)
+      .mockImplementationOnce(async () => {});
+    vi.mocked(f.domain.recoverBatchOperations)
+      .mockImplementationOnce(() => staleRecovery.promise)
+      .mockImplementationOnce(() => currentRecovery.promise);
+    await f.runtime.start();
+    const accepted = f.runtime.acknowledgeReady();
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledOnce());
+
+    f.change({ selection: { fileId: 'f1', segmentId: 'b' } });
+    await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(2));
+    f.change({ selection: { fileId: 'f1', segmentId: 'c' } });
+    replacedHydration.reject(new Error('editor context changed'));
+
+    await vi.waitFor(() => expect(f.domain.hydrateSelection).toHaveBeenCalledTimes(3));
+    expect(f.domain.hydrateSelection).toHaveBeenLastCalledWith(
+      'p1', { fileId: 'f1', segmentId: 'c' }, expect.any(Function),
+    );
+    await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2));
+    staleRecovery.resolve();
+    await accepted;
+    expect(f.runtime.getState()).toMatchObject({ ready: false, error: null });
+    currentRecovery.resolve();
+    await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
+    f.runtime.dispose();
+  });
+
   it.each(['resolve', 'reject'] as const)(
     'ignores a late hydration %s after a replacement ownership epoch is writable',
     async outcome => {
       const f = fixture();
       await f.runtime.start();
       await f.runtime.acknowledgeReady();
+      const staleRecovery = deferred<void>();
+      vi.mocked(f.domain.recoverBatchOperations).mockImplementationOnce(() => staleRecovery.promise);
+      const obsoleteRecovery = f.runtime.retryRecovery();
+      await vi.waitFor(() => expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2));
       const staleHydration = deferred<void>();
       vi.mocked(f.domain.hydrateSelection).mockImplementationOnce(() => staleHydration.promise);
 
@@ -165,13 +206,15 @@ describe('native workspace runtime', () => {
       (f.host.identity as { sessionId: string; generation: number }).generation = 2;
       f.own(true);
       await vi.waitFor(() => expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true }));
-      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2);
+      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(3);
 
       if (outcome === 'resolve') staleHydration.resolve();
       else staleHydration.reject(new Error('late hydration failed'));
+      staleRecovery.resolve();
+      await obsoleteRecovery;
       await Promise.resolve();
       await Promise.resolve();
-      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(2);
+      expect(f.domain.recoverBatchOperations).toHaveBeenCalledTimes(3);
       expect(f.runtime.getState()).toMatchObject({ ready: true, writableWorkspace: true, error: null });
       f.runtime.dispose();
     },

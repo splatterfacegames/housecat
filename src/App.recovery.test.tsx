@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BatchRecoveryPhase } from './types/batchRecovery';
 
 const mocks = vi.hoisted(() => ({
@@ -52,7 +52,7 @@ vi.mock('./stores/authStore', () => ({ useAuthStore: () => ({
   isAuthenticated: true, isLoading: false, checkAuth: vi.fn(),
 }) }));
 vi.mock('./components/ui/Button', () => ({ Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} /> }));
-vi.mock('./components/layout/HousecatWorkspace', () => ({
+vi.mock('./components/workspace/HousecatWorkspace', () => ({
   HousecatWorkspace: ({ frozen, children }: { frozen: boolean; children: ReactNode }) => (
     <div data-testid="workspace" inert={frozen}>
       <button type="button">Editor action</button>
@@ -81,6 +81,8 @@ vi.mock('./components/layout/GlobalDialogs', () => ({ GlobalDialogs: () => null 
 
 import App from './App';
 
+afterEach(cleanup);
+
 describe('App batch recovery freeze', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -95,16 +97,16 @@ describe('App batch recovery freeze', () => {
     render(<App />);
     const workspace = screen.getByTestId('workspace');
     const retry = screen.getByRole('button', { name: 'Retry batch recovery' });
-    expect(workspace).toHaveAttribute('inert');
-    expect(workspace).not.toContainElement(retry);
-    await waitFor(() => expect(retry).toHaveFocus());
+    expect(workspace.hasAttribute('inert')).toBe(true);
+    expect(workspace.contains(retry)).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(retry));
 
     const editorAction = screen.getByRole('button', { name: 'Editor action' });
     editorAction.focus();
     fireEvent.keyDown(editorAction, { key: 'Tab' });
-    expect(retry).toHaveFocus();
+    expect(document.activeElement).toBe(retry);
     fireEvent.click(retry);
     expect(mocks.retryRecovery).toHaveBeenCalledOnce();
-    expect(screen.getByRole('alert')).toHaveTextContent('unsupported');
+    expect(screen.getByRole('alert').textContent).toContain('unsupported');
   });
 });
