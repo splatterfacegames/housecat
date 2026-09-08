@@ -4,6 +4,27 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Active grid store and target-state contracts
+
+L02-04D is frozen in9dd5808/a15d6c3 and assigned to the Sol execution worker in
+B:\housecat\.worktrees\attack-grid-store froma15d6c3. It owns editorStore plus
+only the nativeWorkspace live-binding seam and their tests. Root owns subsequent
+SegmentGrid outcome/undo presentation. The worker holds the frontend test lease;
+root has no live Cargo/npm process. One atomic request, exact immutable retry,
+shared pending guards, receipt-based composite publication and discriminated
+outcomes are mandatory. Store implementation and native acceptance remain pending.
+
+The original recovery contract is reconciled in2b82b4c: no unsafe missing-v9-marker
+repair, no obsolete upstream-unavailable assumption, and no claim that discovery
+already implements a recovering UI gate. Accepted L02-04A/B/C remain authoritative.
+
+Target-presence audit59ed54a is integrated as3d7afa1. It traces parser, model,
+all target writers, snapshots/receipts/history, desktop/CLI/MCP/git egress and
+format-specific syntax proof. Proposed semantics remain unfrozen pending durable
+compatibility design: a default snapshot field would break legacy canonical JSON
+validation, and syntactic empty target presence does not establish intentional
+translated-empty. Current source, legacy operation meaning and stored bytes must
+all survive the eventual migration. No new schema number is reserved.
 ## Integrated desktop grid wire through790f673
 
 L02-04C source9a29815 independently accepted and integrated asc8f7595; root
