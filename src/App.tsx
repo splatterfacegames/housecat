@@ -7,6 +7,7 @@ import { Button } from './components/ui/Button';
 import { useUIStore } from './stores/uiStore';
 import { useSettingsStore } from './stores/settingsStore';
 import { useProjectStore } from './stores/projectStore';
+import { useEditorStore } from './stores/editorStore';
 import { useAuthStore } from './stores/authStore';
 import { useKeyboardShortcuts } from './hooks';
 
@@ -37,6 +38,7 @@ import { ExportFileModal } from './components/modals/ExportFileModal';
 // Notifications
 import { NewFilesNotification } from './components/notifications/NewFilesNotification';
 import { StoreNotifications } from './components/notifications/StoreNotifications';
+import { BatchRecoveryStatus } from './components/recovery/BatchRecoveryStatus';
 
 import { GlobalDialogs } from './components/layout/GlobalDialogs';
 
@@ -56,6 +58,7 @@ function App() {
   } = useUIStore();
   const { loadSettings } = useSettingsStore();
   const { currentProject, loadProjects } = useProjectStore();
+  const batchRecovery = useEditorStore(state => state.batchRecovery);
   const { isAuthenticated, isLoading: authLoading, checkAuth } = useAuthStore();
 
   // Native multi-window docking. A host session is what owns a project across
@@ -65,6 +68,7 @@ function App() {
   const { runtime, state: nativeState, acknowledgeReady } = nativeWorkspace;
   const nativeNeedsHost = nativeWorkspace.native && (!!currentProject || isSecondaryHostRoute());
   const retryButton = useRef<HTMLButtonElement>(null);
+  const recoveryRetryButton = useRef<HTMLButtonElement>(null);
   const nativeFrozen = nativeNeedsHost && (!nativeState.ready || nativeState.busy);
 
   // A native window's host hydrates committed segments and verifies the
@@ -80,8 +84,10 @@ function App() {
   }, [runtime, nativeState.host, acknowledgeReady, nativeWorkspace.readinessRevision]);
 
   useEffect(() => {
-    if (nativeFrozen && nativeState.error) retryButton.current?.focus();
-  }, [nativeFrozen, nativeState.error]);
+    if (!nativeFrozen) return;
+    if (batchRecovery.phase === 'blocked') recoveryRetryButton.current?.focus();
+    else if (nativeState.error) retryButton.current?.focus();
+  }, [nativeFrozen, nativeState.error, batchRecovery.phase]);
 
   useEffect(() => {
     if (!nativeFrozen) return;
@@ -90,10 +96,13 @@ function App() {
     // recovery button stays reachable, and Tab is redirected back to it, so a
     // keyboard user is never stranded in a frozen workspace.
     const block = (event: Event) => {
-      if (event instanceof KeyboardEvent && event.key === 'Tab' && retryButton.current) {
+      const activeRetry = batchRecovery.phase === 'blocked'
+        ? recoveryRetryButton.current
+        : retryButton.current;
+      if (event instanceof KeyboardEvent && event.key === 'Tab' && activeRetry) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        retryButton.current.focus();
+        activeRetry.focus();
         return;
       }
       if (event.target instanceof Element && event.target.closest('[data-native-recovery]')) return;
@@ -103,7 +112,7 @@ function App() {
     const events = ['click', 'pointerdown', 'keydown', 'beforeinput', 'submit'] as const;
     for (const name of events) document.addEventListener(name, block, true);
     return () => { for (const name of events) document.removeEventListener(name, block, true); };
-  }, [nativeFrozen]);
+  }, [nativeFrozen, batchRecovery.phase]);
 
   // Enable global keyboard shortcuts (only when authenticated)
   useKeyboardShortcuts();
@@ -182,6 +191,10 @@ function App() {
 
   return (
     <div className="h-screen flex flex-col" style={{ backgroundColor: 'var(--hc-bg-page)' }}>
+      {nativeWorkspace.native && (
+        <BatchRecoveryStatus recovery={batchRecovery} onRetry={nativeWorkspace.retryRecovery}
+          retryButtonRef={recoveryRetryButton} />
+      )}
       {nativeState.error && (
         <div role="alert" className="p-3" style={{ color: 'var(--hc-error)', background: 'var(--hc-bg-card)' }}>
           {nativeState.error}
