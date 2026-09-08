@@ -1,0 +1,94 @@
+# Atomic competitive ledger contract v2: CafeTran reference
+
+This is a worked **historical-source proposal for independent review**, based on integration commit `c6465365f2fba68c3ff0832d3bc707206f8cd9f6`. It replaces neither the immutable inventory nor the final programme ledger. It defines 73 CafeTran gates: 56 implementation jobs, 16 comparative metric gates, and one unresolved format-inventory obligation. The 40 original CafeTran IDs are retained in a many-to-many map. No product, rival, fixture acquisition, match, exceed or dispatch acceptance is claimed.
+
+Authority: [ATTACK_PLAN.md](../../../ATTACK_PLAN.md), sections 1–4 and 5–8; [frozen CafeTran report](../../competitive/cafetran.md), dated 2026-09-06; and [independent atomic-routing audit](../../acceptance/competitive/2026-09-08-atomic-routing-audit.md). The plan supersedes historical ownership and exclusions. The report describes CafeTran Espresso 12.5 and source-inspected HouseCat at the historical baseline, not the integrated product's current behavior. No new vendor facts were browsed. The rejected `402e01a` and `b0aa99a` proposals are not dispatch authority.
+
+Reconciled the subsequent [normalized-routing recheck](../../acceptance/competitive/2026-09-08-normalized-routing-recheck.md), audit source commit `a2984ab`, integrated as `7b89d71`. Its four blockers are addressed within this CafeTran pilot: actual fixtures/actions/oracles and named cases replace parent templates; TM/package/DOCX/QA owners follow their implementation jobs; per-format/AI/local/server profiles expose specific version and entitlement unknowns; CafeTran limitation prose attaches to real jobs as context. The other ten rivals' source-boundary and edition corrections remain outstanding, including Crowdin footer clauses, Phrase scope exclusions and Weblate ICU applicability. This pilot neither changes nor certifies those rivals.
+
+## Files and identity
+
+The reference lives in [ledger-pilot](../../../tests/acceptance/competitive/ledger-pilot). `docs/competitive/requirements.csv` remains the unchanged 424-row source-fragment inventory; its row count is not the acceptance denominator.
+
+| File | Meaning |
+| --- | --- |
+| `cafetran-gates.csv` | One independently assignable job, measurable subcase, or explicitly unresolved scope obligation per stable `gate_id`. Procedures use literal inputs, actions and observable outcomes. |
+| `source-map.csv` | Many-to-many edges from unchanged inventory IDs or explicitly identified additional report/plan clauses to gates. Each edge preserves exact source text, clause, hash, location and relation. |
+| `applicability.csv` | Thirteen concrete historical product/version/deployment profiles, including eight separate exchange formats. Unknown entitlement/version/dialect is a fact about missing evidence, never an invented edition. |
+| `cases.csv` | 254 declared observations at this revision: explicit key variants, native OS runs, language/target combinations, no-op/single-edit delivery, provider slots and metric applicability strata. Every row is unassessed. |
+| `source-lock.json` | SHA256 locks for the complete original inventory and report, exact original CafeTran IDs and integration base. |
+| `validate_pilot.py` | Checks source immutability, graph integrity, profile references, ownership, claim absence, concrete split regressions and observation matrices. It cannot certify semantic completeness or rival behavior. |
+
+An original `requirement_id` is never repurposed as a gate ID. New gate IDs use `CT-<domain><number>` or `CT-M-<metric>`. Split a gate by allocating children and updating every affected edge, not by renaming the original source fragment. Keep retired gate history if replacing a reviewed ledger. A report paragraph absent from the inventory uses `source_kind=report-context` and a separate `cafetran-report-limits-N` ID; this does not pretend it was one of the original 424 records.
+
+## Gate schema and aggregation
+
+| Columns | Required meaning |
+| --- | --- |
+| `gate_id`, `gate_kind`, `user_job`, `relevance` | Stable identity; `implementation`, `metric` or `scope-resolution`; specific user outcome; all this pilot's rows are `required`. A metric is not an extra product feature. |
+| `fixture_id`, `fixture_setup`, `fixture_state` | A complete input or precise acquisition recipe with literal strings, IDs, known starting state and expected manifest. `specified-not-materialized` means no file/hash/native producer artifact has yet been acquired or generated. A recipe is not empirical evidence. |
+| `action`, `observable_oracle` | Performable manual/native/service action and exact observable conjunction. This is the match implementation criterion for implementation gates, the numerical superiority rule for metrics, and a completeness obligation for unresolved scope. |
+| `required_variations` | Human-readable explanation of the case matrix; `cases.csv` names the separate tracked observations. Reset fixture before alternatives, except where the action explicitly defines a sequence such as disabled → enabled → disabled. |
+| `primary_owner`, `support_owners` | Exactly one accountable implementation or measurement lane chosen by the actual job. L15 independently reviews; it is never a substitute product owner. |
+| `contract_dependencies`, `gate_dependencies` | Named ATTACK_PLAN interfaces that must be bound to published contract versions before dispatch, plus concrete prerequisite gate IDs. Names alone do not claim that a contract is frozen. No circular gate dependency is allowed. |
+| `rival`, `product`, `rival_version`, `rival_edition_entitlement`, `rival_deployment`, `applicability_id`, `housecat_deployment` | Capability-specific applicability. Cases may select a more specific metric stratum. Unknown rival support remains explicit while the HouseCat local/on-prem requirement remains counted. |
+| `source_date`, `baseline_evidence` | Dated historical inspection only, linked to verbatim baseline-context edges. Neither implementation labels in the historical report nor old successful tests are present runtime acceptance. |
+| `metric_gate_ids` | Links to actual predeclared measurement gates. A boolean pass does not become an exceed claim. |
+| `current_result`, `external_blocker`, `artifact`, `tested_commit`, `reviewer`, `dispatch_review` | Current evidence state and named acquisition/review constraints. Blank artifacts/commit/reviewer are deliberate because these procedures have not run. |
+
+`source-map.csv` relations are independent of gate kind: `requirement`, `fixture`, `baseline-context`, `evidence-context`, or `metric`. An evidence-context edge attaches the author's limitation to the affected real job. It neither supplies a new capability nor subtracts that job. Source and fixture edges may contribute to several gates; several edges may establish one gate. `covered_clause` must be an exact substring of the preserved source excerpt. Its `coverage_note` explains the connection, rather than asserting whole-source coverage from a short label.
+
+Every conjunction in an oracle is mandatory. The observer records each predicate in the case evidence manifest with expected/actual values, including untouched content and zero-event expectations. An aggregate pass is prohibited if even one predicate or required case is missing. A Tab result cannot certify Enter; a no-op cannot certify single-edit; a Windows result cannot certify macOS or Linux; a synthetic format reader cannot certify originating-client acceptance. The enumerated cases make these distinctions visible without duplicating a parent scenario as dozens of fake atomic gates.
+
+At execution, add the immutable fixture file hashes, producer product/build, exact format dialect, OS/build, contract versions and measurement protocol hash to the case manifest. Attach output/native video/independent-parser reports and the exact tested integration commit. New format versions, actual provider identities or entitlement distinctions create further cases/profiles, with the relevant source edge retained. Unknown scope does not collapse to the profiles currently listed.
+
+Allowed eventual gate states remain the plan's `unassessed`, `missing`, `partial`, `implemented-unverified`, `matched`, `exceeded`, `blocked-external`. For this proposal all gates/cases are `unassessed`; `external_blocker` describes missing evidence without pretending a runtime attempt occurred. Production code completion can establish `implemented-unverified` only with implementation evidence. L15 must observe and sign every applicable case before `matched`. Exceed requires matched behavior and independently reproduced metric rules. The proposal's `dispatch_review=pending-L00-L15` is deliberately separate from implementation and competitive acceptance.
+
+## Worked ownership and clause reconciliation
+
+| Original sources | Concrete gates and retained distinctions |
+| --- | --- |
+| `cafetran-cap-1`; scenario 1 clauses 1–2 | K01 propagation and K02 history navigation; K10 keyboard concordance; K11 numbered standalone/paired tag insertion. Primary L11, with L02/L04/L06 dependencies as appropriate. |
+| `cafetran-cap-2`; scenario 1 clauses 3–5 | K03 arrows; K04 Tab/Enter acceptance; K05 Esc dismissal. T10 separately covers typing and explicit fragment assembly. |
+| scenario 1 clause 6 | K06 rejects remap collisions without changing bindings; K07 persists a valid mapping and deactivates old binding; K08 checks the help sheet before/after restart. Three distinct oracles, all L11. |
+| scenario 1 clauses 7–8 | K09 actual Japanese IME composition. Clause 8 attaches historical collision proof and IME/autocomplete uncertainty to the affected jobs, not to an evidence-only owner. |
+| `cafetran-cap-3/4`; scenario 2 clauses 1–5 | T01 full pump sentence at unchanged normal threshold; T02 provenance/conflicting alternatives; T03 caret insertion; T04 overlapping/tagged alternatives; T05 source/target concordance; T06 exact/context/fuzzy; T07 working-memory selection; T08 late TU retrieval; T09 all 150000 exported TUs. Retrieval/export primary L04; insertion primary L11. |
+| scenario 2 clause 6 | M-retrieval and M-latency, primary L01 with L04 implementation support. Actual warm/cold and recall measurements have numerical gates, not algorithm-presence assertions. |
+| `cafetran-cap-5`; scenario 4 clauses 1–5 | G01 live synonym recognition; G02 forbidden-term QA (L03 primary, L05 support); G03 multilingual TSV roles/properties/third-language preservation; G04 word-part preview/runtime; G05 regex preview/runtime; G06 malformed-pattern rejection. Clause 5 is evidence context attached to G01/G02. |
+| `cafetran-cap-6`; scenario 3 clauses 1–2 and 4–5 | P01 import segmented two-file SDLPPX with locks/comments/tags/reference TM; P02 no-op/single-edit SDLRPX accepted by original producer; P03–P07 separate SDLXLIFF, TTX, MQXLIFF, TXML and XLIFF handback. Producer/dialect manifests are explicit unresolved prerequisites. Generic XLIFF success is attached as insufficient evidence. |
+| `cafetran-cap-7`; scenario 3 clauses 3–4 | D01 native editable DOCX with styled runs/table/header/footer/hyperlink, L07 primary. D02 XLSX capability evidence is retained as a native delivery obligation. D03 preserves the unenumerated “other document formats” claim in scope. W07 covers external-editor save synchronization separately from Office formats. |
+| `cafetran-cap-8`; scenario 5 clause 1 | W01 named small/dual layouts, widths/fonts/keymaps and restart; W02 reversible half-screen/external-editor arrangements; K06/K07 keymap capability. All L11 primary. |
+| `cafetran-cap-9`; scenario 5 clauses 2–5 | W03 query two selected resources once; W04 copied target/tag acceptance; W05 exactly-once TM learning/advance (L04 with L11/L02); W06 opt-in/disable; W07 external-editor save; W08 offline local references. Clause 5 is attached uncertainty, not a removal. |
+| `cafetran-cap-10` | A01 selected provider routing and six unresolved rival provider slots; A02 configurable prompts/term/context input; A03 separate review/rephrase decisions; A04 supervised batch/error/cancel/stale-result safety. L12 primary. Six provider names and detailed Autopilot semantics are absent from the frozen report and stay unresolved. |
+| `cafetran-cap-11` | Q01 tag QA/filter/correction and Q02 provisioned offline dictionaries, L03 primary. M-qa separately measures adjudicated quality and correction effort. |
+| Report limits paragraphs 1–4 | O01 local/LAN inference; O02 optional selected cloud; O03 voice-scoped retrieval; O04 real on-prem shared-TM behavior (L13); O05 supported desktop install/local data/offline work (L14); O06 all-adapter export policy (L04). Potential advantages are hypotheses with concrete gates; no rival deficiency is invented. Source limitations remain context edges. |
+
+All 40 original CafeTran IDs are represented; all eleven capability rows and all five complete scenarios have attached implementation/measurement obligations. This is **source representation**, not verified exhaustive edition coverage. D03's unnamed format set, A01's six provider identities/entitlements, A04's exact Autopilot semantics and proprietary producer versions prevent full coverage certification until evidence resolves them. No exclusions or completed scope decisions are proposed. The other ten rivals' immutable records remain unchanged and await equivalent normalization.
+
+## Comparative protocol registered before results
+
+The sixteen `CT-M-*` rows contain numerical proposed thresholds, repeat counts and correctness guardrails for all ATTACK_PLAN metric families. These are engineering acceptance targets registered by this artifact, not numbers extracted from CafeTran or measured outcomes. L01 and L15 must review and lock the protocol revision **before collecting comparative outcomes**. Any later threshold change needs a new preregistration and an independently collected new dataset; never tune a criterion to observed winners.
+
+Reference timing machine: an isolated Ryzen 7 7840U, 32 GiB RAM, 1 TB NVMe, plugged in with fixed power profile, Windows 11 24H2 and 1920x1080/100% display. This is a specified test configuration, not an available or tested machine. Record exact firmware/OS/build/disk and product builds before execution. Non-Windows acceptance uses separately recorded macOS/Linux machines, with each rival/HouseCat pair on the same machine and native scaling. Do not pool timings across OS/hardware. If hardware must change, lock a new protocol before either product's timed run.
+
+Freeze corpus hashes, independently adjudicated answer keys, candidate limits, dictionary/rule/resource versions, locale, operator preparation, counterbalanced order, consented provider/model/destination/prompt, and cache reset method. Machine actions use monotonic request-to-render timing; user jobs use independent video/event timestamps. Bootstrap rules use 10000 paired resamples of the independent query/operator unit, fixed random seed 20260908 and 95% percentile intervals; repeated requests within a query/operator are not independent samples. Report uncertainty and failed runs. Three short pilot runs may estimate instrumentation noise without examining cross-product superiority; any sample-size extension must be preregistered from variance before the comparative batch.
+
+Every metric case is stratified by its explicitly listed applicability profile. Local inference availability on CafeTran is unknown; it cannot be silently compared with a different cloud model. API identities, licensing prices, native clients, hardware and qualified linguists must be acquired and recorded before the affected comparative job. Missing access blocks that result and leaves the row in scope. No runtime fact can be inferred from this pilot's strings, test count or source code.
+
+Zero-loss/fidelity/privacy/accessibility outcomes at a ceiling record parity. Their metric gates require a separately measured time/resource/cost advantage with the same correctness constraints before superiority, as stated in each oracle. Capability counts, six-provider counts, algorithms, “local” labels and incompatible exact-match percentages are not exceed metrics.
+
+## Replication and review procedure
+
+1. Read a whole rival report and the superseding plan before mapping fragments. Preserve broken literals and footer boundaries in provenance; reconstruct complete fixtures using full context.
+2. Enumerate every table job, every acceptance outcome/fixture variation and every additional material report capability. Split by independently observable outcome and real owner. Put limitation text on evidence-context edges. Preserve unenumerated claims as scope-resolution obligations.
+3. Write the actual fixture, action and exact oracle for that job. If a producer/license/model is unknown, name it as an acquisition blocker; do not replace the job with “test all applicable features.” Materialize independent artifacts when permitted; never label a recipe as an acquired fixture.
+4. Assign one accountable lane from plan section 4 and list the actual support/contracts. A rival lead coordinates the checklist; it does not own all jobs. Use L01 for comparative measurement and external inventory acquisition, not product implementation; reserve L15 for independent review.
+5. Add capability-specific product/version/edition/deployment profiles and tracked cases. Do not repeat a rival introduction or “look up every edition” for all rows. Unknown applicability stays unresolved and in the denominator.
+6. Map every original ID many-to-many with exact covered clauses. Audit conjunctions against full parent text. Retaining IDs alone proves neither semantic coverage nor correct source boundaries.
+7. Register distinct numerical metric gates. Validate structural integrity, then obtain an independent semantic reconciliation before dispatch or success flags.
+
+Run `python tests/acceptance/competitive/ledger-pilot/validate_pilot.py --self-test`. Its report gives separate source IDs, gate kinds, case counts, profile coverage and unresolved-scope counts. Rejection mutations ensure it catches missing source coverage, wrong implementation ownership, context-only IME, collapsed key variants, absent metric links and unauthorized success flags. Human review must still inspect meaning, ownership and every conjunction; the validator deliberately does not claim to automate these judgments.
+
+No Cargo, production code, shared files, external messages or vendor runtime was used for this ledger work. A passing validator certifies only the stated structural invariants of these proposed artifacts.
+
+Author verification: the validator with `--self-test` passed and rejected all seven deliberate regressions; `git diff --check` passed. This is validation of the ledger proposal, with zero successful product observations.
