@@ -1,0 +1,3 @@
+{
+  "files": "{count, plural, =0 {No files} one {# file} other {# files}}"
+}
