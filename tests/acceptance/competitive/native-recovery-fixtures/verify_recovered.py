@@ -1,5 +1,6 @@
 """Read-only oracle for the native fixture's completed recovery, before Undo."""
 import argparse
+from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
@@ -20,7 +21,7 @@ def verify(manifest_path, fixture_id, actual_path):
     assert baseline_path.resolve() != actual_path.resolve(), 'Use a separate native working copy'
     assert hashlib.sha256(baseline_path.read_bytes()).hexdigest() == fixture['database']['sha256']
     expected = fixture['expected_after_acknowledgement']['state']['rows']
-    with connect(actual_path) as actual, connect(baseline_path) as baseline:
+    with closing(connect(actual_path)) as actual, closing(connect(baseline_path)) as baseline:
         assert actual.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         for table, key in [('operation_dispatches', 'operation_id'), ('operations', 'id'), ('operation_changes', 'ordinal')]:
             rows = [dict(r) for r in actual.execute('SELECT * FROM ' + table)]
