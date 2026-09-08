@@ -39,6 +39,17 @@ describe('IPC bindings', () => {
     expect(tauriInvoke).not.toHaveBeenCalled();
   });
 
+  it('confirms only the reviewed status against the supplied revision', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const segment = { id: 's1', revision: 8, status: 'reviewed' };
+    tauriInvoke.mockResolvedValue({ outcome: { applied: { value: { segment } } } });
+    await expect(segmentApi.confirm('s1', undefined, 7)).resolves.toEqual(segment);
+    expect(tauriInvoke).toHaveBeenCalledWith('apply_segment_edit', { request: {
+      operation_id: expect.any(String), segment_id: 's1', expected_revision: 7,
+      patch: { status: { set: 'reviewed' } },
+    } });
+  });
+
   it('refuses a revision-checked edit outside the desktop application', async () => {
     await expect(segmentApi.applyEdit(editWire as unknown as EditRequest)).rejects.toThrow(
       'desktop application'

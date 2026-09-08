@@ -10,8 +10,9 @@ import { useTmStore } from './tmStore';
 import { TargetEditor } from '../components/editor/TargetEditor';
 import type { Segment } from '../types';
 import { registerEditorAuthority } from '../lib/editorAuthority';
+import { createStoreNativeWorkspaceDomain } from '../lib/nativeWorkspace';
 
-const invoke = vi.fn();
+const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 const seg = (id: string, target = ''): Segment => ({ id, file_id: 'f', project_id: 'p', segment_number: Number(id.slice(1)), source: `Source ${id}`, target, status: target ? 'translated' : 'draft', locked: false, staged: false, match_info: null, metadata: { original_id: null, context_group: null, resname: null, max_length: null, size_unit: null, state_qualifier: null, properties: {} }, notes: [], created_at: '', modified_at: '', modified_by: null, revision: 0, speaker_raw: null, speaker_id: null, speaker_source: null, phase_id: null, phase_source: null });
@@ -31,6 +32,69 @@ describe('editor store', () => {
   });
 
   afterEach(cleanup);
+
+  it('holds native handoff until a clean-buffer confirmation has committed', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, segments: [segment], filteredSegments: [segment], editingTarget: 'saved', isDirty: false });
+    let acknowledge!: (value: Segment) => void;
+    vi.spyOn(segmentApi, 'confirm').mockImplementation(() => new Promise(resolve => { acknowledge = resolve; }));
+    const confirming = useEditorStore.getState().confirmSegment();
+    let flushed = false;
+    const flushing = createStoreNativeWorkspaceDomain().flushDraft().then(result => { flushed = result; });
+    await Promise.resolve();
+    expect(flushed).toBe(false);
+    acknowledge({ ...segment, status: 'reviewed', revision: 1 });
+    await Promise.all([confirming, flushing]);
+    expect(flushed).toBe(true);
+    expect(useEditorStore.getState().currentSegment?.revision).toBe(1);
+  });
+
+  it('refuses native handoff when the pending confirmation fails', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, segments: [segment], filteredSegments: [segment], editingTarget: 'saved', isDirty: false });
+    let reject!: (error: Error) => void;
+    vi.spyOn(segmentApi, 'confirm').mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+    const confirming = useEditorStore.getState().confirmSegment();
+    const flushing = createStoreNativeWorkspaceDomain().flushDraft();
+    reject(new Error('write failed'));
+    await confirming;
+    await expect(flushing).resolves.toBe(false);
+  });
+
+  it('advances queued saves only through their own acknowledged revisions', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, segments: [segment], filteredSegments: [segment], editingTarget: 'first', isDirty: true });
+    let acknowledge!: (value: Segment) => void;
+    const update = vi.spyOn(segmentApi, 'updateTarget')
+      .mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }))
+      .mockResolvedValueOnce({ ...segment, target: 'second', revision: 2 });
+    const first = useEditorStore.getState().saveSegment();
+    useEditorStore.getState().setEditingTarget('second');
+    const second = useEditorStore.getState().saveSegment();
+    acknowledge({ ...segment, target: 'first', revision: 1 });
+    await Promise.all([first, second]);
+    expect(update.mock.calls.map(call => call[4])).toEqual([0, 1]);
+    expect(useEditorStore.getState()).toMatchObject({ isDirty: false, currentSegment: { target: 'second', revision: 2 } });
+  });
+
+  it('confirms the acknowledged draft revision and carries the confirmation revision forward', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, segments: [segment], filteredSegments: [segment], editingTarget: 'draft', isDirty: true });
+    vi.spyOn(segmentApi, 'updateTarget').mockResolvedValue({ ...segment, target: 'draft', revision: 1 });
+    const confirm = vi.spyOn(segmentApi, 'confirm').mockResolvedValue({ ...segment, target: 'draft', status: 'reviewed', revision: 2 });
+    await useEditorStore.getState().confirmSegment();
+    expect(confirm).toHaveBeenCalledWith('s1', { notification: 'interactive' }, 1);
+    expect(useEditorStore.getState().currentSegment).toMatchObject({ target: 'draft', status: 'reviewed', revision: 2 });
+  });
+
+  it('preserves the draft and selection when confirmation conflicts with an external edit', async () => {
+    const segment = seg('s1', 'saved');
+    useEditorStore.setState({ currentSegment: segment, segments: [segment], filteredSegments: [segment], editingTarget: 'saved', isDirty: false });
+    vi.spyOn(segmentApi, 'confirm').mockRejectedValue(new SegmentRevisionConflict());
+    await useEditorStore.getState().confirmSegment();
+    expect(useEditorStore.getState()).toMatchObject({ editingTarget: 'saved', currentSegment: segment });
+    expect(useEditorStore.getState().committedConflict).toBeTruthy();
+  });
 
   it('refuses direct draft edits and saves when another native window owns the editor', async () => {
     const segment = seg('s1', 'saved');

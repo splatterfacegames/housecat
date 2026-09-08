@@ -27,6 +27,37 @@ let latestPropagationOperationToken: string | null = null;
 let qaRequestToken = 0;
 let committedRefreshRequest = 0;
 const mutationTails = new Map<string, Promise<unknown>>();
+const pendingConfirmations = new Set<Promise<void>>();
+function trackConfirmation(task: () => Promise<void>): Promise<void> {
+  const pending = task();
+  pendingConfirmations.add(pending);
+  const cleanup = () => { pendingConfirmations.delete(pending); };
+  void pending.then(cleanup, cleanup);
+  return pending;
+}
+
+/** A native handoff must include accepted writes even when the buffer is clean. */
+export async function settleEditorWrites(): Promise<boolean> {
+  let waited = false;
+  while (mutationTails.size || pendingConfirmations.size) {
+    waited = true;
+    const results = await Promise.allSettled([...mutationTails.values(), ...pendingConfirmations]);
+    if (results.some(result => result.status === 'rejected' || result.value === false)) return false;
+  }
+  const state = useEditorStore.getState();
+  return !state.committedConflict && !(waited && state.error);
+}
+// Only acknowledgements from this queue may advance a queued draft's base.
+// Reading the latest server row here would hide concurrent external edits.
+const queuedRevisions = new Map<string, { base: number; revision: number }>();
+function queuedRevision(key: string, base: number): number {
+  const acknowledged = queuedRevisions.get(key);
+  return acknowledged && base >= acknowledged.base && base <= acknowledged.revision
+    ? acknowledged.revision : base;
+}
+function acknowledgeRevision(key: string, base: number, revision: number): void {
+  queuedRevisions.set(key, { base: queuedRevisions.get(key)?.base ?? base, revision });
+}
 // Latest target value promised by a mutation already reserved/queued for a
 // row. Aggregate clears consult this eventual baseline instead of inferring
 // intent from the invocation snapshot or merely from tail presence.
@@ -70,6 +101,7 @@ function enqueueMutation<T>(key: string, task: () => Promise<T>): Promise<T> {
   const cleanup = () => {
     if (mutationTails.get(key) === next) {
       mutationTails.delete(key);
+      queuedRevisions.delete(key);
       queuedTargetBaselines.delete(key);
     }
   };
@@ -963,8 +995,9 @@ export const useEditorStore = create<EditorState>()(
             savedTarget,
             newStatus,
             { notification: 'interactive' },
-            savedSegment.revision,
+            queuedRevision(savedMutationKey, savedSegment.revision),
           );
+          if (acknowledged) acknowledgeRevision(savedMutationKey, savedSegment.revision, acknowledged.revision);
           // Only the fields this mutation owns. The acknowledged segment
           // also carries `locked` and `staged`, which belong to the 'locked'
           // mutation domain — publishing them here would let a save roll back
@@ -1038,7 +1071,7 @@ export const useEditorStore = create<EditorState>()(
       discardConflictedDraft: async () => reconcileCommittedSegments(true, set, get),
 
       // Confirm segment (mark as reviewed)
-      confirmSegment: async () => {
+      confirmSegment: () => trackConfirmation(async () => {
         if (!canEditEditor()) return;
         const { currentSegment } = get();
         if (!currentSegment) return;
@@ -1069,7 +1102,15 @@ export const useEditorStore = create<EditorState>()(
           confirmMutationVersion = reserveMutation(confirmMutationKey);
           queuedTargetBaselines.set(confirmMutationKey, confirmedTarget);
           // Then confirm
-          await enqueueMutation(confirmMutationKey, () => segmentApi.confirm(ownedSegment.id));
+          const revision = get().currentSegment!.revision;
+          const acknowledged = await enqueueMutation(confirmMutationKey, () =>
+            segmentApi.confirm(ownedSegment.id, { notification: 'interactive' },
+              queuedRevision(confirmMutationKey, revision)));
+          if (acknowledged && mutationTails.has(confirmMutationKey)) {
+            acknowledgeRevision(confirmMutationKey, revision, acknowledged.revision);
+          }
+          const confirmed = { status: 'reviewed' as SegmentStatus,
+            ...(acknowledged ? { revision: acknowledged.revision } : {}) };
           const latest = get();
           const publishesVersion = publishMutation(confirmMutationKey, confirmMutationVersion);
           const ownsCurrent = sameSegment(latest.currentSegment, ownedSegment);
@@ -1082,16 +1123,16 @@ export const useEditorStore = create<EditorState>()(
               : state.isDirty,
             segments: publishesVersion ? state.segments.map((s) =>
               sameSegment(s, ownedSegment)
-                ? { ...s, status: 'reviewed' as SegmentStatus }
+                ? { ...s, ...confirmed }
                 : s
             ) : state.segments,
             filteredSegments: publishesVersion ? state.filteredSegments.map((s) =>
               sameSegment(s, ownedSegment)
-                ? { ...s, status: 'reviewed' as SegmentStatus }
+                ? { ...s, ...confirmed }
                 : s
             ) : state.filteredSegments,
             currentSegment: publishesVersion && ownsCurrent && state.currentSegment
-              ? { ...state.currentSegment, target: confirmedTarget, status: 'reviewed' as SegmentStatus }
+              ? { ...state.currentSegment, target: confirmedTarget, ...confirmed }
               : state.currentSegment,
           }));
 
@@ -1123,9 +1164,10 @@ export const useEditorStore = create<EditorState>()(
             !ownsMutation(confirmMutationKey, confirmMutationVersion)) return;
           set({
             error: error instanceof Error ? error.message : 'Failed to confirm segment',
+            ...(error instanceof SegmentRevisionConflict ? { committedConflict: CONFLICT_MESSAGE } : {}),
           });
         }
-      },
+      }),
 
       // Copy source to target
       copySourceToTarget: () => {

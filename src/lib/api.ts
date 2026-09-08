@@ -550,8 +550,18 @@ export const segmentApi = {
 
   confirm: async (
     id: string,
-    options: ApiInvokeOptions = { notification: 'interactive' }
-  ): Promise<void> => {
+    options: ApiInvokeOptions = { notification: 'interactive' },
+    expectedRevision?: number
+  ): Promise<Segment | void> => {
+    if (isTauri() && expectedRevision !== undefined) {
+      const response = await segmentApi.applyEdit({
+        operation_id: crypto.randomUUID(), segment_id: id,
+        expected_revision: expectedRevision, patch: { status: { set: 'reviewed' } },
+      }, options);
+      if ('conflict' in response.outcome) throw new SegmentRevisionConflict();
+      if ('rejected' in response.outcome) throw new Error(response.outcome.rejected.message);
+      return response.outcome.applied.value.segment as unknown as Segment;
+    }
     if (isTauri()) {
       return invoke('confirm_segment', { id }, options);
     }

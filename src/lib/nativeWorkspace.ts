@@ -3,7 +3,7 @@ import { createHousecatWindowHost, isSecondaryHostRoute, type HousecatWindowHost
 import { createEditorSession, createTauriEditorSessionTransport, type EditorIntent, type EditorSelection, type EditorSelectionIds, type EditorSessionTransport } from './editorSession';
 import { registerEditorAuthority, type EditorAuthority } from './editorAuthority';
 import { registerBeforeProjectTransition, useProjectStore, type ProjectTransition } from '../stores/projectStore';
-import { useEditorStore } from '../stores/editorStore';
+import { settleEditorWrites, useEditorStore } from '../stores/editorStore';
 import { segmentApi } from './api';
 
 const WORKSPACE_PANEL = 'housecat.workspace';
@@ -121,7 +121,8 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
     // is nothing to save, which is not a failure — treating it as one refused
     // every panel move and project change made from a saved editor, which is
     // the normal case.
-    flushDraft: async () => !useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment(),
+    flushDraft: async () => await settleEditorWrites() &&
+      (!useEditorStore.getState().isDirty || useEditorStore.getState().saveSegment()),
     isDirty: () => useEditorStore.getState().isDirty,
     registerBeforeTransition: registerBeforeProjectTransition, registerAuthority: registerEditorAuthority,
     async executeIntent(intent, expected, current) {
@@ -136,7 +137,9 @@ export function createStoreNativeWorkspaceDomain(): NativeWorkspaceDomain {
         case 'confirm': await editor.confirmSegment(); break;
         case 'navigate': await (intent.direction === 'next' ? editor.nextSegment() : editor.previousSegment()); break;
         case 'select-file': {
-          if ((editor.isDirty && !await editor.saveSegment()) || useEditorStore.getState().isDirty) throw new Error('Save the current draft before changing files');
+          if (!await settleEditorWrites() ||
+            (useEditorStore.getState().isDirty && !await useEditorStore.getState().saveSegment()) ||
+            useEditorStore.getState().isDirty) throw new Error('Save the current draft before changing files');
           assertExpected();
           await useProjectStore.getState().refreshFiles();
           assertExpected();
