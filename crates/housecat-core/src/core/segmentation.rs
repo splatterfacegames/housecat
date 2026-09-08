@@ -46,7 +46,10 @@ impl Segmenter {
                 .collect::<Vec<_>>()
                 .join("|");
             // The abbreviation must be a whole word, otherwise "a test." matches "St".
-            Regex::new(&format!(r"(?i)(?:^|[\s(\[\{{«“\x22'])(?:{pattern})\.\s*$")).ok()
+            Regex::new(&format!(
+                r"(?i)(?:^|[\s\p{{Ps}}\p{{Pi}}\x22'])(?:{pattern})\.\s*$"
+            ))
+            .ok()
         } else {
             None
         };
@@ -314,6 +317,13 @@ mod tests {
             segment("ja", "「Ready?」「Yes!」"),
             ["「Ready?」", "「Yes!」"]
         );
+        for (opening, closing) in [('‘', '’'), ('「', '」'), ('（', '）'), ('〔', '〕')] {
+            let quoted = format!("{opening}Dr. Smith left.{closing}");
+            assert_eq!(
+                segment("en", &format!("{quoted} Next.")),
+                [quoted, "Next.".to_string()],
+            );
+        }
     }
 
     #[test]
