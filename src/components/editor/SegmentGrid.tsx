@@ -184,8 +184,9 @@ export function SegmentGrid() {
                   useEditorStore.getState().lastPropagation?.operationId !== result.operationId) return;
                 void undoLastPropagation(result).catch(error => {
                   console.error('Grid propagation undo failed:', error);
-                  if (ownsAggregate(owner, batchOperationRef)) {
-                    toast.error('Could not undo propagation. Review the editor error before retrying.', {
+                  if (ownsAggregate(owner, batchOperationRef) &&
+                    useEditorStore.getState().lastPropagation?.operationId === result.operationId) {
+                    toast.error('The undo result could not be confirmed. Review the editor before retrying.', {
                       dedupeKey: 'segment-batch-propagation-undo',
                     });
                   }
