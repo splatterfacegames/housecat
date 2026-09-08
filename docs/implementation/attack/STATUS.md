@@ -1,7 +1,7 @@
 # Attack execution status
 
 Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
-Baseline master: `41e233e`. Latest integrated production slice before this status update: `cd30474`.
+Baseline master: `41e233e`. Latest integrated production slice before this status update: `9b8f668`.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed.
 
 | Lane | Current state | Remaining immediate work |
@@ -11,16 +11,16 @@ Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification 
 | L02 | Core batch/undo reviewed and integrated9059adc | L02-03 desktop adapter/store implementation active; restart discovery and reconciliation follow |
 | L03 | Narrow Unicode QA preview fix integrated; 11 focused tests passed | Terminology and broader QA delivery |
 | L04 | Parser and initial governed TMX service delivery integrated | Concurrent-writer/failure injection, adapter/native and external-consumer gates |
-| L05-L10 | All preparation reports integrated; L06 scoped SDL writer and L08 PO corrections active | Further document/QA/variant integration and native gates |
-| L11 | Local/global IME guards integrated;35 focused tests passed | Exact-build native IME, scaling and adversarial layout evidence |
-| L12 | Root race correction independently accepted; six native routes registered7993e80;26 focused tests pass | Native compilation/core phase-policy test and create/restart observation |
+| L05-L10 | Preparation integrated; PO corrections integrated and 14 tests pass; SDL independent review found 3 blockers, correction active | Further document/QA/variant integration and native gates |
+| L11 | IME guards integrated; native layout defects reproduced; L11-04 correction active | Compact editor allocation and exact-build native IME/scaling |
+| L12 | Six routes compile; 26 focused tests and core ownership test pass; native create/phase/restart observed | Broader voice workflows and layout acceptance |
 | L13 | Repository protocol and local Git fixture integrated | Identity/reconciliation/authority contracts |
 | L14 | Operations audit returned | Clean consumer validation and supported-platform operational gates |
-| L15 | Independent baseline audit integrated; voice review assigned | Independent integrated acceptance and eventual rival certification |
+| L15 | Baseline/core/voice reviews integrated; specialist SDL review rejected 3 data-preservation defects | Editor store review and eventual rival certification |
 
 Recent integration validation: eight TMX service tests passed, including 100,001-unit export/reimport; the SQL rollback regression was strengthened to fail at row 501 and rerun successfully. Fifteen TMX parser tests and eleven QA tests passed. Clean frontend installation and production build passed; Vite reported mixed-import and large-chunk warnings. Full workspace check subsequently passed at 68520f0 after frontend dist was built; two existing headless dead-code warnings remain.
 
-Build lease: warmed `B:\housecat\target-replay` released by L02 and root; L08 offered next lease for PO tests and must confirm acquisition. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
+Build lease: root holds warmed `B:\housecat\target-replay` for the themed diagnostic rebuild; release explicitly after terminal build. L06 correction must request its next validation lease. Request and release the lease explicitly. Never overlap npm installations in a worker's node_modules. Runtime fixture databases/profiles remain separate from build outputs and personal data.
 
 Authoritative assignment details live in `packets/`. Preparation reports and expected fixture results do not establish product acceptance. Outstanding native, external-product, concurrency, operational and comparative gates remain visible in the lane delivery reports.
 
@@ -44,3 +44,13 @@ PO1b4f4e0 is not integrated: independent review demonstrated whitespace-boundary
 ## Integrated validation at62f7428
 
 Root reran the integrated frontend:57 files /516 tests passed, production build passed with existing mixed-import/large-chunk warnings. Cleaned the affected core package artifact before validating this worktree:14 batch/undo tests and1 project-link phase ownership regression passed with named tests observed. `cargo check --locked --workspace` passed including the six registered desktop commands; two pre-existing headless dead-code warnings remain. Native custom-protocol build started against this code for isolated desktop acceptance; runtime acceptance not yet claimed.
+
+## Native and adapter progress through 9b8f668
+
+The earlier PO/native pending paragraphs above are historical. PO correction series through cfb2381 is integrated; root observed all 14 named parser tests passing, including independent materialized-file oracles. Desktop batch adapter4fa4611 and registrationsfd96909 passed three Rust tests (wire shape, spoofed actor rejection, trusted attribution/replay) and three frontend wrapper tests; typecheck passed. L02 store integration remains active, so UI batch delivery is not yet claimed.
+
+Native diagnostic binary built from cfb2381 (SHA256 A66F4A8A391A407D63FB522DD0A7D5AF9B8A5813835174DE65B937D823DE3FD1) opened the isolated fixture through actual Tauri commands. Root created and linked a narrative character, created its phase, observed SQLite rows read-only, closed/restarted, and reselected the persisted character/phase. Ctrl+K -> type glossary -> ArrowDown -> Enter activated Terminology. These are instrumented native observations, not Windows IME or installer acceptance.
+
+Native styling was broken: shared theme style had no authorized nonce and no CSSStyleSheet; computed shared tokens were empty. index.html lacked the ID used by the existing nonce lookup. a48a763 restores it. 9b8f668 mounts the existing root ThemeProvider (retaining HouseCat toast ownership) and configures the installed Tailwind4 pipeline correctly; the rebuilt CSS now includes basis-40/basis-44 and spacing tokens. Exact updated native observation is pending the themed rebuild. L11-04 separately addresses editor height/density; no full UI approval.
+
+SDL ab2df77 remains unintegrated: independently observed 18 tests and file oracles passed, but adversarial review proved mutable native-code text, malformed XML publication, and silently ignored unsupported metadata. L06 owns corrections. This is a verified rejection, not a global blocker.
