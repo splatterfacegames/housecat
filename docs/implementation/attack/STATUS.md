@@ -4,6 +4,28 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Latest lane handoffs and integration
+
+Compact Sidebar correction `64372d3` is integrated as `e50d9f4`, with bounded
+18px icons, smaller gaps and single-line accessible labels. Source diff review
+passed; integrated frontend and native layout verification remain pending.
+Shared responsive WorkspaceShell header candidate `84934cb` passed its author's
+39 focused tests and typecheck in isolated dependencies. Independent source
+review, native geometry, upstream PR/merge and Housecat dependency update remain.
+
+Core lifecycle fixture extension `abc2e53` is integrated as `1e6dfeb`. Root's
+emitter run passed at that unchanged commit/tree and produced ten rejection
+cases plus three actual-core missing donor/target histories under
+`B:\housecat\artifacts\attack\recovery-core-fixtures-1e6dfeb`.
+The F2 store author is consuming these fixtures and correcting the root draft
+review findings. F2 native production `101f9c8` and tests `61c9be9` await coherent
+combined validation and independent review; neither is integrated yet.
+
+DOCX correction `67dcace` remains held: independent review still finds body-level
+unsupported wrappers bypassing admission and equal-depth replacement of complex
+fields crossing opaque boundaries. The prior unbounded expanded-path allocation
+issue is addressed in source, but that does not establish overall acceptance.
+
 ## Native theme verified; compact UI defects assigned
 
 Native build at `74cc62a` passed, and screenshots at 1400x900 and 1024x768
