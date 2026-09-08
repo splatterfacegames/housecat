@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "intent": "Immutable serde compatibility fixtures for the additive target-state model. They verify model shapes only; they do not prove persistence migration, historical dispatch, or restart behavior.",
+  "fixtures": [
+    {
+      "path": "v1-rich-snapshot.json",
+      "sha256": "8d6b100dc918f6b343d7ff9ac12cbabd9f002cf0aac4c6a83c2c1d3dea73811f",
+      "intent": "Schema-1 rich snapshot stays byte-shape compatible and contains no target presence field."
+    },
+    {
+      "path": "v1-rich-patch.json",
+      "sha256": "4b53146c52b41adb870faebbf2b2110bd8ddca831b0080d8d11422339f8f0b42",
+      "intent": "Schema-1 patch preserves strict notes, match, voice, lock, status, and append-note shapes."
+    },
+    {
+      "path": "v1-edit-request.json",
+      "sha256": "edbaf804105be7c7f5deee422eb28e739b6a5bbdd8b60d6176beaa720253bf9d",
+      "intent": "Schema-1 edit request retains its request body without schema-2 target intent."
+    },
+    {
+      "path": "v1-batch-receipt.json",
+      "sha256": "9aeb11c47f1a1b439f352880958190ce05cda31f75d67b15bdda7a9317f6f492",
+      "intent": "Schema-1 batch receipt preserves rich before/after snapshots without presence."
+    },
+    {
+      "path": "v2-rich-patch.json",
+      "sha256": "45907aae24e4d6a32b37995e297ab1ab0ba982b0eb7ba00e11da4018dde1fae7",
+      "intent": "Schema-2 patch distinguishes set-empty from keep and unset while retaining unchanged fields."
+    },
+    {
+      "path": "v2-batch-receipt.json",
+      "sha256": "9b2a37624c8d407911bed47942ed6962aa9194184d6c3cdd3ec6c8136809010a",
+      "intent": "Schema-2 receipt requires target_present and exercises absent-to-present-empty history."
+    }
+  ]
+}
