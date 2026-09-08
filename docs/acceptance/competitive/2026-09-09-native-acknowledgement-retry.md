@@ -27,7 +27,11 @@ This proves native recovery from an acknowledgement storage failure. It does
 not prove recovery from a response lost after a successful acknowledgement.
 An earlier attempt in `pending-grid-lost-ack` could not replace the immutable
 Tauri invocation property; its diagnostic counters remained zero. That attempt
-supplies no lost-response evidence. Native input suppression under this failure
+supplies no lost-response evidence. A later fetch wrapper in
+`completed-applied-lost-response` installed successfully but intercepted zero
+acknowledgements; that run also supplies no lost-response evidence. Its native
+process83932 was closed normally. A transport-path investigation is assigned.
+Native input suppression under this failure
 was not independently exercised in this run. The underlying editor footer still
 said Ready while the recovery banner reported failure; overall readiness copy
 needs to reflect the recovery gate.
