@@ -20,9 +20,14 @@ The generated directory contains three SQLite databases and
 
 For each database, the manifest records the exact operation IDs, actual
 prelaunch ledger rows and recovery response, and actual core-generated states
-after resume, acknowledgement, and applicable undo. The generator backs up the
-prelaunch in-memory database before it derives those later expected states, so
-the exported database remains exactly at the native process's starting state.
+after resume, acknowledgement, and applicable undo. The generator stages each
+fixture in a disposable file-backed `Database::new` database, which executes
+normal startup migrations before any operation is created. It backs up the
+prelaunch database before deriving later expected states, then reopens every
+backup through `Database::new` and checks that canonical ledger rows and the
+recovery response stayed identical. The exported database remains exactly at
+the native process's starting state; the temporary source database and its
+WAL/SHM companions are removed afterward.
 
 Run only after acquiring the Cargo target lease, with a fresh absolute output
 directory:

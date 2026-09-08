@@ -48,8 +48,9 @@ fn actor() -> ActorId {
     ActorId(ACTOR.to_string())
 }
 
-fn seed() -> (Database, Fixture) {
-    let db = Database::in_memory().unwrap();
+fn seed(source_path: PathBuf) -> (Database, Fixture) {
+    assert!(!source_path.exists(), "source database path must be fresh");
+    let db = Database::new(source_path).unwrap();
     let fixture = Fixture {
         project_id: uuid("11000000-0000-4000-8000-000000000001"),
         file_id: uuid("22000000-0000-4000-8000-000000000001"),
@@ -279,16 +280,42 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn export_database(db: &Database, output: &Path, file_name: &str) -> Value {
+fn export_database(db: &Database, fixture: &Fixture, output: &Path, file_name: &str) -> Value {
     let path = output.join(file_name);
     assert!(!path.exists(), "database output must be new");
+    let rows_before_reopen = ledger_rows(db);
+    let recovery_before_reopen = json_value(&recovery(db, fixture));
     db.backup(&path).unwrap();
+    let reopened = Database::new(path.clone()).unwrap();
+    assert_eq!(rows_before_reopen, ledger_rows(&reopened));
+    assert_eq!(
+        recovery_before_reopen,
+        json_value(&recovery(&reopened, fixture))
+    );
+    drop(reopened);
     let bytes = fs::read(&path).unwrap();
     json!({
         "file": file_name,
         "bytes": bytes.len(),
         "sha256": digest(&bytes),
     })
+}
+
+fn source_path(output: &Path, file_name: &str) -> PathBuf {
+    output.join(format!(".{file_name}.source.sqlite"))
+}
+
+fn remove_source_database(path: &Path, output: &Path) {
+    assert_eq!(path.parent(), Some(output));
+    for candidate in [
+        path.to_path_buf(),
+        PathBuf::from(format!("{}-wal", path.display())),
+        PathBuf::from(format!("{}-shm", path.display())),
+    ] {
+        if candidate.exists() {
+            fs::remove_file(candidate).unwrap();
+        }
+    }
 }
 
 fn install_completion_failure(db: &Database) {
@@ -344,7 +371,8 @@ fn undo(
 }
 
 fn pending_grid_fixture(output: &Path) -> Value {
-    let (db, fixture) = seed();
+    let source = source_path(output, "pending-grid");
+    let (db, fixture) = seed(source.clone());
     let operation_id = operation(1);
     install_completion_failure(&db);
     let completion_error = apply_grid_propagation_batch(&db, &grid_request(&fixture, operation_id))
@@ -352,7 +380,7 @@ fn pending_grid_fixture(output: &Path) -> Value {
         .to_string();
     let prelaunch = snapshot(&db, &fixture);
     remove_completion_failure(&db);
-    let database = export_database(&db, output, "pending-grid.sqlite");
+    let database = export_database(&db, &fixture, output, "pending-grid.sqlite");
 
     let resumed = resume_batch_operation(
         &db,
@@ -372,7 +400,7 @@ fn pending_grid_fixture(output: &Path) -> Value {
     let after_undo = snapshot(&db, &fixture);
     let undo_acknowledgement = acknowledge(&db, &fixture, undo_id);
     let after_undo_acknowledgement = snapshot(&db, &fixture);
-    json!({
+    let record = json!({
         "id": "pending_grid_resume",
         "database": database,
         "operation_id": operation_id,
@@ -384,16 +412,20 @@ fn pending_grid_fixture(output: &Path) -> Value {
         "expected_after_acknowledgement": { "acknowledgement": acknowledgement, "state": after_acknowledgement },
         "expected_after_undo": { "outcome": undo_outcome, "state": after_undo },
         "expected_after_undo_acknowledgement": { "acknowledgement": undo_acknowledgement, "state": after_undo_acknowledgement },
-    })
+    });
+    drop(db);
+    remove_source_database(&source, output);
+    record
 }
 
 fn completed_applied_fixture(output: &Path) -> Value {
-    let (db, fixture) = seed();
+    let source = source_path(output, "completed-applied");
+    let (db, fixture) = seed(source.clone());
     let operation_id = operation(3);
     let outcome = apply_segment_batch(&db, &direct_request(&fixture, operation_id)).unwrap();
     assert!(matches!(&outcome, ApplyOutcome::Applied { .. }));
     let prelaunch = snapshot(&db, &fixture);
-    let database = export_database(&db, output, "completed-applied.sqlite");
+    let database = export_database(&db, &fixture, output, "completed-applied.sqlite");
 
     let acknowledgement = acknowledge(&db, &fixture, operation_id);
     let after_acknowledgement = snapshot(&db, &fixture);
@@ -402,7 +434,7 @@ fn completed_applied_fixture(output: &Path) -> Value {
     let after_undo = snapshot(&db, &fixture);
     let undo_acknowledgement = acknowledge(&db, &fixture, undo_id);
     let after_undo_acknowledgement = snapshot(&db, &fixture);
-    json!({
+    let record = json!({
         "id": "completed_applied_unacknowledged",
         "database": database,
         "operation_id": operation_id,
@@ -413,20 +445,24 @@ fn completed_applied_fixture(output: &Path) -> Value {
         "expected_after_acknowledgement": { "acknowledgement": acknowledgement, "state": after_acknowledgement },
         "expected_after_undo": { "outcome": undo_outcome, "state": after_undo },
         "expected_after_undo_acknowledgement": { "acknowledgement": undo_acknowledgement, "state": after_undo_acknowledgement },
-    })
+    });
+    drop(db);
+    remove_source_database(&source, output);
+    record
 }
 
 fn completed_rejected_fixture(output: &Path) -> Value {
-    let (db, fixture) = seed();
+    let source = source_path(output, "completed-rejected");
+    let (db, fixture) = seed(source.clone());
     let operation_id = operation(5);
     let outcome = apply_segment_batch(&db, &empty_direct_request(&fixture, operation_id)).unwrap();
     assert!(matches!(&outcome, ApplyOutcome::Rejected { .. }));
     let prelaunch = snapshot(&db, &fixture);
-    let database = export_database(&db, output, "completed-rejected.sqlite");
+    let database = export_database(&db, &fixture, output, "completed-rejected.sqlite");
 
     let acknowledgement = acknowledge(&db, &fixture, operation_id);
     let after_acknowledgement = snapshot(&db, &fixture);
-    json!({
+    let record = json!({
         "id": "completed_rejected_unacknowledged",
         "database": database,
         "operation_id": operation_id,
@@ -434,7 +470,10 @@ fn completed_rejected_fixture(output: &Path) -> Value {
         "prelaunch_rows": prelaunch["rows"].clone(),
         "prelaunch_recovery": prelaunch["recovery"].clone(),
         "expected_after_acknowledgement": { "acknowledgement": acknowledgement, "state": after_acknowledgement },
-    })
+    });
+    drop(db);
+    remove_source_database(&source, output);
+    record
 }
 
 fn write_new(path: &Path, bytes: &[u8]) {
