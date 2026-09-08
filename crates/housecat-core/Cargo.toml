@@ -65,5 +65,4 @@ sha2 = "0.10"
 notify = "6.1"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "linux-native"] }
 
-[dev-dependencies]
 tempfile = "3.14"
