@@ -4,6 +4,23 @@ Execution started 2026-09-08. Integration branch: `integration/attack-plan`.
 Baseline master: `41e233e`. Current integration includes dictionary provisioning through `03bfd5a`, terminology fixtures through `da6deb6`, segmentation through `99d37a7`, and SDL database projection through `16d3bea`. Later sections preserve historical findings; this opening state and the latest dated update supersede pending/rejected descriptions below.
 Full objective remains ATTACK_PLAN.md; no full rival match/exceed certification is claimed. The latest terminal results immediately below supersede earlier pending states in this file.
 
+## Native keyboard and withheld-response recovery verified
+
+Recovery keyboard corrections are integrated through `4668613`; independent
+source review accepted them and the author reported33 focused tests plus
+typecheck/lint passed. Root native build21408 exited0. On the native1024x768
+unsupported case, Tab/Enter opened details, Ctrl+K stayed blocked, the editor
+was inert and exact database rows were unchanged. A callback-boundary
+simulation withheld one real committed acknowledgement success; Retry converged
+without changing any receipt, segment, dispatch or actual acknowledgement time.
+See `docs/acceptance/competitive/2026-09-09-native-recovery-keyboard-and-response-loss.md`.
+The runtime exposed inaccurate acknowledgement-count copy, redundant blocked
+status text, and refusal to close a clean recovery-blocked window; corrections
+are assigned. DOCX target graph proposal is integrated as `2611ab6` for review;
+independent review found placement/namespace/movement blockers, under correction.
+Persistence/archive freeze audit is complete and identifies explicit remaining
+inventory/provenance/asset decisions; full cutover remains unimplemented.
+
 ## Native acknowledgement failure retried; compact UI under review
 
 Native `acf7bff` displayed an injected acknowledgement storage failure and
